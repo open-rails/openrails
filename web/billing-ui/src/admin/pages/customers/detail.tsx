@@ -16,7 +16,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { FormFieldErrors } from "#orck/admin/components/form-field-errors"
 import { LinkedTableRow } from "#orck/admin/components/linked-table-row"
-import { StatusBadge } from "#orck/admin/components/status-badge"
+import {
+  StatusBadge,
+  statusLabel,
+} from "#orck/admin/components/status-badge"
+import { TotalSpent } from "#orck/admin/components/total-spent"
 import { Badge } from "#orck/admin/components/ui/badge"
 import { Button } from "#orck/admin/components/ui/button"
 import {
@@ -52,31 +56,38 @@ import {
   TableRow,
 } from "#orck/admin/components/ui/table"
 import {
+  customerLabel,
   formatBalanceAmount,
   formatCard,
   formatCardExpiry,
   formatDate,
+  formatDay,
+  formatMonthly,
   formatNativeAmount,
-  shortId,
+  railLabel,
   unitScales,
 } from "#orck/admin/lib/format"
-import type { CustomerContact } from "#orck/client/generated/wire"
+import type {
+  CustomerContact,
+} from "#orck/client/generated/wire"
 
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { cn } from "#orck/admin/lib/utils"
 
 import { CustomerInvoiceProfileSection } from "./invoice-profile"
 import { DefaultCardBadges } from "./default-card-badges"
+import { SharedCardNote } from "./shared-cards"
 import { CustomerCreditSupportSection } from "./credits"
+import { SpendingLimits } from "./spending-limits"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
-import { useCursorPages } from "#orck/admin/lib/cursor-pages"
+import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
   DEFAULT_GRANT_DURATION,
   GRANT_DURATIONS,
   grantTerm,
   type GrantDuration,
 } from "./grant-duration"
-import { dunningSummary } from "#orck/admin/pages/subscriptions/dunning"
+import { SubscriptionStatus } from "#orck/admin/pages/subscriptions/status"
 import { useAdminUpdates, useCatalogSells } from "#orck/admin/lib/capabilities"
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { MissingRecord } from "#orck/admin/components/missing-record"
@@ -84,7 +95,7 @@ import { MissingRecord } from "#orck/admin/components/missing-record"
 export function CustomerDetailPage() {
   const { text: adminText } = useAdminUI()
 
-  const { props: host } = useAdminContext()
+  const { host } = useAdminContext()
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
@@ -112,6 +123,9 @@ export function CustomerDetailPage() {
         backLabel="Customers"
       />
     )
+  const firstPaid = customer.trust_levels
+    .flatMap((t) => (t.first_paid_at ? [t.first_paid_at] : []))
+    .sort()[0]
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -126,14 +140,18 @@ export function CustomerDetailPage() {
         </Button>
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-            {customer.contact?.name || customer.contact?.email || "Customer"}
+            {customerLabel(customer.contact) || adminText("Customer")}
           </h1>
+          {customer.contact?.username && customer.contact.email && (
+            <p className="text-sm [overflow-wrap:anywhere] text-muted-foreground">
+              {customer.contact.email}
+            </p>
+          )}
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            {customer.id}
-            <AdminMessage id={" · since "} />
+            <AdminMessage id={"Customer since "} />
             {formatDate(customer.created_at)}
-            <AdminMessage id={" · last seen"} />{" "}
-            {formatDate(customer.last_seen_at)}
+            {" · "}
+            <span className="font-mono">{customer.id}</span>
           </p>
         </div>
         {canUpdate && (
@@ -143,6 +161,7 @@ export function CustomerDetailPage() {
         )}
       </div>
 
+      <SharedCardNote customerId={customer.id} />
       <CustomerContactCard contact={customer.contact} />
       {host.userHref && (
         <a className="underline" href={host.userHref(customer.id)}>
@@ -151,9 +170,36 @@ export function CustomerDetailPage() {
       )}
       {host.customerPanels?.(customer)}
 
-      {customer.balances.length > 0 && (
-        <div className={STAT_TILES_4}>
-          {customer.balances.map((b) => (
+      <div className={STAT_TILES_4}>
+        <Card data-tile="total-spent">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              <AdminMessage id={"Total spent"} />
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-lg font-semibold">
+              <TotalSpent customer={customer} />
+            </p>
+            {firstPaid && (
+              <p className="text-xs text-muted-foreground">
+                <AdminMessage id={"First paid "} />
+                {formatDate(firstPaid)}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+        {/* A balance shows when it holds anything, or the merchant sells
+            credit. */}
+        {customer.balances
+          .filter(
+            (b) =>
+              sells?.credit ||
+              [b.balance_amount, b.pending_amount, b.owed_amount].some(
+                (a) => BigInt(a) !== 0n
+              )
+          )
+          .map((b) => (
             <Card key={b.currency}>
               <CardHeader className="pb-1">
                 <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
@@ -174,8 +220,9 @@ export function CustomerDetailPage() {
               </CardContent>
             </Card>
           ))}
-        </div>
-      )}
+      </div>
+
+      <SpendingLimits customer={customer} />
 
       {customer.balances.some((b) => BigInt(b.owed_amount) > 0n) && (
         <p className="text-sm">
@@ -217,9 +264,10 @@ export function CustomerDetailPage() {
 }
 
 function CustomerSubscriptions({ customerId }: { customerId: string }) {
+  const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
 
-  const pages = useCursorPages(customerId, 25)
+  const pages = useUrlCursor(25, "subscriptions")
   const { data, isFetching } = useQuery(
     adminQueries.customerSubscriptions(customerId, pages.size, pages.cursor)
   )
@@ -241,19 +289,16 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Subscription"} />
+                  <AdminMessage id={"Product"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Status"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Rail"} />
+                  <AdminMessage id={"Amount"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Period ends"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Dunning"} />
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -265,20 +310,22 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
                       className="text-xs underline-offset-2 hover:underline"
                       to={`/subscriptions/${s.id}`}
                     >
-                      {s.product?.display_name ?? shortId(s.id, 13)}
+                      {s.product?.display_name ??
+                        adminText("Unknown product")}
                     </Link>
                   </TableCell>
                   <TableCell>
-                    <StatusBadge status={s.status} />
+                    <SubscriptionStatus sub={s} dunning />
                   </TableCell>
-                  <TableCell className="@max-[36rem]/page:hidden">
-                    {s.rail}
+                  <TableCell className="tabular-nums @max-[36rem]/page:hidden">
+                    {s.terms
+                      ? formatMonthly(s.terms)
+                      : adminText("Pending provider read")}
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
-                    {formatDate(s.current_period_ends_at)}
-                  </TableCell>
-                  <TableCell className="text-xs @max-[36rem]/page:hidden">
-                    {s.dunning ? dunningSummary(s.dunning) : "—"}
+                    {formatDay(
+                      s.state === "ended" ? s.ended_at : s.current_period_ends_at
+                    )}
                   </TableCell>
                 </LinkedTableRow>
               ))}
@@ -297,9 +344,10 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
 }
 
 function CustomerPayments({ customerId }: { customerId: string }) {
+  const { text: adminText } = useAdminUI()
   const { adminQueries, invoiceQueries } = useAdminServices()
 
-  const pages = useCursorPages(customerId, 25)
+  const pages = useUrlCursor(25, "payments")
   const { data, isFetching } = useQuery(
     adminQueries.customerPayments(customerId, pages.size, pages.cursor)
   )
@@ -357,7 +405,7 @@ function CustomerPayments({ customerId }: { customerId: string }) {
                       to={`/payments/${p.id}`}
                     >
                       {(p.invoice_id && bought.get(p.invoice_id)) ||
-                        shortId(p.id, 13)}
+                        adminText(statusLabel(p.kind))}
                     </Link>
                   </TableCell>
                   <TableCell>
@@ -367,10 +415,10 @@ function CustomerPayments({ customerId }: { customerId: string }) {
                     {formatNativeAmount(p.amount, p.currency)}
                   </TableCell>
                   <TableCell className="@max-[36rem]/page:hidden">
-                    {p.kind}
+                    {adminText(statusLabel(p.kind))}
                   </TableCell>
                   <TableCell className="@max-[36rem]/page:hidden">
-                    {p.rail ?? p.channel}
+                    {p.rail ? railLabel(p.rail) : statusLabel(p.channel)}
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:hidden">
                     {formatDate(p.created_at)}
@@ -412,7 +460,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
       }),
     onError: (error) => toastApiError(error, "Remove payment method"),
   })
-  const pages = useCursorPages(customerId, 25)
+  const pages = useUrlCursor(25, "cards")
   const { data, isFetching } = useQuery(
     adminQueries.customerPaymentMethodsPage(
       customerId,
@@ -421,6 +469,14 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     )
   )
   const methods = data?.data ?? []
+  // A subscription its provider bills keeps its card there: OpenRails holds
+  // it once the provider's read brings it.
+  const { data: subscriptions } = useQuery(
+    adminQueries.customerSubscriptions(customerId, 25, "")
+  )
+  const providerBilled = (subscriptions?.data ?? []).some(
+    (s) => s.collection_policy !== "engine" && s.status !== "canceled"
+  )
   return (
     <Card>
       <CardHeader>
@@ -448,7 +504,13 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
       <CardContent className="grid gap-3">
         {methods.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No payment methods on file."} />
+            <AdminMessage
+              id={
+                providerBilled
+                  ? "Card pending the provider's read: its provider holds it, and OpenRails shows it once read."
+                  : "No payment methods on file."
+              }
+            />
           </p>
         ) : (
           <div className="flex flex-wrap gap-3">
@@ -456,7 +518,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
               <div key={pm.id} className="rounded-md border p-3 text-sm">
                 <p className="font-medium">{formatCard(pm.card)}</p>
                 <p className="text-xs text-muted-foreground">
-                  {pm.rail}
+                  {railLabel(pm.rail)}
                   <AdminMessage id={" · exp "} />
                   {formatCardExpiry(pm.card)}
                 </p>
@@ -488,7 +550,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
                       variant="secondary"
                       className="bg-held-surface text-held mt-1"
                     >
-                      {pm.health.expiry_status}
+                      {adminText(statusLabel(pm.health.expiry_status))}
                     </Badge>
                   )}
               </div>
@@ -509,7 +571,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
 function CustomerEntitlements({ customerId }: { customerId: string }) {
   const { adminQueries } = useAdminServices()
 
-  const pages = useCursorPages(customerId, 25)
+  const pages = useUrlCursor(25, "entitlements")
   const { data, isFetching } = useQuery(
     adminQueries.customerEntitlements(customerId, pages.size, pages.cursor)
   )
@@ -557,11 +619,21 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
-  const pages = useCursorPages(customerId, 25)
+  const pages = useUrlCursor(25, "access")
   const { data, isFetching } = useQuery(
     adminQueries.customerProductAccess(customerId, pages.size, pages.cursor)
   )
   const grants = data?.data ?? []
+  // Access a subscription holds while its provider has not confirmed it is
+  // kept, never cut: it reads as held.
+  const { data: subscriptions } = useQuery(
+    adminQueries.customerSubscriptions(customerId, 25, "")
+  )
+  const unconfirmed = new Set(
+    (subscriptions?.data ?? [])
+      .filter((s) => s.status === "unverified")
+      .map((s) => s.id)
+  )
   return (
     <Card>
       <CardHeader>
@@ -581,16 +653,27 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <p className="truncate text-sm font-medium">
-                      {g.product_name || shortId(g.product_id, 13)}
+                      {g.product_name || adminText("Unknown product")}
                     </p>
-                    <StatusBadge status={g.status} />
+                    {g.status === "active" &&
+                    unconfirmed.has(g.source_id) ? (
+                      <Badge
+                        variant="secondary"
+                        className="bg-held-surface text-held"
+                        data-access-held=""
+                      >
+                        {adminText("Held while the provider confirms")}
+                      </Badge>
+                    ) : (
+                      <StatusBadge status={g.status} />
+                    )}
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {g.source_type === "grant"
-                      ? `Granted (${g.grant_reason ?? "staff"})${g.note ? `: ${g.note}` : ""}`
-                      : g.source_type}
+                    {accessSource(g, adminText)}
                   </p>
                   <p className="text-xs text-muted-foreground tabular-nums">
+                    {`From ${formatDate(g.starts_at)}`}
+                    {" · "}
                     {g.ends_at
                       ? `Ends ${formatDate(g.ends_at)}`
                       : "No end date"}
@@ -616,6 +699,31 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
       </CardContent>
     </Card>
   )
+}
+
+// accessSource says in words what an access window comes from.
+function accessSource(
+  g: { source_type: string; grant_reason?: string | null; note?: string | null },
+  text: (message: string) => string
+): string {
+  switch (g.source_type) {
+    case "subscription":
+      return text("Subscription")
+    case "grace":
+      return text("Renewal grace")
+    case "purchase":
+      return text("Purchase")
+    default: {
+      const reasons: Record<string, string> = {
+        comp: "Complimentary",
+        staff: "Granted by staff",
+        import: "Imported",
+        migration: "Carried over",
+      }
+      const why = reasons[g.grant_reason ?? "staff"] ?? "Granted by staff"
+      return g.note ? `${text(why)}: ${g.note}` : text(why)
+    }
+  }
 }
 
 function RevokeProductAccessButton({

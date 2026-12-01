@@ -40,7 +40,7 @@ func membershipAtPrice(t *testing.T, a *authorityWorld, p *providerLedger, price
 
 func migrationPrice(t *testing.T, a *authorityWorld, sub *billing.Subscription, key string, amount int64) *billing.Price {
 	t.Helper()
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	return price
 }
@@ -48,10 +48,10 @@ func migrationPrice(t *testing.T, a *authorityWorld, sub *billing.Subscription, 
 func TestPriceMigrationContracts(t *testing.T) {
 	t.Run("OR-J19-S02/failed-provider-push-is-retried-by-its-operation", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "replacement-weekly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "replacement-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		p.core.FailScheduleUpdates(1)
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Scheduled, "the push is recorded with the move")
 		require.Zero(t, migration.Blocked)
@@ -75,7 +75,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Zero(t, result.Scheduled)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, target.ID, current.PriceID)
+		require.Equal(t, target.ID, *current.PriceID)
 		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 2, "one failed push and one retry")
@@ -92,9 +92,9 @@ func TestPriceMigrationContracts(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				a, p, sub := nmiMembership(t, c.schedule)
-				target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "unpushable-weekly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+				target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "unpushable-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 				require.NoError(t, err)
-				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
 				require.Equal(t, 1, migration.Scheduled)
 				fleet := manualFleet(t, a.world)
@@ -136,12 +136,12 @@ func TestPriceMigrationContracts(t *testing.T) {
 		for _, profile := range []string{"pending", "already-applied"} {
 			t.Run(profile, func(t *testing.T) {
 				a, p, alice := purchasedMembership(t)
-				bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "ineligible-membership")
+				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ineligible-membership")
 				target := migrationPrice(t, a, alice, "cancelable-migration", 30_000_000)
 				reserved := upgradePrice(t, a, alice)
 				_, err := a.alpha.ChangeSubscription(t.Context(), "ineligible-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Retain this accepted change"})
 				require.NoError(t, err)
-				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
 				require.Equal(t, 1, migration.Scheduled)
 				require.Equal(t, 1, migration.Skipped)
@@ -164,7 +164,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 					require.Equal(t, 1, canceled.PriceMigration.Applied)
 				}
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
-				alicePrice := alice.PriceID
+				alicePrice := *alice.PriceID
 				aliceAmount := int64(1000)
 				if profile == "already-applied" {
 					alicePrice, aliceAmount = target.ID, 3000
@@ -175,7 +175,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 				}{{alice, alicePrice}, {bob, reserved.ID}} {
 					require.Eventually(t, func() bool {
 						current, err := a.alpha.GetSubscription(t.Context(), expected.sub.ID)
-						return err == nil && current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
+						return err == nil && *current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
 					}, 20*time.Second, 20*time.Millisecond)
 				}
 				var amounts []int64
@@ -207,7 +207,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Fatal("renewal did not reach provider acceptance")
 		}
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Skipped)
 		require.Zero(t, migration.Scheduled)
@@ -225,12 +225,12 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S01/only-eligible-subscription-moves-at-the-paid-boundary", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
-		bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "bob-membership")
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "bob-membership")
 		target := migrationPrice(t, a, alice, "migration-thirty", 30_000_000)
 		reserved := upgradePrice(t, a, alice)
 		_, err := a.alpha.ChangeSubscription(t.Context(), "bob-reserved-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Already accepted customer change"})
 		require.NoError(t, err)
-		params := billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
 		preview, err := a.alpha.PreviewPriceMigration(t.Context(), params)
 		require.NoError(t, err)
 		require.Equal(t, 2, preview.Matched)
@@ -257,7 +257,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		}{{alice, target.ID}, {bob, reserved.ID}} {
 			require.Eventually(t, func() bool {
 				current, err := a.alpha.GetSubscription(t.Context(), expected.sub.ID)
-				return err == nil && current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
+				return err == nil && *current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond)
 		}
 		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
@@ -275,9 +275,9 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S05/move-that-no-longer-applies-is-skipped-and-settles-its-migration", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "withdrawn-weekly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "withdrawn-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Scheduled)
 		require.False(t, migrationSettled(t, a.world, migration.ID))
@@ -309,7 +309,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 			if hours != nil {
 				access = hours
 			}
-			created, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, UnitAmount: amount, Currency: "USD", BillingIntervalHours: hours, AccessDurationHours: access, Quantity: seats})
+			created, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: hours, AccessDurationHours: access, Quantity: seats}})
 			require.NoError(t, err)
 			return created.ID
 		}
@@ -326,7 +326,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 			{"equal-cost-per-hour", price("three-days", 30_000_000, ptr(72), nil), false},
 			{"higher-amount-lower-cost-per-hour", price("week", 60_000_000, ptr(168), nil), false},
 		} {
-			preview, err := a.alpha.PreviewPriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: c.to})
+			preview, err := a.alpha.PreviewPriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: c.to})
 			require.NoError(t, err, c.name)
 			require.Len(t, preview.Outcomes, 1, c.name)
 			if !c.notice {
@@ -339,7 +339,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 
 		oneTime := price("one-time", 1_000_000, nil, nil)
 		for _, create := range []bool{false, true} {
-			params := billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: oneTime, AcknowledgeShortNotice: true}
+			params := billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: oneTime, AcknowledgeShortNotice: true}
 			var err error
 			if create {
 				_, err = a.alpha.CreatePriceMigration(t.Context(), params)
@@ -352,7 +352,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 			require.Equal(t, billing.CodeInvalidParam, refusal.Code)
 		}
 
-		refused, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: halfDay, ArchiveSource: ptr(false)})
+		refused, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: halfDay, ArchiveSource: ptr(false)})
 		require.NoError(t, err)
 		require.Equal(t, 1, refused.Skipped)
 		require.Zero(t, refused.Scheduled)
@@ -360,7 +360,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, current.ScheduledChange)
 
-		moved, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: cheaperDay})
+		moved, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: cheaperDay})
 		require.NoError(t, err)
 		require.Equal(t, 1, moved.Scheduled)
 		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)

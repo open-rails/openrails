@@ -3,7 +3,9 @@ package solana
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failures"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -27,13 +30,13 @@ const (
 	// solanaPayPollInterval floors a wait for a reference that is due but held by another
 	// replica's pass, so the poller never spins on it.
 	solanaPayPollInterval = 500 * time.Millisecond
-	// wakeChannel is where a reference added or rescheduled says so (trigger solana_pay_references_wake).
+	// wakeChannel is where a reference registered says so (PayLedger.Register).
 	wakeChannel = "openrails_solana_pay:"
 	// pollBatch bounds one replica's claim per tick; pollLease is how long a
 	// claimed reference stays with this replica if it dies mid-read.
 	pollBatch = 100
 	pollLease = time.Minute
-	// pendingRecheck is the cadence while a transfer is awaited.
+	// pendingRecheck floors pending reads and continues unfinished history walks.
 	pendingRecheck = 3 * time.Second
 	// errorRecheck backs off a reference whose read failed.
 	errorRecheck = time.Minute
@@ -67,7 +70,7 @@ var ErrSolanaSubscribePending = errors.New("solana: recurring subscribe pending 
 
 // SolanaPayPoller reads the chain for every watched reference. Replicas share
 // the work through ClaimDue; all state is in PostgreSQL. Between passes it sleeps
-// until the earliest next_poll_at, or until a reference is added or rescheduled
+// until the earliest next_poll_at, or until a reference is registered
 // (wakeChannel); with none watched it does nothing.
 type SolanaPayPoller struct {
 	db         *db.DB
@@ -79,6 +82,8 @@ type SolanaPayPoller struct {
 	running bool
 	stopCh  chan struct{}
 	Log     *slog.Logger
+	// noted is the poll and next-poll failures last logged.
+	noted logx.States
 }
 
 func NewSolanaPayPoller(database *db.DB, settler InvoiceSettler, clocks ...clockwork.Clock) *SolanaPayPoller {
@@ -122,8 +127,18 @@ func (p *SolanaPayPoller) Start(ctx context.Context) {
 	wake := make(chan struct{}, 1)
 	go p.listen(ctx, wake)
 	for ctx.Err() == nil {
-		if err := p.PollOnce(ctx); err != nil && ctx.Err() == nil {
+		// A failing poll warns when what fails changes, and says once when
+		// polls succeed again.
+		switch err := p.PollOnce(ctx); {
+		case ctx.Err() != nil:
+		case err == nil:
+			if p.noted.Clear(notePoll) {
+				p.Log.InfoContext(ctx, "Solana Pay polls succeed again")
+			}
+		case p.noted.Changed(notePoll, causes(err)):
 			p.Log.WarnContext(ctx, "Solana Pay poll failed", logx.Err(err))
+		default:
+			p.Log.DebugContext(ctx, "Solana Pay poll failed", logx.Err(err))
 		}
 		var timer clockwork.Timer
 		var due <-chan time.Time
@@ -150,12 +165,34 @@ func (p *SolanaPayPoller) untilNext(ctx context.Context) (time.Duration, bool) {
 		return 0, false
 	}
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && p.noted.Changed(noteNext, err.Error()) {
 			p.Log.WarnContext(ctx, "Solana Pay: next poll unread; reading again later", logx.Err(err))
 		}
 		return errorRecheck, true
 	}
+	p.noted.Clear(noteNext)
 	return next.Sub(now), true
+}
+
+// notePoll and noteNext key SolanaPayPoller.noted.
+const (
+	notePoll = "poll"
+	noteNext = "next poll"
+)
+
+// causes is a poll failure without its counts and examples: the distinct
+// causes of a tally, else the error's text.
+func causes(err error) string {
+	var tally *failures.Error
+	if !errors.As(err, &tally) {
+		return failures.Cause(err)
+	}
+	var out []string
+	for _, c := range tally.Unwrap() {
+		out = append(out, failures.Cause(c))
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
 }
 
 // listen rings wake for each wakeChannel notification, and once on every
@@ -189,7 +226,8 @@ func (p *SolanaPayPoller) Stop() {
 	}
 }
 
-// PollOnce claims the due references and reads each once, per merchant.
+// PollOnce claims the due references and reads each once, per merchant. Its
+// error counts the references whose read failed, by cause.
 func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	now := p.clock.Now()
 	refs, err := ClaimDue(ctx, p.db, now, now.Add(pollLease), pollBatch)
@@ -200,6 +238,7 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	for _, r := range refs {
 		byMerchant[r.MerchantID] = append(byMerchant[r.MerchantID], r)
 	}
+	failed := failures.New("Solana Pay references")
 	for mid, group := range byMerchant {
 		mctx := merchant.WithID(ctx, billing.MerchantID(mid))
 		if ctx.Err() != nil {
@@ -207,17 +246,19 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 			continue
 		}
 		if err := p.db.RunInMerchantConn(mctx, func(ctx context.Context) error {
-			p.pollMerchant(ctx, billing.MerchantID(mid), group)
+			p.pollMerchant(ctx, group, failed)
 			return nil
 		}); err != nil {
 			if ctx.Err() != nil {
 				p.release(mctx, group)
 				continue
 			}
-			p.Log.WarnContext(ctx, "Solana Pay merchant pass failed", logx.Err(err), "merchant_id", mid.String())
+			for _, r := range group {
+				failed.Add(mid.String()+"/"+r.Reference, fmt.Errorf("merchant pass: %w", err))
+			}
 		}
 	}
-	return ctx.Err()
+	return errors.Join(failed.Err(), ctx.Err())
 }
 
 // release hands claimed references back when the poller stops before
@@ -227,14 +268,18 @@ func (p *SolanaPayPoller) release(ctx context.Context, refs []gen.BillingSolanaP
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now, q := p.clock.Now(), p.db.GenDirectory()
+	held := failures.New("claimed references")
 	for _, r := range refs {
-		if err := q.ScheduleSolanaPayPoll(ctx, gen.ScheduleSolanaPayPollParams{MerchantID: r.MerchantID, Reference: r.Reference, NextPollAt: now}); err != nil {
-			p.Log.WarnContext(ctx, "Solana Pay: a claimed reference waits out its lease", logx.Err(err), "reference", r.Reference)
-		}
+		held.Add(r.MerchantID.String()+"/"+r.Reference, q.ScheduleSolanaPayPoll(ctx, gen.ScheduleSolanaPayPollParams{MerchantID: r.MerchantID, Reference: r.Reference, NextPollAt: now}))
+	}
+	if err := held.Err(); err != nil {
+		p.Log.WarnContext(ctx, "Solana Pay: claimed references wait out their lease", logx.Err(err))
 	}
 }
 
-func (p *SolanaPayPoller) pollMerchant(ctx context.Context, mid billing.MerchantID, refs []gen.BillingSolanaPayReference) {
+// pollMerchant reads each of one merchant's claimed references, adding each
+// failed read or reschedule to failed.
+func (p *SolanaPayPoller) pollMerchant(ctx context.Context, refs []gen.BillingSolanaPayReference, failed *failures.Tally) {
 	ledger := NewPayLedger(p.db)
 	for i, r := range refs {
 		if ctx.Err() != nil {
@@ -246,12 +291,13 @@ func (p *SolanaPayPoller) pollMerchant(ctx context.Context, mid billing.Merchant
 			p.release(ctx, refs[i:])
 			return
 		}
+		id := r.MerchantID.String() + "/" + r.Reference
 		if err != nil {
-			p.Log.WarnContext(ctx, "Solana Pay reference check failed", logx.Err(err), "merchant_id", mid.String(), "reference", r.Reference)
+			failed.Add(id, fmt.Errorf("check: %w", err))
 			next = errorRecheck
 		}
 		if err := ledger.Schedule(ctx, r.Reference, p.clock.Now().Add(next)); err != nil {
-			p.Log.WarnContext(ctx, "Solana Pay reschedule failed", logx.Err(err), "reference", r.Reference)
+			failed.Add(id, fmt.Errorf("reschedule: %w", err))
 		}
 	}
 }
@@ -291,7 +337,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, ledger *PayLedger, ref gen.
 			var awaiting bool
 			awaiting, readErr = p.confirmMirror(ctx, ledger, ref, sigs)
 			if awaiting && readErr == nil {
-				return pendingRecheck, nil
+				return pendingInterval(p.clock.Now().Sub(ref.CreatedAt)), nil
 			}
 		}
 	}
@@ -308,8 +354,11 @@ func (p *SolanaPayPoller) check(ctx context.Context, ledger *PayLedger, ref gen.
 	if err != nil {
 		return 0, err
 	}
-	if current.Status == ReferencePending || len(current.ScanStack) > 0 {
+	if len(current.ScanStack) > 0 {
 		return pendingRecheck, nil
+	}
+	if current.Status == ReferencePending {
+		return pendingInterval(now.Sub(current.CreatedAt)), nil
 	}
 	return watchInterval(now.Sub(current.CreatedAt)), nil
 }
@@ -343,10 +392,14 @@ func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPC
 	if ref.ScanBelow != nil {
 		below = *ref.ScanBelow
 	}
+	savedSeen, savedBelow := seen, below
 	if len(stack) == 0 {
 		stack, below = []string{""}, ""
 	}
 	save := func() error {
+		if seen == savedSeen && below == savedBelow && slices.Equal(stack, ref.ScanStack) {
+			return nil
+		}
 		return ledger.SaveScan(ctx, ref.Reference, nonEmpty(seen), stack, nonEmpty(below))
 	}
 	for range pagesPerPass {
@@ -478,6 +531,11 @@ func (p *SolanaPayPoller) confirmMirror(ctx context.Context, ledger *PayLedger, 
 		return false, err
 	}
 	return false, nil
+}
+
+// pendingInterval spaces idle pending reads out as a reference ages, up to 30 seconds.
+func pendingInterval(age time.Duration) time.Duration {
+	return min(max(age/10, pendingRecheck), 30*time.Second)
 }
 
 // watchInterval spaces reads of a settled reference out as it ages: minutes

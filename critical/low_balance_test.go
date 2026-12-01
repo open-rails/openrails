@@ -1,0 +1,225 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/require"
+)
+
+// balanceFacts is the data of the customer's host facts of eventType in the
+// event log, in the order they were recorded.
+func balanceFacts(t *testing.T, w *world, customer billing.CustomerID, eventType string) []map[string]any {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'host' AND subject_type = 'customer' AND subject_id = $1 AND event_type = $2 ORDER BY position", customer.UUID().String(), eventType)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(raw, &data))
+		out = append(out, data)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+const balanceDeadlineKind = "openrails.balance_deadline"
+
+func balanceDeadline(t *testing.T, fleet *river.Client[pgx.Tx], customer billing.CustomerID, at time.Time) *rivertype.JobRow {
+	t.Helper()
+	job, err := findBalanceDeadline(t, fleet, customer, at)
+	require.NoError(t, err)
+	require.NotNil(t, job, "balance deadline for %s at %s", customer, at)
+	return job
+}
+
+func findBalanceDeadline(t *testing.T, fleet *river.Client[pgx.Tx], customer billing.CustomerID, at time.Time) (*rivertype.JobRow, error) {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(balanceDeadlineKind).First(100))
+	if err != nil {
+		return nil, err
+	}
+	for _, job := range jobs.Jobs {
+		var args struct {
+			CustomerID uuid.UUID `json:"customer_id"`
+			At         time.Time `json:"at"`
+		}
+		if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+			return nil, err
+		}
+		if args.CustomerID == customer.UUID() && args.At.Equal(at) {
+			return job, nil
+		}
+	}
+	return nil, nil
+}
+
+// runBalanceDeadline makes the persisted job eligible on River's wall clock.
+// The registered worker still uses the test's business clock.
+func runBalanceDeadline(t *testing.T, fleet *river.Client[pgx.Tx], job *rivertype.JobRow) {
+	t.Helper()
+	finished := finishJobs(t, fleet, func() []int64 {
+		_, err := fleet.JobRetry(t.Context(), job.ID)
+		require.NoError(t, err)
+		return []int64{job.ID}
+	})
+	require.Len(t, finished, 1)
+	require.Equal(t, river.EventKindJobCompleted, finished[0].Kind, "%+v", finished[0].Job.Errors)
+}
+
+// futureNoon keeps the scheduled River work ahead of wall time while the
+// test advances the business clock independently.
+func futureNoon(w *world) {
+	advanceTo(w, time.Now().UTC().Truncate(24*time.Hour).Add(36*time.Hour))
+}
+
+// atNoon starts the world's clock at a noon (UTC), hours from any midnight.
+func atNoon(w *world) {
+	noon := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	w.clock.Advance(noon.Sub(w.clock.Now()))
+}
+
+func TestLowBalanceAmounts(t *testing.T) {
+	t.Run("OR-J25-S47/usage-that-leaves-the-amount-is-low", func(t *testing.T) {
+		w := newWorld(t, lowAt600)
+		meterForCapture(t, w)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		spend(t, w.alpha, customer, "to-the-amount", 400)
+		low := balanceFacts(t, w, customer, "balance.low")
+		require.Len(t, low, 1, "a balance at its amount is low")
+		require.Equal(t, "600", low[0]["available_amount"])
+		require.Equal(t, "600", low[0]["low_balance_amount"])
+	})
+	t.Run("OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account", func(t *testing.T) {
+		w := newWorld(t, lowAt600)
+		meterForCapture(t, w)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		set := func(currency catalog.Currency, amount *int64) []billing.LowBalanceLine {
+			t.Helper()
+			res, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
+			require.NoError(t, err)
+			return res.Settings.LowBalanceLines
+		}
+		balances := func() map[catalog.Currency]billing.Balance {
+			t.Helper()
+			read, err := w.alpha.GetCustomer(t.Context(), customer)
+			require.NoError(t, err)
+			out := map[catalog.Currency]billing.Balance{}
+			for _, b := range read.Balances {
+				out[b.Currency] = b
+			}
+			return out
+		}
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
+		spend(t, w.alpha, customer, "above-the-line", 150)
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "850 is above the customer's own 800")
+		spend(t, w.alpha, customer, "to-the-line", 50)
+		low := balanceFacts(t, w, customer, "balance.low")
+		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
+		require.Equal(t, "800", low[0]["low_balance_amount"])
+
+		// A line where the customer holds nothing opens no account there.
+		require.Len(t, set("EUR", ptr(int64(5))), 2)
+		require.NotContains(t, balances(), catalog.Currency("EUR"), "a line is no balance")
+		// Nor does it decide the account's billing mode: a credit line still
+		// opens it in arrears.
+		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		require.NoError(t, err)
+		require.Contains(t, balances(), catalog.Currency("EUR"))
+		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
+
+		// Cleared, USD inherits the merchant's line again.
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))
+	})
+	t.Run("OR-J25-S48/a-running-charge-is-low-at-the-amount-at-its-exact-instant-not-a-runway-ahead", func(t *testing.T) {
+		w := newWorld(t, futureNoon, lowAt600)
+		fleet := quietFleet(t, w)
+		customer, _ := fundedCustomer(t, w)
+		start := w.clock.Now()
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
+		// 100 an hour takes 1000 to 600 in four hours exactly.
+		lowAt := start.Add(4 * time.Hour)
+		job := balanceDeadline(t, fleet, customer, lowAt)
+		require.True(t, lowAt.Equal(job.ScheduledAt))
+		advanceTo(w, lowAt.Add(-time.Second))
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a second before it, nothing")
+		advanceTo(w, lowAt)
+		runBalanceDeadline(t, fleet, job)
+		low := balanceFacts(t, w, customer, "balance.low")
+		require.Len(t, low, 1, "at the instant, once")
+		require.Equal(t, "600", low[0]["available_amount"])
+		require.Equal(t, "600", low[0]["low_balance_amount"])
+		require.Equal(t, "100", low[0]["accrual_rate_per_hour"])
+	})
+	t.Run("OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant", func(t *testing.T) {
+		w := newWorld(t, futureNoon)
+		fleet := quietFleet(t, w)
+		customer, _ := fundedCustomer(t, w)
+		start := w.clock.Now()
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "no amount, no low line")
+		depletesAt := start.Add(10 * time.Hour)
+		job := balanceDeadline(t, fleet, customer, depletesAt)
+		require.True(t, depletesAt.Equal(job.ScheduledAt))
+		advanceTo(w, depletesAt)
+		runBalanceDeadline(t, fleet, job)
+		depleted := balanceFacts(t, w, customer, "balance.depleted")
+		require.Len(t, depleted, 1)
+		require.Equal(t, "0", depleted[0]["available_amount"])
+		require.Equal(t, "0", depleted[0]["low_balance_amount"])
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"))
+		require.Zero(t, lowNotices(t, w, customer), "the customer has no low notice either")
+	})
+	t.Run("OR-J25-S37/funding-supersedes-the-earlier-low-balance-deadline", func(t *testing.T) {
+		w := newWorld(t, futureNoon, lowAt600)
+		fleet := quietFleet(t, w)
+		customer, _ := fundedCustomer(t, w)
+		start := w.clock.Now()
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		earlier := balanceDeadline(t, fleet, customer, start.Add(4*time.Hour))
+		advanceTo(w, start.Add(time.Hour))
+		fund(t, w.alpha, customer, "running-credit", 500)
+		later := balanceDeadline(t, fleet, customer, start.Add(9*time.Hour))
+		advanceTo(w, start.Add(4*time.Hour))
+		runBalanceDeadline(t, fleet, earlier)
+		checkLowActions(t, w, customer, 0)
+		advanceTo(w, start.Add(9*time.Hour))
+		runBalanceDeadline(t, fleet, later)
+		checkLowActions(t, w, customer, 1)
+	})
+	t.Run("a-running-deadline-and-lapsing-credit-tell-one-depletion-at-zero", func(t *testing.T) {
+		w := newWorld(t, futureNoon)
+		fleet := quietFleet(t, w)
+		lapse := w.clock.Now().Add(time.Hour)
+		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		job := balanceDeadline(t, fleet, customer, lapse)
+		advanceTo(w, lapse)
+		runBalanceDeadline(t, fleet, job)
+		require.False(t, runPass(t, fleet))
+
+		requireDepletedNotice(t, w, customer, "expired")
+		events := balanceFacts(t, w, customer, "balance.depleted")
+		require.Equal(t, "0", events[0]["available_amount"])
+		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
+		balance(t, w.alpha, customer, 0, 0, 0)
+	})
+}

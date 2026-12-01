@@ -12,12 +12,21 @@ import (
 
 // RebillHold is why a charge waits under its merchant's rebill brake: one
 // OpenRails initiates (system origin) waits while the merchant's rebills are
-// held; one its customer started never does.
+// held; one its customer started, or a person approved, never does.
 func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) string {
-	if Origin(in.Origin) != OriginSystem {
+	if ActingOrigin(in) != OriginSystem {
 		return ""
 	}
 	return view.RebillHold(ctx, in.MerchantID)
+}
+
+// ActingOrigin is the origin an intent's gates read: a person's approval of a
+// waiting system intent makes it that person's request.
+func ActingOrigin(in gen.BillingProviderIntent) Origin {
+	if Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil {
+		return OriginAdmin
+	}
+	return Origin(in.Origin)
 }
 
 // ModeView is a merchant's effective writes: its stored control, readonly in
@@ -51,8 +60,17 @@ func GateExecution(ctx context.Context, mode ModeView, merchantID uuid.UUID, ori
 		return true, fmt.Sprintf("unknown intent origin %q", origin)
 	}
 	p := mode.Posture(ctx, merchantID)
-	if p.ReadOnly() || p.Limited() && origin == OriginSystem {
-		return true, "write posture " + p.Mode.String() + ": " + p.Reason
+	if postureHolds(p, origin) {
+		return true, postureHoldPrefix + p.Mode.String() + ": " + p.Reason
 	}
 	return false, ""
+}
+
+// postureHoldPrefix begins every reason the write posture holds an operation
+// for, as its last failure reason records it.
+const postureHoldPrefix = "write posture "
+
+// postureHolds: readonly holds every write, limited the system's own.
+func postureHolds(p controls.Posture, origin Origin) bool {
+	return p.ReadOnly() || p.Limited() && origin == OriginSystem
 }

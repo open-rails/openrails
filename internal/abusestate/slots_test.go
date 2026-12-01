@@ -51,3 +51,39 @@ func TestClaimNeverOpensEarly(t *testing.T) {
 		t.Fatal("the slot did not open when it said")
 	}
 }
+
+// An idle slot is taken at once, whatever fraction of a millisecond now is.
+func TestReserveTakesAnIdleSlotNow(t *testing.T) {
+	s := New(slog.New(slog.DiscardHandler), nil)
+	now := time.Date(2026, 11, 20, 10, 0, 0, 123_456_789, time.UTC)
+	if at, ok := s.Reserve(t.Context(), "pace", now, 300*time.Millisecond, 0); !ok || at.After(now) {
+		t.Fatalf("an idle slot = %v, %v", at, ok)
+	}
+	if at, ok := s.Reserve(t.Context(), "pace", now.Add(300*time.Millisecond), 300*time.Millisecond, 0); !ok || at.After(now.Add(300*time.Millisecond)) {
+		t.Fatalf("the slot once open = %v, %v", at, ok)
+	}
+}
+
+// Reserve hands out instants spacing apart, never beyond ahead, and honours
+// a Defer.
+func TestReserveSpacesInstants(t *testing.T) {
+	s := New(slog.New(slog.DiscardHandler), nil)
+	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		at, ok := s.Reserve(t.Context(), "pace", now, 200*time.Millisecond, time.Second)
+		if want := now.Add(time.Duration(i) * 200 * time.Millisecond); !ok || !at.Equal(want) {
+			t.Fatalf("reservation %d = %v, %v; want %v", i, at, ok, want)
+		}
+	}
+	if at, ok := s.Reserve(t.Context(), "pace", now, 300*time.Millisecond, 0); ok || !at.Equal(now.Add(600*time.Millisecond)) {
+		t.Fatalf("a reservation ahead of 0 = %v, %v", at, ok)
+	}
+	s.Defer(t.Context(), "pace", now, now.Add(5*time.Second))
+	if at, ok := s.Reserve(t.Context(), "pace", now, 200*time.Millisecond, time.Second); ok || !at.Equal(now.Add(5*time.Second)) {
+		t.Fatalf("a deferred slot = %v, %v", at, ok)
+	}
+	s.Defer(t.Context(), "pace", now, now.Add(time.Second))
+	if at, ok := s.Reserve(t.Context(), "pace", now.Add(5*time.Second), 200*time.Millisecond, 0); !ok || !at.Equal(now.Add(5*time.Second)) {
+		t.Fatalf("a shorter Defer moved the slot: %v, %v", at, ok)
+	}
+}

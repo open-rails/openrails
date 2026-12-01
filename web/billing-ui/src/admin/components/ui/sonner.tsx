@@ -11,7 +11,7 @@ import {
 } from "lucide-react"
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const theme = useAdminContext().props.appearance?.theme ?? "system"
+  const theme = useAdminContext().host.theme ?? "system"
 
   return (
     <Sonner

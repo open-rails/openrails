@@ -3,8 +3,8 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -13,8 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ func TestCreditLotCounters(t *testing.T) {
 	t.Run("OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-finding", refundedPackRaisesNoGrantFinding)
 	t.Run("OR-J40-S04/unposted-deposit-is-not-spendable", unpostedDepositNotSpendable)
 	t.Run("OR-J22-S13/lapsed-lots-expire-only-what-they-hold", lapsedLotsExpireWhatTheyHold)
+	t.Run("OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery", expiredLotReversalView)
 	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot", usageInvoiceChangeIsBought)
 }
 
@@ -51,10 +53,10 @@ func lotMatchesLedger(t *testing.T, w *world, id billing.CreditGrantID) billing.
 	require.LessOrEqual(t, debited, credited, "a lot never gives more than it holds")
 	if credited == 0 {
 		require.Equal(t, billing.CreditGrantPending, lot.State, "a lot none of whose units posted is pending")
-		require.Zero(t, lot.SpentAmount+lot.ExpiredAmount+lot.RevokedAmount+lot.RefundedAmount+lot.RemainingAmount)
+		require.Zero(t, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RefundingAmount+lot.RemainingAmount)
 		return *lot
 	}
-	require.Equal(t, lot.Amount, lot.SpentAmount+lot.ExpiredAmount+lot.RevokedAmount+lot.RefundedAmount+lot.RemainingAmount,
+	require.Equal(t, lot.Amount, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RefundingAmount+lot.RemainingAmount,
 		"what left the lot and what is left make up what it delivered")
 	return *lot
 }
@@ -77,13 +79,13 @@ func lotViewEqualsLedger(t *testing.T) {
 	expiring, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 3_000_000,
 		Source: "critical", SourceID: "expiring", ExpiresAt: ptr(a.clock.Now().Add(2 * time.Minute))}})
 	require.NoError(t, err)
-	revocable, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 4_000_000,
-		Source: "critical", SourceID: "revocable", FundingSource: billing.CreditGrantFundingPromotion}})
+	otherGrant, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 4_000_000,
+		Source: "critical", SourceID: "otherGrant", FundingSource: billing.CreditGrantFundingPromotion}})
 	require.NoError(t, err)
-	require.Equal(t, billing.CreditFundingPromotion, revocable[0].FundingSource)
-	require.Nil(t, revocable[0].PaidAmount, "a gift records no payment")
+	require.Equal(t, billing.CreditFundingPromotion, otherGrant[0].FundingSource)
+	require.Nil(t, otherGrant[0].PaidAmount, "a gift records no payment")
 	balance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
-	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, revocable[0].ID} {
+	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID} {
 		lot := lotMatchesLedger(t, w, id)
 		require.Equal(t, billing.CreditGrantActive, lot.State)
 		require.Equal(t, lot.Amount, lot.RemainingAmount)
@@ -92,10 +94,10 @@ func lotViewEqualsLedger(t *testing.T) {
 	// Spend: the soonest-expiring lot pays.
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "compute", billing.SetMeterParams{
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: compute.ID, Price: catalog.RatePrice{Model: catalog.ModelDynamic, Currency: "USD"}}),
-	})
+	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+	)
 	require.NoError(t, err)
 	spend(t, a.alpha, m.customer, "spend", 2_000_000)
 	// A deposit posts nothing: the usage stays pending.
@@ -119,28 +121,17 @@ func lotViewEqualsLedger(t *testing.T) {
 	require.Equal(t, billing.CreditGrantExpired, lot.State)
 	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
-	// Revocation.
-	revoked, err := a.alpha.RevokeCreditGrant(t.Context(), "", revocable[0].ID, billing.RevokeCreditGrantParams{Reason: "Promotion withdrawn"})
-	require.NoError(t, err)
-	require.Equal(t, billing.CreditGrantRevoked, revoked.State)
-	require.NotNil(t, revoked.RevokedAt)
-	require.Equal(t, "Promotion withdrawn", *revoked.RevokeReason)
-	lot = lotMatchesLedger(t, w, revocable[0].ID)
-	require.EqualValues(t, 4_000_000, lot.RevokedAmount)
-	require.Zero(t, lot.RefundedAmount)
-	balance(t, a.alpha, m.customer, 26_000_000, 0, 26_000_000)
-
 	// Refund: a chargeback of the invoice withdraws the pack, which reads
-	// refunded, not spent and not revoked.
+	// refunded while the unrelated gift stays spendable.
 	charge, intent := m.charge(t, payment)
 	dispute := stripemock.Object{"id": "dp_lot_counters", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	m.notice(t, "evt_lot_counters_dispute", "charge.dispute.created", dispute)
 	lot = lotMatchesLedger(t, w, pack.ID)
 	require.EqualValues(t, 25_000_000, lot.RefundedAmount)
-	require.Zero(t, lot.RevokedAmount)
 	require.Zero(t, lot.SpentAmount)
 	require.Equal(t, billing.CreditGrantRefunded, lot.State)
-	balance(t, a.alpha, m.customer, 1_000_000, 0, 1_000_000)
+	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
+	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	// Restore: the won dispute puts the pack back.
 	dispute["status"] = "won"
@@ -149,9 +140,10 @@ func lotViewEqualsLedger(t *testing.T) {
 	require.Zero(t, lot.RefundedAmount)
 	require.EqualValues(t, 25_000_000, lot.RemainingAmount)
 	require.Equal(t, billing.CreditGrantActive, lot.State)
-	balance(t, a.alpha, m.customer, 26_000_000, 0, 26_000_000)
+	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
+	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
-	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, revocable[0].ID, topUp[0].ID} {
+	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID, topUp[0].ID} {
 		lotMatchesLedger(t, w, id)
 	}
 	require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
@@ -195,7 +187,7 @@ func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	require.Len(t, lots.Items, 1)
 	require.Equal(t, billing.CreditGrantRefunded, lotMatchesLedger(t, a.world, lots.Items[0].ID).State)
 
-	database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	customer := m.customer.UUID()
@@ -242,7 +234,7 @@ func unpostedDepositNotSpendable(t *testing.T) {
 	require.Zero(t, paid.RemainingAmount)
 	require.Equal(t, billing.CreditGrantSpent, paid.State)
 
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	scope := converge.Scope{Merchant: w.alpha.MerchantID(), Customer: ptr(customer.UUID())}
@@ -298,9 +290,9 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	a, p, customer := usageBillingWorld(t, false)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD",
-			PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
+		PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}}}, Currency: "USD"},
+	)
 	require.NoError(t, err)
 	input := usageInput(customer, "fractional-work", 3)
 	input.EventType = "fraction"
@@ -346,4 +338,27 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 		a.alpha.MerchantID().UUID(), invoice.ID.UUID(), change.ID.UUID()).Scan(&payment, &issued))
 	require.Equal(t, "payment:"+payment, issued)
 	booksAudited(t, a.world)
+}
+
+func expiredLotReversalView(t *testing.T) {
+	s := newCreditShop(t, func(w *world) { w.clock.Advance(-48 * time.Hour) })
+	w := s.a.world
+	payment, lot := s.buy(t, s.pack(t, "expiring-pack", 55_000_000, 50_000_000, 1), 50_000_000, "expiring-pack")
+	w.clock.Advance(26 * time.Hour)
+	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
+		_, err := credits.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		return err
+	}))
+	read := lotMatchesLedger(t, w, lot)
+	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
+	_, reversal := s.chargeback(t, payment, "dp_expired_pack", 2500)
+	read = lotMatchesLedger(t, w, lot)
+	require.EqualValues(t, 27_500_000, read.ExpiredAmount)
+	require.EqualValues(t, 27_500_000, read.RefundedAmount)
+	s.recover(t, payment, reversal, 25_000_000, "dp_expired_pack_recovered")
+	read = lotMatchesLedger(t, w, lot)
+	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
+	require.Zero(t, read.RefundedAmount)
+	require.Zero(t, read.RemainingAmount)
+	booksAudited(t, w)
 }

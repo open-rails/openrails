@@ -2,10 +2,12 @@ import type { AdminClient } from "./client"
 import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
+  DunningPlan,
   AdminAccess,
   AlertWebhook,
-  Allowance,
+  Application,
   CatalogApplicationReceipt,
+  Connection,
   CreateAlertWebhookParams,
   CreatePSPParams,
   Custodian,
@@ -16,24 +18,35 @@ import type {
   DestructiveHold,
   Finding,
   FindingResolution,
+  FindingResults,
+  FindingSubject,
+  FindingSummary,
+  Forecast,
   ListPage,
   MerchantConfigurationState,
+  MerchantControls,
   Meter,
   PSP,
   Payment,
   PaymentAttempt,
   PaymentMethod,
+  PendingAction,
+  PendingActionDecision,
+  PendingActionDecisionParams,
+  PendingActionFilter,
   Price,
   PriceKeyMovement,
   Product,
   PublicConfig,
-  RatePrice,
   Renewal,
   RefundPaymentParams,
+  SharedCard,
   SubscriptionChangeOption,
+  SubscriptionHistory,
   UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
+  UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdatePriceParams,
   UpdateProductParams,
@@ -60,20 +73,38 @@ export interface ProductGrant {
   note?: string
 }
 
+// FindingOutcome is what a person does with a finding: approve its
+// recommendation, resolve it, or dismiss one record of it.
+export type FindingOutcome = "approve" | "resolve" | "dismiss"
+
+// --- Customers ---
+
+// CustomerFilter is a customers list's: search finds by username, email,
+// name or id; members keeps the customers holding access now.
+export interface CustomerFilter {
+  search?: string
+  members?: boolean
+}
+
 // --- Subscriptions ---
 
 export interface SubscriptionFilters {
   status?: string
+  // state is a subscription's state as a merchant reads it (Subscription.state).
+  state?: string
   // dunning "true" keeps the subscriptions past_due or awaiting_method.
   dunning?: string
   rail?: string
   customer_id?: string
   price_id?: string
+  product_id?: string
   // UTC dates (YYYY-MM-DD).
   expires_before?: string
   canceled_after?: string
-  // created_at (newest first), current_period_ends_at (soonest first) or
-  // canceled_at (latest first).
+  started_after?: string
+  started_before?: string
+  // created_at (newest first), started_at (latest start first),
+  // current_period_ends_at (soonest first) or canceled_at (latest first).
   sort?: string
   // at_risk "true" keeps the subscriptions whose MRR is at risk.
   at_risk?: string
@@ -83,6 +114,8 @@ export interface SubscriptionFilters {
 
 // Payments are listed newest first.
 export interface PaymentFilters {
+  // ids is a comma-separated list of payment ids.
+  ids?: string
   customer_id?: string
   subscription_id?: string
   invoice_id?: string
@@ -118,6 +151,7 @@ export const ATTEMPT_FILTERS = [
   "invoice_id",
   "subscription_id",
   "cycle_id",
+  "transaction_id",
   "since",
   "until",
 ] as const
@@ -138,6 +172,13 @@ export const CYCLE_FILTERS = [
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
+// ProposalFilter narrows the proposals: ids alone names up to 100.
+export interface ProposalFilter {
+  ids?: string
+  kind?: NonNullable<Finding["change"]>["kind"]
+  psp_id?: string
+}
+
 export function filtersFrom<K extends string>(
   params: URLSearchParams,
   keys: readonly K[]
@@ -174,17 +215,8 @@ export interface UsageMeterRequest {
   aggregation: "sum" | "count"
   unit?: string
   group_by: Record<string, string>
-  // Omitted keeps the meter's rate card; null removes it.
-  rate_card?: DefaultUsageRateCardRequest | null
   // The meter's revision this edit read; 0 for a new meter.
   expected_revision?: number
-}
-
-export interface DefaultUsageRateCardRequest {
-  product_id: string
-  filter: Record<string, string[]>
-  price: RatePrice
-  allowance?: Allowance
 }
 
 export type { CatalogApplicationReceipt } from "#orck/client/generated/wire"
@@ -193,14 +225,34 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Customers ---
 
+  // listCustomers is a page of customers: those a search finds, members
+  // keeping those holding access now.
   const listCustomers = (
-    search: string,
+    filter: CustomerFilter,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
     api<ListPage<Customer>>("/admin/customers", {
-      query: { search, limit, cursor },
+      query: {
+        search: filter.search,
+        members: filter.members || undefined,
+        limit,
+        cursor,
+      },
+      signal,
+    })
+
+  // listSharedCards pages the cards two or more subscribed customers hold,
+  // newest shared subscription first; customer_id keeps one customer's.
+  const listSharedCards = (
+    filter: { customer_id?: string },
+    limit: number,
+    cursor?: string,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<SharedCard>>("/admin/shared-cards", {
+      query: { ...filter, limit, cursor },
       signal,
     })
 
@@ -281,14 +333,20 @@ export function createEndpoints(client: AdminClient) {
   const getSubscription = (id: string, signal?: AbortSignal) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}`, { signal })
 
+  const getDunningPlan = (signal?: AbortSignal) =>
+    api<DunningPlan>("/admin/subscriptions/dunning-plan", { signal })
+
   const cancelSubscription = (
     id: string,
     reason: string,
-    revokeAccess: boolean
+    revokeAccess: boolean,
+    stopDunning = false
   ) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}/cancel`, {
       method: "POST",
-      body: { reason, revoke_access: revokeAccess },
+      body: stopDunning
+        ? { reason, revoke_access: true, stop_dunning: true }
+        : { reason, revoke_access: revokeAccess },
     })
 
   const resumeSubscription = (id: string) =>
@@ -396,6 +454,18 @@ export function createEndpoints(client: AdminClient) {
   const getRenewal = (id: string, signal?: AbortSignal) =>
     api<Renewal>(`/admin/renewals/${id}`, { signal })
 
+  // getSubscriptionHistory is a page of what was recorded of a subscription,
+  // newest first: its transitions, attempts, changes and operations.
+  const getSubscriptionHistory = (
+    id: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<SubscriptionHistory>(
+      `/admin/subscriptions/${encodeURIComponent(id)}/history`,
+      { query: { ...page }, signal }
+    )
+
   // archived: false lists live products, true archived ones, undefined both.
   // Each product carries its current prices.
   const listProducts = (
@@ -442,22 +512,6 @@ export function createEndpoints(client: AdminClient) {
     api<Meter>(`/catalog/meters/${encodeURIComponent(key)}`, {
       method: "PUT",
       body,
-    })
-
-  // putUsageMeterRateCard sets a meter's rate card, or removes it with null.
-  // The rate card is a field of the meter, so the meter is restated with it.
-  const putUsageMeterRateCard = (
-    meter: Meter,
-    rateCard: DefaultUsageRateCardRequest | null
-  ) =>
-    putUsageMeter(meter.key, {
-      event_type: meter.event_type,
-      value_property: meter.value_property,
-      aggregation: meter.aggregation as UsageMeterRequest["aggregation"],
-      unit: meter.unit,
-      group_by: meter.group_by ?? {},
-      rate_card: rateCard,
-      expected_revision: meter.revision,
     })
 
   const listPrices = (
@@ -554,39 +608,87 @@ export function createEndpoints(client: AdminClient) {
 
   // JSON is valid YAML too. Keep the reviewed document byte-for-byte unchanged
   // instead of parsing/re-encoding money in the browser. The server deduplicates
-  // batches by their canonical content. force overwrites what edits set.
-  const applyCatalog = (document: string, force = false) =>
+  // batches by their canonical content.
+  const applyCatalog = (document: string) =>
     api<CatalogApplicationReceipt>("/catalog/apply", {
       method: "POST",
       rawBody: document,
       headers: { "Content-Type": "application/yaml" },
-      ...(force ? { query: { force: "true" } } : {}),
     })
+
+  // getCatalogDocument reads the catalog as the document applyCatalog
+  // takes: applying it changes nothing.
+  const getCatalogDocument = (signal?: AbortSignal) =>
+    api<Application>("/catalog/document", { signal })
 
   // --- Ops ---
 
-  // listFindings reads the findings queue; type is one finding type or a prefix
-  // ending in ".*" (pull.*).
+  // listFindings reads the findings queue, one finding per cause: the open
+  // issues unless a class, type or status is named; type is one finding type
+  // or a prefix ending in ".*" (pull.*).
   const listFindings = (
-    filters: { status?: string; severity?: string; type?: string },
+    filters: {
+      status?: string
+      severity?: string
+      type?: string
+      class?: "issue" | "info" | "proposal"
+      include_snoozed?: boolean
+    },
     limit: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    cursor?: string
   ) =>
     api<ListPage<Finding>>("/merchant/findings", {
-      query: { ...filters, limit },
+      query: { ...filters, limit, cursor },
       signal,
     })
 
   const getFinding = (id: string) => api<Finding>(`/merchant/findings/${id}`)
 
+  // listFindingSubjects pages the records a finding's cause affects.
+  const listFindingSubjects = (
+    id: string,
+    limit: number,
+    cursor?: string,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<FindingSubject>>(`/merchant/findings/${id}/subjects`, {
+      query: { limit, cursor },
+      signal,
+    })
+
+  // getFindingSummary is what the bell counts.
+  const getFindingSummary = (signal?: AbortSignal) =>
+    api<FindingSummary>("/merchant/findings/summary", { signal })
+
+  const acknowledgeFindings = (ids: string[]) =>
+    api<FindingResults>("/merchant/findings/acknowledge", {
+      method: "POST",
+      body: { ids },
+    })
+
+  // snoozeFindings hides findings until until; null wakes them.
+  const snoozeFindings = (ids: string[], until: string | null) =>
+    api<FindingResults>("/merchant/findings/snooze", {
+      method: "POST",
+      body: { ids, until },
+    })
+
+  // resolveFinding approves the recommendation of a finding or of one record
+  // of it (subjectKey), resolves the finding, or dismisses one record.
   const resolveFinding = (
     id: string,
-    outcome: "approve" | "ignore",
-    notes: string
+    outcome: FindingOutcome,
+    notes: string,
+    subjectKey?: string
   ) =>
     api<FindingResolution>(`/merchant/findings/${id}/resolve`, {
       method: "POST",
-      body: { outcome, notes },
+      body: {
+        outcome,
+        notes,
+        ...(subjectKey ? { subject_key: subjectKey } : {}),
+      },
     })
 
   // listDestructiveHolds reads the holds the destructive-action limit opened.
@@ -604,6 +706,47 @@ export function createEndpoints(client: AdminClient) {
       { method: "POST", body: { reason } }
     )
 
+  // --- Forecast and pending actions ---
+
+  // getForecast is what the merchant's controls hold now, computed as if they
+  // were open; it writes nothing.
+  const getForecast = (signal?: AbortSignal) =>
+    api<Forecast>("/merchant/forecast", { signal })
+
+  const listPendingActions = (
+    filter: PendingActionFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<PendingAction>>("/merchant/pending-actions", {
+      query: { ...filter, approved: filter.approved ?? undefined, ...page },
+      signal,
+    })
+
+  // decidePendingActions approves or denies the ids, or a filter's set with
+  // the count it expects (409 expected_count_mismatch otherwise). A person
+  // only; a dry run decides nothing.
+  const decidePendingActions = (
+    decision: "approve" | "deny",
+    body: PendingActionDecisionParams
+  ) =>
+    api<PendingActionDecision>(`/merchant/pending-actions/${decision}`, {
+      method: "POST",
+      body,
+    })
+
+  // listProposals pages the changes OpenRails will not make without a
+  // person: open ones, most severe first, then oldest.
+  const listProposals = (
+    filter: ProposalFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<Finding>>("/merchant/pending-actions/proposals", {
+      query: { ...filter, ...page },
+      signal,
+    })
+
   // --- Settings ---
 
   const getMerchantConfiguration = (signal?: AbortSignal) =>
@@ -618,6 +761,18 @@ export function createEndpoints(client: AdminClient) {
       method: "PATCH",
       body,
     })
+
+  // The operator controls: provider writes, the rebill brake and
+  // destructive arming. A change needs a person and a reason.
+  const getMerchantControls = (signal?: AbortSignal) =>
+    api<MerchantControls>("/merchant/controls", { signal })
+
+  const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
+    api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
+
+  // Each PSP still carrying work and its link to its provider.
+  const listConnections = (signal?: AbortSignal) =>
+    api<ListPage<Connection>>("/merchant/connections", { signal })
 
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
@@ -705,6 +860,7 @@ export function createEndpoints(client: AdminClient) {
     api<void>(`/merchant/alert-webhooks/${id}`, { method: "DELETE" })
   return {
     listCustomers,
+    listSharedCards,
     getCustomer,
     listCustomerEntitlements,
     listCustomerProductAccess,
@@ -713,6 +869,7 @@ export function createEndpoints(client: AdminClient) {
     revokeProductAccess,
     listSubscriptions,
     getSubscription,
+    getDunningPlan,
     cancelSubscription,
     resumeSubscription,
     changeSubscriptionPaymentMethod,
@@ -733,25 +890,37 @@ export function createEndpoints(client: AdminClient) {
     listUsageMeters,
     getUsageMeter,
     putUsageMeter,
-    putUsageMeterRateCard,
     listPrices,
     createPrice,
     getPrice,
     updatePrice,
     getPriceHistory,
+    getSubscriptionHistory,
     previewPriceMigration,
     createPriceMigration,
     listPriceMigrations,
     cancelPriceMigration,
     applyCatalog,
+    getCatalogDocument,
     listFindings,
     getFinding,
+    listFindingSubjects,
+    getFindingSummary,
+    acknowledgeFindings,
+    snoozeFindings,
     resolveFinding,
     listDestructiveHolds,
     clearDestructiveHold,
+    getForecast,
+    listPendingActions,
+    decidePendingActions,
+    listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
+    getMerchantControls,
+    updateMerchantControls,
     listPSPs,
+    listConnections,
     listRails,
     createPSP,
     listCustodians,

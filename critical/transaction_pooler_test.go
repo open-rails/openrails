@@ -37,11 +37,9 @@ const poolerServers = 4
 // openrailsSettings are every setting OpenRails' SQL sets. Each is
 // transaction-local, so none may be seen outside the transaction that set it.
 var openrailsSettings = []string{
-	db.MerchantGUC, db.MRRCauseGUC,
-	"openrails.subscription_decision", "openrails.subscription_history",
-	"openrails.retention_table", "openrails.billing_restore_id",
+	db.MerchantGUC,
+	"openrails.retention_table",
 	"openrails.catalog_batch_merchant_id", "openrails.catalog_revision_merchant_ids",
-	"openrails.event_log_flushed",
 }
 
 func poolerDSN(t *testing.T) string {
@@ -183,7 +181,7 @@ WHERE application_name = $1 AND (query LIKE 'LISTEN %river%' OR query LIKE '-- p
 }
 
 // workerChannels are the channels OpenRails' workers listen on.
-var workerChannels = []string{"openrails_unverified", "openrails_solana_pay", "openrails_customer_messages", "openrails_dispute_responses", "openrails_mrr_risk"}
+var workerChannels = []string{"openrails_unverified", "openrails_solana_pay", "openrails_dispute_responses"}
 
 func TestTransactionPooler(t *testing.T) {
 	t.Run("OR-J04-S86/behind-pgbouncer-each-statement-runs-as-its-merchant-and-no-setting-survives-its-transaction", func(t *testing.T) {
@@ -230,9 +228,9 @@ func TestTransactionPooler(t *testing.T) {
 		// merchant's, in their transactions.
 		for i, client := range []*openrails.Client{w.alpha, w.beta} {
 			wg.Go(func() {
-				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}\n"))
+				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {kind: fixed, fixed: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+					_, err = client.ApplyCatalog(t.Context(), document)
 				}
 				errs <- err
 			})
@@ -377,7 +375,6 @@ func TestTransactionPooler(t *testing.T) {
 			}
 		}
 		exclusive("usage policy", func(ctx context.Context) (func(), error) { return database.LockUsagePolicy(ctx, mid) })
-		exclusive("billing import", func(ctx context.Context) (func(), error) { return reconcile.LockDeclaredBooks(ctx, database, mid) })
 
 		// A merchant pull's lease is a row through the pooler: one holder.
 		lease, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())
@@ -388,9 +385,9 @@ func TestTransactionPooler(t *testing.T) {
 		require.Nil(t, other, "one pull of a merchant at a time")
 		lease.Release()
 
-		// Four revocations at once by an actor allowed two an hour: their
+		// Four revocations at once at a merchant allowed two an hour: their
 		// admissions take turns through the pooler, so at most two revoke and
-		// the rest are held; a hold also stops an admitted one at its start.
+		// the rest are refused; a trip also stops an admitted one at its start.
 		statuses := make(chan int, len(r.grants))
 		var wg sync.WaitGroup
 		for _, grant := range r.grants {
@@ -405,19 +402,27 @@ func TestTransactionPooler(t *testing.T) {
 		for status := range statuses {
 			counts[status]++
 		}
-		require.Equal(t, len(r.grants), counts[http.StatusOK]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusOK], 2, "the actor's limit admits at most two")
-		var active []billing.CreditGrant
+		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
+		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
+		var active []billing.ProductAccessGrant
 		for _, grant := range r.grants {
-			got, err := r.alpha.GetCreditGrant(t.Context(), grant.ID)
-			require.NoError(t, err)
-			if got.State == billing.CreditGrantActive {
+			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
 				active = append(active, grant)
 			}
 		}
-		require.Len(t, active, len(r.grants)-counts[http.StatusOK], "each answer matches its grant")
-		status, _, raw := r.revoke(t, active[0])
-		require.Equal(t, http.StatusTooManyRequests, status, "the actor stays held: %s", raw)
+		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
+		// One by one, the rest are admitted only while the hour has room: an
+		// admitted one stopped at its start spent nothing, so its trip may
+		// already have ended.
+		var status int
+		var raw []byte
+		for _, grant := range active {
+			if status, _, raw = r.revoke(t, grant); status == http.StatusNoContent {
+				counts[status]++
+			}
+		}
+		require.Equal(t, http.StatusTooManyRequests, status, "a full hour trips the merchant: %s", raw)
+		require.Equal(t, 2, counts[http.StatusNoContent], "the hour admits exactly its two")
 		requireNoSettingSurvives(t)
 	})
 

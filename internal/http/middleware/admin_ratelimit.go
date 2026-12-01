@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 )
@@ -264,12 +265,24 @@ func (l *AdminOperationLimiter) emit(ctx context.Context, event AdminRateLimitEv
 	switch event.Kind {
 	case "lockout":
 		entry.ErrorContext(ctx, "admin operation lockout activated")
-	case "blocked", "threshold":
+	case "blocked":
+		// Once a lockout: the lockout is known by when it ends.
+		level := slog.LevelDebug
+		if blockedNoted.Changed(event.UserID, time.Now().Add(event.RetryAfter).Truncate(time.Minute).String()) {
+			level = slog.LevelWarn
+		}
+		entry.Log(ctx, level, "admin operation rate limit alert")
+	case "threshold":
 		entry.WarnContext(ctx, "admin operation rate limit alert")
+	case "allowed":
+		entry.DebugContext(ctx, "admin operation rate limit audit")
 	default:
 		entry.InfoContext(ctx, "admin operation rate limit audit")
 	}
 }
+
+// blockedNoted is the lockout each admin's blocked operations last warned of.
+var blockedNoted logx.States
 
 // crossed reports whether adding weight brought count to threshold.
 func crossed(count, weight, threshold int64) bool {

@@ -14,7 +14,7 @@ import (
 
 const advanceEventLogFloor = `-- name: AdvanceEventLogFloor :exec
 UPDATE billing.eventlog_streams SET pruned_through=$1::bigint,pruned_id=$2::text
-WHERE source='openrails' AND merchant_id=$3::uuid AND pruned_through<$1::bigint
+WHERE merchant_id=$3::uuid AND pruned_through<$1::bigint
 `
 
 type AdvanceEventLogFloorParams struct {
@@ -28,9 +28,113 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 	return err
 }
 
+const appendEventLogEvent = `-- name: AppendEventLogEvent :exec
+WITH bump AS (
+    UPDATE billing.eventlog_streams
+       SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at, clock_timestamp())
+     WHERE merchant_id = $1::uuid
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid AND e.id = $2::text)
+    RETURNING position, recorded_at
+)
+INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
+SELECT $1::uuid, bump.position, $2::text, $3::text,
+       $4::text, $5::int, $6::timestamptz, bump.recorded_at,
+       $7::text, $8::text, $9::jsonb
+FROM bump
+`
+
+type AppendEventLogEventParams struct {
+	MerchantID  uuid.UUID
+	ID          string
+	Source      string
+	EventType   string
+	Version     int32
+	OccurredAt  time.Time
+	SubjectType string
+	SubjectID   string
+	Data        []byte
+}
+
+// Numbers one fact into its merchant's stream, whose row the caller holds
+// locked: the next position, recorded no earlier than the stream's last fact.
+// An id already retained, erased or not, appends nothing: the first fact
+// recorded under an id stands.
+func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) error {
+	_, err := q.db.Exec(ctx, appendEventLogEvent,
+		arg.MerchantID,
+		arg.ID,
+		arg.Source,
+		arg.EventType,
+		arg.Version,
+		arg.OccurredAt,
+		arg.SubjectType,
+		arg.SubjectID,
+		arg.Data,
+	)
+	return err
+}
+
+const countMerchantNotificationFacts = `-- name: CountMerchantNotificationFacts :one
+SELECT count(*) FROM billing.eventlog_events WHERE merchant_id = $1::uuid AND source = 'notification'
+`
+
+func (q *Queries) CountMerchantNotificationFacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantNotificationFacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const ensureEventLogStream = `-- name: EnsureEventLogStream :exec
+INSERT INTO billing.eventlog_streams (merchant_id) VALUES ($1::uuid)
+ON CONFLICT DO NOTHING
+`
+
+// A merchant's stream exists from its registration on (internal/eventlog).
+func (q *Queries) EnsureEventLogStream(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureEventLogStream, merchantID)
+	return err
+}
+
+const eraseCustomerNotificationFacts = `-- name: EraseCustomerNotificationFacts :exec
+UPDATE billing.eventlog_events SET subject_id = NULL, data = '{}'::jsonb, erased_at = now()
+WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+`
+
+type EraseCustomerNotificationFactsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// A customer's erasure clears its notification facts' subject and data; each
+// keeps its position and id, so a cursor resting on it still reads on.
+func (q *Queries) EraseCustomerNotificationFacts(ctx context.Context, arg EraseCustomerNotificationFactsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerNotificationFacts, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const getEventCustomerIssuer = `-- name: GetEventCustomerIssuer :one
+SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetEventCustomerIssuerParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The issuer an event's account snapshot names, ” when it has none.
+func (q *Queries) GetEventCustomerIssuer(ctx context.Context, arg GetEventCustomerIssuerParams) (string, error) {
+	row := q.db.QueryRow(ctx, getEventCustomerIssuer, arg.MerchantID, arg.CustomerID)
+	var issuer string
+	err := row.Scan(&issuer)
+	return issuer, err
+}
+
 const getEventLogBoundary = `-- name: GetEventLogBoundary :one
 SELECT id FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=$1::uuid AND position=$2::bigint
+WHERE merchant_id=$1::uuid AND position=$2::bigint
 `
 
 type GetEventLogBoundaryParams struct {
@@ -38,6 +142,7 @@ type GetEventLogBoundaryParams struct {
 	Position   int64
 }
 
+// An erased fact still answers for its position.
 func (q *Queries) GetEventLogBoundary(ctx context.Context, arg GetEventLogBoundaryParams) (string, error) {
 	row := q.db.QueryRow(ctx, getEventLogBoundary, arg.MerchantID, arg.Position)
 	var id string
@@ -46,8 +151,8 @@ func (q *Queries) GetEventLogBoundary(ctx context.Context, arg GetEventLogBounda
 }
 
 const getEventLogStream = `-- name: GetEventLogStream :one
-SELECT epoch::uuid AS epoch,position,head_id,pruned_through,pruned_id FROM billing.eventlog_streams
-WHERE source='openrails' AND merchant_id=$1::uuid
+SELECT epoch,position,COALESCE(head_id,'')::text AS head_id,pruned_through,COALESCE(pruned_id,'')::text AS pruned_id
+FROM billing.eventlog_streams WHERE merchant_id=$1::uuid
 `
 
 type GetEventLogStreamRow struct {
@@ -71,9 +176,33 @@ func (q *Queries) GetEventLogStream(ctx context.Context, merchantID uuid.UUID) (
 	return i, err
 }
 
+const getEventPaymentRefs = `-- name: GetEventPaymentRefs :one
+SELECT customer_id, subscription_id, invoice_id FROM billing.payments
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetEventPaymentRefsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+type GetEventPaymentRefsRow struct {
+	CustomerID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	InvoiceID      *uuid.UUID
+}
+
+// What a payment's host fact names besides the payment.
+func (q *Queries) GetEventPaymentRefs(ctx context.Context, arg GetEventPaymentRefsParams) (GetEventPaymentRefsRow, error) {
+	row := q.db.QueryRow(ctx, getEventPaymentRefs, arg.MerchantID, arg.PaymentID)
+	var i GetEventPaymentRefsRow
+	err := row.Scan(&i.CustomerID, &i.SubscriptionID, &i.InvoiceID)
+	return i, err
+}
+
 const getExpiredEventLogBoundary = `-- name: GetExpiredEventLogBoundary :one
 SELECT position,id FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=$1::uuid AND recorded_at<$2::timestamptz
+WHERE merchant_id=$1::uuid AND recorded_at<$2::timestamptz
 ORDER BY recorded_at DESC,position DESC LIMIT 1
 `
 
@@ -95,9 +224,9 @@ func (q *Queries) GetExpiredEventLogBoundary(ctx context.Context, arg GetExpired
 }
 
 const listEventLog = `-- name: ListEventLog :many
-SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
+SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=$1::uuid AND position>$2::bigint
+WHERE merchant_id=$1::uuid AND position>$2::bigint AND erased_at IS NULL
 ORDER BY position LIMIT $3::int
 `
 
@@ -152,10 +281,10 @@ func (q *Queries) ListEventLog(ctx context.Context, arg ListEventLogParams) ([]L
 }
 
 const listEventLogByTypes = `-- name: ListEventLogByTypes :many
-SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
+SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=$1::uuid AND position>$2::bigint
-AND event_type=ANY($3::text[])
+WHERE merchant_id=$1::uuid AND position>$2::bigint
+AND event_type=ANY($3::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT $4::int
 `
 
@@ -217,7 +346,7 @@ func (q *Queries) ListEventLogByTypes(ctx context.Context, arg ListEventLogByTyp
 
 const listExpiredEventLogMerchants = `-- name: ListExpiredEventLogMerchants :many
 SELECT merchant_id FROM billing.eventlog_events
-WHERE source='openrails' AND recorded_at<$1::timestamptz
+WHERE recorded_at<$1::timestamptz
 GROUP BY merchant_id ORDER BY min(recorded_at),merchant_id LIMIT $2::int
 `
 
@@ -227,15 +356,15 @@ type ListExpiredEventLogMerchantsParams struct {
 }
 
 // CROSS-MERCHANT: bounded retention discovery returns only merchant IDs.
-func (q *Queries) ListExpiredEventLogMerchants(ctx context.Context, arg ListExpiredEventLogMerchantsParams) ([]*uuid.UUID, error) {
+func (q *Queries) ListExpiredEventLogMerchants(ctx context.Context, arg ListExpiredEventLogMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listExpiredEventLogMerchants, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*uuid.UUID
+	var items []uuid.UUID
 	for rows.Next() {
-		var merchant_id *uuid.UUID
+		var merchant_id uuid.UUID
 		if err := rows.Scan(&merchant_id); err != nil {
 			return nil, err
 		}
@@ -248,7 +377,7 @@ func (q *Queries) ListExpiredEventLogMerchants(ctx context.Context, arg ListExpi
 }
 
 const lockEventLogStream = `-- name: LockEventLogStream :exec
-SELECT 1 FROM billing.eventlog_streams WHERE source='openrails' AND merchant_id=$1::uuid FOR UPDATE
+SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=$1::uuid FOR UPDATE
 `
 
 func (q *Queries) LockEventLogStream(ctx context.Context, merchantID uuid.UUID) error {
@@ -258,8 +387,8 @@ func (q *Queries) LockEventLogStream(ctx context.Context, merchantID uuid.UUID) 
 
 const pruneEventLog = `-- name: PruneEventLog :one
 WITH gone AS (
-    DELETE FROM billing.eventlog_events WHERE source='openrails' AND merchant_id=$1::uuid AND position IN (
-        SELECT position FROM billing.eventlog_events WHERE source='openrails' AND merchant_id=$1::uuid
+    DELETE FROM billing.eventlog_events WHERE merchant_id=$1::uuid AND position IN (
+        SELECT position FROM billing.eventlog_events WHERE merchant_id=$1::uuid
         AND recorded_at<$2::timestamptz ORDER BY position LIMIT $3::int
     ) RETURNING position,id
 )
@@ -284,4 +413,14 @@ func (q *Queries) PruneEventLog(ctx context.Context, arg PruneEventLogParams) (P
 	var i PruneEventLogRow
 	err := row.Scan(&i.Removed, &i.Position, &i.ID)
 	return i, err
+}
+
+const purgeMerchantNotificationFacts = `-- name: PurgeMerchantNotificationFacts :exec
+DELETE FROM billing.eventlog_events WHERE merchant_id = $1::uuid AND source = 'notification'
+`
+
+// A merchant purge deletes its customers' notification facts.
+func (q *Queries) PurgeMerchantNotificationFacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantNotificationFacts, merchantID)
+	return err
 }

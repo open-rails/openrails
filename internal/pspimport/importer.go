@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -28,10 +26,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/proposals"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -57,8 +53,6 @@ type Importer struct {
 	// WireDataLink adjusts each DataLink client a pull builds (test seam).
 	WireDataLink func(*ccbill.DataLinkClient)
 	Directory    identity.Directory
-	// Proposals approves an applied import's corrections.
-	Proposals *proposals.Executor
 	// Disputes records the disputes a pull reads, as their webhooks would.
 	Disputes reconcile.DisputeRecorder
 	Clock    clockwork.Clock
@@ -73,14 +67,14 @@ type Step string
 
 const (
 	StepPull Step = "pull"
-	// StepRelink links a pulled import again and proposes from what its pull
-	// read; it reads the provider no more.
+	// StepRelink links a pulled import again from what its pull read; it
+	// reads the provider no more.
 	StepRelink Step = "relink"
 	StepApply  Step = "apply"
 )
 
 // JobKind is the River job that runs one step of an import.
-const JobKind = "openrails.psp_import"
+const JobKind = "openrails.import"
 
 // JobAttempts bounds a pull's attempts, each resuming where the last stopped:
 // NextRetry waits attempt⁴ seconds, at most an hour, so a provider that does
@@ -128,11 +122,6 @@ type JobArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	ImportID   uuid.UUID `json:"import_id"`
 	Step       Step      `json:"step"`
-	// ApprovalActor is the verified caller of Apply, retained for its worker.
-	ApprovalActor *destructive.Actor `json:"approval_actor,omitempty"`
-	// ApprovedKinds are the change kinds that caller may approve: Apply
-	// approves no correction of another kind.
-	ApprovedKinds []billing.ChangeKind `json:"approved_kinds"`
 }
 
 func (JobArgs) Kind() string { return JobKind }
@@ -175,7 +164,7 @@ func (im *Importer) Create(ctx context.Context, p billing.CreatePSPImportParams)
 		t := p.HistorySince.UTC()
 		since = &t
 	}
-	var row gen.BillingPspImport
+	var row gen.BillingImport
 	err = im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
 		var err error
@@ -198,7 +187,7 @@ var errInFlight = apperr.New(409, billing.CodePSPImportInProgress, "another impo
 // inFlight is errInFlight for the in-flight index's refusal.
 func inFlight(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "psp_imports_in_flight_key" {
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "imports_in_flight_key" {
 		return errInFlight
 	}
 	return err
@@ -242,10 +231,10 @@ func (im *Importer) Get(ctx context.Context, id billing.PSPImportID) (*billing.P
 	return im.view(ctx, row)
 }
 
-func (im *Importer) row(ctx context.Context, id billing.PSPImportID) (gen.BillingPspImport, error) {
+func (im *Importer) row(ctx context.Context, id billing.PSPImportID) (gen.BillingImport, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingPspImport{}, err
+		return gen.BillingImport{}, err
 	}
 	row, err := im.DB.Gen(ctx).GetPSPImport(ctx, gen.GetPSPImportParams{MerchantID: mid.UUID(), ID: id.UUID()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -349,7 +338,7 @@ func (im *Importer) Delete(ctx context.Context, id billing.PSPImportID) error {
 		if _, err := d.Gen(ctx).DeletePSPImport(ctx, gen.DeletePSPImportParams{MerchantID: row.MerchantID, ID: row.ID}); err != nil {
 			return err
 		}
-		_, err := parking.WakeImportOwned(ctx, d, row.PspID)
+		_, err := parking.WakeImportOwned(ctx, d, pspOf(row))
 		return err
 	})
 }
@@ -404,76 +393,14 @@ type recordPosition struct {
 	ID uuid.UUID `json:"i"`
 }
 
-// SetMappings writes the merchant's mappings; a null customer deletes one.
-func (im *Importer) SetMappings(ctx context.Context, p billing.SetPSPImportMappingsParams) (*billing.PSPImportMappingsResult, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(p.Mappings) == 0 || len(p.Mappings) > billing.MaxBatchItems {
-		return nil, apperr.Invalidf("mappings holds 1 to %d items", billing.MaxBatchItems).WithParam("mappings")
-	}
-	var set, del gen.UpsertPSPImportMappingsParams
-	seen := map[string]bool{}
-	for i, m := range p.Mappings {
-		param := fmt.Sprintf("mappings[%d]", i)
-		if !mappingName.MatchString(m.Mapping) {
-			return nil, apperr.Invalidf("%s.mapping %q is not a mapping name", param, m.Mapping).WithParam(param + ".mapping")
-		}
-		if m.Key != strings.TrimSpace(m.Key) || m.Key == "" || len(m.Key) > 256 {
-			return nil, apperr.Invalidf("%s.key must be 1 to 256 bytes without surrounding space", param).WithParam(param + ".key")
-		}
-		if seen[m.Mapping+"\x1f"+m.Key] {
-			return nil, apperr.Invalidf("%s repeats a key", param).WithParam(param + ".key")
-		}
-		seen[m.Mapping+"\x1f"+m.Key] = true
-		if m.Customer == nil || m.Customer.IsZero() {
-			del.Mappings, del.Keys = append(del.Mappings, m.Mapping), append(del.Keys, m.Key)
-			continue
-		}
-		set.Mappings, set.Keys, set.CustomerIds = append(set.Mappings, m.Mapping), append(set.Keys, m.Key), append(set.CustomerIds, m.Customer.UUID())
-	}
-	out := &billing.PSPImportMappingsResult{}
-	err = im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := im.DB.NewWithPgxTx(tx).Gen(ctx)
-		if len(set.Keys) > 0 {
-			set.MerchantID = mid.UUID()
-			n, err := q.UpsertPSPImportMappings(ctx, set)
-			if err != nil {
-				return err
-			}
-			out.Set = int(n)
-		}
-		if len(del.Keys) > 0 {
-			n, err := q.DeletePSPImportMappings(ctx, gen.DeletePSPImportMappingsParams{MerchantID: mid.UUID(), Mappings: del.Mappings, Keys: del.Keys})
-			if err != nil {
-				return err
-			}
-			out.Deleted = int(n)
-		}
-		return nil
-	})
-	return out, err
-}
-
 // RequestApply checks an import can land, marks it applying in the name of
-// the person who asked (who approves its corrections) and queues its landing
-// in the same transaction.
-func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, requestedBy string, authorize func(billing.ChangeKind) error) (*billing.PSPImport, error) {
+// the person who asked and queues its landing in the same transaction.
+func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, requestedBy string) (*billing.PSPImport, error) {
 	if strings.TrimSpace(requestedBy) == "" {
 		return nil, errors.New("pspimport: an apply names the person who asked")
 	}
-	actor, err := destructive.ActorFromContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	approved, err := im.approvedKinds(ctx, id, authorize)
-	if err != nil {
-		return nil, err
-	}
-	im.prepareBooks(ctx, id)
-	var out gen.BillingPspImport
-	err = im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var out gen.BillingImport
+	err := im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		mid, err := merchant.Require(ctx)
@@ -490,7 +417,7 @@ func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, re
 		if row.Status == string(billing.PSPImportFailed) {
 			return apperr.Conflictf("the import failed: %s; create it again", deref(row.Error))
 		}
-		if busy(row.Status) || row.PulledAt == nil || row.HistoryThrough == nil || row.HistoryThrough.Before(*row.PulledAt) {
+		if busy(row.Status) || row.AsOf == nil || row.HistoryThrough == nil || row.HistoryThrough.Before(*row.AsOf) {
 			return apperr.Conflictf("the import is %s; it lands once its pull finished", row.Status)
 		}
 		if err := superseded(ctx, q, row); err != nil {
@@ -499,76 +426,13 @@ func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, re
 		if out, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: row.MerchantID, ID: row.ID, RequestedBy: requestedBy}); err != nil {
 			return inFlight(err)
 		}
-		_, err = d.InsertRiverJob(ctx, JobArgs{MerchantID: row.MerchantID, ImportID: row.ID, Step: StepApply, ApprovalActor: &actor, ApprovedKinds: approved}, nil)
+		_, err = d.InsertRiverJob(ctx, JobArgs{MerchantID: row.MerchantID, ImportID: row.ID, Step: StepApply}, nil)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return im.view(ctx, out)
-}
-
-// prepareBooks opens the merchant's general ledger in each currency the
-// import's records name, before the apply posts any.
-func (im *Importer) prepareBooks(ctx context.Context, id billing.PSPImportID) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return
-	}
-	currencies, err := im.DB.Gen(ctx).ListPSPImportCurrencies(ctx, gen.ListPSPImportCurrenciesParams{MerchantID: mid.UUID(), ImportID: id.UUID()})
-	if err != nil {
-		if im.Log != nil {
-			im.Log.WarnContext(ctx, "pspimport: read the import's currencies", "error", err)
-		}
-		return
-	}
-	books.Prepare(ctx, im.DB.DataPool(), im.Log, mid.UUID(), currencies...)
-}
-
-// applyKinds are the change kinds an Apply approves: those
-// ListPullCorrections selects.
-var applyKinds = []billing.ChangeKind{billing.ChangeRecordCharge, billing.ChangeUpdateCard, billing.ChangeAdoptSubscription, billing.ChangeCorrectSubscription}
-
-// approvedKinds are the kinds among applyKinds the person asking to apply
-// may approve, as authorize says; nil authorizes all of them. A kind they may
-// not approve refuses the request when one of the import's open corrections
-// has it; one raised later is left open for a person who may.
-func (im *Importer) approvedKinds(ctx context.Context, id billing.PSPImportID, authorize func(billing.ChangeKind) error) ([]billing.ChangeKind, error) {
-	if authorize == nil {
-		return slices.Clone(applyKinds), nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	q := im.DB.Gen(ctx)
-	ids, err := q.ListPullCorrections(ctx, gen.ListPullCorrectionsParams{MerchantID: mid.UUID(), PullID: id.UUID()})
-	if err != nil {
-		return nil, err
-	}
-	open := map[billing.ChangeKind]int{}
-	if len(ids) > 0 {
-		rows, err := q.ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if change, err := reconcile.DecodeChange(row.Change); err == nil && change != nil {
-				open[change.Kind]++
-			}
-		}
-	}
-	approved := []billing.ChangeKind{}
-	for _, kind := range applyKinds {
-		if err := authorize(kind); err != nil {
-			if open[kind] > 0 {
-				return nil, err
-			}
-			continue
-		}
-		approved = append(approved, kind)
-	}
-	return approved, nil
 }
 
 // Fail records why an import's job gave up, with the PermanentError's code
@@ -593,14 +457,14 @@ func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, cause erro
 		if _, err := d.Gen(ctx).SetPSPImportStatus(ctx, params); err != nil {
 			return err
 		}
-		_, err := parking.WakeImportOwned(ctx, d, row.PspID)
+		_, err := parking.WakeImportOwned(ctx, d, pspOf(row))
 		return err
 	})
 }
 
-func (im *Importer) view(ctx context.Context, row gen.BillingPspImport) (*billing.PSPImport, error) {
-	out := &billing.PSPImport{ID: billing.PSPImportID(row.ID), PSP: billing.PSPID(row.PspID), Rail: billing.Rail(row.Rail),
-		Status: billing.PSPImportStatus(row.Status), HistorySince: row.HistorySince, HistoryThrough: row.HistoryThrough, PulledAt: row.PulledAt, AppliedAt: row.AppliedAt,
+func (im *Importer) view(ctx context.Context, row gen.BillingImport) (*billing.PSPImport, error) {
+	out := &billing.PSPImport{ID: billing.PSPImportID(row.ID), PSP: billing.PSPID(pspOf(row)), Rail: billing.Rail(railOf(row)),
+		Status: billing.PSPImportStatus(row.Status), HistorySince: row.HistorySince, HistoryThrough: row.HistoryThrough, PulledAt: row.AsOf, AppliedAt: row.AppliedAt,
 		Error: row.Error, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Counts: []billing.PSPImportCount{}}
 	if row.ErrorCode != nil {
 		out.ErrorCode = new(billing.PSPImportErrorCode(*row.ErrorCode))
@@ -615,16 +479,11 @@ func (im *Importer) view(ctx context.Context, row gen.BillingPspImport) (*billin
 	for _, c := range counts {
 		out.Counts = append(out.Counts, billing.PSPImportCount{Kind: billing.PSPImportRecordKind(c.Kind), State: billing.PSPImportRecordState(c.State), Records: int(c.Records)})
 	}
-	p, err := im.DB.Gen(ctx).CountPSPImportProposals(ctx, gen.CountPSPImportProposalsParams{MerchantID: row.MerchantID, PullID: row.ID})
-	if err != nil {
-		return nil, err
-	}
-	out.Proposals = billing.PSPImportProposals{Open: int(p.Open), Corrections: int(p.Corrections), Approved: int(p.Approved), Dismissed: int(p.Dismissed), Superseded: int(p.Superseded)}
 	return out, nil
 }
 
 // recordViews are records as the API shows them, manual prices by their ids.
-func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingPspImportRecord) ([]billing.PSPImportRecord, error) {
+func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingImportRecord) ([]billing.PSPImportRecord, error) {
 	var priced []uuid.UUID
 	for _, r := range rows {
 		if r.ManualPriceID != nil {
@@ -648,8 +507,8 @@ func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingPspImport
 	return out, nil
 }
 
-func recordView(r gen.BillingPspImportRecord) billing.PSPImportRecord {
-	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: r.Ref,
+func recordView(r gen.BillingImportRecord) billing.PSPImportRecord {
+	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: refOf(r),
 		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, State: billing.PSPImportRecordState(r.State),
 		LinkedVia: r.LinkedVia, Reason: r.Reason, UpdatedAt: r.UpdatedAt, Facts: []billing.PSPImportFact{}}
 	if r.CustomerID != nil {

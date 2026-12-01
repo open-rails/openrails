@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -382,6 +383,10 @@ func priceDeterministicID(productID uuid.UUID, key string, amount int64, currenc
 // newPriceID is the id a price with req's complete terms at key takes when no
 // stored price already holds them.
 func newPriceID(productID uuid.UUID, key string, req billing.CreatePriceParams) uuid.UUID {
+	if req.Metered != nil {
+		raw, _ := json.Marshal(req.Metered)
+		return uuidutil.DeterministicID(productID, "metered_price", key, string(req.Currency), string(raw))
+	}
 	id := priceDeterministicID(productID, key, req.UnitAmount, string(req.Currency), req.AccessDurationHours, req.BillingIntervalHours, req.TrialUnitAmount, req.TrialDurationHours)
 	if req.BillingIntervalMonths != nil {
 		id = uuidutil.DeterministicID(id, "calendar_months", strconv.Itoa(*req.BillingIntervalMonths))
@@ -447,6 +452,9 @@ func (s *Service) createPriceCommand(ctx context.Context, req billing.CreatePric
 // product, made outside any transaction: the product's id follows from its
 // key and the price's from its terms, so neither needs to exist yet.
 func (s *Service) inlinePriceLinks(ctx context.Context, req billing.CreatePriceParams) (map[[2]string]map[string]map[string]string, error) {
+	if req.Kind == catalogwire.PriceMetered {
+		return nil, nil
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -521,6 +529,12 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	if err := validateCatalogPriceTerms(req); err != nil {
 		return nil, err
 	}
+	if req.Kind == catalogwire.PriceMetered {
+		req.Metered, err = meteredTerms(req)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	var product *models.Product
 	if req.ProductKey != "" {
@@ -532,8 +546,10 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		return nil, productLookup(err)
 	}
 	req.ProductID = billing.ProductID(product.ID)
-	if err := validateCreditPrice(product.CreditGrant, req); err != nil {
-		return nil, err
+	if req.FixedPriceTerms != nil {
+		if err := validateCreditPrice(product.CreditGrant, req); err != nil {
+			return nil, err
+		}
 	}
 
 	// #662: the price id is a pure function of its immutable financial tuple —
@@ -555,7 +571,9 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		return nil, apperr.Invalidf("price key %q is a provider price; create ours under a key of its own", key)
 	}
 	rails := map[string]map[string]string{}
-	if prepared, ok := s.catalogPreparedLinks[[2]string{product.Key, key}]; ok {
+	if req.Metered != nil {
+		rails = nil
+	} else if prepared, ok := s.catalogPreparedLinks[[2]string{product.Key, key}]; ok {
 		rails = cloneRails(prepared)
 	} else if s.catalogWriteLocked {
 		// A provider call never runs under the catalog lock.
@@ -722,6 +740,9 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 	if req.SetSellVia && existing.ProviderOwned {
 		return nil, apperr.Invalidf("a provider price sells through its provider; sell_via is for ours")
 	}
+	if req.SetSellVia && existing.Metered != nil {
+		return nil, apperr.Invalidf("sell_via is only for fixed prices")
+	}
 	priceID := existing.ID
 	updated, err := catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*models.Price, error) {
 		prices, err := scoped.requirePriceService()
@@ -773,13 +794,22 @@ func priceToCatalogPrice(p *models.Price) *billing.Price {
 // defaultRecurringAccess gives a recurring price without access its billing
 // interval: a subscription's access never runs forever.
 func defaultRecurringAccess(req *billing.CreatePriceParams) {
-	if req.BillingIntervalHours != nil && req.AccessDurationHours == nil {
+	if req.FixedPriceTerms != nil && req.BillingIntervalHours != nil && req.AccessDurationHours == nil {
 		hours := *req.BillingIntervalHours
-		req.AccessDurationHours = &hours
+		fixed := *req.FixedPriceTerms
+		fixed.AccessDurationHours = &hours
+		req.FixedPriceTerms = &fixed
 	}
 }
 
 func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
+	if req.Kind == catalogwire.PriceMetered {
+		_, err := meteredTerms(req)
+		return err
+	}
+	if req.Kind != catalogwire.PriceFixed || req.FixedPriceTerms == nil || req.Metered != nil {
+		return apperr.Invalidf("a fixed price requires fixed terms")
+	}
 	if currency.IsUnitCode(string(req.Currency)) {
 		if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.TrialUnitAmount != nil || req.TrialDurationHours != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
 			return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, trial, customer_amount, quantity or sell_via")
@@ -871,7 +901,13 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 // samePriceTerms compares stored terms instead of assuming how an imported ID
 // was minted. Financial identity includes the product-local key.
 func samePriceTerms(p billing.Price, req billing.CreatePriceParams) bool {
-	return p.ProductID == req.ProductID && p.Key == req.Key && p.UnitAmount == req.UnitAmount && strings.EqualFold(string(p.Currency), string(req.Currency)) &&
+	if p.Kind != req.Kind || p.ProductID != req.ProductID || p.Key != req.Key || !strings.EqualFold(string(p.Currency), string(req.Currency)) {
+		return false
+	}
+	if req.Metered != nil {
+		return reflect.DeepEqual(p.Metered, req.Metered)
+	}
+	return p.FixedPriceTerms != nil && req.FixedPriceTerms != nil && p.UnitAmount == req.UnitAmount &&
 		reflect.DeepEqual(p.BillingIntervalHours, req.BillingIntervalHours) && reflect.DeepEqual(p.BillingIntervalMonths, req.BillingIntervalMonths) && reflect.DeepEqual(p.AccessDurationHours, req.AccessDurationHours) &&
 		reflect.DeepEqual(p.TrialUnitAmount, req.TrialUnitAmount) && reflect.DeepEqual(p.TrialDurationHours, req.TrialDurationHours) && reflect.DeepEqual(p.CustomerAmount, req.CustomerAmount) &&
 		reflect.DeepEqual(p.Quantity, req.Quantity)

@@ -23,23 +23,22 @@
 // refused. Secrets are scoped by identity:
 // custodians/<kind>/<environment>/<account_id>/<key>.
 //
-// Settings card_vault (where new cards are saved: a PSP's own vault, its
-// custodian, or platform) and charge_psps (which PSPs charge new cards) must
-// agree: a PSP's own vault charges only through that account, a custodian's
-// card through any PSP naming it, a platform card through NMI PSPs without
-// card_entry: server. Violations are refused for that merchant alone
-// (card_vault_unknown, charge_psp_unknown, charge_psp_incompatible,
-// platform_vault_unavailable, platform_vault_unreachable). Changing either
-// moves no card; renewals charge through the PSP that holds the agreement.
+// Each card PSP names where it stores the cards it takes (its custodian):
+// its own vault (""), a declared custodian of its environment whose
+// descriptor charges through its rail, or platform, the deployment's hosted
+// vault, for a rail the hosted vault's proxy reaches and no card_entry:
+// server. Changing it moves no card; renewals charge through the PSP that
+// holds the agreement, a custodian's card through the PSP naming it.
 //
-// The platform vault is deployment configuration (Config.CardVault): a Basis
-// Theory tenant whose credential document lives at
+// The hosted (platform) vault is deployment configuration (Config.CardVault):
+// a Basis Theory tenant whose credential document lives at
 // <kv_mount>/<scope_prefix>/platform_vault/<tenant_id>, holding the private
 // api_key, per-merchant public collection applications and the account
-// updater switch. A merchant using it gets a billing.custodians row with the
-// reserved key platform and account <tenant_id>/<merchant_id>; cards live in
-// container /merchants/<merchant UUID>/, and the tenant and creator are
-// checked before every charge, conversion and removal. Provision one public
+// updater switch. A merchant whose PSP names it gets a billing.custodians row
+// with the reserved key platform and account <tenant_id>/<merchant_id>, of
+// one money class; cards live in container /merchants/<merchant UUID>/, and
+// the tenant and creator are checked before every charge, conversion and
+// removal. Provision one public
 // collection application per merchant with only token-intent creation; the
 // private one needs token-intent and token reads, token creation, the proxy
 // and token:delete. Missing credentials or a shared application fail closed.

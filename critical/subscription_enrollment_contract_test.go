@@ -21,7 +21,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
@@ -86,22 +86,24 @@ func TestEnrollmentContracts(t *testing.T) {
 				// interval. Catalog metadata is no authority to rewrite that agreement.
 				p.core.AddPlan(nmimock.Plan{ID: "intro-weekly", Name: "Weekly after introduction", Amount: "10.00", Days: 7})
 				start, due := a.clock.Now(), a.clock.Now().Add(time.Duration(introDays)*24*time.Hour)
-				vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-				vault := p.core.Vault(vaultID)
-				schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "intro-weekly", Amount: "2.00", Days: 7, Created: start, NextBilling: due, Order: "legacy-paid-introduction"})
-				initial := p.core.AddScheduleSale(schedule, start)
+				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+				book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+				// NMI charged the $2 introduction, then bills $10 a week from due.
+				schedule, _ := nmiMember(t, p, &book, price.ID, customer, "intro-membership", func(s *nmimock.Schedule) {
+					s.Plan, s.Amount, s.NextBilling = "intro-weekly", "2.00", due
+				})
 				p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Amount = "10.00" })
 				require.NoError(t, p.persist(t.Context()))
-				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-				book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}, PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: start}}, Subscriptions: []billing.DeclaredSubscription{{SourceID: "intro-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start, PaidThrough: &due, PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}, AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}}, Transactions: []billing.DeclaredTransaction{{SourceID: "intro-receipt", RailSubscriptionID: schedule, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 2_000_000, Currency: "USD", OccurredAt: start, NextBillingAt: &due}}}
-				result, err := a.alpha.ImportBilling(t.Context(), book)
-				require.NoError(t, err)
-				require.Empty(t, result.Blocked, "%+v", result.Reasons)
+				landBook(t, a.alpha, book)
+				settleImport(t, a.world)
 				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, subs.Items, 1)
 				sub, err := a.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
 				require.NoError(t, err)
+				require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the introduction")
+				require.NotNil(t, sub.CurrentPeriodStartsAt)
+				require.NotNil(t, sub.CurrentPeriodEndsAt)
 				require.Equal(t, start, *sub.CurrentPeriodStartsAt)
 				require.Equal(t, due, *sub.CurrentPeriodEndsAt)
 				payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
@@ -122,9 +124,11 @@ func TestEnrollmentContracts(t *testing.T) {
 				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
-				observed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-				require.NoError(t, err)
-				require.Equal(t, due, *observed.CurrentPeriodStartsAt)
+				var observed *billing.Subscription
+				require.Eventually(t, func() bool {
+					observed, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+					return err == nil && observed.CurrentPeriodStartsAt.Equal(due)
+				}, 20*time.Second, 20*time.Millisecond, "the verifier's read of the overdue renewal records NMI's charge")
 				t.Logf("intro %d days: settled public period %s through %s; accepted recurring end %s", introDays, observed.CurrentPeriodStartsAt.Format(time.RFC3339), observed.CurrentPeriodEndsAt.Format(time.RFC3339), due.Add(7*24*time.Hour).Format(time.RFC3339))
 				history, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
@@ -148,7 +152,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "retained-trial", DisplayName: "Retained trial"})
 		require.NoError(t, err)
 		for _, amount := range []int64{0, 2_000_000} {
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "trial", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(168), TrialUnitAmount: &amount, TrialDurationHours: ptr(48)})
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), TrialUnitAmount: &amount, TrialDurationHours: ptr(48)}})
 			require.NoError(t, err)
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: &amount, Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}

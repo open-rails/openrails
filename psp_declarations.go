@@ -26,8 +26,12 @@ type NMIPSP struct {
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
-	// Custodian is the key of a declared custodian holding this PSP's cards;
-	// "" means NMI's customer vault holds them.
+	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
+	// its subscriptions still renew.
+	TakesNewPayments *bool `psp:"takes_new_payments"`
+	// Custodian is where this PSP stores the cards it takes: a declared
+	// custodian's key, or billing.PlatformCustodian for the deployment's
+	// hosted vault; "" means NMI's customer vault.
 	Custodian string `psp:"custodian"`
 
 	// SecurityKey is the gateway's private API key.
@@ -56,7 +60,7 @@ type NMIPSP struct {
 // PSPConfig returns the declaration.
 func (p NMIPSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, Custodian: p.Custodian,
+		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, Custodian: p.Custodian,
 		Secrets: secretSlots(map[string]string{
 			"security_key":                    p.SecurityKey,
 			"webhook_signing_secret":          p.WebhookSigningSecret,
@@ -81,6 +85,9 @@ type StripePSP struct {
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
+	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
+	// its subscriptions still renew.
+	TakesNewPayments *bool `psp:"takes_new_payments"`
 
 	// SecretKey is the account's secret or restricted key.
 	SecretKey string `psp:"secrets.secret_key,required"`
@@ -106,7 +113,7 @@ type StripePSP struct {
 // PSPConfig returns the declaration.
 func (p StripePSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived,
+		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		Secrets: secretSlots(map[string]string{
 			"secret_key":                      p.SecretKey,
 			"webhook_signing_secret":          p.WebhookSigningSecret,
@@ -131,6 +138,9 @@ type CCBillPSP struct {
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
+	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
+	// its subscriptions still renew.
+	TakesNewPayments *bool `psp:"takes_new_payments"`
 
 	// Salt signs FlexForm links and verifies their callbacks.
 	Salt string `psp:"secrets.salt,required"`
@@ -160,7 +170,7 @@ type CCBillPSP struct {
 // PSPConfig returns the declaration.
 func (p CCBillPSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailCCBill, Environment: p.Environment, Archived: p.Archived,
+		Rail: billing.RailCCBill, Environment: p.Environment, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		AccountID: rails.Account(models.RailCCBill, map[string]string{"client_accnum": p.ClientAccnum, "client_subacc": p.ClientSubacc}),
 		Secrets: secretSlots(map[string]string{
 			"salt":                   p.Salt,
@@ -186,6 +196,9 @@ type SolanaPSP struct {
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
+	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
+	// its subscriptions still renew.
+	TakesNewPayments *bool `psp:"takes_new_payments"`
 	// Treasury is the Solana address every payment to the merchant lands in:
 	// the PSP's identity.
 	Treasury string `psp:"treasury"`
@@ -198,7 +211,7 @@ type SolanaPSP struct {
 // PSPConfig returns the declaration.
 func (p SolanaPSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailSolana, Environment: p.Environment, AccountID: p.Treasury, Archived: p.Archived,
+		Rail: billing.RailSolana, Environment: p.Environment, AccountID: p.Treasury, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		Secrets: secretSlots(map[string]string{"rpc_url": p.RPCURL}),
 	}
 }

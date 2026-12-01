@@ -32,7 +32,11 @@ func resolvePurchasePrice(ctx context.Context, prices *catalog.PriceService, id,
 	}
 	if id != "" {
 		parsed, _ := billing.ParsePriceID(id)
-		return prices.GetByPublicID(ctx, parsed)
+		price, err := prices.GetByPublicID(ctx, parsed)
+		if err == nil && price.Metered != nil {
+			return nil, fmt.Errorf("%w: only a fixed price can be purchased", ErrInvoiceAttemptValidation)
+		}
+		return price, err
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {

@@ -38,9 +38,7 @@ const (
 	OpWithdraw = ledger.OpWithdraw
 	OpDeposit  = ledger.OpDeposit
 
-	OpCreditExpire    = ledger.OpCreditExpire
-	OpCreditRevoke    = ledger.OpCreditRevoke
-	OpCreditReinstate = ledger.OpCreditReinstate
+	OpCreditExpire = ledger.OpCreditExpire
 
 	OpArrearsAccrual       = ledger.OpArrearsAccrual
 	OpUsagePosting         = ledger.OpUsagePosting

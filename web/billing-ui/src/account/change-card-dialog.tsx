@@ -23,7 +23,7 @@ import { usePaymentMethods } from "#orck/react/hooks"
 import { useCustomerConfig } from "#orck/react/config"
 import { canSavePaymentMethod, routedPsps } from "#orck/psp"
 import { SavePaymentMethod } from "#orck/save-payment-method"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 import { cardText, RESET } from "./format"
 import { ErrorState, ListSkeleton } from "./section"
 

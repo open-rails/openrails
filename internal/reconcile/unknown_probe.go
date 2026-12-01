@@ -3,12 +3,14 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/shared/normalize"
+
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -69,9 +71,9 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	snap := &RemoteSnapshot{
 		Provider:  ProviderNMI,
 		FetchedAt: now,
-		// Per-subscription scope: the v5 GET's E_NOT_FOUND or tombstone IS
-		// authoritative absence at NMI (canceled records are deleted), so this
-		// one-row roster is exhaustive FOR THIS SUBJECT.
+		// Per-subscription scope: the v5 GET's tombstone IS authoritative
+		// absence at NMI (canceled records are deleted), so this one-row
+		// roster is exhaustive FOR THIS SUBJECT; its E_NOT_FOUND is not.
 		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
 		Capabilities: Capabilities{Subscriptions: true, Transactions: subj.PeriodEnd != nil},
 	}
@@ -100,6 +102,10 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	liveness, err := p.Client.GetRecurringLiveness(ctx, subj.RailSubscriptionID)
 	if err != nil {
 		return nil, err
+	}
+	if !liveness.Found && !liveness.Deleted {
+		// NMI never held it under this key: no evidence of its state.
+		snap.Coverage.SubscriptionsExhaustive, snap.Capabilities.Subscriptions = false, false
 	}
 	if liveness.Found {
 		sub := RemoteSubscription{RailSubscriptionID: subj.RailSubscriptionID, Status: SubscriptionStatusUnknown}
@@ -210,7 +216,7 @@ func (p *StripeSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 }
 
 // StripeSnapshotFromLiveness maps one fetched Stripe subscription record onto a
-// narrow RemoteSnapshot for the decider. Shared by the unknown-cohort probe and
+// narrow RemoteSnapshot for the decider. Shared by the Verifier's probe and
 // the webhook fetch-and-converge path.
 func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivenessRecord, now time.Time) *RemoteSnapshot {
 	snap := &RemoteSnapshot{
@@ -227,6 +233,7 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 		RailSubscriptionID: railSubID,
 		Status:             stripeRemoteStatus(rec.Status, rec.LatestInvoiceRetryExhausted),
 		RawStatus:          rec.Status,
+		Paused:             rec.Status == "paused",
 		CustomerID:         rec.CustomerID,
 		PlanID:             rec.PriceID,
 	}
@@ -237,6 +244,19 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 	if !rec.CurrentPeriodStart.IsZero() {
 		start := rec.CurrentPeriodStart
 		sub.PeriodStart = &start
+	}
+	if !rec.StartedAt.IsZero() {
+		began := rec.StartedAt
+		sub.StartedAt = &began
+	}
+	// Only a subscription Stripe ended states its cancel, as the full read
+	// does: whose and when.
+	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
+		if !rec.CanceledAt.IsZero() {
+			at := rec.CanceledAt
+			sub.CanceledAt = &at
+		}
+		sub.CancelKind = stripeCancelKind(rec.CancellationReason)
 	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	// Invoice settlement is an obligation fact, not a fabricated Charge.
@@ -317,6 +337,14 @@ func (p *CCBillSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 		// runway end for a canceled one.
 		e := exp
 		sub.NextBillingAt = &e
+	}
+	// An end is the member's only where the read says so; otherwise its
+	// reason is unknown, never a failed payment.
+	if sub.Status == SubscriptionStatusCanceled || sub.Status == SubscriptionStatusExpired {
+		sub.CancelKind = string(models.CancelTypeUnknown)
+		if on, member := ccbillStatusMemberCancel(res); member {
+			sub.CancelKind, sub.CanceledAt = string(models.CancelTypeUser), on
+		}
 	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	return snap, nil

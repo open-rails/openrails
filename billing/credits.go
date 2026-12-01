@@ -96,25 +96,29 @@ const (
 )
 
 // CreditGrantState is where a credit grant stands. The first that holds
-// wins: revoked; pending, when none of its units has posted; refunded, when
-// refunds or chargebacks of its payment took all of it, whatever its expiry;
+// wins: pending, when none of its units has posted; refund_pending,
+// while pending refunds of its payment hold units off its balance (RefundingAmount);
+// refunded, when settled refunds or chargebacks took all of it, whatever its expiry;
 // expired, past its expiry; spent, when nothing is left (what refunds took is
 // in RefundedAmount); scheduled, before it starts; else active.
 type CreditGrantState string
 
 const (
-	CreditGrantActive    CreditGrantState = "active"
-	CreditGrantScheduled CreditGrantState = "scheduled"
-	CreditGrantPending   CreditGrantState = "pending"
-	CreditGrantSpent     CreditGrantState = "spent"
-	CreditGrantExpired   CreditGrantState = "expired"
-	CreditGrantRevoked   CreditGrantState = "revoked"
-	CreditGrantRefunded  CreditGrantState = "refunded"
+	CreditGrantActive        CreditGrantState = "active"
+	CreditGrantScheduled     CreditGrantState = "scheduled"
+	CreditGrantPending       CreditGrantState = "pending"
+	CreditGrantRefundPending CreditGrantState = "refund_pending"
+	CreditGrantSpent         CreditGrantState = "spent"
+	CreditGrantExpired       CreditGrantState = "expired"
+	CreditGrantRefunded      CreditGrantState = "refunded"
 )
 
 // CreditGrant is one lot of prepaid credit on a customer's balance, spent
 // soonest expiry first. Amount is what it delivered; RemainingAmount what is
-// left, and the spent, expired, revoked and refunded amounts what left it.
+// left, and the spent, expired and refunded amounts what left it.
+// RefundedAmount is what settled refunds and chargebacks took; RefundingAmount
+// what pending refunds hold off the balance until they settle (back on the lot
+// if refused).
 // PaidAmount and PaidCurrency are what was paid for it, null for a gift.
 // SourceID is the funding's id: the payment that bought it, or the caller's
 // key. Replayed: a create that found the grant already made.
@@ -125,9 +129,9 @@ type CreditGrant struct {
 	Amount          int64               `json:"amount,string"`
 	SpentAmount     int64               `json:"spent_amount,string"`
 	RemainingAmount int64               `json:"remaining_amount,string"`
-	RevokedAmount   int64               `json:"revoked_amount,string"`
 	ExpiredAmount   int64               `json:"expired_amount,string"`
 	RefundedAmount  int64               `json:"refunded_amount,string"`
+	RefundingAmount int64               `json:"refunding_amount,string"`
 	State           CreditGrantState    `json:"state"`
 	FundingSource   CreditFundingSource `json:"funding_source"`
 	PaidAmount      *int64              `json:"paid_amount,string"`
@@ -137,8 +141,6 @@ type CreditGrant struct {
 	StartsAt        time.Time           `json:"starts_at"`
 	ExpiresAt       *time.Time          `json:"expires_at"`
 	CreatedAt       time.Time           `json:"created_at"`
-	RevokedAt       *time.Time          `json:"revoked_at"`
-	RevokeReason    *string             `json:"revoke_reason"`
 	Replayed        bool                `json:"replayed"`
 }
 
@@ -165,29 +167,21 @@ type CreateCreditGrantBatchResult struct {
 	Items []CreditGrant `json:"items"`
 }
 
-// RevokeCreditGrantParams revokes a grant's unspent remainder. Revoking a
-// revoked grant returns it (Replayed).
-type RevokeCreditGrantParams struct {
-	Reason string `json:"reason"`
-}
-
-// ReinstateCreditGrantParams reverses a grant's revocation: the units it
-// froze return to the balance. Reinstating a live grant returns it
-// (Replayed), as does a retry under the same idempotency key; a lapsed grant
-// is not reinstated (credit_grant_unavailable).
-type ReinstateCreditGrantParams struct {
-	Reason string `json:"reason"`
-}
-
 // BalanceTransactionType is what a balance movement did.
 type BalanceTransactionType string
 
 const (
-	BalanceTransactionDeposit   BalanceTransactionType = "deposit"
-	BalanceTransactionSpend     BalanceTransactionType = "spend"
-	BalanceTransactionExpire    BalanceTransactionType = "expire"
-	BalanceTransactionRevoke    BalanceTransactionType = "revoke"
-	BalanceTransactionReinstate BalanceTransactionType = "reinstate"
+	BalanceTransactionDeposit BalanceTransactionType = "deposit"
+	BalanceTransactionSpend   BalanceTransactionType = "spend"
+	BalanceTransactionExpire  BalanceTransactionType = "expire"
+	// Refund takes units off the balance for a refund or chargeback of the
+	// payment that bought their lot: refund_pending until a refund settles,
+	// refund_failed if the provider refused it. RefundReversed gives units
+	// back (a refused refund, a refund that settled for less, a won dispute).
+	BalanceTransactionRefund         BalanceTransactionType = "refund"
+	BalanceTransactionRefundPending  BalanceTransactionType = "refund_pending"
+	BalanceTransactionRefundFailed   BalanceTransactionType = "refund_failed"
+	BalanceTransactionRefundReversed BalanceTransactionType = "refund_reversed"
 	// The owed_ types move what the customer owes in arrears.
 	BalanceTransactionOwedAccrual  BalanceTransactionType = "owed_accrual"
 	BalanceTransactionOwedPayment  BalanceTransactionType = "owed_payment"
@@ -213,10 +207,11 @@ type BalanceTransaction struct {
 	Resource      *string                `json:"resource"`
 	Source        string                 `json:"source"`
 	SourceID      string                 `json:"source_id"`
-	// Usage is what a usage deduction was for: the day's usage per meter.
-	// Every leg of one posting carries it; null on other movements.
-	Usage     *UsageDeduction `json:"usage"`
-	CreatedAt time.Time       `json:"created_at"`
+	// Usage is the usage receipt a posting's movement took: its usage per
+	// period and meter, and its running charges. Every leg of one posting
+	// carries it; null on other movements.
+	Usage     *UsageReceipt `json:"usage"`
+	CreatedAt time.Time     `json:"created_at"`
 }
 
 // BalanceTransactionListParams selects a customer's ledger in one currency,
@@ -338,13 +333,11 @@ type MerchantCheckoutSettings struct {
 }
 
 // BalanceNoticeSettings are a merchant's default low-balance lines: a
-// customer's own line (LowBalanceLine) overrides each part. RunwayHours is
-// hours of spend at the customer's burn rate, 24 when nil; LowAmounts are
-// amount lines per currency, none for a currency not listed. 0 turns a line
-// off. balance.depleted cannot be turned off.
+// customer's own line (LowBalanceLine) overrides one. A balance is low once
+// what the customer may spend is at or under its currency's amount; a
+// currency not listed has no line, and 0 turns it off. balance.depleted
+// cannot be turned off.
 type BalanceNoticeSettings struct {
-	// RunwayHours is the line in hours of spend at the customer's burn rate: 24 when unset, 0 off.
-	RunwayHours *int `json:"runway_hours,omitempty"`
 	// LowAmounts are amount lines per currency; none for a currency not listed.
 	LowAmounts []BalanceNoticeAmount `json:"low_amounts,omitempty"`
 }
@@ -357,9 +350,9 @@ type BalanceNoticeAmount struct {
 	Amount int64 `json:"amount,string"`
 }
 
-// CardVaultPlatform is the card_vault holding new cards in the deployment's
-// platform vault, in the merchant's partition.
-const CardVaultPlatform = "platform"
+// PlatformCustodian is the custodian a PSP names to store its new cards in
+// the deployment's hosted vault, in the merchant's partition.
+const PlatformCustodian = "platform"
 
 // MerchantSettings is the policy part of a merchant's configuration, beside
 // its display name, alert webhooks, PSPs and custodians. Merchant
@@ -397,6 +390,7 @@ type MerchantSettings struct {
 	// AlertEmail is the one mailbox critical alerts and test messages go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged.
+	// It is 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
 	// dashboard does to access, on every rail: ProviderRefundRevokeOnFull
@@ -407,12 +401,18 @@ type MerchantSettings struct {
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent.
+	// It is 0 to 3650 days.
 	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
 	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
 	// stored policy; the built-in one applies until a merchant declares one.
 	DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`
+	// ResumedAttemptsPerDay caps the attempts the merchant's resumed dunning
+	// cases (renewals missed while OpenRails was not collecting) make together
+	// each UTC day: nil is 50, 0 holds them. On-time renewals and their
+	// retries are never counted.
+	ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
 	// Checkout is the checkout's settings (embed origins, billing fields); a
 	// patch replaces it whole.
 	Checkout *MerchantCheckoutSettings `json:"checkout,omitempty"`
@@ -422,16 +422,6 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// CardVault is where new cards are saved: a card PSP's key, whose own
-	// vault (or the custodian it names) holds them, or CardVaultPlatform.
-	// Absent: each card is saved where the PSP that takes it keeps cards. It
-	// changes new cards only.
-	CardVault string `json:"card_vault,omitempty"`
-	// ChargePSPs are the card PSPs, in order, that new card charges go to:
-	// each must charge cards from CardVault. Absent: every armed card PSP
-	// that can, the CardVault PSP alone when it is a PSP. OpenRails-run
-	// renewals stay on the PSP their subscription was sold through.
-	ChargePSPs []string `json:"charge_psps,omitempty"`
 	// BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
 	BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
 	// BillingPolicyBindings choose the merchant default policy and each trust tier's.
@@ -442,7 +432,7 @@ type MerchantSettings struct {
 	DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
-	// credit lots, prices, credit grants and rate cards may count them; the
+	// credit lots, prices and credit grants may count them; the
 	// money settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
 }
@@ -456,7 +446,20 @@ type AccountingSettings struct {
 	// past ones too. Posted books keep their effective instants and never
 	// change.
 	Timezone string `json:"timezone,omitempty"`
+	// Basis is which view of revenue leads the overview's Revenue charts:
+	// accrual (recognised revenue, the default) or cash (cash collected). Both
+	// are read from the same postings; nothing is kept per basis.
+	Basis AccountingBasis `json:"basis,omitempty"`
 }
+
+// AccountingBasis is a view of revenue: accrual (as the books recognise it)
+// or cash (as it is collected).
+type AccountingBasis string
+
+const (
+	AccountingAccrual AccountingBasis = "accrual"
+	AccountingCash    AccountingBasis = "cash"
+)
 
 // BillingPolicy declares one named billing policy (or#897): the caps it sets,
 // any of them; the binding says who it applies to.
@@ -472,19 +475,19 @@ type BillingPolicy struct {
 	// budget_exceeded.
 	SpendWindows []BudgetWindow `json:"spend_windows,omitempty"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
-	// override the merchant-wide invoice policy for payers bound here; nil defers
-	// to it. DelinquencyAmountFloor is in
+	// override the merchant-wide invoice policy for customers bound here; nil defers
+	// to it. DelinquencyGraceDays is 0 to 3650 days. DelinquencyAmountFloor is in
 	// PolicyCurrency, which it requires, and applies to debt in it.
 	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
 	DelinquencyGraceDays      *int   `json:"delinquency_grace_days,omitempty"`
 	DelinquencyAmountFloor    *int64 `json:"delinquency_amount_floor,omitempty,string"`
 	// CollectionCycleBoundary is declarable and REFUSED: statement periods must
-	// tile a payer's lifetime, and rebinding is a live lever, so the boundary
+	// tile a customer's lifetime, and rebinding is a live lever, so the boundary
 	// stays merchant-wide. Declaring it here fails with that reason.
 	CollectionCycleBoundary string `json:"collection_cycle_boundary,omitempty"`
-	// BadSpendWindows are the #497 per-PAYER direct-credential wasted-spend grace
+	// BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
-	// direct-payer overage is charged.
+	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
 	// PolicyCurrency is the currency of the policy's amounts and of a spend or
 	// bad-spend window that names none; absent, the request's. The outstanding

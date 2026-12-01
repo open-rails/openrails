@@ -103,6 +103,7 @@ export const ja: BillingUiMessageBundle = {
     browsePlans: "プランを見る",
     fallbackName: "サブスクリプション",
     renews: "{date}に更新",
+    lastPayment: "有効、最終支払い {date}",
     endsOn: "{date}まで利用可能",
     noMorePayments: "今後の支払いはありません",
     endedOn: "{date}に終了",
@@ -222,6 +223,12 @@ export const ja: BillingUiMessageBundle = {
       "カードの削除を確認できませんでした。もう一度お試しください。",
     inUse:
       "このカードは有効なサブスクリプションの支払いに使われています。先に別のカードへ切り替えてください。",
+    removePending:
+      "カードの削除は保留中です。このカードは支払いに使用できません。",
+    removeNeedsSupport:
+      "カードの削除を完了するにはサポートの対応が必要です。参照番号 {reference} を添えてサポートにお問い合わせください。",
+    retryRemoval: "削除を再試行",
+    contactSupport: "サポートに問い合わせる",
   },
   purchase: {
     renews: "更新：{period}",
@@ -286,8 +293,10 @@ export const ja: BillingUiMessageBundle = {
       "請求機能は一時的に利用できません。しばらくしてからお試しください。",
     internal_error: "システムで問題が発生しました。もう一度お試しください。",
     card_declined: "カードが拒否されました。",
-    ccbill_email_required: "CCBillで支払うには、メールアドレスを確認してください。",
-    ccbill_username_required: "CCBillで支払うには、ユーザー名を設定してください。",
+    ccbill_email_required:
+      "CCBillで支払うには、メールアドレスを確認してください。",
+    ccbill_username_required:
+      "CCBillで支払うには、ユーザー名を設定してください。",
     customer_email_required:
       "CCBillで支払うには、メールアドレスを確認し、ユーザー名を設定してください。",
     payment_provider_rejected: "決済代行会社がリクエストを拒否しました。",

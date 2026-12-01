@@ -37,10 +37,10 @@ func (q *Queries) GetPSPRefreshWatermark(ctx context.Context, arg GetPSPRefreshW
 const recordWebhookAccepted = `-- name: RecordWebhookAccepted :exec
 
 
-INSERT INTO billing.webhook_health (merchant_id, psp_id, custodian_id, last_accepted_at)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id, last_webhook_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)
 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
-    last_accepted_at = EXCLUDED.last_accepted_at,
+    last_webhook_at = EXCLUDED.last_webhook_at,
     updated_at = now()
 `
 
@@ -66,12 +66,12 @@ func (q *Queries) RecordWebhookAccepted(ctx context.Context, arg RecordWebhookAc
 
 const recordWebhookDrift = `-- name: RecordWebhookDrift :execrows
 WITH gate AS (
-    UPDATE billing.webhook_health
+    UPDATE billing.psp_sync_state
     SET updated_at = now()
     WHERE merchant_id = $3::uuid
       AND psp_id = $4::uuid
       AND last_pull_at IS NOT NULL
-      AND (last_accepted_at IS NULL OR last_accepted_at < last_pull_at)
+      AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
     RETURNING merchant_id, psp_id
 )
 INSERT INTO billing.webhook_health_daily (merchant_id, psp_id, day_at, drift)
@@ -108,7 +108,7 @@ func (q *Queries) RecordWebhookDrift(ctx context.Context, arg RecordWebhookDrift
 
 const recordWebhookRejected = `-- name: RecordWebhookRejected :exec
 WITH health AS (
-    INSERT INTO billing.webhook_health (merchant_id, psp_id, custodian_id)
+    INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
     VALUES ($1::uuid, $2::uuid, $3::uuid)
     ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
         updated_at = now()
@@ -127,7 +127,7 @@ type RecordWebhookRejectedParams struct {
 }
 
 // Failed verification: bump the daily reject bucket. NEVER touches
-// last_accepted_at — rejects must not look like liveness. The snapshot row is
+// last_webhook_at — rejects must not look like liveness. The snapshot row is
 // still upserted so a source that has only ever rejected has a created_at for
 // the silence age to measure from.
 func (q *Queries) RecordWebhookRejected(ctx context.Context, arg RecordWebhookRejectedParams) error {
@@ -141,7 +141,7 @@ func (q *Queries) RecordWebhookRejected(ctx context.Context, arg RecordWebhookRe
 }
 
 const stampWebhookPull = `-- name: StampWebhookPull :exec
-INSERT INTO billing.webhook_health (merchant_id, psp_id, last_pull_at)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, last_pull_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
     last_pull_at = EXCLUDED.last_pull_at,

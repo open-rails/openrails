@@ -1,12 +1,8 @@
 import postcss, { type Plugin, type Rule } from "postcss"
 
+// Every styled element is inside a scope root, dialog portals included: the
+// portal element is one.
 const SCOPE_ROOT = ".orck"
-
-// Dialogs place their backdrop beside the popup in a Base UI portal, so the
-// backdrop cannot inherit the popup's `.orck` scope. This selector admits only
-// portals that own an OpenRails dialog.
-const SCOPE_DIALOG_PORTAL =
-  ':where([data-slot="dialog-portal"]:has(> .orck[data-slot="dialog-content"]), [data-slot="alert-dialog-portal"]:has(> .orck[data-slot="alert-dialog-content"]))'
 
 function removeCascadeLayers(): Plugin {
   return {
@@ -63,14 +59,11 @@ function scopeSelectors(): Plugin {
 
         const scoped = rule.selectors.flatMap((selector) => {
           if ([":root", ":host", "html", "body"].includes(selector)) {
-            return [SCOPE_ROOT, SCOPE_DIALOG_PORTAL]
+            return [SCOPE_ROOT]
           }
           if (alreadyScoped(selector)) return [selector]
 
-          const selectors = [
-            `${SCOPE_ROOT} ${selector}`,
-            `${SCOPE_DIALOG_PORTAL} ${selector}`,
-          ]
+          const selectors = [`${SCOPE_ROOT} ${selector}`]
           const sameElement = sameElementSelector(selector)
           if (sameElement) selectors.push(sameElement)
           return selectors

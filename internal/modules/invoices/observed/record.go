@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/money/books"
@@ -137,7 +138,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 				evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
 					"accepted_non_cash_amount": strconv.FormatInt(accepted.NonCashAmount, 10), "observed_non_cash_amount": strconv.FormatInt(bill.NonCashAmount, 10)})
 				action := "Review changed provider settlement evidence; the original settlement and every verified cash movement were retained."
-				if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.settlement_conflict", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+				if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.settlement_conflict", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 					return result, err
 				}
 			}
@@ -147,11 +148,13 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			bill.NonCashAmount, bill.SettlementSource = accepted.NonCashAmount, models.DerefStr(accepted.SettlementSource)
 		}
 	}
-	if captured > bill.Total || noncash > bill.Total-captured {
+	// A subscription's overpaid bill is converge's (consistency.duplicate
+	// .provider_charge): one finding per cause.
+	if bill.SubscriptionID == nil && (captured > bill.Total || noncash > bill.Total-captured) {
 		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
 			"billed_amount": strconv.FormatInt(bill.Total, 10), "captured_amount": strconv.FormatInt(captured, 10), "non_cash_amount": strconv.FormatInt(noncash, 10)})
 		action := "Review the distinct captured payments and refund any excess; do not collect this invoice again."
-		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.overpaid", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.overpaid", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return result, err
 		}
 	}
@@ -161,12 +164,18 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			return result, err
 		}
 		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
-		// A historical charge made before the cancellation is not after it.
-		before := bill.SourceKind == SourceHistory && sub.CanceledAt != nil && !result.Payment.PurchasedAt.After(*sub.CanceledAt)
-		if sub.Status == "canceled" && !before && (bill.Owner == OwnerEngine || terminal) {
+		// An undated cancel uses its end.
+		canceled := sub.CanceledAt
+		if canceled == nil {
+			canceled = sub.EndedAt
+		}
+		before := canceled != nil && !result.Payment.PurchasedAt.After(*canceled)
+		// An engine charge after cancellation is its collection's
+		// (life.charge_after_cancel); this names the provider's.
+		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
 			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
 			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
-			if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancellation", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancel", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 				return result, err
 			}
 		}
@@ -246,7 +255,7 @@ func validate(b Bill) error {
 		if b.SubscriptionID != nil {
 			return errors.New("purchase bill cannot name a subscription")
 		}
-	case "initial", "renewal", "adjustment":
+	case "initial", "renewal", "adjustment", KindUnknown:
 		if b.SubscriptionID == nil || *b.SubscriptionID == uuid.Nil || b.PeriodStart.IsZero() || !b.PeriodEnd.After(b.PeriodStart) {
 			return errors.New("subscription bill requires verified subscription and service period")
 		}
@@ -264,8 +273,10 @@ func validate(b Bill) error {
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
 		}
-		if l.Source == "" && (l.PriceID == nil || l.ProductID == nil) {
-			return errors.New("catalog bill line requires price and product")
+		// A catalog line names its product; an imported sale whose price its
+		// source never recorded names no price.
+		if l.Source == "" && l.ProductID == nil {
+			return errors.New("catalog bill line requires its product")
 		}
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")
@@ -319,11 +330,5 @@ func sameJSON(a, b []byte) bool {
 }
 func sameID(a, b *uuid.UUID) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 func samePayment(a, b *models.Payment) bool {
-	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.ListAmount == b.ListAmount && sameGrant(a.CreditGrantSnapshot, b.CreditGrantSnapshot) && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.RefundedPaymentID == nil && a.MoneyMovement == b.MoneyMovement && (a.Status == "succeeded" || a.Status == "refunded")
-}
-
-func sameGrant(a, b *models.CreditGrantSnapshot) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return bytes.Equal(x, y)
+	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.ListAmount == b.ListAmount && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.RefundedPaymentID == nil && a.MoneyMovement == b.MoneyMovement && (a.Status == "succeeded" || a.Status == "refunded")
 }

@@ -19,7 +19,7 @@ INSERT INTO billing.mandates (
     (SELECT a.id FROM billing.payment_attempts a
      WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid
        AND a.transaction_id = sqlc.narg(initial_transaction_id)::text),
-    sqlc.arg(accepted_at)::timestamptz
+    sqlc.narg(accepted_at)::timestamptz
 )
 RETURNING *;
 
@@ -189,8 +189,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 SELECT * FROM billing.mandates
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: EnqueueMandateRevoked :exec
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, occurred_at, data, dedupe_key)
-VALUES (sqlc.arg(merchant_id)::uuid, 'mandate.revoked', 'mandate', sqlc.arg(mandate_id)::uuid,
-    sqlc.arg(occurred_at)::timestamptz, sqlc.arg(data)::jsonb, 'mandate.revoked:' || sqlc.arg(mandate_id)::uuid::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;

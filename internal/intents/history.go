@@ -2,6 +2,7 @@ package intents
 
 import (
 	"context"
+
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"

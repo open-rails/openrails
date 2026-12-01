@@ -36,6 +36,7 @@ import { hiddenFallbacks, type PaymentFallbacks } from "./fallbacks"
 import { billingDetailsOf } from "./lib/billing"
 import { amountToMinorUnits, formatAmount } from "./lib/money"
 import { loadStripeFor } from "./lib/stripe"
+import { visibleDelay } from "./lib/visible"
 import { cardSetupDriver, type PspConfig } from "./psp"
 import { useConfig, useCurrencyScales, useCustomerConfig } from "./react/config"
 import { useBillingContext } from "./react/context"
@@ -46,9 +47,15 @@ import {
 import { PlatformCardForm } from "./components/platform-card-form"
 import type { SavedPaymentMethod } from "./types"
 import { cn } from "cn"
+import { useBillingStyles } from "./styles"
 
 export interface InvoicePaymentProps {
   invoiceId: string
+  /**
+   * The invoice as already read (just created, or read by the page): shown at
+   * once instead of read again. Ignored unless its id is `invoiceId`.
+   */
+  invoice?: Invoice
   /** The client to pay through; default: the provider's. */
   client?: BillingClient
   /** Where a redirect PSP will return to; card PSPs need none. */
@@ -89,11 +96,16 @@ const settled = (invoice: Invoice) =>
 // without its query or fragment, which may hold what a URL must not carry.
 const pageURL = () => window.location.origin + window.location.pathname
 
-// A Solana invoice awaiting its wallet is read every SOLANA_READ_MS: OpenRails
-// watches the chain itself. Confirm, a purchase request limited per minute,
-// asks it to read the chain at once, only every SOLANA_CONFIRM_MS.
+// A Solana invoice awaiting its wallet is read SOLANA_READ_MS after each
+// answer: OpenRails watches the chain itself. Confirm, a purchase request
+// limited per minute, asks it to read the chain at once, only every
+// SOLANA_CONFIRM_MS. A quote is offered for 15 minutes and a transfer sent
+// before its end still lands, so the page reads for SOLANA_WAIT_MS after it
+// began waiting for the quote. That is timed on this device's clock alone: a
+// clock unlike OpenRails' cannot end it early.
 const SOLANA_READ_MS = 3000
 const SOLANA_CONFIRM_MS = 30000
+const SOLANA_WAIT_MS = 20 * 60_000
 // A pay whose answer never arrived may still have been taken: these answers
 // and a lost one are read back under the same key.
 const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "invoice_payment_in_progress"])
@@ -101,13 +113,16 @@ const unanswered = (cause: unknown) =>
   !isBillingError(cause) || cause.type === "local" || cause.status >= 500 || UNANSWERED.has(cause.code)
 // An attempt that ended without the payment: the next one takes a new key.
 const ENDED = new Set(["failed", "expired", "canceled"])
-// How often an invoice whose payment OpenRails is still confirming is read
-// again; a lost card answer takes minutes to settle from the provider.
+// An invoice whose payment OpenRails is still confirming is read again after
+// 10 s, then twice as long each time up to a minute: a lost card answer takes
+// minutes to settle from the provider.
 const PROCESSING_POLL_MS = 10000
+const PROCESSING_POLL_MAX_MS = 60000
 
 /** Pays one invoice. Requires `BillingProvider`. */
 export function InvoicePayment({
   invoiceId,
+  invoice: read,
   client: given,
   returnUrl,
   savedPaymentMethods = true,
@@ -118,6 +133,7 @@ export function InvoicePayment({
   appearance,
   className,
 }: InvoicePaymentProps) {
+  useBillingStyles()
   const m = useMessages()
   const context = useBillingContext()
   const client = given ?? context.client
@@ -128,7 +144,11 @@ export function InvoicePayment({
     refetch: refetchMerchant,
   } = useCustomerConfig()
   const scales = useCurrencyScales()
-  const [invoice, setInvoice] = React.useState<Invoice>()
+  const [invoice, setInvoice] = React.useState(() =>
+    read?.id === invoiceId ? read : undefined
+  )
+  // The invoice it was given stands for the first read only.
+  const supplied = React.useRef(invoice)
   const [methods, setMethods] = React.useState<PaymentMethod[]>([])
   const [choice, setChoice] = React.useState<string>(NEW_CARD_VALUE)
   const [pspID, setPspID] = React.useState<string>()
@@ -148,6 +168,10 @@ export function InvoicePayment({
   })
 
   React.useEffect(() => {
+    if (supplied.current?.id === invoiceId) {
+      supplied.current = undefined
+      return
+    }
     const abort = new AbortController()
     client.getInvoice(invoiceId, abort.signal).then(setInvoice, (cause: unknown) => {
       if (!abort.signal.aborted) setError(m.error(cause))
@@ -176,34 +200,34 @@ export function InvoicePayment({
     invoice?.payment.status === "requires_action" &&
     invoice.payment.next_action?.type === "solana_pay"
   const awaitedInvoice = awaitingWallet ? invoice?.id : undefined
+  // A new quote is waited for anew.
+  const quote = awaitingWallet
+    ? invoice?.payment.next_action?.payload?.quote_expires_at
+    : undefined
   React.useEffect(() => {
     if (!awaitedInvoice) return
     const abort = new AbortController()
+    const { signal } = abort
     const confirmEvery = SOLANA_CONFIRM_MS / SOLANA_READ_MS
-    // A slow answer never replaces a newer one. Each tab reads on its own:
-    // two tabs confirm four times a minute, still under the limit.
-    let reads = 0
-    let shown = 0
-    const timer = window.setInterval(() => {
-      const read = ++reads
-      const next =
-        read % confirmEvery === 0
-          ? client.confirmInvoice(awaitedInvoice).then((result) => result.invoice)
-          : client.getInvoice(awaitedInvoice, abort.signal)
-      next.then(
-        (current) => {
-          if (abort.signal.aborted || read < shown) return
-          shown = read
-          setInvoice(current)
-        },
-        () => undefined
-      )
-    }, SOLANA_READ_MS)
-    return () => {
-      window.clearInterval(timer)
-      abort.abort()
-    }
-  }, [awaitedInvoice, client])
+    const until = Date.now() + SOLANA_WAIT_MS
+    // One read at a time, each after the last answered. Each tab reads on its
+    // own: two tabs confirm four times a minute, still under the limit.
+    void (async () => {
+      for (let read = 1; Date.now() < until; read++) {
+        await visibleDelay(SOLANA_READ_MS, signal)
+        try {
+          setInvoice(
+            read % confirmEvery === 0
+              ? (await client.confirmInvoice(awaitedInvoice, { signal })).invoice
+              : await client.getInvoice(awaitedInvoice, signal)
+          )
+        } catch {
+          if (signal.aborted) return
+        }
+      }
+    })().catch(() => undefined)
+    return () => abort.abort()
+  }, [awaitedInvoice, quote, client])
 
   // A processing invoice is confirmed later: show the decline or the receipt
   // once OpenRails has it.
@@ -212,25 +236,29 @@ export function InvoicePayment({
   React.useEffect(() => {
     if (!confirming) return
     const abort = new AbortController()
-    const timer = window.setInterval(() => {
-      client.getInvoice(invoiceId, abort.signal).then(
-        (next) => {
-          if (next.status === "processing") return
-          setInvoice(next)
-          // Declined after all: say why, and pay again under a new key.
-          if (next.status === "open") {
-            const failure = next.payment.last_payment_error?.message
-            if (failure) setError(failure)
-            setKey(crypto.randomUUID())
-          }
-        },
-        () => undefined
-      )
-    }, PROCESSING_POLL_MS)
-    return () => {
-      window.clearInterval(timer)
-      abort.abort()
-    }
+    const { signal } = abort
+    void (async () => {
+      for (let wait = PROCESSING_POLL_MS; ; wait = Math.min(wait * 2, PROCESSING_POLL_MAX_MS)) {
+        await visibleDelay(wait, signal)
+        let next: Invoice
+        try {
+          next = await client.getInvoice(invoiceId, signal)
+        } catch {
+          if (signal.aborted) return
+          continue
+        }
+        if (next.status === "processing") continue
+        setInvoice(next)
+        // Declined after all: say why, and pay again under a new key.
+        if (next.status === "open") {
+          const failure = next.payment.last_payment_error?.message
+          if (failure) setError(failure)
+          setKey(crypto.randomUUID())
+        }
+        return
+      }
+    })().catch(() => undefined)
+    return () => abort.abort()
   }, [confirming, client, invoiceId])
 
   // What the invoice offers here, less the fallbacks still kept back.

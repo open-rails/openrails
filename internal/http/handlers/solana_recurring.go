@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
@@ -265,14 +266,20 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		r.SuccessJSON(solanaTierChangeResponse(result.Receipt, target))
 		return
 	}
-	resolved, err := resolveSolanaTierChange(r, oldSub, priceID)
-	if err != nil {
-		writeChangeTierError(r, err)
-		return
-	}
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {
 		r.ErrorCode(billing.CodeInternalError, "no merchant resolved on request")
+		return
+	}
+	// The change's transaction carries the cranker's signature, which moves
+	// money: none is prepared while the merchant writes nothing.
+	if posture := (controls.View{DB: r.State.DB}).Posture(ctx, merchantID.UUID()); posture.ReadOnly() {
+		r.APIError(api.Coded(billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now"))
+		return
+	}
+	resolved, err := resolveSolanaTierChange(r, oldSub, priceID)
+	if err != nil {
+		writeChangeTierError(r, err)
 		return
 	}
 	now := nowOrDefault(r).UTC()

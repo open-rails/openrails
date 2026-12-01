@@ -746,6 +746,9 @@ func (h *StripeTierChangeIntentHandler) Resolve(ctx context.Context, in gen.Bill
 
 // ResolveUnsent releases an operation that never crossed a submission fence.
 func (h *StripeTierChangeIntentHandler) ResolveUnsent(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+	if !resolution.NotExecuted {
+		return intents.Outcome{}, fmt.Errorf("%w: a never-submitted tier change accepts only --not-executed", intents.ErrResolutionInvalid)
+	}
 	_, progress, err := decodeStripeTierChange(in)
 	if err != nil {
 		return intents.Outcome{}, err

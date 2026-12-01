@@ -20,7 +20,7 @@ func TestCheckout(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "download", UnitAmount: 9_990_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
 		before, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestCheckout(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		nmiProduct, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-download", DisplayName: "NMI download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		nmiPrice, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: nmiProduct.ID, Key: "nmi-download", UnitAmount: 9_990_000, Currency: "USD"})
+		nmiPrice, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: nmiProduct.ID, Key: "nmi-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
 		input = billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiPrice.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}

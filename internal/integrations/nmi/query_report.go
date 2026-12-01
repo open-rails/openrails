@@ -273,6 +273,28 @@ func (t QueryTransaction) Evidence(a QueryAction) decline.Evidence {
 	}
 }
 
+// TransactionsByID reads transactions by id, MaxQueryIDs a request. One NMI
+// does not hold is absent.
+func (c *NMIClient) TransactionsByID(ctx context.Context, ids []string) (map[string]QueryTransaction, error) {
+	out := make(map[string]QueryTransaction, len(ids))
+	for len(ids) > 0 {
+		n := min(len(ids), MaxQueryIDs)
+		list, err := idList(ids[:n])
+		if err != nil {
+			return nil, err
+		}
+		report, err := c.TransactionReport(ctx, QueryFilter{TransactionID: list})
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range report.Transactions {
+			out[strings.TrimSpace(t.TransactionID)] = t
+		}
+		ids = ids[n:]
+	}
+	return out, nil
+}
+
 // TransactionCard is the brand and last four of the card one transaction
 // charged or tried, as the gateway's own report shows them.
 func (c *NMIClient) TransactionCard(ctx context.Context, transactionID string) (brand, last4 string, err error) {
@@ -289,7 +311,7 @@ func (c *NMIClient) TransactionCard(ctx context.Context, transactionID string) (
 
 // IssuerAnswer is what the Query API reports of one transaction that a
 // Direct Post answer leaves out: the issuer's raw code and text, and the
-// card's BIN.
+// card's BIN, with the gateway's response text.
 func (c *NMIClient) IssuerAnswer(ctx context.Context, transactionID string) (decline.Evidence, error) {
 	report, err := c.scoped().TransactionReport(ctx, QueryFilter{TransactionID: transactionID})
 	if err != nil {
@@ -304,7 +326,7 @@ func (c *NMIClient) IssuerAnswer(ctx context.Context, transactionID string) (dec
 		return decline.Evidence{}, fmt.Errorf("transaction %s has no authorization", transactionID)
 	}
 	e := txn.Evidence(action)
-	return decline.Evidence{IssuerCode: e.IssuerCode, IssuerText: e.IssuerText, CardBIN: e.CardBIN}, nil
+	return decline.Evidence{Text: e.Text, IssuerCode: e.IssuerCode, IssuerText: e.IssuerText, CardBIN: e.CardBIN}, nil
 }
 
 // BINOf is the leading six digits of a masked card number; empty when the

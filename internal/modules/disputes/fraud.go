@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
 // FraudReport is an issuer's fraud report a rail passed on.
@@ -76,6 +77,9 @@ func (s *Service) RecordFraudReport(ctx context.Context, d *db.DB, r FraudReport
 		switch {
 		case err == nil:
 			out, added = row, true
+			if err := paymentlog.FraudReportChanged(ctx, q, nil, &row); err != nil {
+				return err
+			}
 			if err := disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID); err != nil {
 				return err
 			}

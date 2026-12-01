@@ -21,4 +21,9 @@ const (
 	// policy max. Never elapsed grace, an old date, or an attempt skipped for
 	// missing data.
 	CertaintyDunningExhausted = "dunning_exhausted"
+	// CertaintyResumeCutoff: a provider read newer than a pause found the
+	// renewal missed during it unpaid on a live schedule, and the
+	// subscription's last paid period began more than six months before:
+	// it ends unpaid rather than being charged.
+	CertaintyResumeCutoff = "resume_cutoff"
 )

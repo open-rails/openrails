@@ -1,7 +1,6 @@
 package money
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 	"time"
@@ -14,31 +13,6 @@ const microsPerHour = 3_600_000_000
 // balanceHorizon is the furthest ahead a run-out is told: a balance that
 // lasts longer runs out there.
 const balanceHorizon = 100 * 365 * 24 * time.Hour
-
-// RunningChargeTotal is what a charge at ratePerHour has charged by at: the
-// rate times the whole seconds since startedAt (never negative), over 3600,
-// rounded half up. billing.running_charge_total is the same rule in SQL, and
-// running_charges checks every posting against it.
-func RunningChargeTotal(ratePerHour int64, startedAt, at time.Time) (int64, error) {
-	if ratePerHour < 0 {
-		return 0, fmt.Errorf("running charge: rate is negative")
-	}
-	var seconds int64
-	if micros := at.UnixMicro() - startedAt.UnixMicro(); micros > 0 {
-		seconds = micros / 1_000_000
-	}
-	hi, lo := bits.Mul64(uint64(ratePerHour), uint64(seconds)) // #nosec G115 -- both are nonnegative
-	lo, carry := bits.Add64(lo, 1800, 0)
-	hi += carry
-	if hi >= 3600 {
-		return 0, fmt.Errorf("running charge: amount overflows")
-	}
-	total, _ := bits.Div64(hi, lo, 3600)
-	if total > math.MaxInt64 {
-		return 0, fmt.Errorf("running charge: amount overflows")
-	}
-	return int64(total), nil
-}
 
 // creditLot is a spendable credit lot: what is left of it and when it lapses.
 type creditLot struct {

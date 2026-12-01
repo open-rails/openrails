@@ -32,10 +32,10 @@ import (
 //     class's normal side. Reported, never a failure.
 //  7. Applications: no payment's cash is applied beyond its receipt
 //     (books.CheckApplications), and every completed revenue line has its
-//     revenue schedule (books.CheckSchedules). A line from before the books
-//     started, or a provider's tax and shipping, is a warning.
-//  8. Postings: every receipt and settled reversal of one stored since the
-//     books started has its general-ledger posting (books.CheckPostings).
+//     revenue schedule (books.CheckSchedules). Provider tax and shipping
+//     lines are warnings.
+//  8. Postings: every eligible receipt and settled reversal has a posting
+//     (books.CheckPostings).
 //
 // Each takes an explicitly selected merchant; ledger-audit calls once per merchant.
 
@@ -177,8 +177,7 @@ type IntegrityReport struct {
 	Sides        []SideWarning           `json:"side_warnings"`
 	Applications []books.Overapplication `json:"overapplied_payments"`
 	Unscheduled  []books.UnscheduledLine `json:"unscheduled_lines"`
-	// Awaiting are warnings: revenue lines unscheduled by design, until the
-	// books' rebuild or a tax booking.
+	// Awaiting contains warnings for provider tax and shipping.
 	Awaiting    []books.UnscheduledLine     `json:"awaiting_lines"`
 	Unposted    []books.UnpostedPayment     `json:"unposted_payments"`
 	Misbalanced []books.MisbalancedReversal `json:"misbalanced_reversals"`

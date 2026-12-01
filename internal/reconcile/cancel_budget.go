@@ -8,12 +8,12 @@ import (
 // Pass-level brakes on convergence-driven cancellation. Each bounds the local
 // cancel + entitlement revoke, not just the provider intent: an
 // `absent_from_exhaustive_roster` cancel carries RemoteGone and creates no
-// provider intent, so the intents volume breaker never sees it, yet it still
-// revokes the customer's access.
+// provider intent, so the destructive-action breaker never sees it, yet it
+// still revokes the customer's access.
 
 const (
 	// DefaultMaxCancelsPerPass is the absolute per-merchant, per-pass ceiling
-	// on cancellations, mirroring DestructiveBudgetFloor. Converging a real
+	// on cancellations. Converging a real
 	// book never needs more than a handful per pass; a number in the hundreds
 	// is a broken roster, not a churn event.
 	DefaultMaxCancelsPerPass = 25
@@ -178,7 +178,7 @@ func countPlannedCancellations(findings []Finding) int {
 
 // cancellationCapFinding is the operator-facing record of a halted pass. One
 // stable subject per provider, so re-runs update rather than pile up.
-func cancellationCapFinding(provider Provider, planned, localLive, remoteLive int, reason string) Finding {
+func cancellationCapFinding(provider Provider, planned, endable, remoteLive int, reason string) Finding {
 	return Finding{
 		Provider:      provider,
 		Type:          FindingCancellationCapped,
@@ -188,7 +188,7 @@ func cancellationCapFinding(provider Provider, planned, localLive, remoteLive in
 		RequiresAdmin: true,
 		LocalEvidence: map[string]any{
 			"planned_cancellations": planned,
-			"local_live":            localLive,
+			"local_endable":         endable,
 		},
 		RemoteEvidence: map[string]any{
 			"remote_live": remoteLive,

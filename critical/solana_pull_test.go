@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,41 @@ func settleOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		t.Logf("provider operation job %d: %s, attempt %d, scheduled %s from now, %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Millisecond), job.EncodedArgs)
 	}
 	t.FailNow()
+}
+
+// runHeldWakes does at the worst moment what River's leader scheduler does on
+// its own tick: it runs each wake River holds scheduled although due. Each run
+// reads the clock and then waits at its first write until release, so a clock
+// moved meanwhile is news to it.
+func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release func()) {
+	t.Helper()
+	var held []*rivertype.JobRow
+	for _, job := range operationJobs(t, fleet, rivertype.JobStateScheduled) {
+		if !job.ScheduledAt.After(time.Now()) {
+			held = append(held, job)
+		}
+	}
+	if len(held) == 0 {
+		return func() {}
+	}
+	table := pgx.Identifier{w.schema, "provider_intents"}.Sanitize()
+	tx, err := w.pool.Begin(t.Context())
+	require.NoError(t, err)
+	release = func() { _ = tx.Rollback(context.Background()) }
+	t.Cleanup(release)
+	_, err = tx.Exec(t.Context(), "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE")
+	require.NoError(t, err)
+	for _, job := range held {
+		_, err := fleet.JobRetry(t.Context(), job.ID)
+		require.NoError(t, err)
+	}
+	// A wake's first write is PrepareDispatch's recovery of a lost lease.
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND query LIKE '%executor lease expired; verify before retry%'", w.schema+".provider_intents").Scan(&waiting)
+		return err == nil && waiting >= len(held)
+	}, 20*time.Second, 20*time.Millisecond, "each held wake runs and reaches its first write")
+	return release
 }
 
 func TestSolanaPulls(t *testing.T) {
@@ -293,13 +329,16 @@ func TestSolanaPulls(t *testing.T) {
 
 // pending runs three verifier passes over a pull that is not finalized and
 // proves each read the chain and changed nothing: no booking, no extension,
-// no further send.
+// no further send. Each pass starts with River running, as its scheduler may,
+// any wake it held although due, across the clock's move.
 func (s *solanaWorld) pending(t *testing.T, fleet *river.Client[pgx.Tx], sub *billing.Subscription, due time.Time, pull string, sends int) {
 	t.Helper()
 	for range 3 {
 		reads := s.wire.readCount(pull)
+		release := runHeldWakes(t, s.world, fleet)
 		s.clock.Advance(time.Hour)
 		wakeOperations(t, fleet)
+		release()
 		require.Eventually(t, func() bool { return s.wire.readCount(pull) > reads }, 20*time.Second, 20*time.Millisecond, "the verifier reads the pull again")
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "a pull not proven unlanded is never signed again")

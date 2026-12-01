@@ -8,7 +8,6 @@ package invoices
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -31,27 +30,23 @@ import (
 )
 
 const (
-	// CustomerTTL is how long a customer's own invoice takes payment.
+	// CustomerTTL is how long a customer's own purchase takes payment
+	// (Stripe Checkout's session); no other invoice expires.
 	CustomerTTL = 24 * time.Hour
-	// MerchantTTL is a merchant invoice's default lifetime, MaxMerchantTTL its
-	// longest (Stripe's invoice ceiling).
-	MerchantTTL    = 30 * 24 * time.Hour
-	MaxMerchantTTL = 120 * 24 * time.Hour
 	// MaxQuantity bounds one line.
 	MaxQuantity = 10_000
 )
 
 var (
-	ErrNotFound        = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
-	ErrNotPayable      = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
-	ErrNotCancelable   = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
-	ErrRenewalCancel   = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
-	ErrInProgress      = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
-	ErrTotalChanged    = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
-	ErrOptionMissing   = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
-	ErrRecurringLine   = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
-	ErrAmountNotTotal  = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
-	errLateApprovalDup = errors.New("invoice payment contradicts the recorded one")
+	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
+	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
+	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
+	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
+	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
+	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
+	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
+	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
+	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
 )
 
 // LineError refuses a line of a create or pay: already owned (409), sold
@@ -244,9 +239,14 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 	for _, l := range o.Lines {
 		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: l.UnitAmount, Amount: l.Amount,
 			BillingIntervalHours: intPtr(l.BillingIntervalHours), BillingIntervalMonths: intPtr(l.BillingIntervalMonths), AccessDurationHours: intPtr(l.AccessDurationHours), Source: l.Source}
-		if l.PriceID != nil && l.ProductID != nil && l.Ownership != nil {
-			price, product, ownership := o.PriceReferences[*l.PriceID], billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
-			line.PriceID, line.ProductID, line.Ownership = &price, &product, &ownership
+		if l.ProductID != nil && l.Ownership != nil {
+			product, ownership := billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
+			line.ProductID, line.Ownership = &product, &ownership
+			// An imported sale its source recorded no price for has none.
+			if l.PriceID != nil {
+				price := o.PriceReferences[*l.PriceID]
+				line.PriceID = &price
+			}
 		}
 		if l.SubscriptionID != nil {
 			id := billing.SubscriptionID(*l.SubscriptionID)

@@ -44,7 +44,7 @@ func (q *Queries) CompleteCustodianMethodDelete(ctx context.Context, arg Complet
 
 const countCustodianMethodAliases = `-- name: CountCustodianMethodAliases :one
 SELECT count(*) AS total,
-       count(*) FILTER (WHERE customer_id <> $1::uuid) AS foreign_payers
+       count(*) FILTER (WHERE customer_id <> $1::uuid) AS foreign_customers
 FROM billing.payment_methods
 WHERE merchant_id = $2::uuid
   AND custodian_id = $3::uuid
@@ -60,8 +60,8 @@ type CountCustodianMethodAliasesParams struct {
 }
 
 type CountCustodianMethodAliasesRow struct {
-	Total         int64
-	ForeignPayers int64
+	Total            int64
+	ForeignCustomers int64
 }
 
 func (q *Queries) CountCustodianMethodAliases(ctx context.Context, arg CountCustodianMethodAliasesParams) (CountCustodianMethodAliasesRow, error) {
@@ -72,7 +72,7 @@ func (q *Queries) CountCustodianMethodAliases(ctx context.Context, arg CountCust
 		arg.MethodRef,
 	)
 	var i CountCustodianMethodAliasesRow
-	err := row.Scan(&i.Total, &i.ForeignPayers)
+	err := row.Scan(&i.Total, &i.ForeignCustomers)
 	return i, err
 }
 
@@ -190,7 +190,7 @@ func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCust
 }
 
 const lockCustodianMethodDelete = `-- name: LockCustodianMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type IN ('hyperswitch_method_delete','platform_method_delete')
 FOR UPDATE
@@ -235,6 +235,9 @@ func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodi
 		&i.Credential,
 		&i.DestructiveActionID,
 		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.AdmittedAt,
 	)
 	return i, err
 }
@@ -250,7 +253,7 @@ func (q *Queries) LockCustodianMethodHandle(ctx context.Context, lockKey string)
 }
 
 const lockNativeMethodDelete = `-- name: LockNativeMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type = 'nmi_vault_delete'
 FOR UPDATE
@@ -295,6 +298,9 @@ func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMeth
 		&i.Credential,
 		&i.DestructiveActionID,
 		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.AdmittedAt,
 	)
 	return i, err
 }

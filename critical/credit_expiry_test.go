@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
@@ -58,7 +57,7 @@ func TestCreditExpiry(t *testing.T) {
 		}
 		require.Equal(t, 1, expiredEntries)
 	})
-	t.Run("OR-J22-S50/a-lapsed-lot-counts-until-its-look-expires-it", func(t *testing.T) {
+	t.Run("OR-J22-S50/a-lapsed-lot-counts-until-expiry-posts", func(t *testing.T) {
 		w := newWorld(t)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
@@ -67,8 +66,8 @@ func TestCreditExpiry(t *testing.T) {
 		endsAt := w.clock.Now().Add(time.Hour)
 		_, err = w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
 		require.NoError(t, err)
-		// No look has run: the lapsed lot is in the balance, and a view
-		// offers it, until its expiry posts.
+		// The lapsed lot is in the balance, and a view offers it, until
+		// its expiry posts.
 		w.clock.Advance(time.Hour + time.Second)
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
@@ -78,10 +77,10 @@ func TestCreditExpiry(t *testing.T) {
 		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 		balance(t, w.alpha, customer, 500, 0, 500)
 	})
-	t.Run("OR-J22-S06/a-lapsed-lot-leaves-the-balance-when-its-watch-expires-it", func(t *testing.T) {
+	t.Run("OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		// An arrears customer: its balance is watched only while it holds a lot that lapses.
+		// Credit expiry applies to an arrears customer too.
 		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 		require.NoError(t, err)
 		_, err = w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 500, Source: "critical", SourceID: "lasting"}})
@@ -90,15 +89,12 @@ func TestCreditExpiry(t *testing.T) {
 		lapsing, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
 		require.NoError(t, err)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		w.clock.Advance(endsAt.Add(-time.Second).Sub(w.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
-		// At the lapse the lot is still in the balance; its look expires it.
+		// At the lapse the lot is still in the balance until expiry posts.
 		w.clock.Advance(time.Second)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

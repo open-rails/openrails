@@ -24,11 +24,14 @@ const (
 	OperationFailed     OperationPhase = "failed"
 	OperationUnknown    OperationPhase = "unknown"
 	OperationParked     OperationPhase = "parked"
+	// OperationCanceled is an operator's cancel of an operation that never ran.
+	OperationCanceled OperationPhase = "canceled"
 )
 
-// OperationPhases are the phases, in the order an attempt reaches them.
+// OperationPhases are the phases, in the order an attempt reaches them, then
+// an operator's cancel and a person's approval.
 func OperationPhases() []OperationPhase {
-	return []OperationPhase{OperationAttempting, OperationSucceeded, OperationFailed, OperationUnknown, OperationParked}
+	return []OperationPhase{OperationAttempting, OperationSucceeded, OperationFailed, OperationUnknown, OperationParked, OperationCanceled, OperationApproved}
 }
 
 var (

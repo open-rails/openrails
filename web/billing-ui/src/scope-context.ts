@@ -1,11 +1,6 @@
-import { createContext, useContext, type CSSProperties } from "react"
+import { createContext, useContext } from "react"
 
-import {
-  appearanceStyle,
-  appearanceTheme,
-  type BillingAppearance,
-  type BillingTheme,
-} from "./appearance"
+import type { BillingAppearance } from "./appearance"
 
 export type Navigate = (to: string) => void
 
@@ -18,20 +13,3 @@ export interface UiSettings {
 export const UiContext = createContext<UiSettings>({})
 
 export const useUiSettings = (): UiSettings => useContext(UiContext)
-
-export interface ScopeProps {
-  className: string
-  "data-orck-theme": BillingTheme
-  style?: CSSProperties
-}
-
-/** Props that make an element a styling root; portals carry them too. */
-export function useScopeProps(appearance?: BillingAppearance): ScopeProps {
-  const settings = useUiSettings()
-  const resolved = appearance ?? settings.appearance
-  return {
-    className: "orck",
-    "data-orck-theme": appearanceTheme(resolved),
-    style: appearanceStyle(resolved),
-  }
-}

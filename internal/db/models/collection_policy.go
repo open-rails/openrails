@@ -19,6 +19,10 @@ func (p CollectionPolicy) Valid() bool {
 	return p == CollectionPolicyProvider || p == CollectionPolicyNMISchedule || p == CollectionPolicyEngine
 }
 
+// ProviderRunRail reports a rail whose provider runs a subscription's
+// schedule: NMI, CCBill and Stripe.
+func ProviderRunRail(r Rail) bool { return r == RailNMI || r == RailCCBill || r == RailStripe }
+
 // ProviderCollectionPolicy is the policy of a provider-scheduled subscription
 // on rail: every NMI schedule is dunned by OpenRails. Solana enrolls an
 // on-chain authorization, but only OpenRails collects its renewals.

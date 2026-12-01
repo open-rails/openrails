@@ -3,8 +3,6 @@ package handlers
 import (
 	"errors"
 	"net/http"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
@@ -76,12 +74,6 @@ func moneyRefusal(err error) *api.APIError {
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
 	case errors.Is(err, billingservice.ErrCreditGrantNotFound):
 		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
-	case errors.Is(err, billingservice.ErrCreditGrantHeld):
-		return api.Coded(billing.CodeCreditGrantHeld, err.Error())
-	case errors.Is(err, billingservice.ErrCreditGrantUnavailable):
-		return api.Coded(billing.CodeCreditGrantUnavailable, err.Error())
-	case errors.Is(err, billingservice.ErrUsageOutsideIngestWindow):
-		return api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("occurred_at")
 	}
 	return refusalOf(err)
 }
@@ -174,80 +166,6 @@ func GetCreditGrant(r *httprequest.Request) {
 	grant, err := svc.GetCreditGrant(r.Request.Context(), id)
 	if err != nil {
 		writeMoneyError(r, err, "credit grant read failed")
-		return
-	}
-	r.SuccessJSON(grant)
-}
-
-// RevokeCreditGrant revokes a grant's unspent remainder.
-func RevokeCreditGrant(r *httprequest.Request) {
-	id, ok := creditGrantParam(r)
-	if !ok {
-		return
-	}
-	var params billing.RevokeCreditGrantParams
-	if !r.BindJSON(&params) {
-		return
-	}
-	params.Reason = strings.TrimSpace(params.Reason)
-	if params.Reason == "" || utf8.RuneCountInString(params.Reason) > 500 {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "reason is required (at most 500 characters)").WithParam("reason"))
-		return
-	}
-	// The key is optional: with one, a retry replays this revocation.
-	key := strings.TrimSpace(r.Header("Idempotency-Key"))
-	if len(key) > 200 {
-		r.ErrorCode(billing.CodeInvalidParam, "Idempotency-Key is at most 200 bytes")
-		return
-	}
-	svc, ok := billingService(r)
-	if !ok {
-		return
-	}
-	var actor string
-	if admin, ok := r.Staff(); ok {
-		actor = admin.Subject
-	}
-	grant, err := svc.RevokeCreditGrant(r.Request.Context(), id, params.Reason, key, actor)
-	if err != nil {
-		writeMoneyError(r, err, "credit grant revocation failed")
-		return
-	}
-	r.SuccessJSON(grant)
-}
-
-// ReinstateCreditGrant reverses a grant's revocation.
-func ReinstateCreditGrant(r *httprequest.Request) {
-	id, ok := creditGrantParam(r)
-	if !ok {
-		return
-	}
-	var params billing.ReinstateCreditGrantParams
-	if !r.BindJSON(&params) {
-		return
-	}
-	params.Reason = strings.TrimSpace(params.Reason)
-	if params.Reason == "" || utf8.RuneCountInString(params.Reason) > 500 {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "reason is required (at most 500 characters)").WithParam("reason"))
-		return
-	}
-	// The key is optional: with one, a retry replays this reinstatement.
-	key := strings.TrimSpace(r.Header("Idempotency-Key"))
-	if len(key) > 200 {
-		r.ErrorCode(billing.CodeInvalidParam, "Idempotency-Key is at most 200 bytes")
-		return
-	}
-	svc, ok := billingService(r)
-	if !ok {
-		return
-	}
-	var actor string
-	if admin, ok := r.Staff(); ok {
-		actor = admin.Subject
-	}
-	grant, err := svc.ReinstateCreditGrant(r.Request.Context(), id, params.Reason, key, actor)
-	if err != nil {
-		writeMoneyError(r, err, "credit grant reinstatement failed")
 		return
 	}
 	r.SuccessJSON(grant)

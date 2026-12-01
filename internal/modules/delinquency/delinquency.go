@@ -1,6 +1,8 @@
-// Package delinquency owns the arrears delinquency state (current → grace →
-// delinquent per merchant, payer and currency), admission refusal for
-// delinquent payers, and a host-lifecycle event on every transition.
+// Package delinquency computes arrears delinquency (current, grace or
+// delinquent per merchant, customer and currency) from the customer's
+// overdue usage invoices and its policy at an instant, refuses delinquent
+// customers new spend, and tells the host and the customer of each
+// transition once. No state is stored: every reader computes it.
 //
 // Delinquency is how long a debt has gone unpaid, independent of why any
 // charge failed (the decline bucket); neither is inferred from the other. It
@@ -9,14 +11,17 @@
 package delinquency
 
 import (
+	"cmp"
 	"fmt"
-	"strings"
+	"slices"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/currency"
 )
 
-// State is the delinquency level for one (merchant, payer, currency).
+// State is the delinquency level for one (merchant, customer, currency).
 type State string
 
 const (
@@ -34,31 +39,12 @@ const (
 
 func (s State) String() string { return string(s) }
 
-// Valid reports whether s is one of the three declared states.
-func (s State) Valid() bool {
-	switch s {
-	case StateCurrent, StateGrace, StateDelinquent:
-		return true
-	}
-	return false
-}
-
-// ParseState maps a stored value onto a State, defaulting to current — an
-// unreadable state must never be read as "cut this customer off".
-func ParseState(v string) State {
-	s := State(strings.ToLower(strings.TrimSpace(v)))
-	if !s.Valid() {
-		return StateCurrent
-	}
-	return s
-}
-
 // DefaultGraceDays is the grace window of a merchant that declared none:
 // generous, since calling someone delinquent early cuts off a customer who
 // was going to pay.
 const DefaultGraceDays = 14
 
-// DefaultAmountFloor is the smallest overdue balance that can make a payer
+// DefaultAmountFloor is the smallest overdue balance that can make a customer
 // delinquent in a currency whose floor the merchant did not declare: one unit
 // of it, in its native units.
 func DefaultAmountFloor(code string) int64 {
@@ -73,13 +59,13 @@ func DefaultAmountFloor(code string) int64 {
 	return floor
 }
 
-// Policy is the merchant's declared delinquency policy.
+// Policy is the delinquency policy a customer's debt in one currency is held to.
 type Policy struct {
-	// GraceDays is how long past a usage invoice's due_at the payer keeps grace.
+	// GraceDays is how long past a usage invoice's due_at the customer keeps grace.
 	// Zero is a valid explicit choice: delinquent the moment it is overdue.
 	GraceDays int
 	// AmountFloor (native units of the debt's currency) is the smallest
-	// overdue balance that can escalate to delinquent; below it the payer
+	// overdue balance that can escalate to delinquent; below it the customer
 	// stays in grace.
 	AmountFloor int64
 }
@@ -99,46 +85,83 @@ func (p Policy) Validate() error {
 	return nil
 }
 
-// Exposure is the usage-invoice-derived input to a delinquency decision: how much a
-// payer owes past its due date, since when, and across how many usage invoices.
-type Exposure struct {
+// Invoice is an open usage invoice as delinquency reads it.
+type Invoice struct {
+	ID    uuid.UUID
+	DueAt time.Time
+	// Due is what is still owed on it.
+	Due int64
+	// Open is status open: one with a collection in flight is processing.
+	Open      bool
+	CreatedAt time.Time
+}
+
+// Status is a customer's delinquency in one currency at an instant, as its
+// invoices now stand.
+type Status struct {
+	State           State
+	OverdueAmount   int64
+	OverdueInvoices int
+	// OverdueStartedAt is the oldest overdue due date, from which grace
+	// counts; zero when current.
 	OverdueStartedAt time.Time
-	OverdueAmount    int64
-	OverdueInvoices  int
+	// Since is the onset of State: it holds just after Since. Zero when current.
+	Since time.Time
+	// Cause is the invoice whose falling due or grace end began State.
+	Cause uuid.UUID
 }
 
-// Owes reports whether there is any overdue debt at all.
-func (e Exposure) Owes() bool { return e.OverdueInvoices > 0 && e.OverdueAmount > 0 }
-
-// Classify is the decision: a pure function of usage invoice truth and policy. The
-// stored row only remembers when a state started and whether it was announced.
-// A debt below the floor is grace however old, so a rounding remnant never
-// cuts anyone off.
-func Classify(p Policy, e Exposure, now time.Time) State {
-	if !e.Owes() {
-		return StateCurrent
+// Compute is the decision, a pure function of the open invoices, the policy
+// and the instant. An invoice is overdue once at is past its due date; a debt
+// is delinquent once at is past the oldest one's grace end and the overdue sum
+// reaches the floor. A debt below the floor is grace however old, so a
+// rounding remnant never cuts anyone off.
+func Compute(p Policy, open []Invoice, at time.Time) Status {
+	var overdue []Invoice
+	for _, o := range open {
+		if o.Due > 0 && o.DueAt.Before(at) {
+			overdue = append(overdue, o)
+		}
 	}
-	if e.OverdueAmount < p.AmountFloor {
-		return StateGrace
+	if len(overdue) == 0 {
+		return Status{State: StateCurrent}
 	}
-	if now.Before(e.OverdueStartedAt.Add(p.Grace())) {
-		return StateGrace
+	slices.SortFunc(overdue, func(a, b Invoice) int {
+		return cmp.Or(a.DueAt.Compare(b.DueAt), slices.Compare(a.ID[:], b.ID[:]))
+	})
+	anchor := overdue[0]
+	st := Status{OverdueStartedAt: anchor.DueAt, OverdueInvoices: len(overdue)}
+	for _, o := range overdue {
+		st.OverdueAmount += o.Due
 	}
-	return StateDelinquent
+	graceEnd := anchor.DueAt.Add(p.Grace())
+	if st.OverdueAmount < p.AmountFloor || !at.After(graceEnd) {
+		st.State, st.Since, st.Cause = StateGrace, anchor.DueAt, anchor.ID
+		return st
+	}
+	// The invoice whose falling due brought the debt to the floor.
+	reached, sum := anchor, int64(0)
+	for _, o := range overdue {
+		if sum += o.Due; sum >= p.AmountFloor {
+			reached = o
+			break
+		}
+	}
+	st.State, st.Since, st.Cause = StateDelinquent, graceEnd, anchor.ID
+	if reached.DueAt.After(graceEnd) {
+		st.Since, st.Cause = reached.DueAt, reached.ID
+	}
+	return st
 }
 
-// withOverrides applies a bound billing policy's per-payer overrides on top of
-// the merchant-wide policy. -1 is the query's no-override sentinel; 0 is a
-// real "delinquent as soon as overdue".
-func (p Policy) withOverrides(graceDays int, amountFloor int64) (Policy, error) {
-	if graceDays >= 0 {
-		p.GraceDays = graceDays
+// timely reports whether time, not a change, began st: every invoice
+// counted at its onset existed then. One that did not was created or reopened
+// already overdue, and that change was the transition.
+func timely(st Status, open []Invoice) bool {
+	for _, o := range open {
+		if !o.DueAt.After(st.Since) && o.CreatedAt.After(st.Since) {
+			return false
+		}
 	}
-	if amountFloor >= 0 {
-		p.AmountFloor = amountFloor
-	}
-	if err := p.Validate(); err != nil {
-		return Policy{}, err
-	}
-	return p, nil
+	return true
 }

@@ -52,7 +52,7 @@ type NMIWebhookService struct {
 	DeduplicationService         *DeduplicationService
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	// NMIResolver arms the account's NMI client for the reads a notice needs
-	// (the vault behind an Account Updater notice).
+	// (a refund's original sale).
 	NMIResolver railresolve.NMIClientResolver
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -600,7 +600,8 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		Last4:      last4,
 		FromAt:     targetTs.Add(-7 * 24 * time.Hour),
 		ToAt:       targetTs.Add(7 * 24 * time.Hour),
-		TargetAt:   targetTs,
+		DayStart:   targetTs,
+		DayEnd:     targetTs.Add(24 * time.Hour),
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -608,32 +609,33 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		}
 		return nil, meta, err
 	}
-	matches := make([]nmiChargebackMatch, 0, len(rows))
-	for _, r := range rows {
-		m := nmiChargebackMatch{
-			PaymentID:            r.PaymentID,
-			PaymentTransactionID: r.PaymentTransactionID,
-			RailSubscriptionID:   r.RailSubscriptionID,
-			UserID:               r.UserID,
-			Amount:               r.Amount,
-			Currency:             r.Currency,
-			PurchasedAt:          r.PurchasedAt,
-			CardLast4:            r.CardLast4,
-		}
-		if r.SubscriptionID != nil {
-			m.SubscriptionID = *r.SubscriptionID
-		}
-		matches = append(matches, m)
-	}
-	if len(matches) == 0 {
+	if len(rows) == 0 {
 		return nil, meta, nil
 	}
-	if len(matches) > 1 {
+	r := rows[0]
+	// One customer's charge only: their unreversed charge nearest the day
+	// unless another ties with it, or their one candidate when none is left
+	// to reverse.
+	otherCustomer := r.CustomerCandidates != r.Candidates
+	tied := r.Unreversed && len(rows) > 1 && rows[1].Unreversed && rows[1].DayDistance == r.DayDistance
+	if otherCustomer || tied || (!r.Unreversed && r.Candidates != 1) {
 		meta["reconciliation_status"] = "ambiguous"
-		meta["candidate_count"] = len(matches)
+		meta["candidate_count"] = r.Candidates
 		return nil, meta, nil
 	}
-	match := &matches[0]
+	match := &nmiChargebackMatch{
+		PaymentID:            r.PaymentID,
+		PaymentTransactionID: r.PaymentTransactionID,
+		RailSubscriptionID:   r.RailSubscriptionID,
+		UserID:               r.UserID,
+		Amount:               r.Amount,
+		Currency:             r.Currency,
+		PurchasedAt:          r.PurchasedAt,
+		CardLast4:            r.CardLast4,
+	}
+	if r.SubscriptionID != nil {
+		match.SubscriptionID = *r.SubscriptionID
+	}
 
 	meta["reconciliation_status"] = "matched"
 	meta["matched_payment_id"] = match.PaymentID.String()
@@ -822,13 +824,33 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 		} else {
 			// The match is exact: the chargeback is the charge's amount in its currency.
 			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Amount, payments.ReversalChargeback); refundErr != nil {
-				effects.reconcileErrors++
-				cbMetadata["chargeback_payment_status"] = "failed"
-				cbMetadata["chargeback_payment_error"] = refundErr.Error()
-				entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
-				if effects.ledgerErr == nil {
-					effects.ledgerErr = entryLedgerErr
-					s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+				var refunded int64
+				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
+					mid, err := merchant.Require(ctx)
+					if err != nil {
+						return err
+					}
+					rows, err := s.DB.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &match.PaymentID})
+					if err != nil {
+						return fmt.Errorf("read refunds of NMI charged-back payment: %w", err)
+					}
+					for _, row := range rows {
+						if row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
+							refunded -= row.Amount
+						}
+					}
+				}
+				if refunded >= match.Amount {
+					cbMetadata["chargeback_payment_status"] = "already_refunded"
+				} else {
+					effects.reconcileErrors++
+					cbMetadata["chargeback_payment_status"] = "failed"
+					cbMetadata["chargeback_payment_error"] = refundErr.Error()
+					entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
+					if effects.ledgerErr == nil {
+						effects.ledgerErr = entryLedgerErr
+						s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+					}
 				}
 			} else {
 				cbMetadata["chargeback_payment_status"] = "recorded"
@@ -945,10 +967,16 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 		if errors.Is(entryLedgerErr, payments.ErrRefundExceedsPayment) {
 			action = fmt.Sprintf("NMI chargeback %s is on charge %s (transaction %s), whose refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. Contest the chargeback with your processor and cite the refund; if a refund of it is still unresolved, resolve that first. If you lose the chargeback, the loss is outside OpenRails' books.", cb.ID.Trimmed(), billing.PaymentID(match.PaymentID).String(), match.PaymentTransactionID)
 		}
+		key := ""
+		if psp, err := db.RequirePSPID(ctx); err == nil {
+			// A batch and an operator's attach of one chargeback are one loss.
+			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
+		}
 		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 			Action:            action,
 			Provider:          rail,
 			Operation:         "chargeback_reversal",
+			IdempotencyKey:    key,
 			TransactionID:     alertTransactionID,
 			CustomerID:        match.UserID,
 			OriginalPaymentID: &paymentID,
@@ -1117,6 +1145,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 	if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
+		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, run `openrails provider-refresh --merchant NAME`: it records the refund from NMI's own transaction records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),
 		TransactionID: txnID,
 		Err:           err,
 		Metadata: map[string]any{
@@ -1179,7 +1208,6 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 	if _, err := s.normalizedRail(); err != nil {
 		return err
 	}
-	var voidedSubscriptionID *uuid.UUID
 	if s.PaymentService != nil && txnID != "" {
 		originalPayment, paymentErr := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(s.Rail), txnID)
 		if paymentErr != nil && !db.IsNotFound(paymentErr) {
@@ -1203,10 +1231,6 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 					return fmt.Errorf("record void reversal: %w", refundErr)
 				}
 			}
-			if originalPayment.SubscriptionID != nil {
-				id := *originalPayment.SubscriptionID
-				voidedSubscriptionID = &id
-			}
 		} else {
 			// The void may race the sale webhook: a retryable error (NMI
 			// redelivers on non-2xx) applies it once the sale lands.
@@ -1215,19 +1239,6 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 			}
 			s.Log.WarnContext(ctx, "Unable to resolve original payment for NMI void", "transaction_id", txnID)
 			return fmt.Errorf("unable to resolve original payment for NMI void transaction %q", txnID)
-		}
-	}
-	if voidedSubscriptionID != nil && s.SubscriptionLifecycleService != nil {
-		rail := models.Rail(s.Rail)
-		reason := "NMI void processed"
-		if err := s.SubscriptionLifecycleService.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
-			SubscriptionID: voidedSubscriptionID,
-			Rail:           &rail,
-			CancelType:     models.CancelTypeMerchant,
-			CancelFeedback: &reason,
-			RevokeAccess:   true,
-		}); err != nil {
-			return fmt.Errorf("cancel membership after NMI void: %w", err)
 		}
 	}
 

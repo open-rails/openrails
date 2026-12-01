@@ -1,13 +1,12 @@
 import type {
   Allowance,
   Meter,
-  MeterRateCard,
+  MeteredPrice,
+  Price,
   RatePrice,
 } from "#orck/client/generated/wire"
-import type {
-  DefaultUsageRateCardRequest,
-  UsageMeterRequest,
-} from "#orck/admin/lib/api/endpoints"
+import { isAmount } from "#orck/lib/money"
+import type { UsageMeterRequest } from "#orck/admin/lib/api/endpoints"
 import {
   currencyScale,
   formatNativeAmount,
@@ -44,7 +43,7 @@ export interface MeterFormValues {
 
 export type AllowanceMode = "none" | "included"
 
-export interface RateCardFormValues {
+export interface MeteredPriceFormValues {
   productId: string
   model: "per_unit" | "tiered" | "package" | "dynamic"
   currency: string
@@ -55,7 +54,7 @@ export interface RateCardFormValues {
   matrixEnabled: boolean
   matrixDimension: string
   matrixCells: MatrixCellRow[]
-  tierMode: "graduated"
+  tierMode: "graduated" | "volume"
   tiers: TierRow[]
   packageAmount: string
   packageSize: string
@@ -65,12 +64,12 @@ export interface RateCardFormValues {
   allowanceIncluded: string
 }
 
-export class RateCardFormError extends Error {
+export class MeteredPriceFormError extends Error {
   readonly fieldId: string
 
   constructor(fieldId: string, message: string) {
     super(message)
-    this.name = "RateCardFormError"
+    this.name = "MeteredPriceFormError"
     this.fieldId = fieldId
   }
 }
@@ -136,26 +135,24 @@ export function buildMeterRequest(values: MeterFormValues): {
   }
 }
 
-export function rateCardFormValues(
-  card?: Pick<
-    MeterRateCard,
-    "product_id" | "filter" | "price" | "allowance"
-  > | null
-): RateCardFormValues {
-  const price = card?.price
-  const matrix = price?.per_unit?.matrix
+export function meteredPriceFormValues(
+  price?: Price | null
+): MeteredPriceFormValues {
+  const card = price?.metered
+  const pricing = card?.pricing
+  const matrix = pricing?.per_unit?.matrix
   const allowance = card?.allowance
   const allowanceMode: AllowanceMode =
     allowance?.included !== undefined ? "included" : "none"
-  const currency = price?.currency ?? "USD"
+  const currency = price ? (price.currency ?? "") : "USD"
   return {
-    productId: card?.product_id ?? "",
-    model: price?.model && price.model !== "flat" ? price.model : "per_unit",
+    productId: price?.product_id ?? "",
+    model: pricing?.model ?? "per_unit",
     currency,
-    unitAmount: moneyToInput(currency, price?.per_unit?.unit_amount),
-    divideBy: integerToInput(price?.per_unit?.divide_by, "1"),
-    round: price?.per_unit?.round ?? "half_up",
-    maximumAmount: moneyToInput(currency, price?.per_unit?.maximum_amount),
+    unitAmount: moneyToInput(currency, pricing?.per_unit?.unit_amount),
+    divideBy: integerToInput(pricing?.per_unit?.divide_by, "1"),
+    round: pricing?.per_unit?.round ?? "half_up",
+    maximumAmount: moneyToInput(currency, pricing?.per_unit?.maximum_amount),
     matrixEnabled: Boolean(matrix),
     matrixDimension: matrix?.dimension ?? "",
     matrixCells: Object.entries(matrix?.cells ?? {}).map(([key, cell]) => ({
@@ -163,9 +160,9 @@ export function rateCardFormValues(
       unitAmount: moneyToInput(currency, cell.unit_amount),
       maximumAmount: moneyToInput(currency, cell.maximum_amount),
     })),
-    tierMode: "graduated",
+    tierMode: pricing?.tiered?.mode ?? "graduated",
     tiers: (
-      price?.tiered?.tiers ?? [
+      pricing?.tiered?.tiers ?? [
         { up_to: null, unit_amount: "0", flat_amount: "0" },
       ]
     ).map((tier) => ({
@@ -173,9 +170,9 @@ export function rateCardFormValues(
       unitAmount: moneyToInput(currency, tier.unit_amount),
       flatAmount: moneyToInput(currency, tier.flat_amount),
     })),
-    packageAmount: moneyToInput(currency, price?.package?.amount),
-    packageSize: integerToInput(price?.package?.package_size, "1"),
-    freeUnits: integerToInput(price?.package?.free_units),
+    packageAmount: moneyToInput(currency, pricing?.package?.amount),
+    packageSize: integerToInput(pricing?.package?.package_size, "1"),
+    freeUnits: integerToInput(pricing?.package?.free_units),
     filters: Object.entries(card?.filter ?? {}).map(([key, values]) => ({
       key,
       value: values.join(", "),
@@ -185,30 +182,47 @@ export function rateCardFormValues(
   }
 }
 
-export function buildRateCardRequest(
-  values: RateCardFormValues
-): DefaultUsageRateCardRequest {
-  if (!values.productId) rateCardError("rate-product", "Select a product.")
+export type MeteredPriceDraft = {
+  product_id: string
+  currency?: string
+  terms: Omit<MeteredPrice, "meter">
+}
+
+export function buildMeteredPriceRequest(
+  values: MeteredPriceFormValues
+): MeteredPriceDraft {
+  if (!values.productId) meteredPriceError("rate-product", "Select a product.")
   const currency = values.currency.trim().toUpperCase()
-  if (currencyScale(currency) === undefined) {
-    rateCardError(
+  if (
+    currency &&
+    currencyScale(currency) === undefined &&
+    !/^[A-Z][A-Z0-9]{3,11}$/.test(currency)
+  ) {
+    meteredPriceError(
       "rate-currency",
       `Use a supported currency: ${supportedCurrencies.join(", ")}.`
     )
   }
 
   const price = buildPrice(values, currency)
-  const allowance = values.model === "dynamic" ? undefined : buildAllowance(values)
+  const allowance =
+    values.model === "dynamic" ? undefined : buildAllowance(values)
   return {
     product_id: values.productId,
-    filter: filterRowsToMap(values.filters),
-    price,
-    ...(allowance ? { allowance } : {}),
+    currency: currency || undefined,
+    terms: {
+      filter: filterRowsToMap(values.filters),
+      pricing: price,
+      ...(allowance ? { allowance } : {}),
+    },
   }
 }
 
-function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
-  if (values.model === "dynamic") return { model: "dynamic", currency }
+function buildPrice(
+  values: MeteredPriceFormValues,
+  currency: string
+): RatePrice {
+  if (values.model === "dynamic") return { model: "dynamic" }
   if (values.model === "per_unit") {
     const divideBy = positiveInteger(
       values.divideBy,
@@ -224,10 +238,10 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
     if (values.matrixEnabled) {
       const dimension = values.matrixDimension.trim()
       if (!dimension) {
-        rateCardError("matrix-dimension", "Select a matrix dimension.")
+        meteredPriceError("matrix-dimension", "Select a matrix dimension.")
       }
       if (values.matrixCells.length === 0) {
-        rateCardError("matrix-add-cell", "Add at least one matrix cell.")
+        meteredPriceError("matrix-add-cell", "Add at least one matrix cell.")
       }
       const cells: NonNullable<
         NonNullable<RatePrice["per_unit"]>["matrix"]
@@ -236,13 +250,13 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
         const key = row.key.trim()
         const fieldPrefix = `matrix-cell-${index}`
         if (!key) {
-          rateCardError(
+          meteredPriceError(
             `${fieldPrefix}-value`,
             "Each matrix cell needs a value."
           )
         }
         if (cells[key]) {
-          rateCardError(
+          meteredPriceError(
             `${fieldPrefix}-value`,
             `Duplicate matrix value “${key}”.`
           )
@@ -274,7 +288,6 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
       }
       return {
         model: "per_unit",
-        currency,
         per_unit: {
           divide_by: divideBy,
           round: values.round,
@@ -285,7 +298,6 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
     }
     return {
       model: "per_unit",
-      currency,
       per_unit: {
         unit_amount: requiredMoney(
           currency,
@@ -303,19 +315,19 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
 
   if (values.model === "tiered") {
     if (values.tiers.length === 0) {
-      rateCardError("tier-add", "Add at least one tier.")
+      meteredPriceError("tier-add", "Add at least one tier.")
     }
     const tiers = values.tiers.map((row, index) => {
       const last = index === values.tiers.length - 1
       const upTo = row.upTo.trim()
       if (last && upTo) {
-        rateCardError(
+        meteredPriceError(
           `tier-${index}-limit`,
           "The final tier must be unbounded."
         )
       }
       if (!last && !upTo) {
-        rateCardError(
+        meteredPriceError(
           `tier-${index}-limit`,
           "Only the final tier can be unbounded."
         )
@@ -345,19 +357,17 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
     })
     for (let index = 1; index < tiers.length - 1; index += 1) {
       if ((tiers[index].up_to ?? 0) <= (tiers[index - 1].up_to ?? 0)) {
-        rateCardError(`tier-${index}-limit`, "Tier limits must increase.")
+        meteredPriceError(`tier-${index}-limit`, "Tier limits must increase.")
       }
     }
     return {
       model: "tiered",
-      currency,
       tiered: { mode: values.tierMode, tiers },
     }
   }
 
   return {
     model: "package",
-    currency,
     package: {
       amount: requiredMoney(
         currency,
@@ -375,7 +385,7 @@ function buildPrice(values: RateCardFormValues, currency: string): RatePrice {
   }
 }
 
-function buildAllowance(values: RateCardFormValues): Allowance | undefined {
+function buildAllowance(values: MeteredPriceFormValues): Allowance | undefined {
   if (values.allowanceMode === "none") return undefined
   return {
     included: optionalWhole(
@@ -406,19 +416,19 @@ function filterRowsToMap(rows: KeyValueRow[]): Record<string, string[]> {
       ...new Set(row.value.split(",").map((value) => value.trim())),
     ].filter(Boolean)
     if (!key) {
-      rateCardError(
+      meteredPriceError(
         `filter-${index}-dimension`,
         "Select a dimension for this filter."
       )
     }
     if (values.length === 0) {
-      rateCardError(
+      meteredPriceError(
         `filter-${index}-values`,
         "Enter at least one value for this filter."
       )
     }
     if (result[key]) {
-      rateCardError(
+      meteredPriceError(
         `filter-${index}-dimension`,
         `Duplicate filter dimension “${key}”.`
       )
@@ -435,13 +445,19 @@ function requiredMoney(
   fieldId: string,
   allowZero = false
 ): string {
-  const amount = nativeAmountFromInput(value, currency)
+  const raw = value.trim()
+  const amount =
+    currencyScale(currency) === undefined
+      ? isAmount(raw)
+        ? raw
+        : null
+      : nativeAmountFromInput(raw, currency)
   if (
     amount === null ||
     BigInt(amount) < 0n ||
     (!allowZero && BigInt(amount) === 0n)
   ) {
-    rateCardError(
+    meteredPriceError(
       fieldId,
       `${label} must be ${allowZero ? "zero or more" : "greater than zero"}.`
     )
@@ -466,7 +482,7 @@ function positiveInteger(
 ): number {
   const amount = Number(value)
   if (!Number.isSafeInteger(amount) || amount <= 0) {
-    rateCardError(fieldId, `${label} must be a positive whole number.`)
+    meteredPriceError(fieldId, `${label} must be a positive whole number.`)
   }
   return amount
 }
@@ -475,39 +491,47 @@ function optionalWhole(value: string, label: string, fieldId: string): number {
   if (!value.trim()) return 0
   const amount = Number(value)
   if (!Number.isSafeInteger(amount) || amount < 0) {
-    rateCardError(fieldId, `${label} must be zero or a positive whole number.`)
+    meteredPriceError(
+      fieldId,
+      `${label} must be zero or a positive whole number.`
+    )
   }
   return amount
 }
 
-function rateCardError(fieldId: string, message: string): never {
-  throw new RateCardFormError(fieldId, message)
+function meteredPriceError(fieldId: string, message: string): never {
+  throw new MeteredPriceFormError(fieldId, message)
 }
 
 function moneyToInput(currency: string, value?: string): string {
-  return value && value !== "0" ? nativeAmountToInput(value, currency) : ""
+  if (!value || value === "0") return ""
+  return currencyScale(currency) === undefined
+    ? value
+    : nativeAmountToInput(value, currency)
 }
 
 function integerToInput(value?: number, fallback = ""): string {
   return value ? String(value) : fallback
 }
 
-export function summarizeRateCard(card?: MeterRateCard | null): string {
-  if (!card) return "Not priced"
-  const { price } = card
-  const currency = price.currency ?? ""
-  if (price.model === "dynamic") return `Event amount · ${currency}`
-  if (price.model === "per_unit" && price.per_unit) {
-    if (price.per_unit.matrix) {
-      return `${Object.keys(price.per_unit.matrix.cells ?? {}).length} matrix rates · ${currency}`
+export function summarizeMeteredPrice(
+  price?: Pick<Price, "metered" | "currency"> | null
+): string {
+  if (!price?.metered) return "Not priced"
+  const { pricing } = price.metered
+  const currency = price.currency ?? "event currency"
+  if (pricing.model === "dynamic") return `Event amount · ${currency}`
+  if (pricing.model === "per_unit" && pricing.per_unit) {
+    if (pricing.per_unit.matrix) {
+      return `${Object.keys(pricing.per_unit.matrix.cells ?? {}).length} matrix rates · ${currency}`
     }
-    return `${formatNativeAmount(price.per_unit.unit_amount ?? "0", currency)} per ${price.per_unit.divide_by || 1} units`
+    return `${formatNativeAmount(pricing.per_unit.unit_amount ?? "0", currency)} per ${pricing.per_unit.divide_by || 1} units`
   }
-  if (price.model === "tiered" && price.tiered) {
-    return `${price.tiered.tiers?.length ?? 0} ${price.tiered.mode} tiers · ${currency}`
+  if (pricing.model === "tiered" && pricing.tiered) {
+    return `${pricing.tiered.tiers?.length ?? 0} ${pricing.tiered.mode} tiers · ${currency}`
   }
-  if (price.model === "package" && price.package) {
-    return `${formatNativeAmount(price.package.amount ?? "0", currency)} per ${(price.package.package_size ?? 1).toLocaleString()} units`
+  if (pricing.model === "package" && pricing.package) {
+    return `${formatNativeAmount(pricing.package.amount ?? "0", currency)} per ${(pricing.package.package_size ?? 1).toLocaleString()} units`
   }
   return `Unsupported price · ${currency}`
 }

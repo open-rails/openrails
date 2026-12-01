@@ -17,9 +17,6 @@ SELECT
     (a.credits_posted - a.debits_posted)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, $1::timestamptz) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = a.merchant_id AND rc.customer_id = a.customer_id AND rc.currency = a.currency AND rc.stopped_at IS NULL), 0)::bigint AS accrued,
     -- A revoked collection agreement leaves only the balance to spend.
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
@@ -37,15 +34,14 @@ LEFT JOIN billing.ledger_accounts ar
  AND ar.customer_id = a.customer_id
  AND ar.currency = a.currency
  AND ar.account_type = 'customer_owed'
-WHERE a.merchant_id = $2::uuid
-  AND a.customer_id = $3::uuid
-  AND a.currency = $4::text
+WHERE a.merchant_id = $1::uuid
+  AND a.customer_id = $2::uuid
+  AND a.currency = $3::text
   AND a.account_type = 'customer_units'
 LIMIT 1
 `
 
 type GetAdmissionCapacityParams struct {
-	AsOf       time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
@@ -54,28 +50,21 @@ type GetAdmissionCapacityParams struct {
 type GetAdmissionCapacityRow struct {
 	Balance             int64
 	Pending             int64
-	Accrued             int64
 	BillingMode         string
 	CreditLimitAmount   int64
 	CreditLimitOverride bool
 	OutstandingOwed     int64
 }
 
-// Affordability snapshot: customer_units counters, pending usage and
-// running-charge accrual (as GetUnpostedAmounts reads them), money_settings
-// (missing = prepaid, no credit line) and outstanding owed.
+// Affordability snapshot: customer_units counters, pending usage,
+// money_settings (missing = prepaid, no credit line) and outstanding owed;
+// the running charges' accrual is ledger.Accrued's.
 func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapacityParams) (GetAdmissionCapacityRow, error) {
-	row := q.db.QueryRow(ctx, getAdmissionCapacity,
-		arg.AsOf,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
+	row := q.db.QueryRow(ctx, getAdmissionCapacity, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i GetAdmissionCapacityRow
 	err := row.Scan(
 		&i.Balance,
 		&i.Pending,
-		&i.Accrued,
 		&i.BillingMode,
 		&i.CreditLimitAmount,
 		&i.CreditLimitOverride,
@@ -124,43 +113,23 @@ func (q *Queries) GetMoneyAccountSettings(ctx context.Context, arg GetMoneyAccou
 	return i, err
 }
 
-const getUnpostedAmounts = `-- name: GetUnpostedAmounts :one
-SELECT
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = $1::uuid AND p.customer_id = $2::uuid AND p.currency = $3::text), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, COALESCE($4::timestamptz, $5::timestamptz)) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = $1::uuid AND rc.customer_id = $2::uuid AND rc.currency = $3::text AND rc.stopped_at IS NULL), 0)::bigint AS accrued
+const getPendingUsage = `-- name: GetPendingUsage :one
+SELECT COALESCE(SUM(p.amount), 0)::bigint AS pending FROM billing.usage_totals p
+WHERE p.merchant_id = $1::uuid AND p.customer_id = $2::uuid AND p.currency = $3::text
 `
 
-type GetUnpostedAmountsParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Currency    string
-	AccruedAsOf *time.Time
-	AsOf        time.Time
+type GetPendingUsageParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
 }
 
-type GetUnpostedAmountsRow struct {
-	Pending int64
-	Accrued int64
-}
-
-// What the ledger has not taken of a customer's balance: pending usage at its
-// provisional prices, and what running charges accrued since their last
-// posting. A posting through an instant reads the accrual as of it
-// (accrued_as_of); every other read, as of as_of.
-func (q *Queries) GetUnpostedAmounts(ctx context.Context, arg GetUnpostedAmountsParams) (GetUnpostedAmountsRow, error) {
-	row := q.db.QueryRow(ctx, getUnpostedAmounts,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.AccruedAsOf,
-		arg.AsOf,
-	)
-	var i GetUnpostedAmountsRow
-	err := row.Scan(&i.Pending, &i.Accrued)
-	return i, err
+// A customer's usage not yet posted, at its provisional prices.
+func (q *Queries) GetPendingUsage(ctx context.Context, arg GetPendingUsageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getPendingUsage, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var pending int64
+	err := row.Scan(&pending)
+	return pending, err
 }
 
 const insertMoneyAccountSettingsIfAbsent = `-- name: InsertMoneyAccountSettingsIfAbsent :execrows
@@ -191,6 +160,56 @@ func (q *Queries) InsertMoneyAccountSettingsIfAbsent(ctx context.Context, arg In
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const listAccruingRunningCharges = `-- name: ListAccruingRunningCharges :many
+SELECT customer_id, rate_per_hour, started_at, stopped_at, posted_amount
+FROM billing.running_charges
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND currency = $3::text AND stopped_at IS DISTINCT FROM posted_through_at
+ORDER BY customer_id, id
+`
+
+type ListAccruingRunningChargesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+}
+
+type ListAccruingRunningChargesRow struct {
+	CustomerID   uuid.UUID
+	RatePerHour  int64
+	StartedAt    time.Time
+	StoppedAt    *time.Time
+	PostedAmount int64
+}
+
+// Customers' running charges in a currency with accrual not yet posted: what
+// ledger.Accrued prices.
+func (q *Queries) ListAccruingRunningCharges(ctx context.Context, arg ListAccruingRunningChargesParams) ([]ListAccruingRunningChargesRow, error) {
+	rows, err := q.db.Query(ctx, listAccruingRunningCharges, arg.MerchantID, arg.CustomerIds, arg.Currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAccruingRunningChargesRow
+	for rows.Next() {
+		var i ListAccruingRunningChargesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.RatePerHour,
+			&i.StartedAt,
+			&i.StoppedAt,
+			&i.PostedAmount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCustomerSettingsAccounts = `-- name: ListCustomerSettingsAccounts :many
@@ -255,7 +274,7 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.owed_items
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-      AND invoice_id IS NULL AND status = 'pending'
+      AND invoice_id IS NULL
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
@@ -492,14 +511,11 @@ SELECT
     COALESCE(a.credits_posted - a.debits_posted, 0)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, $3::timestamptz) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = $1::uuid AND rc.customer_id = c.id AND rc.currency = $2::text AND rc.stopped_at IS NULL), 0)::bigint AS accrued,
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
     COALESCE(GREATEST(ar.debits_posted - ar.credits_posted, 0), 0)::bigint AS outstanding_owed
-FROM unnest($4::uuid[]) AS c(id)
+FROM unnest($3::uuid[]) AS c(id)
 LEFT JOIN billing.ledger_accounts a
   ON a.merchant_id = $1::uuid AND a.customer_id = c.id
  AND a.currency = $2::text AND a.account_type = 'customer_units'
@@ -513,7 +529,6 @@ LEFT JOIN billing.ledger_accounts ar
 type ListViewCapacitiesParams struct {
 	MerchantID  uuid.UUID
 	Currency    string
-	AsOf        time.Time
 	CustomerIds []uuid.UUID
 }
 
@@ -521,7 +536,6 @@ type ListViewCapacitiesRow struct {
 	CustomerID          uuid.UUID
 	Balance             int64
 	Pending             int64
-	Accrued             int64
 	BillingMode         string
 	CreditLimitAmount   int64
 	CreditLimitOverride bool
@@ -531,12 +545,7 @@ type ListViewCapacitiesRow struct {
 // GetAdmissionCapacity for many customers in one currency, as gates' views
 // start from. A customer with no balance account has none.
 func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacitiesParams) ([]ListViewCapacitiesRow, error) {
-	rows, err := q.db.Query(ctx, listViewCapacities,
-		arg.MerchantID,
-		arg.Currency,
-		arg.AsOf,
-		arg.CustomerIds,
-	)
+	rows, err := q.db.Query(ctx, listViewCapacities, arg.MerchantID, arg.Currency, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +557,6 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 			&i.CustomerID,
 			&i.Balance,
 			&i.Pending,
-			&i.Accrued,
 			&i.BillingMode,
 			&i.CreditLimitAmount,
 			&i.CreditLimitOverride,
@@ -680,38 +688,55 @@ func (q *Queries) SetMoneyAccountCreditLimit(ctx context.Context, arg SetMoneyAc
 	return err
 }
 
-const setMoneyAccountDefaultPaymentMethod = `-- name: SetMoneyAccountDefaultPaymentMethod :execrows
-UPDATE billing.money_settings
-SET default_payment_method_id = $3,
-    updated_at = $4
-WHERE merchant_id = $1
-  AND customer_id = $2
-  AND currency = $5
-  AND set_config('openrails.subscription_history', $6::text, true) IS NOT NULL
+const setMoneyAccountDefaultPaymentMethod = `-- name: SetMoneyAccountDefaultPaymentMethod :many
+WITH prior AS (
+    SELECT default_payment_method_id FROM billing.money_settings
+    WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
+    FOR UPDATE
+)
+UPDATE billing.money_settings ms
+SET default_payment_method_id = $1::uuid,
+    updated_at = $2
+FROM prior
+WHERE ms.merchant_id = $3::uuid
+  AND ms.customer_id = $4::uuid
+  AND ms.currency = $5::text
+RETURNING prior.default_payment_method_id AS prior_payment_method_id
 `
 
 type SetMoneyAccountDefaultPaymentMethodParams struct {
-	MerchantID         uuid.UUID
-	CustomerID         uuid.UUID
-	PaymentMethodID    *uuid.UUID
-	Now                time.Time
-	Currency           string
-	HistoryAttribution string
+	PaymentMethodID *uuid.UUID
+	Now             time.Time
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
 }
 
-func (q *Queries) SetMoneyAccountDefaultPaymentMethod(ctx context.Context, arg SetMoneyAccountDefaultPaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setMoneyAccountDefaultPaymentMethod,
-		arg.MerchantID,
-		arg.CustomerID,
+// The customer's default card in the currency; returns the one it replaced.
+func (q *Queries) SetMoneyAccountDefaultPaymentMethod(ctx context.Context, arg SetMoneyAccountDefaultPaymentMethodParams) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, setMoneyAccountDefaultPaymentMethod,
 		arg.PaymentMethodID,
 		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
 		arg.Currency,
-		arg.HistoryAttribution,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []*uuid.UUID
+	for rows.Next() {
+		var prior_payment_method_id *uuid.UUID
+		if err := rows.Scan(&prior_payment_method_id); err != nil {
+			return nil, err
+		}
+		items = append(items, prior_payment_method_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setMoneyAccountTier = `-- name: SetMoneyAccountTier :exec

@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -118,7 +119,7 @@ func (e *Executor) ApproveSet(ctx context.Context, ids []uuid.UUID, actor, notes
 }
 
 // ofKinds are the proposals among ids whose change is of a kind kinds lists,
-// in ids' invoice.
+// in ids' order.
 func (e *Executor) ofKinds(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, kinds []billing.ChangeKind) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return ids, nil
@@ -288,7 +289,7 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		var page billing.ListPage[billing.Finding]
 		for _, row := range rows {
 			if strings.HasPrefix(row.FindingType, "pull.") {
-				page.Items = append(page.Items, reconcile.FindingRecordFromRow(row).View())
+				page.Items = append(page.Items, reconcile.FindingRecordFromRow(row, e.now()).View())
 			}
 		}
 		return page, nil
@@ -322,17 +323,13 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		source := string(p.Source)
 		params.Source = &source
 	}
-	if !p.Pull.IsZero() {
-		pull := p.Pull.UUID()
-		params.PullID = &pull
-	}
 	rows, err := q.ListProposals(ctx, params)
 	if err != nil {
 		return billing.ListPage[billing.Finding]{}, err
 	}
 	records := make([]reconcile.FindingRecord, len(rows))
 	for i, row := range rows {
-		records[i] = reconcile.FindingRecordFromRow(row)
+		records[i] = reconcile.FindingRecordFromRow(row, e.now())
 	}
 	cut := pagination.Cut(records, limit, func(f reconcile.FindingRecord) any {
 		return position{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
@@ -449,9 +446,11 @@ func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolut
 	if actor != "" {
 		actorPtr = &actor
 	}
-	n, err := q.ResolveProposal(ctx, gen.ResolveProposalParams{
-		MerchantID: mid, ID: id, Resolution: resolution, OperatorNotes: notesPtr, ResolvedBy: actorPtr,
-		ApprovalRunID: run, ResolutionEvidence: marshal(evidence), Now: now, FromDismissed: fromDismissed,
+	n, err := findings.CloseWith(ctx, q, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveProposal(ctx, gen.ResolveProposalParams{
+			MerchantID: mid, ID: id, Resolution: resolution, OperatorNotes: notesPtr, ResolvedBy: actorPtr,
+			ApprovalRunID: run, ResolutionEvidence: marshal(evidence), Now: now, FromDismissed: fromDismissed,
+		})
 	})
 	if err != nil {
 		return err
@@ -466,7 +465,7 @@ func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolut
 func (e *Executor) attachFinding(ctx context.Context, mid uuid.UUID, r *billing.ProposalResult) {
 	rows, err := e.DB.Gen(ctx).ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: []uuid.UUID{r.ID.UUID()}})
 	if err == nil && len(rows) == 1 {
-		f := reconcile.FindingRecordFromRow(rows[0]).View()
+		f := reconcile.FindingRecordFromRow(rows[0], e.now()).View()
 		r.Finding = &f
 	}
 }

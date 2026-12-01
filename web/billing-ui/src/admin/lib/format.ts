@@ -261,8 +261,54 @@ export function formatDate(iso?: string | null): string {
   })
 }
 
+// formatDay is a date without its time: "Dec 2, 2026".
+export function formatDay(iso?: string | null): string {
+  if (!iso) return "—"
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "—"
+  return d.toLocaleDateString(undefined, { dateStyle: "medium" })
+}
+
+// TermsLike is what a subscription bills each cycle (Subscription.terms).
+export interface TermsLike {
+  amount: string
+  currency: string
+  interval_months: number | null
+  interval_hours: number | null
+  monthly_amount: string
+}
+
+// formatMoneyCode is an amount to its currency's minor unit with its code:
+// "$19.00 USD". Exact amounts are formatNativeAmount's.
+export function formatMoneyCode(amount: MoneyAmount, currency: string) {
+  return `${formatSummaryAmount(amount, currency)} ${currency.toUpperCase()}`
+}
+
+// cycleLabel names a cycle: "month", "3 months", "week", "30 days".
+export function cycleLabel(months: number | null, hours: number | null) {
+  const n = (count: number, unit: string) =>
+    count === 1 ? unit : `${count} ${unit}s`
+  if (months) return months % 12 === 0 ? n(months / 12, "year") : n(months, "month")
+  if (!hours) return "cycle"
+  if (hours % 168 === 0) return n(hours / 168, "week")
+  if (hours % 24 === 0) return n(hours / 24, "day")
+  return n(hours, "hour")
+}
+
+// formatMonthly is what terms bill over a month: "$19.00 USD / month".
+export function formatMonthly(terms: TermsLike): string {
+  return `${formatMoneyCode(terms.monthly_amount, terms.currency)} / month`
+}
+
+// formatCycle is what terms bill each cycle: "$49.00 USD every 3 months".
+export function formatCycle(terms: TermsLike): string {
+  return `${formatMoneyCode(terms.amount, terms.currency)} every ${cycleLabel(terms.interval_months, terms.interval_hours)}`
+}
+
 // formatCard names a card by brand and last four digits.
-export function formatCard(card?: CardDetails | null): string {
+export function formatCard(
+  card?: Pick<CardDetails, "brand" | "last4"> | null
+): string {
   return card?.last4
     ? `${cardBrandLabel(card.brand) ?? "Card"} ••••${card.last4}`
     : "—"
@@ -276,24 +322,40 @@ export function shortId(id: string, n = 8): string {
   return id.length > n ? `${id.slice(0, n)}…` : id
 }
 
-// customerName names a customer by its directory contact, else its id.
-export function customerName(c: {
-  id: string
-  contact: { email: string | null; name: string | null } | null
-}): string {
-  return c.contact?.name || c.contact?.email || shortId(c.id, 13)
+// ContactLike is the part of a customer's contact that names it.
+export type ContactLike = Pick<
+  CustomerContact,
+  "username" | "email" | "name"
+> | null
+
+// customerLabel names a customer as its merchant knows it: username, then
+// email, then name; "" when its contact holds none. A list never names a
+// customer by id; its own page shows the id apart.
+export function customerLabel(contact?: ContactLike): string {
+  return contact?.username || contact?.email || contact?.name || ""
 }
 
-// rowCustomer names a list row's customer by its directory contact, else its
-// id.
-export function rowCustomer(row: {
-  customer_id: string
-  customer_contact?: CustomerContact
-}): string {
-  return customerName({
-    id: row.customer_id,
-    contact: row.customer_contact ?? null,
-  })
+const RAIL_NAMES: Record<string, string> = {
+  nmi: "NMI",
+  stripe: "Stripe",
+  ccbill: "CCBill",
+  solana: "Solana",
+}
+
+// railLabel names a rail as its provider does.
+export function railLabel(rail?: string | null): string {
+  if (!rail) return "—"
+  return RAIL_NAMES[rail] ?? rail.charAt(0).toUpperCase() + rail.slice(1)
+}
+
+// totalSpent is what a customer paid, net of refunds and chargebacks, in
+// each currency it paid in.
+export function totalSpent(customer: {
+  trust_levels: { currency: string; net_paid_amount: string }[]
+}): { currency: string; amount: string }[] {
+  return customer.trust_levels
+    .filter((t) => BigInt(t.net_paid_amount) !== 0n)
+    .map((t) => ({ currency: t.currency, amount: t.net_paid_amount }))
 }
 
 // timeAgo renders a compact relative time ("3m", "2h", "5d") for feeds like the

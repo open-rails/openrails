@@ -66,23 +66,6 @@ func (q *Queries) CatalogLimitHasWindows(ctx context.Context, arg CatalogLimitHa
 	return exists, err
 }
 
-const deleteCatalogProductLimit = `-- name: DeleteCatalogProductLimit :exec
-DELETE FROM billing.catalog_product_limits
-WHERE merchant_id = $1::uuid AND product_id = $2::uuid
-  AND limit_key = $3::text
-`
-
-type DeleteCatalogProductLimitParams struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	LimitKey   string
-}
-
-func (q *Queries) DeleteCatalogProductLimit(ctx context.Context, arg DeleteCatalogProductLimitParams) error {
-	_, err := q.db.Exec(ctx, deleteCatalogProductLimit, arg.MerchantID, arg.ProductID, arg.LimitKey)
-	return err
-}
-
 const deleteCustomerLimitOverride = `-- name: DeleteCustomerLimitOverride :exec
 DELETE FROM billing.customer_limit_overrides
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
@@ -134,9 +117,10 @@ func (q *Queries) EnsureLimitWindow(ctx context.Context, arg EnsureLimitWindowPa
 }
 
 const getCatalogLimit = `-- name: GetCatalogLimit :one
-SELECT key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts, revision, created_at, updated_at
-FROM billing.catalog_limits
-WHERE merchant_id = $1::uuid AND key = $2::text
+SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_product_limits l
+JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+WHERE l.merchant_id = $1::uuid AND l.key = $2::text
 `
 
 type GetCatalogLimitParams struct {
@@ -146,12 +130,15 @@ type GetCatalogLimitParams struct {
 
 type GetCatalogLimitRow struct {
 	Key           string
+	ProductID     uuid.UUID
+	ProductKey    string
+	MeterKey      *string
+	Capacity      int64
 	Unit          string
 	ResetKind     string
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Counts        []byte
 	Revision      int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -162,12 +149,15 @@ func (q *Queries) GetCatalogLimit(ctx context.Context, arg GetCatalogLimitParams
 	var i GetCatalogLimitRow
 	err := row.Scan(
 		&i.Key,
+		&i.ProductID,
+		&i.ProductKey,
+		&i.MeterKey,
+		&i.Capacity,
 		&i.Unit,
 		&i.ResetKind,
 		&i.WindowSeconds,
 		&i.ResetAnchor,
 		&i.Overrun,
-		&i.Counts,
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -176,7 +166,7 @@ func (q *Queries) GetCatalogLimit(ctx context.Context, arg GetCatalogLimitParams
 }
 
 const getLimitAdjustment = `-- name: GetLimitAdjustment :one
-SELECT limit_key, amount, window_starts_at, created_at
+SELECT limit_key, kind, amount, window_starts_at, created_at
 FROM billing.limit_adjustments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND source_id = $3::text AND created_at >= $4::timestamptz
@@ -191,6 +181,7 @@ type GetLimitAdjustmentParams struct {
 
 type GetLimitAdjustmentRow struct {
 	LimitKey       string
+	Kind           string
 	Amount         int64
 	WindowStartsAt time.Time
 	CreatedAt      time.Time
@@ -206,6 +197,7 @@ func (q *Queries) GetLimitAdjustment(ctx context.Context, arg GetLimitAdjustment
 	var i GetLimitAdjustmentRow
 	err := row.Scan(
 		&i.LimitKey,
+		&i.Kind,
 		&i.Amount,
 		&i.WindowStartsAt,
 		&i.CreatedAt,
@@ -214,13 +206,13 @@ func (q *Queries) GetLimitAdjustment(ctx context.Context, arg GetLimitAdjustment
 }
 
 const getLimitSubscriptionAnchor = `-- name: GetLimitSubscriptionAnchor :one
-SELECT s.started_at
+SELECT COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.catalog_product_limits pl
-  ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.limit_key = $1::text
+  ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.key = $1::text
 WHERE s.merchant_id = $2::uuid AND s.customer_id = $3::uuid
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-ORDER BY s.started_at
+ORDER BY anchor_at
 LIMIT 1
 `
 
@@ -232,11 +224,12 @@ type GetLimitSubscriptionAnchorParams struct {
 
 // The start of the customer's earliest live subscription to a product that
 // gives the limit capacity: what a subscription-anchored window tiles from.
+// One no read has dated anchors at its period's end, on its own cycle.
 func (q *Queries) GetLimitSubscriptionAnchor(ctx context.Context, arg GetLimitSubscriptionAnchorParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getLimitSubscriptionAnchor, arg.LimitKey, arg.MerchantID, arg.CustomerID)
-	var started_at time.Time
-	err := row.Scan(&started_at)
-	return started_at, err
+	var anchor_at time.Time
+	err := row.Scan(&anchor_at)
+	return anchor_at, err
 }
 
 const getLimitWindow = `-- name: GetLimitWindow :one
@@ -281,87 +274,65 @@ func (q *Queries) GetLimitWindow(ctx context.Context, arg GetLimitWindowParams) 
 	return i, err
 }
 
-const getLimitWindowForUpdate = `-- name: GetLimitWindowForUpdate :one
-SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
-FROM billing.limit_windows
+const latestCalendarLimitReset = `-- name: LatestCalendarLimitReset :one
+SELECT window_starts_at FROM billing.limit_adjustments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND limit_key = $3::text AND window_starts_at = $4::timestamptz
-FOR UPDATE
+  AND limit_key = $3::text AND kind = 'reset'
+  AND window_starts_at > $4::timestamptz AND window_starts_at <= $5::timestamptz
+ORDER BY window_starts_at DESC
+LIMIT 1
 `
 
-type GetLimitWindowForUpdateParams struct {
-	MerchantID     uuid.UUID
+type LatestCalendarLimitResetParams struct {
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	LimitKey      string
+	CalendarStart time.Time
+	At            time.Time
+}
+
+func (q *Queries) LatestCalendarLimitReset(ctx context.Context, arg LatestCalendarLimitResetParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestCalendarLimitReset,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.LimitKey,
+		arg.CalendarStart,
+		arg.At,
+	)
+	var window_starts_at time.Time
+	err := row.Scan(&window_starts_at)
+	return window_starts_at, err
+}
+
+const listCalendarLimitResets = `-- name: ListCalendarLimitResets :many
+SELECT customer_id, limit_key, window_starts_at FROM billing.limit_adjustments
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND kind = 'reset' AND window_starts_at >= $3::timestamptz
+ORDER BY window_starts_at DESC
+`
+
+type ListCalendarLimitResetsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Since       time.Time
+}
+
+type ListCalendarLimitResetsRow struct {
 	CustomerID     uuid.UUID
 	LimitKey       string
 	WindowStartsAt time.Time
 }
 
-type GetLimitWindowForUpdateRow struct {
-	LimitKey       string
-	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	Capacity       int64
-	Adjusted       int64
-	ReachedAt      *time.Time
-	UpdatedAt      time.Time
-}
-
-// A window a hold writes, locked; holds lock their windows in key order.
-func (q *Queries) GetLimitWindowForUpdate(ctx context.Context, arg GetLimitWindowForUpdateParams) (GetLimitWindowForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getLimitWindowForUpdate,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.WindowStartsAt,
-	)
-	var i GetLimitWindowForUpdateRow
-	err := row.Scan(
-		&i.LimitKey,
-		&i.WindowStartsAt,
-		&i.WindowEndsAt,
-		&i.Capacity,
-		&i.Adjusted,
-		&i.ReachedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const listCatalogLimitProducts = `-- name: ListCatalogLimitProducts :many
-SELECT pl.product_id, p.key AS product_key, pl.limit_key, pl.capacity
-FROM billing.catalog_product_limits pl
-JOIN billing.products p ON p.merchant_id = pl.merchant_id AND p.id = pl.product_id
-WHERE pl.merchant_id = $1::uuid AND pl.limit_key = ANY($2::text[])
-ORDER BY pl.limit_key, p.key
-`
-
-type ListCatalogLimitProductsParams struct {
-	MerchantID uuid.UUID
-	LimitKeys  []string
-}
-
-type ListCatalogLimitProductsRow struct {
-	ProductID  uuid.UUID
-	ProductKey string
-	LimitKey   string
-	Capacity   int64
-}
-
-func (q *Queries) ListCatalogLimitProducts(ctx context.Context, arg ListCatalogLimitProductsParams) ([]ListCatalogLimitProductsRow, error) {
-	rows, err := q.db.Query(ctx, listCatalogLimitProducts, arg.MerchantID, arg.LimitKeys)
+func (q *Queries) ListCalendarLimitResets(ctx context.Context, arg ListCalendarLimitResetsParams) ([]ListCalendarLimitResetsRow, error) {
+	rows, err := q.db.Query(ctx, listCalendarLimitResets, arg.MerchantID, arg.CustomerIds, arg.Since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCatalogLimitProductsRow
+	var items []ListCalendarLimitResetsRow
 	for rows.Next() {
-		var i ListCatalogLimitProductsRow
-		if err := rows.Scan(
-			&i.ProductID,
-			&i.ProductKey,
-			&i.LimitKey,
-			&i.Capacity,
-		); err != nil {
+		var i ListCalendarLimitResetsRow
+		if err := rows.Scan(&i.CustomerID, &i.LimitKey, &i.WindowStartsAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -373,20 +344,24 @@ func (q *Queries) ListCatalogLimitProducts(ctx context.Context, arg ListCatalogL
 }
 
 const listCatalogLimits = `-- name: ListCatalogLimits :many
-SELECT key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts, revision, created_at, updated_at
-FROM billing.catalog_limits
-WHERE merchant_id = $1::uuid
-ORDER BY key
+SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_product_limits l
+JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+WHERE l.merchant_id = $1::uuid
+ORDER BY l.key
 `
 
 type ListCatalogLimitsRow struct {
 	Key           string
+	ProductID     uuid.UUID
+	ProductKey    string
+	MeterKey      *string
+	Capacity      int64
 	Unit          string
 	ResetKind     string
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Counts        []byte
 	Revision      int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -403,12 +378,15 @@ func (q *Queries) ListCatalogLimits(ctx context.Context, merchantID uuid.UUID) (
 		var i ListCatalogLimitsRow
 		if err := rows.Scan(
 			&i.Key,
+			&i.ProductID,
+			&i.ProductKey,
+			&i.MeterKey,
+			&i.Capacity,
 			&i.Unit,
 			&i.ResetKind,
 			&i.WindowSeconds,
 			&i.ResetAnchor,
 			&i.Overrun,
-			&i.Counts,
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -424,10 +402,8 @@ func (q *Queries) ListCatalogLimits(ctx context.Context, merchantID uuid.UUID) (
 }
 
 const listCatalogLimitsUsingMeters = `-- name: ListCatalogLimitsUsingMeters :many
-SELECT DISTINCT l.key
-FROM billing.catalog_limits l, jsonb_array_elements(l.counts) entry
-WHERE l.merchant_id = $1::uuid
-  AND entry->>'meter' = ANY($2::text[])
+SELECT l.key FROM billing.catalog_product_limits l
+WHERE l.merchant_id = $1::uuid AND l.meter_key = ANY($2::text[])
 ORDER BY l.key
 `
 
@@ -449,46 +425,6 @@ func (q *Queries) ListCatalogLimitsUsingMeters(ctx context.Context, arg ListCata
 			return nil, err
 		}
 		items = append(items, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCatalogProductLimits = `-- name: ListCatalogProductLimits :many
-SELECT pl.product_id, p.key AS product_key, pl.limit_key, pl.capacity
-FROM billing.catalog_product_limits pl
-JOIN billing.products p ON p.merchant_id = pl.merchant_id AND p.id = pl.product_id
-WHERE pl.merchant_id = $1::uuid
-ORDER BY p.key, pl.limit_key
-`
-
-type ListCatalogProductLimitsRow struct {
-	ProductID  uuid.UUID
-	ProductKey string
-	LimitKey   string
-	Capacity   int64
-}
-
-func (q *Queries) ListCatalogProductLimits(ctx context.Context, merchantID uuid.UUID) ([]ListCatalogProductLimitsRow, error) {
-	rows, err := q.db.Query(ctx, listCatalogProductLimits, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCatalogProductLimitsRow
-	for rows.Next() {
-		var i ListCatalogProductLimitsRow
-		if err := rows.Scan(
-			&i.ProductID,
-			&i.ProductKey,
-			&i.LimitKey,
-			&i.Capacity,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -535,17 +471,22 @@ func (q *Queries) ListCustomerLimitOverrides(ctx context.Context, arg ListCustom
 }
 
 const listCustomerProductLimitCapacities = `-- name: ListCustomerProductLimitCapacities :many
-SELECT pl.limit_key, SUM(pl.capacity)::bigint AS capacity
+WITH active AS (
+    SELECT p.id, p.tier_group, p.tier_rank
+    FROM billing.products p
+    WHERE p.merchant_id = $1::uuid
+      AND EXISTS (
+          SELECT 1 FROM billing.product_access pa
+          WHERE pa.merchant_id = p.merchant_id AND pa.product_id = p.id AND pa.customer_id = $2::uuid
+            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= $3::timestamptz
+            AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz))
+)
+SELECT pl.key AS limit_key, pl.capacity
 FROM billing.catalog_product_limits pl
+JOIN active p ON p.id = pl.product_id
 WHERE pl.merchant_id = $1::uuid
-  AND pl.product_id IN (
-      SELECT pa.product_id FROM billing.product_access pa
-      WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
-        AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-        AND pa.starts_at <= $3::timestamptz
-        AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz))
-GROUP BY pl.limit_key
-ORDER BY pl.limit_key
+  AND NOT EXISTS (SELECT 1 FROM active higher WHERE higher.tier_group = p.tier_group AND higher.tier_rank > p.tier_rank)
+ORDER BY pl.key
 `
 
 type ListCustomerProductLimitCapacitiesParams struct {
@@ -559,7 +500,7 @@ type ListCustomerProductLimitCapacitiesRow struct {
 	Capacity int64
 }
 
-// A customer's capacity per limit: the sum over its distinct live products.
+// The customer's allowance per limit. A higher live tier replaces lower tiers in its group.
 func (q *Queries) ListCustomerProductLimitCapacities(ctx context.Context, arg ListCustomerProductLimitCapacitiesParams) ([]ListCustomerProductLimitCapacitiesRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerProductLimitCapacities, arg.MerchantID, arg.CustomerID, arg.At)
 	if err != nil {
@@ -687,11 +628,12 @@ func (q *Queries) ListLimitWindowsFrom(ctx context.Context, arg ListLimitWindows
 }
 
 const pageCatalogLimits = `-- name: PageCatalogLimits :many
-SELECT key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts, revision, created_at, updated_at
-FROM billing.catalog_limits
-WHERE merchant_id = $1::uuid
-  AND ($2::text IS NULL OR key > $2::text)
-ORDER BY key
+SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_product_limits l
+JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+WHERE l.merchant_id = $1::uuid
+  AND ($2::text IS NULL OR l.key > $2::text)
+ORDER BY l.key
 LIMIT $3::int
 `
 
@@ -703,12 +645,15 @@ type PageCatalogLimitsParams struct {
 
 type PageCatalogLimitsRow struct {
 	Key           string
+	ProductID     uuid.UUID
+	ProductKey    string
+	MeterKey      *string
+	Capacity      int64
 	Unit          string
 	ResetKind     string
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Counts        []byte
 	Revision      int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -725,12 +670,15 @@ func (q *Queries) PageCatalogLimits(ctx context.Context, arg PageCatalogLimitsPa
 		var i PageCatalogLimitsRow
 		if err := rows.Scan(
 			&i.Key,
+			&i.ProductID,
+			&i.ProductKey,
+			&i.MeterKey,
+			&i.Capacity,
 			&i.Unit,
 			&i.ResetKind,
 			&i.WindowSeconds,
 			&i.ResetAnchor,
 			&i.Overrun,
-			&i.Counts,
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -777,12 +725,12 @@ func (q *Queries) ReachLimitWindow(ctx context.Context, arg ReachLimitWindowPara
 }
 
 const recordLimitAdjustment = `-- name: RecordLimitAdjustment :exec
-INSERT INTO billing.limit_adjustments (merchant_id, customer_id, source_id, limit_key, amount, window_starts_at, created_at)
+INSERT INTO billing.limit_adjustments (merchant_id, customer_id, source_id, limit_key, kind, amount, window_starts_at, created_at)
 VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
-    $5::bigint, $6::timestamptz, $7::timestamptz
+    $5::text, $6::bigint, $7::timestamptz, $8::timestamptz
 )
-ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, amount = EXCLUDED.amount,
+ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, kind = EXCLUDED.kind, amount = EXCLUDED.amount,
     window_starts_at = EXCLUDED.window_starts_at, created_at = EXCLUDED.created_at
 `
 
@@ -791,6 +739,7 @@ type RecordLimitAdjustmentParams struct {
 	CustomerID     uuid.UUID
 	SourceID       string
 	LimitKey       string
+	Kind           string
 	Amount         int64
 	WindowStartsAt time.Time
 	CreatedAt      time.Time
@@ -803,6 +752,7 @@ func (q *Queries) RecordLimitAdjustment(ctx context.Context, arg RecordLimitAdju
 		arg.CustomerID,
 		arg.SourceID,
 		arg.LimitKey,
+		arg.Kind,
 		arg.Amount,
 		arg.WindowStartsAt,
 		arg.CreatedAt,
@@ -810,63 +760,50 @@ func (q *Queries) RecordLimitAdjustment(ctx context.Context, arg RecordLimitAdju
 	return err
 }
 
-const upsertCatalogLimit = `-- name: UpsertCatalogLimit :exec
-INSERT INTO billing.catalog_limits (merchant_id, key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts)
+const upsertCatalogLimit = `-- name: UpsertCatalogLimit :execrows
+INSERT INTO billing.catalog_product_limits AS prior (merchant_id, key, product_id, meter_key, capacity, unit, reset_kind, window_seconds, reset_anchor, overrun)
 VALUES (
-    $1::uuid, $2::text, $3::text, $4::text,
-    $5::int, $6::text, $7::text, $8::jsonb
+    $1::uuid, $2::text, $3::uuid, $4::text, $5::bigint,
+    $6::text, $7::text, $8::int, $9::text, $10::text
 )
-ON CONFLICT (merchant_id, key) DO UPDATE SET unit = EXCLUDED.unit, reset_kind = EXCLUDED.reset_kind,
-    window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor, overrun = EXCLUDED.overrun,
-    counts = EXCLUDED.counts, updated_at = now()
+ON CONFLICT (merchant_id, key) DO UPDATE SET
+    product_id = EXCLUDED.product_id, meter_key = EXCLUDED.meter_key, capacity = EXCLUDED.capacity, unit = EXCLUDED.unit,
+    reset_kind = EXCLUDED.reset_kind, window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor,
+    overrun = EXCLUDED.overrun, updated_at = now(), revision = prior.revision + 1
+WHERE ROW(prior.product_id, prior.meter_key, prior.capacity, prior.unit, prior.reset_kind, prior.window_seconds, prior.reset_anchor, prior.overrun)
+    IS DISTINCT FROM ROW(EXCLUDED.product_id, EXCLUDED.meter_key, EXCLUDED.capacity, EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun)
 `
 
 type UpsertCatalogLimitParams struct {
 	MerchantID    uuid.UUID
 	LimitKey      string
+	ProductID     uuid.UUID
+	MeterKey      *string
+	Capacity      int64
 	Unit          string
 	ResetKind     string
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Counts        []byte
 }
 
-func (q *Queries) UpsertCatalogLimit(ctx context.Context, arg UpsertCatalogLimitParams) error {
-	_, err := q.db.Exec(ctx, upsertCatalogLimit,
+func (q *Queries) UpsertCatalogLimit(ctx context.Context, arg UpsertCatalogLimitParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertCatalogLimit,
 		arg.MerchantID,
 		arg.LimitKey,
+		arg.ProductID,
+		arg.MeterKey,
+		arg.Capacity,
 		arg.Unit,
 		arg.ResetKind,
 		arg.WindowSeconds,
 		arg.ResetAnchor,
 		arg.Overrun,
-		arg.Counts,
 	)
-	return err
-}
-
-const upsertCatalogProductLimit = `-- name: UpsertCatalogProductLimit :exec
-INSERT INTO billing.catalog_product_limits (merchant_id, product_id, limit_key, capacity)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint)
-ON CONFLICT (merchant_id, product_id, limit_key) DO UPDATE SET capacity = EXCLUDED.capacity, updated_at = now()
-`
-
-type UpsertCatalogProductLimitParams struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	LimitKey   string
-	Capacity   int64
-}
-
-func (q *Queries) UpsertCatalogProductLimit(ctx context.Context, arg UpsertCatalogProductLimitParams) error {
-	_, err := q.db.Exec(ctx, upsertCatalogProductLimit,
-		arg.MerchantID,
-		arg.ProductID,
-		arg.LimitKey,
-		arg.Capacity,
-	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertCustomerLimitOverride = `-- name: UpsertCustomerLimitOverride :exec

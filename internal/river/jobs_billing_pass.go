@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
@@ -67,6 +69,8 @@ type BillingPassWorker struct {
 	Scans  []Scan
 	Clock  clockwork.Clock
 	Log    *slog.Logger
+	// overdue is the overdue set last logged.
+	overdue logx.States
 }
 
 func (*BillingPassWorker) Kind() string { return KindBillingPass }
@@ -81,32 +85,36 @@ func (w *BillingPassWorker) Work(ctx context.Context, _ *river.Job[BillingPassAr
 		return fmt.Errorf("billing pass: lease: %w", err)
 	}
 	if lease == nil {
-		w.Log.WarnContext(ctx, "billing pass: the previous pass is still running; this one exits")
+		w.Log.InfoContext(ctx, "billing pass: the previous pass is still running; this one exits")
 		return nil
 	}
 	defer lease.Release()
 	ctx = lease.Context()
-	var errs error
+	scans := failures.New("scans")
 	for _, s := range w.Scans {
 		if ctx.Err() != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s: not run: %w", s.Kind, context.Cause(ctx)))
+			scans.Add(s.Kind, fmt.Errorf("not run: %w", context.Cause(ctx)))
 			continue
 		}
 		if err := runScan(ctx, s); err != nil {
 			w.Log.ErrorContext(ctx, "billing pass: scan failed; the next pass takes what it left due", logx.Err(err), "scan", s.Kind)
-			errs = errors.Join(errs, fmt.Errorf("%s: %w", s.Kind, err))
+			scans.Add(s.Kind, err)
 		}
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	report, err := w.report(rctx)
 	if err != nil {
-		return errors.Join(errs, fmt.Errorf("billing pass: overdue check: %w", err))
+		return errors.Join(scans.Err(), fmt.Errorf("billing pass: overdue check: %w", err))
 	}
-	if len(report.Overdue) > 0 {
+	if len(report.Overdue) == 0 {
+		if w.overdue.Clear(KindBillingPass) {
+			w.Log.InfoContext(ctx, "billing pass: no critical work is a day overdue")
+		}
+	} else if w.overdue.Changed(KindBillingPass, strings.Join(report.Overdue, ",")) {
 		w.Log.ErrorContext(ctx, "billing pass: critical work is a day overdue", "overdue", report.Overdue)
 	}
-	return errors.Join(errs, river.RecordOutput(ctx, report))
+	return errors.Join(scans.Err(), river.RecordOutput(ctx, report))
 }
 
 func runScan(ctx context.Context, s Scan) (err error) {
@@ -151,19 +159,17 @@ func BillingPassTimeout() time.Duration {
 
 // billingScanBudgets are the scans' budgets.
 var billingScanBudgets = map[string]time.Duration{
+	KindUsageDeliverySweep:            DefaultTimeout,
 	KindUsagePosting:                  DefaultTimeout,
 	KindDunning:                       DefaultTimeout,
 	KindSubscriptionVerificationRetry: DefaultTimeout,
-	KindBalanceWatch:                  DefaultTimeout,
+	KindCreditExpiry:                  DefaultTimeout,
 	KindDelinquency:                   DefaultTimeout,
 	KindInvoiceExpiry:                 DefaultTimeout,
 	KindRevenueRecognition:            DefaultTimeout,
 	money.KindUsageInvoices:           DefaultTimeout,
-	KindRebillWatch:                   time.Hour,
-	KindConfigRealerts:                DefaultTimeout,
 	KindStoredCardRefreshDue:          time.Hour,
 	KindOperationWakes:                DefaultTimeout,
-	KindMRRDue:                        DefaultTimeout,
 	KindStripeFees:                    DefaultTimeout,
 }
 

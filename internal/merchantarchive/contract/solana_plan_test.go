@@ -97,3 +97,24 @@ func row(t *testing.T, table string, set map[string]string) []*string {
 	}
 	return values
 }
+
+// The sale payload's billing phone may hold an E.164 number; no other field may.
+func TestNMISalePhoneExemption(t *testing.T) {
+	for _, tc := range []struct {
+		billing string
+		valid   bool
+	}{
+		{`{"phone":"+4915112345678"}`, true},
+		{`{"phone":"+378282246310005"}`, true},
+		{`{"phone":"+4111111111111111"}`, false},
+		{`{"phone":"+3782 822463 10005"}`, false},
+		{`{"phone":"sk_live_example"}`, false},
+		{`{"phone":123}`, false},
+		{`{"first_name":"+378282246310005"}`, false},
+		{`{"city":"+4915112345678"}`, false},
+	} {
+		if err := validateJSON("provider_intents.nmi_sale.payload", `{"billing":`+tc.billing+`}`); (err == nil) != tc.valid {
+			t.Errorf("billing %s: error = %v, want valid %v", tc.billing, err, tc.valid)
+		}
+	}
+}

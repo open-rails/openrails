@@ -92,12 +92,8 @@ func (q *Queries) GetLotReversalCash(ctx context.Context, arg GetLotReversalCash
 }
 
 const listMisbalancedReversals = `-- name: ListMisbalancedReversals :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT p.id, p.currency, p.amount, p.reversal_kind, m.cash::bigint AS moved
 FROM billing.payments p
-CROSS JOIN started s
 JOIN billing.payments o ON o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
 CROSS JOIN LATERAL (
     SELECT count(*) AS legs,
@@ -109,7 +105,7 @@ CROSS JOIN LATERAL (
     WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency AND t.book = 'general'
       AND t.source_id = p.id::text AND (t.source = 'payment' OR t.operation = 'purchased_credit_refund')
 ) m
-WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL AND p.created_at >= s.at
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND p.status = 'succeeded' AND p.amount <> 0
   AND o.reversal_kind IS NULL AND o.amount > 0 AND o.status IN ('succeeded', 'refunded') AND o.deleted_at IS NULL
   AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)
@@ -125,9 +121,8 @@ type ListMisbalancedReversalsRow struct {
 	Moved        int64
 }
 
-// A settled reversal of a receipt, stored since the merchant's books
-// started, whose general-ledger postings (its own and its credit lot's)
-// moved other cash than its amount. One with none is ListUnpostedPayments'.
+// A settled reversal whose postings moved cash that differs from its amount.
+// Missing postings are listed by ListUnpostedPayments.
 func (q *Queries) ListMisbalancedReversals(ctx context.Context, merchantID uuid.UUID) ([]ListMisbalancedReversalsRow, error) {
 	rows, err := q.db.Query(ctx, listMisbalancedReversals, merchantID)
 	if err != nil {
@@ -158,9 +153,10 @@ const listPaymentBooksLegs = `-- name: ListPaymentBooksLegs :many
 SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, sum(t.amount)::bigint AS amount
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.source = 'payment'
-  AND t.source_id IN (
-      SELECT p.id::text FROM billing.payments p
-      WHERE p.merchant_id = $1::uuid AND (p.id = $2::uuid OR p.refunded_payment_id = $2::uuid))
+  AND t.source_id = ANY (ARRAY(
+      SELECT $2::uuid::text
+      UNION ALL
+      SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.refunded_payment_id = $2::uuid))
 GROUP BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 ORDER BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 `
@@ -179,7 +175,9 @@ type ListPaymentBooksLegsRow struct {
 }
 
 // The general-ledger legs a payment and its reversals posted, summed by
-// source, operation, type and schedule.
+// source, operation, type and schedule. Its reversals are found by their
+// index, then the legs by source: never a join the planner may turn into a
+// scan of the merchant's legs per payment.
 func (q *Queries) ListPaymentBooksLegs(ctx context.Context, arg ListPaymentBooksLegsParams) ([]ListPaymentBooksLegsRow, error) {
 	rows, err := q.db.Query(ctx, listPaymentBooksLegs, arg.MerchantID, arg.PaymentID)
 	if err != nil {
@@ -207,14 +205,10 @@ func (q *Queries) ListPaymentBooksLegs(ctx context.Context, arg ListPaymentBooks
 }
 
 const listUnpostedPayments = `-- name: ListUnpostedPayments :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT p.id, p.currency, p.amount, p.reversal_kind, p.created_at
 FROM billing.payments p
-CROSS JOIN started s
 LEFT JOIN billing.payments o ON o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL AND p.created_at >= s.at
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND (p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
            AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL)
        OR p.refunded_payment_id IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
@@ -239,8 +233,7 @@ type ListUnpostedPaymentsRow struct {
 }
 
 // A receipt, or a settled reversal of one, that the general ledger holds no
-// posting of, stored since the merchant's books started: none at the
-// payment's coordinates, and none its credit lot's poster made.
+// posting of at either the payment's coordinates or its credit lot's.
 func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID) ([]ListUnpostedPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, listUnpostedPayments, merchantID)
 	if err != nil {
@@ -256,6 +249,52 @@ func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID
 			&i.Amount,
 			&i.ReversalKind,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVanishedBooksFindings = `-- name: ListVanishedBooksFindings :many
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
+WHERE merchant_id = $1::uuid AND finding_type = $2::text
+  AND cleared_at IS NULL
+  AND NOT (subject_key = ANY($3::text[]))
+`
+
+type ListVanishedBooksFindingsParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	Reported    []string
+}
+
+// Select open posting records the audit no longer reports.
+func (q *Queries) ListVanishedBooksFindings(ctx context.Context, arg ListVanishedBooksFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -329,45 +368,4 @@ func (q *Queries) PaymentPosted(ctx context.Context, arg PaymentPostedParams) (b
 	var posted bool
 	err := row.Scan(&posted)
 	return posted, err
-}
-
-const recordBooksStart = `-- name: RecordBooksStart :exec
-INSERT INTO billing.books_starts (merchant_id, started_at)
-VALUES ($1::uuid, $2::timestamptz)
-ON CONFLICT (merchant_id) DO NOTHING
-`
-
-type RecordBooksStartParams struct {
-	MerchantID uuid.UUID
-	StartedAt  time.Time
-}
-
-// The books start when the first receipt is booked; a later one changes
-// nothing.
-func (q *Queries) RecordBooksStart(ctx context.Context, arg RecordBooksStartParams) error {
-	_, err := q.db.Exec(ctx, recordBooksStart, arg.MerchantID, arg.StartedAt)
-	return err
-}
-
-const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :execrows
-UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND status IN ('reconcile_required', 'requires_review')
-  AND NOT (subject_key = ANY($3::text[]))
-`
-
-type ResolveVanishedBooksFindingsParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	Reported    []string
-}
-
-// A posting finding whose subject the audit no longer reports closes.
-func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveVanishedBooksFindingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

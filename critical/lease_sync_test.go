@@ -59,11 +59,13 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: lifetime}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "1000"}}
+  plan: {display_name: Plan}
 `
 
 // quotaInFlight is amount of the customer's quota in flight.
@@ -157,9 +159,9 @@ func TestLeaseSyncs(t *testing.T) {
 		fund(t, w.alpha, customer, "funded", 1_000_000)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 		require.NoError(t, err)
-		_, err = w.alpha.SetMeter(t.Context(), "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD",
-				PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}})})
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
+			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
+		)
 		require.NoError(t, err)
 		items := make([]billing.LeaseUsage, 1000)
 		for i := range items {
@@ -176,12 +178,15 @@ func TestLeaseSyncs(t *testing.T) {
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
 		ten := int64(10)
-		_, err = w.alpha.SetMeter(t.Context(), "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelTiered, Currency: "USD",
-				Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}})})
-		require.NoError(t, err)
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
+
 		// Two items of 8 units in two pricing periods (30-day tiles from the
 		// epoch): each is priced in its own period's first tier.
+		catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
+			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}}}, Currency: "USD"},
+		)
+		require.NoError(t, err)
+
 		periods := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, periods, "periods", 1000)
 		now := w.clock.Now().UTC()
@@ -226,7 +231,7 @@ func TestLeaseSyncs(t *testing.T) {
 		require.EqualValues(t, -300, deductions[0].Amount)
 		require.True(t, deductions[0].Usage.Through.After(day), "a posting takes everything the event store holds")
 		require.EqualValues(t, 300, deductions[0].Usage.Amount)
-		require.Equal(t, []billing.UsageDeductionLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 300}}, deductions[0].Usage.Lines)
+		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 300}}, periodless(t, now, deductions[0].Usage.Lines))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted day posts nothing again")
 	})
@@ -333,7 +338,21 @@ func TestLeaseSyncs(t *testing.T) {
 		changed.Dimensions = map[string]int64{"units": 3}
 		out, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{items[0], changed}})
 		require.NoError(t, err)
+		require.Len(t, out.Usage.Refused, 1)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, refusedItem(t, out, 2).Error.Code)
+		require.Equal(t, http.StatusUnprocessableEntity, out.Usage.Refused[0].Status)
+		require.Equal(t, "usage[1]", *out.Usage.Refused[0].Error.Param)
+		balance(t, w.alpha, customer, 700, 300, 1000)
+		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{changed}})
+		require.Len(t, out.Usage.Refused, 1)
+		refused := refusedItem(t, out, 2)
+		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
+		require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
+		require.Equal(t, "usage item 2 was settled with other terms", refused.Error.Message)
+		require.Equal(t, "usage[0]", *refused.Error.Param)
+		balance(t, w.alpha, customer, 700, 300, 1000)
+		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: items[:1]})
+		require.Empty(t, out.Usage.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
 

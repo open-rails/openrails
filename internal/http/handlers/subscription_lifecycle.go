@@ -166,7 +166,15 @@ func AdminCancelSubscription(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	if err := r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), id, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion); err != nil {
+	cancel := func() error {
+		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), id, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
+	}
+	if req.StopDunning {
+		cancel = func() error {
+			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), id, strings.TrimSpace(req.Reason))
+		}
+	}
+	if err := cancel(); err != nil {
 		writeRefusal(r, err, "failed to cancel subscription")
 		return
 	}
@@ -179,13 +187,14 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 	now := r.Clock.Now().UTC()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
-
 		case sub.Status != models.StatusCanceled:
 			r.ErrorCode(billing.CodeInvalidParam, "subscription is not canceled")
+		case sub.CancelFinal():
+			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
 		case subscriptions.CancelModeFor(sub, now) != subscriptions.CancelModeReversible:
 			r.ErrorCode(billing.CodeInvalidParam, "resume unsupported for rail")
 		default:
-			r.ErrorCode(billing.CodeInvalidParam, "subscription can no longer be resumed")
+			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
 		}
 		return false
 	}
@@ -377,7 +386,7 @@ func writeMySubscription(r *httprequest.Request, userID string, id uuid.UUID, ne
 }
 
 func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billing.Subscription, bool) {
-	subscription, err := r.State.UserSubscriptionService.GetUserSubscriptionByID(r.Request.Context(), userID, id)
+	subscription, err := r.State.CustomerSubscriptionService.GetCustomerSubscriptionByID(r.Request.Context(), userID, id)
 	if err != nil {
 		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) {
 			writeRefusal(r, err, "subscription not found")
@@ -392,7 +401,7 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 		return billing.Subscription{}, false
 	}
 	out = one[0]
-	payer, ok := selfAccountPayer(r)
+	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return billing.Subscription{}, false
 	}
@@ -401,7 +410,7 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 		r.InternalError("billing service unavailable", err)
 		return billing.Subscription{}, false
 	}
-	if out.Recovery, err = svc.SubscriptionRecovery(r.Request.Context(), payer, id); err != nil {
+	if out.Recovery, err = svc.SubscriptionRecovery(r.Request.Context(), customer, id); err != nil {
 		r.InternalError("subscription recovery unavailable", err)
 		return billing.Subscription{}, false
 	}

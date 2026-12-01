@@ -212,11 +212,16 @@ func TestCheckoutFunnel(t *testing.T) {
 			billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token}, ExpectedTotal: invoice.Total}, map[string]string{"Idempotency-Key": "funnel-page-declined"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 
-		a.clock.Advance(invoice.ExpiresAt.Sub(a.clock.Now()) + time.Minute)
+		// Its pay URL expires; the bill stays open until the merchant cancels it.
+		a.clock.Advance(invoice.PayURLExpiresAt.Sub(a.clock.Now()) + time.Minute)
 		for _, id := range []billing.InvoiceID{unopened.ID, invoice.ID} {
-			closed, err := a.alpha.GetInvoice(t.Context(), id)
+			open, err := a.alpha.GetInvoice(t.Context(), id)
 			require.NoError(t, err)
-			require.Equal(t, billing.InvoiceExpired, closed.Status)
+			require.Equal(t, billing.InvoiceOpen, open.Status)
+			require.Nil(t, open.ExpiresAt)
+			closed, err := a.alpha.CancelInvoice(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, billing.InvoiceCanceled, closed.Status)
 		}
 		left := checkoutOf(t, a, unopened.ID)
 		require.Nil(t, left.OpenedAt, "abandoned at created: the link was never opened")
@@ -267,11 +272,13 @@ func TestCheckoutFunnel(t *testing.T) {
 		status, _ = payCheckout(t, a, tried, billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}, "measures-tried", nil)
 		require.Equal(t, http.StatusPaymentRequired, status)
 		as(a.aliceToken, http.MethodPost, "/v1/me/invoices/"+tried.ID.String()+"/cancel", nil)
-		// A link the merchant sent her expires unopened.
-		_, err := a.alphaRemote.CreateInvoice(t.Context(), "measures-unopened", billing.CreateInvoiceParams{CustomerID: customer,
-			Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-unopened")}}, ExpiresAt: ptr(a.clock.Now().Add(time.Hour))})
+		// A bill the merchant sent her is canceled unopened.
+		unopened, err := a.alphaRemote.CreateInvoice(t.Context(), "measures-unopened", billing.CreateInvoiceParams{CustomerID: customer,
+			Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-unopened")}}})
 		require.NoError(t, err)
 		a.clock.Advance(2 * time.Hour)
+		_, err = a.alphaRemote.CancelInvoice(t.Context(), unopened.ID)
+		require.NoError(t, err)
 		// One is open, its form loaded.
 		pending := openCheckout(t, a, sale("measures-open"), nil, nil)
 		as(a.aliceToken, http.MethodGet, "/v1/me/invoices/"+pending.ID.String(), nil)
@@ -563,7 +570,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) }, behindCloudflare)
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "funnel-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, Attribution: &billing.InvoiceAttribution{Campaign: ptr("renewals")}}
@@ -594,7 +601,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "renewals", *checkout.Attribution.Campaign)
 		// The renewal's cash counts where and from what its checkout came.
 		window := &billing.MetricsRange{From: due.Add(-48 * time.Hour).Format(time.DateOnly), To: due.Add(24 * time.Hour).Format(time.DateOnly)}
-		usd := map[string][]string{"currency": {"USD"}}
+		usd := map[string][]string{"currency": {"USD"}, "cash_kind": {"payment"}}
 		require.Equal(t, map[string]int64{"SE": 20_000_000},
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"country"}, Filters: usd, Range: window}), "country", "cash"))
 		require.Equal(t, map[string]int64{"renewals": 20_000_000},
@@ -637,7 +644,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "type-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		daily, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		daily, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		_, book := publicSale(t, a, "type-book", 5_000_000, nil)
 		_, extra := publicSale(t, a, "type-extra", 6_000_000, nil)

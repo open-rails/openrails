@@ -69,7 +69,7 @@ func (o *Observer) List(ctx context.Context, p billing.ProviderCatalogListParams
 		if err != nil {
 			return out, err
 		}
-		if row.PspID != scope.ID {
+		if row.PspID == nil || *row.PspID != scope.ID {
 			return out, apperr.Invalidf("import %s pulled another PSP", p.Import).WithParam("import")
 		}
 		params.ImportID = new(row.ID)

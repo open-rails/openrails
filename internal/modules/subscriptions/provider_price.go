@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/grants"
 )
 
 // AdoptProviderPrice moves a provider-run subscription onto the provider
@@ -43,9 +42,8 @@ func AdoptProviderPrice(ctx context.Context, d *db.DB, sub *models.Subscription,
 	}); err != nil {
 		return fmt.Errorf("revoke the moved product's grace: %w", err)
 	}
-	ledger := grants.New(d.Gen(ctx), sub.MerchantID)
-	ledger.SetClock(func() time.Time { return now.UTC() })
-	if err := ledger.DeriveSubscriptionGrant(ctx, gen.ListUngrantedSubscriptionsRow{
+	access := entitlements.NewAccess(d.Gen(ctx), sub.MerchantID, func() time.Time { return now.UTC() })
+	if err := access.DeriveSubscriptionGrant(ctx, gen.ListUngrantedSubscriptionsRow{
 		ID: sub.ID, CustomerID: sub.CustomerID, ProductID: sub.ProductID, Status: string(sub.Status),
 		CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt, StartedAt: sub.StartedAt, EndedAt: sub.EndedAt,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(sub.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: sub.ProviderAccessDefaultSnapshot,

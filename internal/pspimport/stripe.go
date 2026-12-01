@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -46,10 +45,13 @@ type stripeCardJSON struct {
 }
 
 type stripeSubscriptionExtra struct {
-	Status               string            `json:"status"`
-	StartDate            int64             `json:"start_date"`
-	CanceledAt           int64             `json:"canceled_at"`
-	EndedAt              int64             `json:"ended_at"`
+	Status              string `json:"status"`
+	StartDate           int64  `json:"start_date"`
+	CanceledAt          int64  `json:"canceled_at"`
+	EndedAt             int64  `json:"ended_at"`
+	CancellationDetails struct {
+		Reason string `json:"reason"`
+	} `json:"cancellation_details"`
 	Metadata             map[string]string `json:"metadata"`
 	DefaultPaymentMethod json.RawMessage   `json:"default_payment_method"`
 	Items                struct {
@@ -190,14 +192,37 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	}
 	switch x.Status {
 	case "canceled":
-		data.Ended, data.UserCanceled, data.EndedAt = true, true, stripeTime(x.CanceledAt)
-		if ended := stripeTime(x.EndedAt); ended != nil {
-			data.EndedAt = ended
+		// Service ended at ended_at; canceled_at is when the cancel was made.
+		data.Ended, data.EndedAt, data.CanceledAt = true, stripeTime(x.EndedAt), stripeTime(x.CanceledAt)
+		if data.EndedAt == nil {
+			data.EndedAt = data.CanceledAt
 		}
-	case "incomplete_expired", "unpaid", "paused":
-		data.Ended, data.EndedAt = true, stripeTime(x.EndedAt)
+		data.EndKind = stripeEndKind(x.Status, x.CancellationDetails.Reason)
+	case "incomplete_expired":
+		// Its first payment never completed: it served nothing.
+		data.Ended, data.CanceledAt, data.EndKind = true, stripeTime(x.CanceledAt), stripeEndKind(x.Status, x.CancellationDetails.Reason)
+	case "unpaid":
+		// Stripe states no end: its last paid invoice does (the lander's).
+		data.Ended, data.EndKind = true, "payment_failed"
 	}
+	// A paused subscription is not ended: a payment method resumes it. It
+	// lands live until Stripe says otherwise.
 	return staged{kind: billing.PSPImportSubscription, ref: sub.RailSubscriptionID, customerRef: sub.CustomerID, occurredAt: data.StartedAt, facts: f, data: data}, nil
+}
+
+// stripeEndKind is why an ended subscription ended, as Stripe states it: its
+// first payment never completed or a payment failed, a payment was disputed,
+// or someone asked; "" when it states no reason (an old subscription).
+func stripeEndKind(status, reason string) string {
+	switch {
+	case status == "incomplete_expired" || reason == "payment_failed":
+		return "payment_failed"
+	case reason == "payment_disputed":
+		return "chargeback"
+	case reason == "cancellation_requested":
+		return "user_canceled"
+	}
+	return ""
 }
 
 func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bool) ([]staged, error) {
@@ -253,13 +278,6 @@ func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bo
 				remote.StripeBill, remote.SubscriptionID = &paid, bill.SubscriptionID
 			}
 			rec.subscriptionRef, rec.customerRef = bill.SubscriptionID, bill.CustomerID
-			if typ == "sale" {
-				invoice, err := declaredInvoice(bill)
-				if err != nil {
-					return nil, err
-				}
-				data.StripeInvoice = invoice
-			}
 		}
 		rec.facts = facts{}
 		rec.facts.add(FactCustomerRef, rec.customerRef)
@@ -270,8 +288,6 @@ func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bo
 	return out, nil
 }
 
-// readBills reads every subscription's invoices and indexes them by the
-// charges that paid them.
 func (s *stripeSource) disputes(ctx context.Context, since, until time.Time) ([]json.RawMessage, []reconcile.RemoteTransaction, error) {
 	cases, err := s.fetcher.StripeList(ctx, "/v1/disputes", since, until, "", nil)
 	if err != nil {
@@ -293,6 +309,8 @@ func (s *stripeSource) disputes(ctx context.Context, since, until time.Time) ([]
 	return cases, chargebacks, nil
 }
 
+// readBills reads every subscription's invoices and indexes them by the
+// charges that paid them.
 func (s *stripeSource) readBills(ctx context.Context) error {
 	s.billOf = map[string]subscriptions.StripeBill{}
 	subs, _, err := s.fetcher.StripeRoster(ctx)
@@ -313,42 +331,4 @@ func (s *stripeSource) readBills(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// declaredInvoice is a bill in the billing import's native units.
-func declaredInvoice(b subscriptions.StripeBill) (*billing.DeclaredStripeInvoice, error) {
-	native := func(minor int64) (int64, error) {
-		return moneyutil.RailMinorToNative(b.Currency, moneyutil.Cents(minor))
-	}
-	out := &billing.DeclaredStripeInvoice{ID: b.ID, CustomerReference: b.CustomerID, Status: b.Status, Reason: b.Reason, Currency: catalog.Currency(b.Currency), DueAt: b.DueAt}
-	for _, p := range []struct {
-		in  int64
-		out *int64
-	}{{b.Total, &out.Total}, {b.AmountDue, &out.AmountDue}, {b.AmountPaid, &out.AmountPaid}, {b.AmountRemaining, &out.AmountRemaining},
-		{b.AmountOffStripe, &out.AmountOffStripe}, {b.StartingBalance, &out.StartingBalance}, {b.PrePaymentCredit, &out.PrePaymentCredit}} {
-		v, err := native(p.in)
-		if err != nil {
-			return nil, fmt.Errorf("stripe invoice %s: %w", b.ID, err)
-		}
-		*p.out = v
-	}
-	for _, l := range b.Lines {
-		amount, err := native(l.Amount)
-		if err != nil {
-			return nil, fmt.Errorf("stripe invoice %s: %w", b.ID, err)
-		}
-		out.Lines = append(out.Lines, billing.DeclaredStripeInvoiceLine{ID: l.ID, PriceReference: l.PriceID, Description: l.Description, Quantity: l.Quantity,
-			Amount: amount, PeriodStart: l.PeriodStart, PeriodEnd: l.PeriodEnd})
-	}
-	for _, p := range b.Payments {
-		if p.ChargeID == "" {
-			continue
-		}
-		amount, err := native(p.Amount)
-		if err != nil {
-			return nil, fmt.Errorf("stripe invoice %s: %w", b.ID, err)
-		}
-		out.Payments = append(out.Payments, billing.DeclaredStripeInvoicePayment{ID: p.ID, ChargeID: p.ChargeID, PaymentIntentID: p.PaymentIntentID, Amount: amount, PaidAt: p.PaidAt})
-	}
-	return out, nil
 }

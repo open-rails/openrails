@@ -28,8 +28,10 @@ func TestLedgerMaintenance(t *testing.T) {
 				defer tx.Rollback(context.Background())
 				_, err = tx.Exec(t.Context(), "SELECT set_config('openrails.merchant_id', $1, true)", merchant.String())
 				require.NoError(t, err)
-				_, err = tx.Exec(t.Context(), "SELECT "+pgx.Identifier{w.schema, "begin_billing_restore"}.Sanitize()+"($1)", merchant)
-				require.NoError(t, err)
+				// A restore's receipt, as merchantarchive writes it.
+				var receipt uuid.UUID
+				require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
+					" (merchant_id,kind,actor) VALUES ($1,'billing_restore','merchantarchive') RETURNING id", merchant).Scan(&receipt))
 				// Deliberately malformed imported state: a counter has no transfer.
 				// Assertions exercise the shipped database contract at COMMIT.
 				corrupt := func() {
@@ -41,7 +43,9 @@ func TestLedgerMaintenance(t *testing.T) {
 					corrupt()
 				}
 				if mode != "unfinished" {
-					_, err = tx.Exec(t.Context(), "SELECT "+pgx.Identifier{w.schema, "finish_billing_restore"}.Sanitize()+"($1,$2,0)", merchant, strings.Repeat("a", 64))
+					_, err = tx.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
+						" SET status='completed',finished_at=now(),summary=jsonb_build_object('digest',$2::text,'rows',0) WHERE merchant_id=$1 AND id=$3",
+						merchant, strings.Repeat("a", 64), receipt)
 					require.NoError(t, err, "receipt finalization leaves the ledger check to COMMIT")
 				}
 				if mode == "changed-after-finish" {

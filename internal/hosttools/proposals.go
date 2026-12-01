@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/proposals"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -48,7 +47,6 @@ type ProposalsOptions struct {
 type ProposalSet struct {
 	IDs    []string
 	PSP    string // a PSP key
-	Pull   string // a PSP import id (pim_…)
 	Kind   string
 	Source string
 	Expect int
@@ -99,15 +97,6 @@ func bindRiverProducer(ctx context.Context, cfg *billing.Config, database *db.DB
 	}
 	database.SetRiverJobInserter(producer)
 	return nil
-}
-
-// bindParkWakes binds a River producer so a fix this tool makes (a mapping,
-// a customer link) wakes the subscriptions parked on it; without one, they
-// wake on their next provider event.
-func bindParkWakes(ctx context.Context, cfg *billing.Config, database *db.DB) {
-	if err := bindRiverProducer(ctx, cfg, database); err != nil {
-		database.Log.WarnContext(ctx, "no River producer: parked subscriptions wake on their next provider event", logx.Err(err))
-	}
 }
 
 // ProposalsList prints the open proposals a set's filter selects (ids are
@@ -228,13 +217,6 @@ func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set Pro
 // whether more remain.
 func selectProposals(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, limit int) ([]billing.Finding, bool, error) {
 	params := billing.ProposalListParams{Kind: billing.ChangeKind(set.Kind), Source: billing.ProposalSource(set.Source)}
-	if set.Pull != "" {
-		pull, err := billing.ParsePSPImportID(set.Pull)
-		if err != nil {
-			return nil, false, fmt.Errorf("--pull: %w", err)
-		}
-		params.Pull = pull
-	}
 	if set.PSP != "" {
 		psp, err := pspByKey(ctx, database, set.PSP)
 		if err != nil {

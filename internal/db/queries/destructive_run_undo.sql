@@ -50,12 +50,20 @@ SELECT
         AND s.deleted_at IS NULL)::bigint AS subscriptions_changed,
     (SELECT count(*)
        FROM billing.destructive_run_before_images b
+       JOIN billing.destructive_run_before_images sb
+         ON sb.merchant_id = b.merchant_id AND sb.destructive_run_id = b.destructive_run_id
+        AND sb.table_name = 'subscriptions' AND sb.row_id::text = b.before->>'source_id' AND sb.restored_at IS NULL
+       JOIN billing.subscriptions s
+         ON s.merchant_id = sb.merchant_id AND s.id = sb.row_id
+        AND s.lifecycle_rev = sb.after_lifecycle_rev AND s.deleted_at IS NULL
        JOIN billing.product_access e
          ON e.merchant_id = b.merchant_id AND e.id = b.row_id
       WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
         AND b.destructive_run_id = sqlc.arg(run_id)::uuid
         AND b.table_name = 'product_access'
-        AND e.deleted_at IS NULL)::bigint AS access_to_invalidate,
+        AND b.restored_at IS NULL
+        AND e.revoked_at IS NULL AND e.deleted_at IS NULL AND e.ends_at IS NOT NULL
+        AND (b.before->>'ends_at' IS NULL OR e.ends_at < (b.before->>'ends_at')::timestamptz))::bigint AS access_to_restore,
     (SELECT count(*)
        FROM billing.destructive_run_before_images b
        JOIN billing.subscriptions s

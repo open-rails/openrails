@@ -12,52 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const claimPendingCustomerMessages = `-- name: ClaimPendingCustomerMessages :many
-UPDATE billing.customer_messages m
-SET status = 'queued', updated_at = $1::timestamptz
-FROM (
-    SELECT p.merchant_id, p.id FROM billing.customer_messages p
-    WHERE p.status = 'pending'
-    ORDER BY p.created_at, p.merchant_id, p.id
-    LIMIT $2::int
-    FOR UPDATE SKIP LOCKED
-) due
-WHERE m.merchant_id = due.merchant_id AND m.id = due.id
-RETURNING m.merchant_id, m.id
-`
-
-type ClaimPendingCustomerMessagesParams struct {
-	Now   time.Time
-	Batch int32
-}
-
-type ClaimPendingCustomerMessagesRow struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// CROSS-MERCHANT: the oldest pending messages, marked queued. SKIP LOCKED
-// hands each to one dispatcher, whose transaction queues its send job.
-func (q *Queries) ClaimPendingCustomerMessages(ctx context.Context, arg ClaimPendingCustomerMessagesParams) ([]ClaimPendingCustomerMessagesRow, error) {
-	rows, err := q.db.Query(ctx, claimPendingCustomerMessages, arg.Now, arg.Batch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ClaimPendingCustomerMessagesRow
-	for rows.Next() {
-		var i ClaimPendingCustomerMessagesRow
-		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const countCustomerMessagesSince = `-- name: CountCustomerMessagesSince :one
 SELECT count(*) FROM billing.customer_messages
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND id <> $3::uuid
@@ -149,9 +103,9 @@ func (q *Queries) EraseCustomerMessages(ctx context.Context, arg EraseCustomerMe
 }
 
 const getCustomerMessage = `-- name: GetCustomerMessage :one
-SELECT m.merchant_id, m.id, m.customer_id, m.event_id, m.event_type, m.status, m.attempts, e.data, e.created_at AS occurred_at
+SELECT m.merchant_id, m.id, m.customer_id, m.event_id, m.event_type, m.status, m.attempts, e.data, e.occurred_at
 FROM billing.customer_messages m
-LEFT JOIN billing.notification_events e ON e.merchant_id = m.merchant_id AND e.id = m.event_id
+LEFT JOIN billing.eventlog_events e ON e.merchant_id = m.merchant_id AND e.id = 'ntf_' || m.event_id::text AND e.erased_at IS NULL
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 `
 
@@ -172,7 +126,8 @@ type GetCustomerMessageRow struct {
 	OccurredAt *time.Time
 }
 
-// A message and the fact it is about; the fact is absent once pruned.
+// A message and the fact it is about, as the event log publishes it; the
+// fact is absent once pruned or erased.
 func (q *Queries) GetCustomerMessage(ctx context.Context, arg GetCustomerMessageParams) (GetCustomerMessageRow, error) {
 	row := q.db.QueryRow(ctx, getCustomerMessage, arg.MerchantID, arg.ID)
 	var i GetCustomerMessageRow

@@ -1,25 +1,26 @@
-import { StrictMode } from "react"
+import { StrictMode, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
 import "@openrails/billing-ui/admin.css"
 import "./style.css"
 import { bootstrapURL } from "./lib/mount"
-import { ConsoleApp } from "./app"
+import { ConsoleApp, ConsoleBoot } from "./app"
 import type { BootstrapConfig } from "./config"
 
 const root = createRoot(document.getElementById("root")!)
+const render = (page: ReactNode) =>
+  root.render(
+    <StrictMode>
+      <BrowserRouter basename="/admin">{page}</BrowserRouter>
+    </StrictMode>
+  )
+render(<ConsoleBoot />)
 fetch(bootstrapURL(), { cache: "no-store" })
   .then(async (response) => {
     if (!response.ok)
       throw new Error(`Console configuration failed (${response.status})`)
     const config = (await response.json()) as BootstrapConfig
-    root.render(
-      <StrictMode>
-        <BrowserRouter basename="/admin">
-          <ConsoleApp config={config} />
-        </BrowserRouter>
-      </StrictMode>
-    )
+    render(<ConsoleApp config={config} />)
   })
   .catch((error: unknown) =>
     root.render(

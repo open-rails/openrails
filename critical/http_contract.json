@@ -38,18 +38,6 @@
       "feature": ""
     },
     {
-      "method": "POST",
-      "path": "/v1/admin/credit-grants/{id}/reinstate",
-      "auth": "merchant",
-      "feature": ""
-    },
-    {
-      "method": "POST",
-      "path": "/v1/admin/credit-grants/{id}/revoke",
-      "auth": "merchant",
-      "feature": ""
-    },
-    {
       "method": "GET",
       "path": "/v1/admin/customers",
       "auth": "merchant",
@@ -64,6 +52,12 @@
     {
       "method": "PATCH",
       "path": "/v1/admin/customers/{customer_id}",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/customers/{customer_id}/erase",
       "auth": "merchant",
       "feature": ""
     },
@@ -831,6 +825,18 @@
     },
     {
       "method": "GET",
+      "path": "/v1/merchant/controls",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/merchant/controls",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
       "path": "/v1/merchant/custodians",
       "auth": "merchant",
       "feature": ""
@@ -878,6 +884,30 @@
       "feature": ""
     },
     {
+      "method": "POST",
+      "path": "/v1/merchant/findings/acknowledge",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/merchant/findings/snooze",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/merchant/findings/summary",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/merchant/findings/{id}/subjects",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "GET",
       "path": "/v1/merchant/provisioning-tokens",
       "auth": "merchant",
@@ -894,12 +924,6 @@
       "path": "/v1/merchant/provisioning-tokens/{id}",
       "auth": "merchant",
       "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/merchant/psp-import-mappings",
-      "auth": "merchant",
-      "feature": ""
     },
     {
       "method": "GET",

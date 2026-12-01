@@ -39,7 +39,9 @@ type providerLedger struct {
 	mu                  sync.Mutex
 	lostResponse        bool
 	lostRefundResponse  bool
+	refundListResponse  func(*http.Request) string
 	refuseRefund        bool
+	refundGate          *wireGate
 	evidenceUnavailable bool
 	evidenceRequested   chan struct{}
 	responseGate        *wireGate
@@ -81,7 +83,24 @@ func (p *providerLedger) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	noEvidence := p.evidenceUnavailable && r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/v1/payment_intents") || strings.HasPrefix(r.URL.Path, "/v1/charges"))
 	refuse := p.refuseRefund && r.Method == http.MethodPost && r.URL.Path == "/v1/refunds"
+	refundGate := p.refundGate
+	refundListResponse := p.refundListResponse
 	p.mu.Unlock()
+	if refundListResponse != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" {
+		if body := refundListResponse(r); body != "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return
+		}
+	}
+	if refundGate != nil && r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" {
+		refundGate.once.Do(func() { close(refundGate.arrived) })
+		select {
+		case <-refundGate.release:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if refuse {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -231,7 +250,6 @@ func newPaymentWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), 
 		w.posture = "full"
 		declaration := cfgMerchant(w.cfg, "alpha")
 		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
-		declaration.CardVault = "stripe"
 		setCfgMerchant(&w.cfg, "alpha", declaration)
 		for _, change := range configure {
 			change(w)

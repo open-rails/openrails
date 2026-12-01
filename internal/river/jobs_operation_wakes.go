@@ -40,6 +40,14 @@ func (w *OperationWakes) Pass(ctx context.Context) error {
 	before := workerNow(w.Clock).Add(-OperationWakeGrace)
 	var afterAt time.Time
 	var afterID uuid.UUID
+	// One line a pass: how many wakes were lost, and the first.
+	var requeued int
+	var first gen.ListOverdueProviderOperationsRow
+	defer func() {
+		if requeued > 0 {
+			w.Log.WarnContext(ctx, "provider operation an hour past due; its wake is queued again", "operations", requeued, "merchant_id", first.MerchantID, "intent_id", first.ID, "due_at", first.NextAttemptAt)
+		}
+	}()
 	for {
 		overdue, err := w.DB.GenDirectory().ListOverdueProviderOperations(ctx, gen.ListOverdueProviderOperationsParams{
 			Before: before, AfterAt: afterAt, AfterID: afterID, RequestOnlyTypes: intents.ManualPaymentMethodDeleteTypes(), RowLimit: operationWakeBatch,
@@ -67,9 +75,10 @@ func (w *OperationWakes) Pass(ctx context.Context) error {
 			last := overdue[len(overdue)-1]
 			afterAt, afterID = last.NextAttemptAt, last.ID
 		}
-		for _, op := range queued {
-			w.Log.WarnContext(ctx, "provider operation an hour past due; its wake is queued again", "merchant_id", op.MerchantID, "intent_id", op.ID, "due_at", op.NextAttemptAt)
+		if requeued == 0 && len(queued) > 0 {
+			first = queued[0]
 		}
+		requeued += len(queued)
 		if len(overdue) < operationWakeBatch {
 			return nil
 		}

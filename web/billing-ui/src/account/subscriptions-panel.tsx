@@ -63,7 +63,7 @@ export function SubscriptionsPanel({
   const { locale, navigate } = useUiSettings()
   const state = useSubscriptions(options)
   const scales = useCurrencyScales()
-  const [cancelling, setCancelling] = React.useState<Subscription | null>(null)
+  const [canceling, setCanceling] = React.useState<Subscription | null>(null)
   const [resuming, setResuming] = React.useState<Subscription | null>(null)
   const [changingCard, setChangingCard] = React.useState<Subscription | null>(
     null
@@ -73,6 +73,7 @@ export function SubscriptionsPanel({
     message: string
   } | null>(null)
   const [notice, announce] = useNotice()
+  const [now] = React.useState(() => Date.now())
 
   const rows = React.useMemo(() => {
     const list = state.subscriptions ?? []
@@ -93,7 +94,7 @@ export function SubscriptionsPanel({
     return error
   }
 
-  const onChain = cancelling?.rail === "solana"
+  const onChain = canceling?.rail === "solana"
 
   let body: React.ReactNode
   if (state.subscriptions === null && state.error) {
@@ -130,7 +131,12 @@ export function SubscriptionsPanel({
           const pending = state.pending[s.id]
           const name = subscriptionName(s, m)
           const price = s.price
-            ? formatMoney(s.price.unit_amount, s.price.currency, scales, locale)
+            ? formatMoney(
+                s.price.fixed.unit_amount,
+                s.price.currency,
+                scales,
+                locale
+              )
             : null
           const interval = intervalLabel(s.price, m)
           const periodEnd = formatDate(s.current_period_ends_at, locale)
@@ -144,18 +150,29 @@ export function SubscriptionsPanel({
             live &&
             !scheduled &&
             !!(
-              s.price?.billing_interval_hours ||
-              s.price?.billing_interval_months
+              s.price?.fixed.billing_interval_hours ||
+              s.price?.fixed.billing_interval_months
             )
+          // A renewal date already passed says when it was last paid, not
+          // when it renews: the provider's next charge may not be known yet.
+          const lastPaid =
+            renews &&
+            s.current_period_starts_at &&
+            s.current_period_ends_at &&
+            Date.parse(s.current_period_ends_at) <= now
+              ? formatDate(s.current_period_starts_at, locale)
+              : null
           const when = !live
             ? s.status === "canceled"
               ? t("subscriptions.noMorePayments")
               : endedAt && t("subscriptions.endedOn", { date: endedAt })
-            : renews && periodEnd
-              ? t("subscriptions.renews", { date: periodEnd })
-              : accessEnd
-                ? t("subscriptions.endsOn", { date: accessEnd })
-                : t("subscriptions.noMorePayments")
+            : lastPaid
+              ? t("subscriptions.lastPayment", { date: lastPaid })
+              : renews && periodEnd
+                ? t("subscriptions.renews", { date: periodEnd })
+                : accessEnd
+                  ? t("subscriptions.endsOn", { date: accessEnd })
+                  : t("subscriptions.noMorePayments")
           const paidWith = !renews
             ? null
             : s.rail === "solana"
@@ -297,11 +314,11 @@ export function SubscriptionsPanel({
                     aria-label={t("subscriptions.cancelLabel", { name })}
                     onClick={() => {
                       setRowError(null)
-                      setCancelling(s)
+                      setCanceling(s)
                     }}
                   >
                     {pending === "cancel" ||
-                    (cancelling?.id === s.id && !!pending) ? (
+                    (canceling?.id === s.id && !!pending) ? (
                       <Spinner />
                     ) : null}
                     {t("subscriptions.cancel")}
@@ -371,7 +388,7 @@ export function SubscriptionsPanel({
             ? t("resume.description", {
                 price:
                   formatMoney(
-                    resuming.price.unit_amount,
+                    resuming.price.fixed.unit_amount,
                     resuming.price.currency,
                     scales,
                     locale
@@ -393,7 +410,7 @@ export function SubscriptionsPanel({
         price={
           resuming?.price
             ? formatMoney(
-                resuming.price.unit_amount,
+                resuming.price.fixed.unit_amount,
                 resuming.price.currency,
                 scales,
                 locale
@@ -413,17 +430,17 @@ export function SubscriptionsPanel({
         appearance={appearance}
       />
       <CancelSubscriptionDialog
-        key={cancelling?.id ?? "closed"}
-        open={cancelling !== null}
-        onOpenChange={(open) => !open && setCancelling(null)}
-        name={cancelling ? subscriptionName(cancelling, m) : ""}
+        key={canceling?.id ?? "closed"}
+        open={canceling !== null}
+        onOpenChange={(open) => !open && setCanceling(null)}
+        name={canceling ? subscriptionName(canceling, m) : ""}
         onChain={onChain && !!sendSolanaTransaction}
         appearance={appearance}
-        pending={cancelling ? state.pending[cancelling.id] : undefined}
+        pending={canceling ? state.pending[canceling.id] : undefined}
         onConfirm={async (reason, revokeOnChain) => {
-          if (!cancelling) return null
+          if (!canceling) return null
           const error = await state.cancel(
-            cancelling.id,
+            canceling.id,
             reason,
             sendSolanaTransaction,
             revokeOnChain

@@ -19,9 +19,6 @@ SELECT * FROM billing.merchants WHERE permission_group_id = sqlc.arg(group_id)::
 SELECT * FROM billing.merchants
 WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL AND retired_at IS NULL;
 
--- name: ListAllMerchantIDs :many
-SELECT id FROM billing.merchants ORDER BY id;
-
 -- name: ListLiveMerchantsByGroupIDs :many
 SELECT id, slug, permission_group_id::text AS group_id
 FROM billing.merchants

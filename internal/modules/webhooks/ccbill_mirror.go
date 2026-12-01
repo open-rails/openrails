@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -53,6 +53,8 @@ func (s *CCBillWebhookService) ccbillMirrorTransition(ctx context.Context, d *db
 			access = append(access, e)
 		}
 	}
+	// CCBill's own notice is the evidence this end rests on.
+	ctx = subscriptions.WithProviderRead(ctx, sub.PspID, now)
 	if _, err := s.lifecycleIn(d).ApplyEffects(ctx, d, sub, access, now, subscriptions.EffectOptions{RevokeReason: notice.revoke}); err != nil {
 		return false, err
 	}
@@ -131,11 +133,10 @@ func raiseCCBillFinding(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if err != nil {
 		return err
 	}
-	_, err = d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
 		MerchantID:        sub.MerchantID,
 		FindingType:       findingType,
 		SubjectKey:        "subscription:" + sub.ID.String(),
-		Severity:          "medium",
 		Status:            "requires_review",
 		RecommendedAction: &action,
 		Evidence:          raw,
@@ -154,7 +155,7 @@ func (s *CCBillWebhookService) lifecycleIn(d *db.DB) *subscriptions.Subscription
 	if s.SubscriptionLifecycleService != nil {
 		lc.SetConfig(s.SubscriptionLifecycleService.Config)
 	}
-	lc.SetProviderCancelScheduler(intents.NewProviderCancelScheduler(d, nil, intents.OriginProvider, "CCBill reported a refund, void or chargeback; CCBill must stop rebilling"))
+	lc.SetProviderCancelScheduler(intents.NewProviderCancelScheduler(d, intents.OriginProvider, "CCBill reported a refund, void or chargeback; CCBill must stop rebilling"))
 	return lc
 }
 
@@ -166,7 +167,8 @@ func (s *CCBillWebhookService) ccbillMirrorEvent(ctx context.Context, railSubID 
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				return fmt.Errorf("subscription not found for rail subscription ID: %s", railSubID)
+				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", railSubID)
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}

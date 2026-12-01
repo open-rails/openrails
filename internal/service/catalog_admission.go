@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -163,8 +162,6 @@ func substantiveCatalogTargets(before, after catalogState) []catalogObject {
 				break
 			}
 		}
-		// A meter's hidden rate-card projection is the product's rate_cards
-		// field, already counted once under that owning product.
 	}
 	// A new object is additive: it changes no existing customer's billing or
 	// access, so creating one is never destructive.
@@ -266,20 +263,20 @@ func statePlans(state *catalogObjectState) map[string]map[string]string {
 	return plans
 }
 
-func applicationAdmissionPlan(document catalogwire.Application, prepared *catalogApplicationPreparation, force bool) catalogClassification {
+func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		owners, err := readCatalogOwners(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
+		revision, err := s.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
 		if err != nil {
 			return nil, err
 		}
-		plan, err := planCatalogApplication(withoutRefused(document, prepared.refused), state, owners, prepared.providers, prepared.refused, force)
-		if err != nil {
-			return nil, err
+		if revision != prepared.revision {
+			return nil, errCatalogSnapshotMoved
 		}
+		plan := prepared.plan
 		targets := map[catalogObject]bool{}
 		for key, product := range plan.document.Products {
 			fields, err := documentProductFields(key, product)
@@ -320,11 +317,8 @@ func applicationAdmissionPlan(document catalogwire.Application, prepared *catalo
 				targets[obj] = true
 			}
 		}
-		for obj := range plan.renamed {
-			targets[obj] = true
-		}
-		for _, obj := range plan.prune {
-			targets[obj] = true
+		for key := range plan.renamed {
+			targets[productObject(key)] = true
 		}
 		return slices.SortedFunc(maps.Keys(targets), compareCatalogObjects), nil
 	}
@@ -463,6 +457,18 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 		} else if req.ExpectedRevision != nil && *req.ExpectedRevision != 0 {
 			return nil, ErrCatalogConflict
 		}
+		if req.Metered != nil {
+			terms, err := meteredTerms(req)
+			if err != nil {
+				return nil, err
+			}
+			fields := map[string]json.RawMessage{"kind": catalogJSON(req.Kind), "currency": catalogJSON(req.Currency),
+				"metered": catalogJSON(terms), "archived": catalogJSON(req.Archived)}
+			if catalogFieldsChanged(obj, old, fields) {
+				targets = append(targets, obj)
+			}
+			return targets, nil
+		}
 		fields := map[string]json.RawMessage{
 			"currency": catalogJSON(req.Currency), "unit_amount": catalogMoney(req.UnitAmount), "access_duration_hours": catalogJSON(req.AccessDurationHours),
 			"billing_interval_hours": catalogJSON(req.BillingIntervalHours), "billing_interval_months": catalogJSON(req.BillingIntervalMonths), "trial_unit_amount": catalogOptionalMoney(req.TrialUnitAmount),
@@ -478,59 +484,7 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 	}
 }
 
-func sidecarPlan(desired SyncCatalogSidecarsRequest) catalogClassification {
-	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
-		if err := normalizeCatalogBilling(&desired); err != nil {
-			return nil, err
-		}
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return nil, err
-		}
-		current, err := readCatalogBillingQueries(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		next := mergeCatalogBilling(current, desired)
-		targets := map[catalogObject]bool{}
-		beforeMeters := map[string]CatalogMeterSpec{}
-		afterMeters := map[string]CatalogMeterSpec{}
-		for _, m := range current.Meters {
-			beforeMeters[m.Key] = m
-		}
-		for _, m := range next.Meters {
-			afterMeters[m.Key] = m
-		}
-		for key, m := range beforeMeters {
-			if n, ok := afterMeters[key]; !ok || !reflect.DeepEqual(m, n) {
-				targets[meterObject(key)] = true
-			}
-		}
-		beforeCards := map[string][]CatalogRateCardSpec{}
-		afterCards := map[string][]CatalogRateCardSpec{}
-		for _, c := range current.RateCards {
-			beforeCards[c.ProductKey] = append(beforeCards[c.ProductKey], c)
-		}
-		for _, c := range next.RateCards {
-			if state[productObject(c.ProductKey)] != nil {
-				afterCards[c.ProductKey] = append(afterCards[c.ProductKey], c)
-			}
-		}
-		for key, cards := range beforeCards {
-			if !sameCatalogCards(cards, afterCards[key]) {
-				targets[productObject(key)] = true
-			}
-		}
-		for key, cards := range afterCards {
-			if !sameCatalogCards(cards, beforeCards[key]) {
-				targets[productObject(key)] = true
-			}
-		}
-		return slices.SortedFunc(maps.Keys(targets), compareCatalogObjects), nil
-	}
-}
-
-func meterEditPlan(spec catalogrules.Meter, card *UsageRateCardInput, remove bool, expected *int64) catalogClassification {
+func meterEditPlan(spec catalogrules.Meter, expected *int64) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		if err := catalogrules.ValidateMeter("meter", &spec); err != nil {
 			return nil, err
@@ -544,55 +498,9 @@ func meterEditPlan(spec catalogrules.Meter, card *UsageRateCardInput, remove boo
 		if err := checkRevision(obj.String(), expected, revision); err != nil {
 			return nil, err
 		}
-		fields := catalogMeterValues(CatalogMeterSpec{Key: spec.Key, EventType: spec.EventType, ValueProperty: spec.ValueProperty, Aggregation: spec.Aggregation, Unit: spec.Unit, GroupBy: spec.GroupBy})
-		targets := map[catalogObject]bool{}
-		if catalogFieldsChanged(obj, old, fields) {
-			targets[obj] = true
+		if catalogFieldsChanged(obj, old, catalogMeterValues(spec)) {
+			return []catalogObject{obj}, nil
 		}
-		if card != nil || remove {
-			mid, err := merchant.Require(ctx)
-			if err != nil {
-				return nil, err
-			}
-			current, err := readCatalogBillingQueries(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
-			if err != nil {
-				return nil, err
-			}
-			var existing *CatalogRateCardSpec
-			for i := range current.RateCards {
-				if current.RateCards[i].MeterKey == spec.Key {
-					existing = &current.RateCards[i]
-					break
-				}
-			}
-			if remove {
-				if existing != nil {
-					targets[productObject(existing.ProductKey)] = true
-				}
-			} else {
-				if card.ProductID == nil || *card.ProductID == uuid.Nil {
-					return nil, ErrRateCardProductNotFound
-				}
-				product, _, err := catalogObjectWithProductID(state, billing.ProductID(*card.ProductID))
-				if err != nil {
-					return nil, err
-				}
-				next := CatalogRateCardSpec{ProductKey: product.key, MeterKey: spec.Key, Filter: card.Filter, Price: catalogJSON(card.Price)}
-				if card.Allowance != nil {
-					next.Allowance = catalogJSON(card.Allowance)
-				}
-				if existing != nil {
-					next.Ordinal = existing.Ordinal
-					next.PaymentTerm = existing.PaymentTerm
-				}
-				if existing == nil || !sameCatalogCards([]CatalogRateCardSpec{*existing}, []CatalogRateCardSpec{next}) {
-					targets[product] = true
-					if existing != nil {
-						targets[productObject(existing.ProductKey)] = true
-					}
-				}
-			}
-		}
-		return slices.SortedFunc(maps.Keys(targets), compareCatalogObjects), nil
+		return nil, nil
 	}
 }

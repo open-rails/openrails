@@ -11,12 +11,19 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // ErrNoCranker: the deployment lists no Solana cranker, so Solana rebilling
 // is off. One-time Solana payments still work.
 var ErrNoCranker = errors.New("solana rebilling is off: this deployment lists no solana.crankers")
+
+// ErrWritesReadOnly: no cranker signs for a merchant whose provider writes
+// are readonly, or for a request naming no merchant: a cranker's signature
+// moves money on chain.
+var ErrWritesReadOnly = errors.New("the merchant's provider writes are readonly: no Solana cranker signs for it")
 
 // ErrUnheldPlan: no listed cranker holds the key that owns the plan, so its
 // renewals cannot be pulled.
@@ -53,17 +60,19 @@ type Crankers struct {
 	list []*pinnedCranker
 }
 
-// NewCrankers lists crankers, pinning each in pins (nil pins nothing).
-func NewCrankers(pins Pins, crankers ...Cranker) *Crankers {
+// NewCrankers lists crankers, pinning each in pins (nil pins nothing). Each
+// signs only for the merchant its context names while postures says that
+// merchant writes; without postures none signs.
+func NewCrankers(pins Pins, postures controls.Reader, crankers ...Cranker) *Crankers {
 	c := &Crankers{}
 	for _, k := range crankers {
-		c.list = append(c.list, &pinnedCranker{name: k.Name, signer: k.Signer, pins: pins})
+		c.list = append(c.list, &pinnedCranker{name: k.Name, signer: k.Signer, pins: pins, postures: postures})
 	}
 	return c
 }
 
 // BuildCrankers builds the configured crankers; none when none is listed.
-func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient, pins Pins) (*Crankers, error) {
+func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient, pins Pins, postures controls.Reader) (*Crankers, error) {
 	crankers := make([]Cranker, 0, len(cfgs))
 	for i, cfg := range cfgs {
 		var signer solanaint.Signer
@@ -84,7 +93,7 @@ func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.Transit
 		}
 		crankers = append(crankers, Cranker{Name: config.SolanaCrankerName(cfg), Signer: signer})
 	}
-	return NewCrankers(pins, crankers...), nil
+	return NewCrankers(pins, postures, crankers...), nil
 }
 
 // Len is how many crankers are listed.
@@ -165,11 +174,13 @@ func (c *Crankers) Changed(ctx context.Context) map[string]error {
 }
 
 // pinnedCranker is a cranker that refuses to sign once its key is no longer
-// the one pinned on its first use.
+// the one pinned on its first use, or for a merchant whose writes are
+// readonly.
 type pinnedCranker struct {
-	name   string
-	signer solanaint.Signer
-	pins   Pins
+	name     string
+	signer   solanaint.Signer
+	pins     Pins
+	postures controls.Reader
 
 	mu     sync.Mutex
 	pinned solanago.PublicKey
@@ -201,6 +212,13 @@ func (p *pinnedCranker) PublicKey(ctx context.Context) (solanago.PublicKey, erro
 }
 
 func (p *pinnedCranker) SignMessage(ctx context.Context, message []byte) (solanago.Signature, error) {
+	mid, named := merchant.FromContext(ctx)
+	if !named || mid.IsZero() || p.postures == nil {
+		return solanago.Signature{}, ErrWritesReadOnly
+	}
+	if posture := p.postures.Posture(ctx, mid.UUID()); posture.ReadOnly() {
+		return solanago.Signature{}, fmt.Errorf("%w: %s", ErrWritesReadOnly, posture.Reason)
+	}
 	if _, err := p.PublicKey(ctx); err != nil {
 		return solanago.Signature{}, err
 	}

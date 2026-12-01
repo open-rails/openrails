@@ -150,7 +150,7 @@ func NewPurchaseService(logger *slog.Logger,
 // Returns a FlexForm URL for the upgrade that the client can redirect to
 func (s *PurchaseService) processCCBillUpgrade(
 	ctx context.Context,
-	user *UserIdentity,
+	user *CustomerIdentity,
 	newPrice *models.Price,
 	existingSub *models.Subscription,
 ) (*PurchaseResponse, error) {
@@ -190,6 +190,9 @@ func (s *PurchaseService) processCCBillUpgrade(
 	}
 
 	response, err := ccbillClient.GenerateUpgradeFlexFormURL(upgradeParams)
+	if errors.Is(err, ccbill.ErrReadOnly) {
+		return nil, ErrProviderWritesDisabled
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate CCBill upgrade FlexForm URL: %w", err)
 	}
@@ -213,7 +216,7 @@ func (s *PurchaseService) processCCBillUpgrade(
 // on the account that minted it, so another account's mapping is never read.
 // "" (no error) only when the dependencies are unavailable; the caller then
 // falls back to customer_email.
-func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomerService, client *subscriptions.StripeService, user *UserIdentity) (string, error) {
+func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomerService, client *subscriptions.StripeService, user *CustomerIdentity) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", nil
 	}
@@ -271,7 +274,7 @@ func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomer
 // userEmail returns the caller's email when present, so Stripe Checkout can
 // prefill it on the hosted page and route the receipt. Empty when unknown —
 // Stripe collects it on the page in that case.
-func userEmail(user *UserIdentity) string {
+func userEmail(user *CustomerIdentity) string {
 	if user == nil || user.Email == nil {
 		return ""
 	}
@@ -416,7 +419,7 @@ func (s *PurchaseService) validateTierChangePreviewTarget(
 	ctx context.Context,
 	existingSub *models.Subscription,
 	currentPrice, newPrice *models.Price,
-	user *UserIdentity,
+	user *CustomerIdentity,
 	action string,
 ) error {
 	switch {
@@ -480,7 +483,7 @@ func formatMinorAmount(micros int64, currency string) string {
 func (s *PurchaseService) processTierChangeStripe(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
-	user *UserIdentity,
+	user *CustomerIdentity,
 	newPrice *models.Price,
 	newProduct *models.Product,
 	existingSub *models.Subscription,
@@ -545,10 +548,10 @@ func (s *PurchaseService) processTierChangeStripe(
 		if existingSub.CurrentPeriodEndsAt == nil || existingSub.CurrentPeriodEndsAt.IsZero() {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription missing current period end"}
 		}
-		periodStart := existingSub.StartedAt
-		if existingSub.CurrentPeriodStartsAt != nil && !existingSub.CurrentPeriodStartsAt.IsZero() {
-			periodStart = *existingSub.CurrentPeriodStartsAt
+		if existingSub.CurrentPeriodStartsAt == nil || existingSub.CurrentPeriodStartsAt.IsZero() {
+			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription's current period start is unknown"}
 		}
+		periodStart := *existingSub.CurrentPeriodStartsAt
 		if !existingSub.CurrentPeriodEndsAt.After(periodStart) {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription current period is not open"}
 		}
@@ -576,7 +579,7 @@ func (s *PurchaseService) processTierChangeStripe(
 func (s *PurchaseService) processTierChangeSolana(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
-	user *UserIdentity,
+	user *CustomerIdentity,
 	newPrice *models.Price,
 	newProduct *models.Product,
 	existingSub *models.Subscription,
@@ -600,7 +603,7 @@ func (s *PurchaseService) processTierChangeSolana(
 func (s *PurchaseService) processTierChangeCCBill(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
-	user *UserIdentity,
+	user *CustomerIdentity,
 	newPrice *models.Price,
 	newProduct *models.Product,
 	existingSub *models.Subscription,

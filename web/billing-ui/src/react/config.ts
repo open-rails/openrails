@@ -32,6 +32,8 @@ export interface ConfigStore<T = PublicConfig> {
   snapshot(): Snapshot<T>
   /** Fetches the document unless it is loaded or loading. */
   ensure(): void
+  /** The document: the copy loaded or supplied, else the read in flight, else a new read. */
+  get(): Promise<T>
   refetch(): void
 }
 
@@ -50,6 +52,7 @@ export function createConfigStore<T>(
   }
   let started = supplied !== undefined
   let latest = 0
+  let inFlight: Promise<T> | undefined
   const listeners = new Set<() => void>()
   const set = (next: Snapshot<T>) => {
     snapshot = next
@@ -59,11 +62,15 @@ export function createConfigStore<T>(
     started = true
     const request = ++latest
     if (!snapshot.loading) set({ ...snapshot, loading: true })
-    read().then(
+    const reading = read()
+    inFlight = reading
+    reading.then(
       (config) => {
+        if (inFlight === reading) inFlight = undefined
         if (request === latest) set({ config, loading: false, error: null })
       },
       (err: unknown) => {
+        if (inFlight === reading) inFlight = undefined
         if (request === latest)
           set({
             config: snapshot.config,
@@ -72,6 +79,7 @@ export function createConfigStore<T>(
           })
       }
     )
+    return reading
   }
   return {
     subscribe(listener) {
@@ -86,7 +94,12 @@ export function createConfigStore<T>(
       if (!started || (snapshot.error && !snapshot.config && !snapshot.loading))
         load()
     },
-    refetch: load,
+    get() {
+      if (snapshot.config && !snapshot.loading)
+        return Promise.resolve(snapshot.config)
+      return inFlight ?? load()
+    },
+    refetch: () => void load(),
   }
 }
 

@@ -25,6 +25,7 @@ DROP VIEW IF EXISTS {database}.usage_events_mv;
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_mv TO {database}.usage_events AS
 SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, lease_id, n,
        occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
+       toUInt8(empty(invoker) AND empty(metadata)) AS redacted,
        charges.meter, charges.cell, charges.print, charges.quantity, charges.stated, charges.amount, charges.discount
 FROM {database}.usage_intake;
 
@@ -57,37 +58,39 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
     discount Int64,
     failed_requests Int64,
     failed_amount Int64,
-    forgiven Int64
-) ENGINE = SummingMergeTree((requests, quantity, stated, amount, discount, failed_requests, failed_amount, forgiven))
+    forgiven Int64,
+    event_id UUID,
+    contribution Int64
+) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(bucket_at)
-ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, bucket_at)
+ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, bucket_at, event_id, contribution)
 SETTINGS index_granularity = 1024;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_events_mv TO {database}.usage_history AS
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, '' AS meter, '' AS cell,
        toInt64(1) AS requests, toInt64(0) AS quantity, ifNull(stated, 0) AS stated, toInt64(0) AS amount, toInt64(0) AS discount,
-       toInt64(outcome = 'failed') AS failed_requests, charged AS failed_amount, forgiven
+       toInt64(outcome = 'failed') AS failed_requests, charged AS failed_amount, forgiven, event_id, toInt64(0) AS contribution
 FROM {database}.usage_intake;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_charges_mv TO {database}.usage_history AS
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, charges.meter AS meter,
        charges.cell AS cell, toInt64(1) AS requests, charges.quantity AS quantity, charges.stated AS stated, charges.amount AS amount,
-       charges.discount AS discount, toInt64(0) AS failed_requests, toInt64(0) AS failed_amount, toInt64(0) AS forgiven
+       charges.discount AS discount, toInt64(0) AS failed_requests, toInt64(0) AS failed_amount, toInt64(0) AS forgiven, event_id, toInt64(item) AS contribution
 FROM {database}.usage_intake
-ARRAY JOIN charges;
+ARRAY JOIN charges, arrayEnumerate(charges.meter) AS item;
 
 -- The history before is rebuilt from the raw usage the store still holds
 -- (90 days); older buckets are not carried over, and usage stored before
 -- this migration has no amounts (intake did not keep its prices).
 INSERT INTO {database}.usage_history (merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, requests, quantity, stated,
-    amount, discount, failed_requests, failed_amount, forgiven)
+    amount, discount, failed_requests, failed_amount, forgiven, event_id, contribution)
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), currency, event_type, '', '', 1, 0, ifNull(stated, 0),
-       0, 0, toInt64(outcome = 'failed'), charged, forgiven
+       0, 0, toInt64(outcome = 'failed'), charged, forgiven, event_id, 0
 FROM {database}.usage_events FINAL;
 
 INSERT INTO {database}.usage_history (merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, requests, quantity, stated,
-    amount, discount, failed_requests, failed_amount, forgiven)
+    amount, discount, failed_requests, failed_amount, forgiven, event_id, contribution)
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), currency, event_type, charges.meter, charges.cell,
-       1, charges.quantity, charges.stated, charges.amount, charges.discount, 0, 0, 0
-FROM {database}.usage_events FINAL
-ARRAY JOIN charges;
+       1, charges.quantity, charges.stated, charges.amount, charges.discount, 0, 0, 0, event_id, toInt64(item)
+FROM (SELECT * FROM {database}.usage_events FINAL)
+ARRAY JOIN charges, arrayEnumerate(charges.meter) AS item;

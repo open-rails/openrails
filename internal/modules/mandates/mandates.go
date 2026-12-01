@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,10 +64,10 @@ func Lineage(m gen.BillingMandate) *charge.Mandate {
 	return out
 }
 
-// citableKinds are the mandates whose lineage a charge under a may cite: the
+// CitableKinds are the mandates whose lineage a charge under a may cite: the
 // same network sequence, or any on Stripe, whose off-session setup covers every
 // later off-session use and which links merchant-initiated charges itself.
-func citableKinds(rail string, a charge.Agreement) []string {
+func CitableKinds(rail string, a charge.Agreement) []string {
 	if rail == "stripe" {
 		return []string{string(charge.AgreementRecurring), string(charge.AgreementUnscheduled), string(charge.AgreementCardOnFile)}
 	}
@@ -76,6 +77,17 @@ func citableKinds(rail string, a charge.Agreement) []string {
 	return []string{string(charge.AgreementUnscheduled), string(charge.AgreementCardOnFile)}
 }
 
+// DefaultCitable reports whether an agreement on pspID can authorize a default.
+func DefaultCitable(rail string, pspID uuid.UUID, agreements []billing.Mandate) bool {
+	kinds := CitableKinds(rail, charge.AgreementUnscheduled)
+	for _, m := range agreements {
+		if m.Status == billing.MandateActive && m.InitialTransactionID != nil && m.PSPID.UUID() == pspID && slices.Contains(kinds, string(m.Kind)) {
+			return true
+		}
+	}
+	return false
+}
+
 // Citable is the lineage a charge under a on this customer's card, through
 // psp, cites: nil when there is none and the charge is the storing transaction.
 func Citable(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, rail string, a charge.Agreement) (*charge.Mandate, error) {
@@ -83,7 +95,7 @@ func Citable(ctx context.Context, q *gen.Queries, merchantID, customerID, method
 		return nil, nil
 	}
 	m, err := q.GetCitableMandateForShare(ctx, gen.GetCitableMandateForShareParams{
-		MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PspID: pspID, Kinds: citableKinds(rail, a),
+		MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PspID: pspID, Kinds: CitableKinds(rail, a),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -201,17 +213,23 @@ type Agreement struct {
 	Currency       string
 	// Lineage is the cited mandate's references, or the storing transaction's;
 	// nil when consent comes before any storing transaction.
-	Lineage    *charge.Mandate
+	Lineage *charge.Mandate
+	// AcceptedAt is when the customer consented; zero when no source
+	// recorded it (an imported agreement), stored NULL.
 	AcceptedAt time.Time
 }
 
 func (a Agreement) insert() (gen.InsertMandateParams, error) {
 	p := gen.InsertMandateParams{
 		MerchantID: a.MerchantID, CustomerID: a.CustomerID, PaymentMethodID: a.PaymentMethodID, PspID: a.PSPID,
-		Rail: a.Rail, Kind: string(a.Kind), SubscriptionID: a.SubscriptionID, AcceptedAt: a.AcceptedAt.UTC(),
+		Rail: a.Rail, Kind: string(a.Kind), SubscriptionID: a.SubscriptionID,
 	}
-	if a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PaymentMethodID == uuid.Nil || a.PSPID == uuid.Nil || a.Rail == "" || a.AcceptedAt.IsZero() {
-		return p, errors.New("mandate: merchant, customer, card, account, rail and acceptance are required")
+	if !a.AcceptedAt.IsZero() {
+		at := a.AcceptedAt.UTC()
+		p.AcceptedAt = &at
+	}
+	if a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PaymentMethodID == uuid.Nil || a.PSPID == uuid.Nil || a.Rail == "" {
+		return p, errors.New("mandate: merchant, customer, card, account and rail are required")
 	}
 	switch a.Kind {
 	case charge.AgreementRecurring:
@@ -367,6 +385,9 @@ func fill(ctx context.Context, q *gen.Queries, a Agreement) error {
 	live, found, err := liveInScope(ctx, q, a)
 	if err != nil {
 		return err
+	}
+	if (!found || live.Status == StatusRequiresReconsent) && a.AcceptedAt.IsZero() {
+		return errors.New("mandate: a consent given now has its instant")
 	}
 	if found && live.Status == StatusRequiresReconsent {
 		if _, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: a.MerchantID, ID: live.ID, Reason: EndBrandChanged, Now: a.AcceptedAt.UTC()}); err != nil {

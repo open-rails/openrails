@@ -3,8 +3,11 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/ccbillmock"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -31,13 +41,26 @@ func customerConvergeJobs(t *testing.T, w *world, customer billing.CustomerID) i
 func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-		" WHERE customer_id = $1 AND event_type = 'premium_ended'", customer.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'premium_ended'", customer.UUID().String()).Scan(&n))
 	return n
 }
 
+// missingNoticeFindings lists the statuses of the merchant's
+// notify.access_ended.missing findings, whatever their status.
+func missingNoticeFindings(t *testing.T, w *world) []string {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "reconciliation_findings"}.Sanitize()+
+		" WHERE finding_type = 'notify.access_ended.missing' ORDER BY id")
+	require.NoError(t, err)
+	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return statuses
+}
+
 // stripePastDueMembership imports a Stripe subscription whose provider is
-// still dunning it: past_due, Stripe's own retries unknown to OpenRails.
+// still dunning it: past_due, as Stripe's read states it, Stripe's own
+// retries unknown to OpenRails.
 func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
 	t.Helper()
 	var accounts *stripeAccounts
@@ -58,17 +81,12 @@ func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *b
 	end := a.clock.Now().Truncate(time.Second)
 	start := end.Add(-30 * 24 * time.Hour)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := old.AddSubscription(old.AddCustomer(a.alice.Email, "Dunned member", nil), "pm_dunned", "price_legacy_monthly", 1000, start, end)
-	book := billing.DeclaredBilling{AsOf: end, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "dunned-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: start, PaidThrough: &end, Dunning: &billing.DunningEvidence{Retries: 1, ScheduleLive: true}}}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	sub := subscriptionState(t, a, subs.Items[0].ID, "past_due")
+	stripeCustomer := old.AddCustomer(a.alice.Email, "Dunned member", nil)
+	remote := old.AddSubscription(stripeCustomer, "pm_dunned", "price_legacy_monthly", 1000, start, end)
+	// Stripe failed the renewal and is still retrying it.
+	old.SetSubscriptionStatus(remote, "past_due", true)
+	imported := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_dunned", remote)
+	sub := subscriptionState(t, a, imported.ID, "past_due")
 	return a, accounts, sub
 }
 
@@ -122,13 +140,14 @@ func TestDueWork(t *testing.T) {
 		require.NotNil(t, grace, "a dunned provider subscription waits out its grace")
 		require.Nil(t, retry, "the provider runs its own retries")
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
-		require.Eventually(t, func() bool { return accounts.read("sk_test_old", "/v1/subscriptions/"+remote) }, 20*time.Second, 20*time.Millisecond,
+		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from the provider is a question to it, by id")
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -138,49 +157,148 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "an unanswered grace keeps access")
 	})
-	t.Run("OR-J15-S70/an-nmi-renewal-the-probe-cannot-settle-is-read-by-id-after-its-grace", func(t *testing.T) {
+	t.Run("OR-J15-S70/an-nmi-renewal-unpaid-a-day-past-its-period-is-unverified-access-kept", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
+		// NMI answers no read: only the due pass's deadline moves the row.
 		p.core.FailRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Add(25 * time.Hour).Sub(a.clock.Now()))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		a.clock.Advance(due.Add(24*time.Hour - time.Minute).Sub(a.clock.Now()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "active")
-		a.clock.Advance(24 * time.Hour)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status, "NMI's charge may still be indexed inside its day")
+		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "unverified")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
-		require.NoError(t, err)
-		require.True(t, access.Entitlements["nmi:member"], "unverified keeps access")
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
-	t.Run("OR-J16-S71/an-overdue-renewal-is-asked-before-the-rebill-watch-reads-nmi", func(t *testing.T) {
+	t.Run("OR-J16-S71/an-overdue-nmi-renewal-is-unverified-before-nmi-is-read", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
-		// NMI's Query API stops answering a probe of this subscription's sales.
+		// NMI's Query API holds the first read naming this schedule or its order.
+		schedule := *sub.RailSubscriptionID
 		hold := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {
 				return false
 			}
 			_ = r.ParseForm()
-			return r.Form.Get("order_id") == sub.ID.UUID().String()
+			return r.Form.Get("order_id") == sub.ID.UUID().String() || slices.Contains(strings.Split(r.Form.Get("subscription_id"), ","), schedule)
 		}, nmimock.HoldRequest)
 		defer hold.Release()
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(49 * time.Hour).Sub(a.clock.Now()))
+		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(25 * time.Hour).Sub(a.clock.Now()))
 		fleet := quietFleet(t, a.world)
 		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
 		select {
 		case <-hold.Arrived():
 		case <-time.After(20 * time.Second):
-			t.Fatal("the rebill watch never probed NMI")
+			t.Fatal("NMI was never read about the overdue renewal")
 		}
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionStatus("unverified"), current.Status, "the due pass asked about the overdue renewal before NMI was read")
+		require.Equal(t, billing.SubscriptionUnverified, current.Status, "the due pass unverified the overdue renewal before NMI was read")
 		hold.Release()
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
+	})
+	t.Run("OR-J16-S72", func(t *testing.T) {
+		// A provider that retries on its own keeps its renewal active two days.
+		t.Run("stripe", func(t *testing.T) {
+			a, accounts, sub := stripeMembership(t)
+			end, remote := *sub.CurrentPeriodEndsAt, "/v1/subscriptions/"+*sub.RailSubscriptionID
+			a.clock.Advance(end.Add(47 * time.Hour).Sub(a.clock.Now()))
+			fleet := quietFleet(t, a.world)
+			asked := accounts.count("sk_test_old", remote)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, current.Status)
+			require.Equal(t, asked, accounts.count("sk_test_old", remote), "nothing asks Stripe before its deadline")
+			a.clock.Advance(2 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			subscriptionState(t, a, sub.ID, "unverified")
+			require.Eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"), "unverified keeps access")
+		})
+		t.Run("ccbill", func(t *testing.T) {
+			// A CCBill PSP OpenRails can read: one with only webhooks is
+			// stale, and its renewals are not overdue.
+			dataLink := ccbillmock.New()
+			t.Cleanup(dataLink.Close)
+			w := newWorld(t, func(w *world) {
+				declareCCBillAccount(w, fmt.Sprintf("%06d", 100000+rand.IntN(900000)), dataLink.URL())
+				w.posture = "full"
+			})
+			dataLink.SetClock(w.clock.Now)
+			customer := billing.CustomerID(uuid.New())
+			book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+			next := w.clock.Now().Truncate(time.Second).Add(24 * time.Hour)
+			ccbillMemberOn(&book, dataLink, ccbillMemberPrice(t, w.alpha), customer, "0223344556600000779", next.Add(-720*time.Hour), next)
+			landBook(t, w.alpha, book)
+			settleImport(t, w)
+			settled := onlySubscription(t, w.alpha, customer)
+			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
+			require.NotNil(t, settled.CurrentPeriodEndsAt)
+			paid := *settled.CurrentPeriodEndsAt
+			w.clock.Advance(paid.Add(47 * time.Hour).Sub(w.clock.Now()))
+			fleet := quietFleet(t, w)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Equal(t, billing.SubscriptionActive, onlySubscription(t, w.alpha, customer).Status)
+			w.clock.Advance(2 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status)
+			require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
+		})
+	})
+	t.Run("OR-J16-S75/a-verified-stripe-row-records-every-invoice-stripe-collected-while-unanswered", func(t *testing.T) {
+		var accounts *stripeAccounts
+		a := newAuthorityWorld(t, func(w *world) {
+			accounts = newStripeAccounts(t, w, "sk_test_old")
+			w.posture = "full"
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		stripe := accounts.accounts["sk_test_old"].core
+		stripe.AddProduct("prod_member", "Membership")
+		stripe.AddPrice(stripemock.Price{ID: "price_member_monthly", Product: "prod_member", Amount: 1000, Interval: "month"})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-member", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_member_monthly"})
+		require.NoError(t, err)
+		// Its first month began 70 days ago; Stripe has renewed it twice
+		// since, and OpenRails heard neither.
+		now := a.clock.Now().Truncate(time.Second)
+		start := now.Add(-70 * 24 * time.Hour)
+		end := start.Add(30 * 24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		stripeCustomer := stripe.AddCustomer(a.alice.Email, "Member", nil)
+		remote := stripe.AddSubscription(stripeCustomer, "pm_member", "price_member_monthly", 1000, start, end)
+		stripe.RenewSubscription(remote, true)
+		stripe.RenewSubscription(remote, true)
+		// The book names it and its card; its provider's read states the rest.
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
+			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-member", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_member"}},
+			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%+v", res.Reasons)
+		sub := onlySubscription(t, a.alpha, customer)
+		paid := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+			return n
+		}
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		// Stripe's record names only its latest invoice; the verifier reads
+		// the subscription's history with it.
+		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
+			"each invoice Stripe collected is recorded, the older ones too")
+		// Its receipts land before its decision commits.
+		require.Eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+			"Stripe's latest period makes it active")
+		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
 	t.Run("OR-J15-S72/a-complete-provider-refresh-queues-no-due-work", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
@@ -188,7 +306,7 @@ func TestDueWork(t *testing.T) {
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
 		var queued int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
-			" WHERE kind IN ('openrails.dunning', 'openrails.usage_orders', 'openrails.billing_pass')").Scan(&queued))
+			" WHERE kind IN ('openrails.dunning', 'openrails.usage_invoices', 'openrails.billing_pass')").Scan(&queued))
 		require.Zero(t, queued, "what falls due waits for the hourly billing pass; a refresh queues none of it")
 	})
 	t.Run("OR-J29-S70/a-grant-commits-with-its-customers-convergence", func(t *testing.T) {
@@ -243,6 +361,130 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Equal(t, 1, accessEndedNotices(t, w, customer), "once")
 	})
+	t.Run("OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding", func(t *testing.T) {
+		w := newWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 0)
+		})
+		customer := billing.CustomerID(uuid.New())
+		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		require.NoError(t, err)
+		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, granted, 1)
+		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		require.Equal(t, 1, accessEndedNotices(t, w, customer), "the revoke records its notice before any job runs")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		id := customer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		fleet := hostFleet(t, w)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		require.Equal(t, 1, accessEndedNotices(t, w, customer))
+		require.Empty(t, missingNoticeFindings(t, w), "the revoke told the customer itself")
+	})
+	t.Run("OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding", func(t *testing.T) {
+		w := newWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 0)
+		})
+		customer := billing.CustomerID(uuid.New())
+		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		require.NoError(t, err)
+		_, err = w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		fleet := hostFleet(t, w, 1)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		require.Zero(t, accessEndedNotices(t, w, customer), "a live grant has not lapsed")
+		w.clock.Advance(2 * time.Hour)
+		for range 2 {
+			runRegistered(t, fleet, "openrails.merchant_health", 1)
+			require.Equal(t, 1, accessEndedNotices(t, w, customer))
+			require.Empty(t, missingNoticeFindings(t, w), "a lapse is the pass's normal send, not a missed notice")
+		}
+	})
+	t.Run("OR-J29-S77/a-subscription-end-with-a-missing-notice-is-found-and-told-once", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		w := a.world
+		customer := sub.CustomerID
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		require.NoError(t, entitlements.NewEntitlementService(database, a.clock).RevokeSourcesForSubscription(ctx, customer.UUID().String(), sub.ID.UUID(), models.AccessRevokeAdmin, models.AccessSourceSubscription))
+		require.Zero(t, accessEndedNotices(t, w, customer))
+		id := customer.UUID()
+		repair := converge.NewConvergeEngine(database, w.clock)
+		for range 2 {
+			_, err = repair.Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+			require.NoError(t, err)
+			require.Equal(t, 1, accessEndedNotices(t, w, customer))
+			require.Equal(t, []string{"auto_fixed"}, missingNoticeFindings(t, w), "the missed notice is found once and repaired")
+		}
+	})
+	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 50*24*time.Hour)
+		})
+		w := a.world
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		approve := func(accessID billing.ProductAccessID, asOf time.Time) {
+			t.Helper()
+			rec := recommend.RevokeProductAccessRec(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339), nil)
+			var finding reconcile.FindingRecord
+			require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				finding, err = (&reconcile.PGStore{DB: database, Now: w.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: reconcile.FindingAccessUnjustified,
+					SubjectKey: "product_access:" + accessID.UUID().String(), Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
+				return err
+			}))
+			_, err = a.alphaRemote.ResolveFinding(t.Context(), billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
+			require.NoError(t, err)
+		}
+		customer := billing.CustomerID(uuid.New())
+		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		require.NoError(t, err)
+		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, granted, 1)
+		approve(granted[0].ID, w.clock.Now().Add(2*time.Hour))
+		require.Zero(t, accessEndedNotices(t, w, customer))
+		w.clock.Advance(3 * time.Hour)
+		fleet := hostFleet(t, w, 1)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		for range 2 {
+			runRegistered(t, fleet, "openrails.merchant_health", 1)
+			require.Equal(t, 1, accessEndedNotices(t, w, customer))
+			require.Empty(t, missingNoticeFindings(t, w), "a deferred staff revoke is the pass's normal send")
+		}
+
+		oldCustomer := billing.CustomerID(uuid.New())
+		oldProduct, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "old-comp", DisplayName: "Old comp", Entitlements: []string{"old-comp:reader"}})
+		require.NoError(t, err)
+		oldGrant, err := w.alpha.CreateProductAccess(t.Context(), "old-comp", []billing.CreateProductAccessParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, oldGrant, 1)
+		w.clock.Advance(40 * 24 * time.Hour)
+		approve(oldGrant[0].ID, w.clock.Now().Add(-35*24*time.Hour))
+		require.Zero(t, accessEndedNotices(t, w, oldCustomer))
+		id := oldCustomer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		require.Zero(t, accessEndedNotices(t, w, oldCustomer))
+		require.Empty(t, missingNoticeFindings(t, w), "a stale close tells nothing")
+	})
 	t.Run("OR-J29-S73/only-an-explicit-decline-excuses-an-abandoned-operation", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := hostFleet(t, a.world)
@@ -261,20 +503,22 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, a.clock.Now().Add(24*time.Hour), psp, expires, evidence).Scan(&id))
 			return "provider_intent:" + id.String()
 		}
-		findings := func(status billing.FindingStatus) map[string]billing.Finding {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.abandoned", Status: status})
-			require.NoError(t, err)
-			out := map[string]billing.Finding{}
-			for _, finding := range page.Items {
-				out[finding.SubjectKey] = finding
+		// The PSP's abandoned operations are one finding; each is a record.
+		records := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.abandoned") }
+		cleared := func() int {
+			n := 0
+			for _, open := range records() {
+				if !open {
+					n++
+				}
 			}
-			return out
+			return n
 		}
 		requireOpen := func(subjects map[string]string, names ...string) {
 			t.Helper()
-			open := findings("")
+			open := records()
 			for _, name := range names {
-				require.Contains(t, open, subjects[name], "%s is no decline: its operation stays abandoned", name)
+				require.True(t, open[subjects[name]], "%s is no decline: its operation stays abandoned", name)
 			}
 		}
 		undeclined := []string{"no-evidence", "other-evidence", "not-declined"}
@@ -286,7 +530,7 @@ func TestDueWork(t *testing.T) {
 		}
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(ended, undeclined...)
-		require.NotContains(t, findings(""), ended["declined"], "a decline is no abandoned operation")
+		require.NotContains(t, records(), ended["declined"], "a decline is no abandoned operation")
 
 		// An open finding outlives its operation ending, unless it was declined.
 		past := a.clock.Now().Add(-time.Hour)
@@ -302,10 +546,9 @@ func TestDueWork(t *testing.T) {
 		}
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(overdue, undeclined...)
-		closed := findings("fixed")
-		require.Contains(t, closed, overdue["declined"], "a declined operation is no longer abandoned")
-		require.Equal(t, "auto_vanished", *closed[overdue["declined"]].Resolution)
-		require.Len(t, closed, 1)
+		require.Contains(t, records(), overdue["declined"])
+		require.False(t, records()[overdue["declined"]], "a declined operation is no longer abandoned: its record clears")
+		require.Equal(t, 1, cleared())
 
 		// Past the lookback the list no longer re-raises them: closing is the
 		// resolve query's call alone.
@@ -313,7 +556,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(ended, undeclined...)
 		requireOpen(overdue, undeclined...)
-		require.Len(t, findings("fixed"), 1)
+		require.Equal(t, 1, cleared())
 	})
 	t.Run("OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
@@ -333,15 +576,8 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, attempts, next, failure, psp, now.Add(-48*time.Hour)).Scan(&id))
 			return id.String()
 		}
-		stuck := func() map[string]bool {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
-			require.NoError(t, err)
-			out := map[string]bool{}
-			for _, finding := range page.Items {
-				out[finding.SubjectKey] = true
-			}
-			return out
-		}
+		// The PSP's stuck operations are one finding; each is a record.
+		stuck := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.stuck") }
 		scheduled := seed("scheduled-a-week-ahead", "pending", 0, now.Add(7*24*time.Hour), nil)
 		recent := seed("due-an-hour-ago", "pending", 0, now.Add(-time.Hour), nil)
 		lost := seed("due-a-day-ago", "pending", 0, now.Add(-25*time.Hour), nil)
@@ -360,6 +596,50 @@ func TestDueWork(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.True(t, stuck()[scheduled])
+	})
+	t.Run("OR-J29-S74/a-card-deletion-held-by-write-posture-stays-with-a-person", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		psp := psps.Items[0].ID.UUID()
+		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		now := a.clock.Now()
+		held := ptr("held: merchant write posture is readonly")
+		card, customer := uuid.New(), uuid.New()
+		seed := func(kind, key, payload string) string {
+			var id uuid.UUID
+			require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+intents+" (merchant_id, rail, intent_type, idempotency_key, status, attempts, next_attempt_at, last_failure_reason, origin, psp_id, created_at, payload) VALUES ($1, 'stripe', $2, $3, 'pending', 0, $4, $5, 'user', $6, $7, $8::jsonb) RETURNING id",
+				a.alpha.MerchantID().UUID(), kind, key, now.Add(5*time.Minute), held, psp, now.Add(-48*time.Hour), payload).Scan(&id))
+			return id.String()
+		}
+		cancel := seed("stripe_cancel_subscription", "held-cancel", `{}`)
+		deletion := seed("platform_method_delete", "held-card-delete", `{"payment_method_id": "`+card.String()+`", "customer_id": "`+customer.String()+`"}`)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1, "one finding: the held operations are its records")
+		require.Equal(t, "requires_review", string(page.Items[0].Status), "a held card deletion needs a person, so its finding does")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		found := map[string]billing.FindingSubject{}
+		for _, record := range records.Items {
+			found[record.SubjectKey] = record
+		}
+		require.Contains(t, found, cancel)
+		require.Equal(t, "reconcile_required", found[cancel].Evidence["status"], "its job runs a held cancel once the posture lifts")
+		require.Contains(t, found, deletion)
+		require.Equal(t, "requires_review", found[deletion].Evidence["status"], "no job runs a held card deletion")
+		action, _ := found[deletion].Evidence["recommended_action"].(string)
+		require.Contains(t, action, "ask the customer to remove the card again")
+		pm, cus := billing.PaymentMethodID(card).String(), billing.CustomerID(customer).String()
+		require.Contains(t, action, "DELETE /v1/admin/customers/"+cus+"/payment-methods/"+pm, "staff remove it through OpenRails, never only at the provider")
+		local, _ := found[deletion].Evidence["local"].(map[string]any)
+		require.Equal(t, pm, local["payment_method_id"], "the record names the card")
+		require.Equal(t, cus, local["customer_id"], "and its customer")
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
@@ -456,4 +736,24 @@ func TestDueWork(t *testing.T) {
 		require.Contains(t, closed, subject)
 		require.Equal(t, "auto_vanished", *closed[subject].Resolution)
 	})
+}
+
+// typeRecords are the records of a type's findings, open or resolved, each
+// with whether it is open: an aggregated type's finding holds a record per
+// affected subject.
+func typeRecords(t *testing.T, client *openrails.Client, findingType string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	for _, status := range []billing.FindingStatus{"fixed", ""} {
+		page, err := client.ListFindings(t.Context(), billing.FindingListParams{Type: findingType, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		for _, f := range page.Items {
+			records, err := client.ListFindingSubjects(t.Context(), f.ID, billing.FindingSubjectListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
+			require.NoError(t, err)
+			for _, r := range records.Items {
+				out[r.SubjectKey] = out[r.SubjectKey] || r.ClearedAt == nil
+			}
+		}
+	}
+	return out
 }

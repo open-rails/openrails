@@ -83,17 +83,10 @@ const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(
     ([, config]) => config.theme ?? config.color
   )
-
-  if (!colorConfig.length) {
-    return null
-  }
-
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
+  const css = colorConfig.length
+    ? Object.entries(THEMES)
+        .map(
+          ([theme, prefix]) => `
 ${prefix} [data-chart=${id}] {
 ${colorConfig
   .map(([key, itemConfig]) => {
@@ -105,11 +98,18 @@ ${colorConfig
   .join("\n")}
 }
 `
-          )
-          .join("\n"),
-      }}
-    />
-  )
+        )
+        .join("\n")
+    : ""
+  // The same object while the CSS holds: React rewrites a style's content
+  // whenever the object is new, so a chart drawn again in the same colours
+  // would change its DOM for nothing.
+  const html = React.useMemo(() => ({ __html: css }), [css])
+  if (!css) {
+    return null
+  }
+
+  return <style dangerouslySetInnerHTML={html} />
 }
 
 const ChartTooltip = RechartsPrimitive.Tooltip

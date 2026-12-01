@@ -132,7 +132,8 @@ const (
 // the product's current keys while it is live. SourceID is the source's own
 // wire id (pay_ for a purchase, sub_ for a subscription period or grace, the
 // idempotency key of a free grant). GrantReason, GrantedBy and Note are set
-// for a free grant.
+// for a free grant. A window no source dated starts when OpenRails recorded
+// it.
 type ProductAccessGrant struct {
 	ID          ProductAccessID         `json:"id"`
 	CustomerID  CustomerID              `json:"customer_id"`

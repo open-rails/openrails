@@ -116,3 +116,26 @@ test("OR-HOSTED-01: only the expected origin frame and invoice can complete", as
     await page.evaluate(() => window.completions.map((x) => x.invoiceId))
   ).toEqual([...fixture.invoices, fixture.invoices[1]])
 })
+
+test("OR-HOSTED-02: the payment page reads its invoice once before it shows it", async ({
+  page,
+}) => {
+  await page.route("**/*", async (route) => {
+    const host = new URL(route.request().url()).hostname
+    if (host === "127.0.0.1" || host === "localhost") await route.continue()
+    else await route.abort()
+  })
+  const reads: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "GET" && /^\/v1\/me\/invoices\/[^/]+$/.test(path))
+      reads.push(path)
+  })
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  const fixture = await page.evaluate(() => window.hostedFixture)
+  const frame = page.frameLocator('iframe[title="Payment"]')
+  await expect(frame.getByText("Total", { exact: true })).toBeVisible()
+  await page.waitForTimeout(1_000)
+  expect(reads).toEqual(["/v1/me/invoices/" + fixture.invoices[0]])
+})

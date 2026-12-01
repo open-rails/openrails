@@ -9,10 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -121,15 +119,14 @@ func TestDunningSchedule(t *testing.T) {
 				require.True(t, access.Entitlements["membership:paid"])
 				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("requires_review").LastSeenAt
 				var version int64
-				var grace, recheck, advice *time.Time
+				var grace, advice *time.Time
 				read := func() {
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT row_version, grace_ends_at, due_recheck_at, retry_advised_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&version, &grace, &recheck, &advice))
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT row_version, grace_ends_at, retry_advised_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&version, &grace, &advice))
 				}
 				read()
 				require.NotNil(t, grace)
 				require.True(t, grace.Equal(a.clock.Now()))
 				require.Nil(t, advice)
-				require.Nil(t, recheck)
 				heldVersion := version
 				if route != "new-card" {
 					for range 3 {
@@ -139,7 +136,6 @@ func TestDunningSchedule(t *testing.T) {
 				}
 				read()
 				require.Equal(t, heldVersion, version, "a disarmed held row is not written by later passes")
-				require.Nil(t, recheck, "a disarmed held row is not deferred by the due pass")
 				require.Equal(t, seen, held("requires_review").LastSeenAt)
 				held("requires_review")
 				subscriptionState(t, a, sub.ID, "past_due")
@@ -172,7 +168,7 @@ func TestDunningSchedule(t *testing.T) {
 				}
 				ended := subscriptionState(t, a, sub.ID, "canceled")
 				if route == "armed" {
-					require.Equal(t, "expired", *ended.CancelType)
+					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 				}
 				held("fixed")
 				access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -355,84 +351,5 @@ func TestDunningSchedule(t *testing.T) {
 				require.Len(t, p.effects(t), 1)
 			})
 		}
-	})
-	t.Run("OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning", func(t *testing.T) {
-		// A monthly renewal is retried up to 18 days after it falls due: a
-		// 19-day window, where the built-in schedule's is 10 days.
-		const day = 24
-		a, p := newNMIWorld(t, dunningPolicy(billing.DunningPolicy{Tiers: []billing.DunningTier{
-			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{day, 2 * day}}, {RetryAfterHours: []int{2 * day, 6 * day, 12 * day, 18 * day}},
-		}}))
-		p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
-		require.NoError(t, err)
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
-		require.NoError(t, err)
-		// NMI is still retrying a renewal that fell due fifteen days ago.
-		now := a.clock.Now()
-		due := now.Add(-15 * 24 * time.Hour)
-		started := due.Add(-30 * 24 * time.Hour)
-		vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-		vault := p.core.Vault(vaultID)
-		scheduleID := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "monthly", Amount: "10.00", Days: 30, Created: started, NextBilling: due, Order: "dunned-nmi-membership"})
-		initial := p.core.AddScheduleSale(scheduleID, started)
-		require.NoError(t, p.persist(t.Context()))
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		ref := billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}
-		book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "dunned-nmi-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: scheduleID,
-				StartedAt: started, PaidThrough: &due, PaymentMethod: &ref, Dunning: &billing.DunningEvidence{Retries: 3, ScheduleLive: true},
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: due}}},
-			Transactions: []billing.DeclaredTransaction{{SourceID: "dunned-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true,
-				Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
-		}
-		imported, err := a.alpha.ImportBilling(t.Context(), book)
-		require.NoError(t, err)
-		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-		subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-		require.NoError(t, err)
-		require.Len(t, subs.Items, 1)
-		dunned := subscriptionState(t, a, subs.Items[0].ID, "past_due")
-		require.Equal(t, due, *dunned.CurrentPeriodEndsAt, "no period is granted")
-	})
-	t.Run("OR-J16-S55/a-declared-failure-past-its-own-cycles-window-is-not-dunned", func(t *testing.T) {
-		// A weekly renewal is retried for 2 days: its window is 3 days, not the
-		// 10 days of the longest (monthly) schedule.
-		a, p := newNMIWorld(t)
-		p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
-		require.NoError(t, err)
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
-		require.NoError(t, err)
-		// The renewal fell due five days ago.
-		now := a.clock.Now()
-		due := now.Add(-5 * 24 * time.Hour)
-		started := due.Add(-7 * 24 * time.Hour)
-		vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-		vault := p.core.Vault(vaultID)
-		scheduleID := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: "lapsed-nmi-membership"})
-		initial := p.core.AddScheduleSale(scheduleID, started)
-		require.NoError(t, p.persist(t.Context()))
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		ref := billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}
-		book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "lapsed-nmi-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: scheduleID,
-				StartedAt: started, PaidThrough: &due, PaymentMethod: &ref, Dunning: &billing.DunningEvidence{Retries: 3, ScheduleLive: true},
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
-			Transactions: []billing.DeclaredTransaction{{SourceID: "lapsed-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true,
-				Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
-		}
-		imported, err := a.alpha.ImportBilling(t.Context(), book)
-		require.NoError(t, err)
-		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-		subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-		require.NoError(t, err)
-		require.Len(t, subs.Items, 1)
-		held := subscriptionState(t, a, subs.Items[0].ID, "unverified")
-		require.Equal(t, due, *held.CurrentPeriodEndsAt, "no period is granted")
 	})
 }

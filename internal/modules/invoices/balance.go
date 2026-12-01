@@ -74,7 +74,7 @@ func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now t
 	if err != nil {
 		return 0, err
 	}
-	unposted, err := q.GetUnpostedAmounts(ctx, gen.GetUnpostedAmountsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, Currency: invoice.Currency, AsOf: now})
+	unposted, err := ledger.ReadUnposted(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
 	if err != nil {
 		return 0, err
 	}

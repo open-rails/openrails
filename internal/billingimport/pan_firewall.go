@@ -1,13 +1,8 @@
 package billingimport
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
@@ -21,7 +16,7 @@ var ErrInvalidDeclaredInput = apperr.New(http.StatusBadRequest, billing.CodeInva
 // A declared book is host-authored free text that lands in the same columns
 // purchase writes and the merchant archive later exports: rail_method_ref,
 // initial_transaction_id, last_four, card_type, expiry_date, source_id,
-// customer email and the verbatim legacy `evidence` blob. Purchase scans those
+// customer email and a cancel's feedback. Purchase scans those
 // names and the archive scans those columns, so this door — the only other way
 // into them — scans them too. A card number in a declared book would be stored
 // under SAQ A exactly as one pasted into purchase would.
@@ -49,52 +44,22 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 		return err
 	}
 	for i, method := range book.PaymentMethods {
-		var brand, last4 string
-		if method.Card != nil && method.Card.Brand != nil {
-			brand = *method.Card.Brand
+		if err := scan(fmt.Sprintf("payment_methods[%d]", i), string(method.Rail), method.PSP.Key, method.RailCustomerRef, method.RailMethodRef); err != nil {
+			return err
 		}
-		if method.Card != nil && method.Card.Last4 != nil {
-			last4 = *method.Card.Last4
-		}
-		if err := scan(fmt.Sprintf("payment_methods[%d]", i),
-			string(method.Rail), method.PSP.Key, method.RailCustomerRef, method.RailMethodRef,
-			method.RecurringTransactionID, brand, last4,
-		); err != nil {
+	}
+	for i, c := range book.PSPCustomers {
+		if err := scan(fmt.Sprintf("psp_customers[%d]", i), c.SourceID, string(c.Rail), c.PSP.Key, c.RemoteCustomerRef); err != nil {
 			return err
 		}
 	}
 	for i, sub := range book.Subscriptions {
 		where := fmt.Sprintf("subscriptions[%d]", i)
-		if err := scan(where,
-			sub.SourceID, string(sub.Rail), sub.RailSubscriptionID, sub.PSP.Key,
-			sub.Cancel.Kind,
-		); err != nil {
+		if err := scan(where, sub.SourceID, string(sub.Rail), sub.RailSubscriptionID, sub.RailTransactionID, sub.PSP.Key); err != nil {
 			return err
 		}
-		if err := scanEvidencePANs(where+".evidence", sub.Evidence, refuse); err != nil {
-			return err
-		}
-		if sub.PaymentMethod != nil {
-			if err := scan(where+".payment_method",
-				string(sub.PaymentMethod.Rail), sub.PaymentMethod.RailCustomerRef, sub.PaymentMethod.RailMethodRef,
-			); err != nil {
-				return err
-			}
-		}
-	}
-	for i, txn := range book.Transactions {
-		if err := scan(fmt.Sprintf("transactions[%d]", i),
-			txn.SourceID, txn.OriginalTransactionID, txn.RailSubscriptionID, txn.TransactionID, txn.Type, string(txn.Currency),
-		); err != nil {
-			return err
-		}
-	}
-	for i, payment := range book.HistoricalPayments {
-		if err := scan(fmt.Sprintf("historical_payments[%d]", i), payment.SourceID, string(payment.Rail), payment.PSP.Key, payment.TransactionID, string(payment.Currency)); err != nil {
-			return err
-		}
-		for j, refund := range payment.Refunds {
-			if err := scan(fmt.Sprintf("historical_payments[%d].refunds[%d]", i, j), refund.TransactionID); err != nil {
+		if sub.End != nil {
+			if err := scan(where+".end", string(sub.End.CancelType), sub.End.Feedback); err != nil {
 				return err
 			}
 		}
@@ -104,70 +69,10 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 			return err
 		}
 	}
-	return nil
-}
-
-// RawMessage preserves JSON escapes. Scan decoded tokens, including object keys
-// and every duplicate-key occurrence, before PostgreSQL normalizes the JSONB.
-func scanEvidencePANs(where string, raw json.RawMessage, refuse func(string, string) error) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	if !json.Valid(raw) {
-		return fmt.Errorf("%w: %s must be valid JSON", ErrInvalidDeclaredInput, where)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %s must be valid JSON", ErrInvalidDeclaredInput, where)
-		}
-		var value string
-		switch token := token.(type) {
-		case string:
-			value = token
-		case json.Number:
-			value = token.String()
-			if err := refuse(where, wholeJSONNumber(value)); err != nil {
-				return err
-			}
-		default:
-			continue
-		}
-		if err := refuse(where, value); err != nil {
+	for i, p := range book.Purchases {
+		if err := scan(fmt.Sprintf("purchases[%d]", i), p.SourceID, string(p.Rail), p.PSP.Key, p.TransactionID); err != nil {
 			return err
 		}
 	}
-}
-
-// PostgreSQL expands JSON exponents: 4.111111111111111e15 becomes a bare PAN.
-// Expand only whole numbers within PAN length, without floats or large powers.
-// The input is already a valid JSON number from Decoder.Token.
-func wholeJSONNumber(number string) string {
-	mantissa := strings.TrimPrefix(number, "-")
-	exponent := int64(0)
-	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
-		var err error
-		exponent, err = strconv.ParseInt(mantissa[i+1:], 10, 32)
-		if err != nil {
-			return ""
-		}
-		mantissa = mantissa[:i]
-	}
-	if i := strings.IndexByte(mantissa, '.'); i >= 0 {
-		exponent -= int64(len(mantissa) - i - 1)
-		mantissa = mantissa[:i] + mantissa[i+1:]
-	}
-	digits := strings.TrimLeft(mantissa, "0")
-	trimmed := strings.TrimRight(digits, "0")
-	exponent += int64(len(digits) - len(trimmed))
-	size := int64(len(trimmed)) + exponent
-	if len(trimmed) == 0 || exponent < 0 || size < 13 || size > 19 {
-		return ""
-	}
-	return trimmed + strings.Repeat("0", int(exponent))
+	return nil
 }

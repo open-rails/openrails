@@ -97,7 +97,7 @@ func (b *MerchantCollectionAdapterBuilder) hyperSwitchAdapter(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	client, err := railresolve.HyperSwitchClient(b.Config, mid, custodian, false)
+	client, err := railresolve.HyperSwitchClient(ctx, b.Config, controls.View{DB: b.DB}, mid, custodian)
 	if err != nil {
 		return nil, err
 	}

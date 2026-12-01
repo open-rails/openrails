@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 )
 
 // Enqueue records one invoice transition as a host event; invoice is the row as
@@ -25,7 +26,7 @@ func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, k
 	if invoice.AttemptID != nil && (kind == "invoice.requires_action" || kind == "invoice.payment_failed") {
 		dedupe += ":" + invoice.AttemptID.String()
 	}
-	_, err = q.EnqueueInvoiceHostEvent(ctx, gen.EnqueueInvoiceHostEventParams{MerchantID: invoice.MerchantID, EventType: kind, InvoiceID: invoice.ID,
-		Amount: invoice.Total, Currency: invoice.Currency, OccurredAt: at, Data: raw, DedupeKey: dedupe})
+	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: invoice.MerchantID, EventType: kind, SubjectType: "invoice", SubjectID: invoice.ID,
+		Amount: &invoice.Total, Currency: &invoice.Currency, OccurredAt: at, Data: raw, DedupeKey: dedupe})
 	return err
 }

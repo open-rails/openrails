@@ -1,3 +1,4 @@
+import { priceAmountLabel } from "#orck/admin/pages/catalog/price-format"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 import * as React from "react"
@@ -32,7 +33,7 @@ import {
 } from "#orck/admin/lib/capabilities"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import { formatNativeAmount, shortId } from "#orck/admin/lib/format"
+import { shortId } from "#orck/admin/lib/format"
 import { importBusy } from "#orck/admin/lib/import-queries"
 import type {
   Customer,
@@ -41,21 +42,16 @@ import type {
   PSPImportRecord,
 } from "#orck/client/generated/wire"
 import {
+  RECORD_STATES,
   Superseded,
   pspKey,
+  recordStates,
   selectClass,
+  staged,
   usePSPs,
   useSuccessor,
 } from "./shared"
 
-const STATES: PSPImportRecord["state"][] = [
-  "unmatched",
-  "conflict",
-  "blocked",
-  "linked",
-  "held",
-  "imported",
-]
 const KINDS: PSPImportRecord["kind"][] = [
   "customer",
   "subscription",
@@ -70,7 +66,8 @@ export function ImportRecordsPage() {
 function Records() {
   const { text, id: adminId } = useAdminUI()
   const { id = "" } = useParams<"id">()
-  const { importQueries } = useAdminServices()
+  const { importKeys, importQueries } = useAdminServices()
+  const queryClient = useQueryClient()
   const canUpdate = useMerchantConfigUpdates()
   const adminRead = useAdminArea()
   const psps = usePSPs()
@@ -86,10 +83,21 @@ function Records() {
       id,
       { state, kind },
       paging.size,
-      paging.cursor || undefined,
-      imp && `${imp.status}:${imp.updated_at}`
+      paging.cursor || undefined
     )
   )
+  // A re-link or apply moves the records: each change of the import's
+  // status the detail's poll sees reloads them.
+  const status = imp?.status
+  const seen = React.useRef(status)
+  React.useEffect(() => {
+    if (!status) return
+    if (seen.current && seen.current !== status)
+      void queryClient.invalidateQueries({
+        queryKey: [...importKeys.import(id), "records"],
+      })
+    seen.current = status
+  }, [status, id, importKeys, queryClient])
   const ids = [
     ...new Set(data?.data.flatMap((r) => (r.customer ? [r.customer] : []))),
   ]
@@ -118,7 +126,7 @@ function Records() {
         </h1>
         <p className="text-sm text-muted-foreground">
           {imp && (
-            <Link className="underline" to={`/ops/imports/${imp.id}`}>
+            <Link className="underline" to={`/data/provider-imports/${imp.id}`}>
               {text("Import of ")}
               {pspKey(psps.byId, imp.psp)}
             </Link>
@@ -127,16 +135,17 @@ function Records() {
       </div>
       {newer && <Superseded by={newer} />}
       <div className="flex flex-wrap items-end gap-3">
-        <nav className="flex gap-1" aria-label={text("Record state")}>
-          {STATES.map((s) => (
+        <nav className="flex flex-wrap gap-1" aria-label={text("Record state")}>
+          {recordStates.map((s) => (
             <Button
               key={s}
               size="sm"
               variant={s === state ? "secondary" : "ghost"}
               aria-pressed={s === state}
+              title={text(RECORD_STATES[s][1])}
               onClick={() => set("state", s)}
             >
-              {text(s)}
+              {text(RECORD_STATES[s][0])}
             </Button>
           ))}
         </nav>
@@ -223,17 +232,14 @@ function Records() {
                     {r.reason}
                   </TableCell>
                   <TableCell className="space-x-1 text-right whitespace-nowrap">
-                    {editable &&
-                      r.state !== "imported" &&
-                      r.state !== "held" &&
-                      imp && (
-                        <RecordActions
-                          imp={imp}
-                          record={r}
-                          onLink={() => setLinking(r)}
-                          onPrice={() => setPricing(r)}
-                        />
-                      )}
+                    {editable && staged(r.state) && imp && (
+                      <RecordActions
+                        imp={imp}
+                        record={r}
+                        onLink={() => setLinking(r)}
+                        onPrice={() => setPricing(r)}
+                      />
+                    )}
                   </TableCell>
                 </TableRow>
               ))
@@ -363,7 +369,7 @@ function LinkDialog({
     enabled: adminRead && valid,
   }).data?.data[0]
   const found = useQuery({
-    ...adminQueries.customers(search.trim(), 10, ""),
+    ...adminQueries.customers({ search: search.trim() }, 10, ""),
     enabled: adminRead && search.trim().length > 2,
   }).data?.data
   return (
@@ -469,7 +475,7 @@ function PriceDialog({
   }).data?.data.filter(
     (p) =>
       p.provider?.psp_id === imp.psp &&
-      (p.billing_interval_hours || p.billing_interval_months)
+      (p.fixed?.billing_interval_hours || p.fixed?.billing_interval_months)
   )
   const [price, setPrice] = React.useState(record.manual_price ?? "")
   return (
@@ -502,7 +508,7 @@ function PriceDialog({
               <option value="">{text("Choose a price")}</option>
               {prices?.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.key} · {formatNativeAmount(p.unit_amount, p.currency)}
+                  {p.key} · {priceAmountLabel(p)}
                   {p.archived ? ` (${text("archived")})` : ""}
                 </option>
               ))}

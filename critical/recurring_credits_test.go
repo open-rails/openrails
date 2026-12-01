@@ -29,7 +29,7 @@ func recurringCredits(t *testing.T) {
 	})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
-		ProductID: product.ID, Key: "monthly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(720),
+		ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(720)},
 	})
 	require.NoError(t, err)
 	token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})

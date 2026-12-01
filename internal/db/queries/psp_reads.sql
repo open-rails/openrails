@@ -1,0 +1,78 @@
+-- name: QueuePSPReads :many
+-- Queues a read of each named subscription for reason, due at due_at; one
+-- already waiting is brought forward to it. Answers the PSPs of the rows,
+-- already queued ones too: their job runs now whatever it was doing.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, sqlc.arg(reason)::text, sqlc.arg(due_at)::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL
+ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
+SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+RETURNING psp_id;
+
+-- name: ListDuePSPReads :many
+-- The PSP's subscriptions due by now, whatever their reasons: one read
+-- answers every reason, and imported says an import queued one. A
+-- subscription not ended reads before an ended one, then oldest due first,
+-- so what is live is known first.
+SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts,
+    bool_or(r.reason IN ('import', 'resolve_schedule'))::boolean AS imported
+FROM billing.psp_reads r
+JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
+GROUP BY s.merchant_id, s.id
+ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL), min(r.due_at), s.id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: NextPSPReadDue :one
+-- When the PSP's next row is due; no row when none waits.
+SELECT due_at
+FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+ORDER BY due_at
+LIMIT 1;
+
+-- name: DeletePSPReads :exec
+-- The subscriptions a read settled.
+DELETE FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: DeferPSPReads :exec
+-- The subscriptions a read failed: due again at due_at.
+UPDATE billing.psp_reads
+SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_error = sqlc.arg(last_error)::text, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListSubscriptionRails :many
+-- The named subscriptions' rails and provider ids.
+SELECT id, rail, rail_subscription_id
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
+ORDER BY id;
+
+-- name: ListRosterGaps :many
+-- Which of the PSP's live provider subscriptions the book neither holds nor
+-- parks: the roster walk converges each.
+SELECT r.ref::text AS ref
+FROM unnest(sqlc.arg(refs)::text[]) AS r(ref)
+WHERE NOT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
+      AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.parked_provider_subscriptions p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
+      AND p.subscription_ref = r.ref AND p.released_at IS NULL)
+ORDER BY r.ref;
+
+-- name: GetPSPRosterMark :one
+-- When the PSP's live roster was last walked.
+SELECT watermark_at FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'roster';
+
+-- name: UpsertPSPRosterMark :exec
+-- The PSP's live roster was walked whole at watermark_at.
+INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'roster', sqlc.arg(watermark_at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, event_domain)
+DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();

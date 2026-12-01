@@ -51,7 +51,7 @@ func hyperSwitchProxy(ctx context.Context, cfg *billing.Config, d *db.DB, accept
 	if err != nil || binding != accepted {
 		return nil, charge.ErrInstrumentChanged
 	}
-	client, err := railresolve.HyperSwitchClient(cfg, mid, custodian, false)
+	client, err := railresolve.HyperSwitchClient(ctx, cfg, controls.View{DB: d}, mid, custodian)
 	if err != nil {
 		return nil, err
 	}

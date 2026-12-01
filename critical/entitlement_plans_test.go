@@ -153,19 +153,16 @@ func TestEntitlementReadPlans(t *testing.T) {
 			UNION ALL
 			SELECT o.id, p.id FROM others o CROSS JOIN generate_series(0, 2) k
 			JOIN `+table("products")+` p ON p.merchant_id = $1 AND p.key = 'plan-' || lpad(((o.n * 7 + k * 13331) % $4::int)::text, 6, '0')
-		), gr AS (
-			INSERT INTO `+table("grants")+` (merchant_id, customer_id, product_id, kind, source_type, source_id, event, starts_at, actor, grant_reason)
-			SELECT $1, customer_id, product_id, 'access', 'grant', 'critical:' || customer_id || ':' || product_id, 'grant', $3, 'critical', 'comp'
-			FROM holdings ORDER BY md5(customer_id::text || product_id::text)
-			RETURNING id, customer_id, product_id, source_id)
-			INSERT INTO `+table("product_access")+` (merchant_id, customer_id, product_id, grant_id, source_type, source_id, starts_at)
-			SELECT $1, customer_id, product_id, id, 'grant', source_id, $3 FROM gr`, mid, whale, from, catalog, held)
+		)
+			INSERT INTO `+table("product_access")+` (merchant_id, customer_id, product_id, source_type, source_id, starts_at, actor, grant_reason, provisional)
+			SELECT $1, customer_id, product_id, 'grant', 'critical:' || customer_id || ':' || product_id, $3, 'critical', 'comp', false
+			FROM holdings ORDER BY md5(customer_id::text || product_id::text)`, mid, whale, from, catalog, held)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
 		// Steady state, as autovacuum keeps it: statistics current and every
 		// page all-visible, so index-only scans skip the heap.
 		for attempt := 1; ; attempt++ {
-			_, err := w.pool.Exec(ctx, "VACUUM (ANALYZE) "+table("products")+", "+table("product_entitlements")+", "+table("customers")+", "+table("grants")+", "+table("product_access"))
+			_, err := w.pool.Exec(ctx, "VACUUM (ANALYZE) "+table("products")+", "+table("product_entitlements")+", "+table("customers")+", "+table("product_access"))
 			require.NoError(t, err)
 			var pending int
 			require.NoError(t, w.pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE oid IN ($1::text::regclass, $2::text::regclass) AND relallvisible < relpages`,

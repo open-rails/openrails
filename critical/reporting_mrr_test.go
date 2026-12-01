@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -17,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -25,28 +28,159 @@ import (
 )
 
 // Recurring revenue reporting: the MRR measures over four months of two
-// customers, the dispute programs' levels on the overview, and the rollups
+// customers, the dispute programs' levels on the overview, and the facts
 // that answer every MRR measure.
 func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J53-S06/recurring-measures-over-four-months-equal-the-movements", recurringMeasures)
 	t.Run("OR-J53-S07/the-chargeback-ratio-tile-and-charts-carry-the-dispute-programs-levels", programLevels)
-	t.Run("OR-J42-S30/every-mrr-measure-plans-on-rollups-without-a-sequential-scan-of-movements-or-subscriptions", mrrOnRollups)
+	t.Run("OR-J42-S30/every-mrr-measure-reads-its-facts-in-one-index-only-range-scan-bounded-by-their-instant", mrrOnFacts)
 	t.Run("OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles", mrrLeaves)
 	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
+	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
+	t.Run("OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first", metricsBatch)
+	t.Run("OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure", levelsAsDaysEnd)
 }
 
-// distinctCustomers is the merchant's customers with MRR, as their totals
-// row has it, which agrees with their flows summed.
+// Alice subscribes at 10:00 on day 1 and Bob at 09:00 on day 3, two hours
+// before the read. MRR, subscribers and members read each day as it ended,
+// named by its start, and the day in progress as of the read: nothing on
+// day 0, Alice on days 1 and 2, both on day 3, which is each one's figure.
+func levelsAsDaysEnd(t *testing.T) {
+	day := 24 * time.Hour
+	d0 := time.Now().UTC().Truncate(day).Add(-6 * day)
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(d0.Add(day + 10*time.Hour).Sub(w.clock.Now())) })
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
+	a.clock.Advance(d0.Add(3*day + 9*time.Hour).Sub(a.clock.Now()))
+	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
+	a.clock.Advance(2 * time.Hour)
+
+	days := &billing.MetricsRange{From: d0.Format(time.DateOnly), To: d0.Add(3 * day).Format(time.DateOnly)}
+	for measure, want := range map[string][]int64{"mrr": {0, 10_000_000, 10_000_000, 20_000_000}, "subscribers": {0, 1, 1, 2}, "members": {0, 1, 1, 2}} {
+		q := billing.QueryMetricsParams{Measures: []string{measure}, By: []string{"time"}, Grain: "day", Range: days}
+		if measure == "mrr" {
+			q.Filters = map[string][]string{"currency": {"USD"}}
+		}
+		rows := metricTable(t, a.alpha, q)
+		require.Len(t, rows, 4, measure)
+		got := make([]int64, len(rows))
+		for i, row := range rows {
+			require.Equal(t, d0.Add(time.Duration(i)*day).Format(time.RFC3339), row["time"], "%s: day %d is named by its start", measure, i)
+			got[i] = whole(t, row[measure])
+		}
+		require.Equal(t, want, got, "%s as each day ended, day 3 as of the read", measure)
+		q.By, q.Grain = nil, ""
+		require.Equal(t, want[3], whole(t, only(t, metricTable(t, a.alpha, q))[measure]), "%s: the last point is the figure", measure)
+	}
+}
+
+// A page's queries in one batch: the page's settlement comes first (its
+// range's currencies, the most cash first, and the one applied); each
+// query is answered on its own line as the same query alone answers, the
+// page's currency applied where its measures take one; a query asked twice
+// is answered twice; an invalid one is refused on its own line.
+func metricsBatch(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	month := &billing.MetricsRange{Last: "30d"}
+	mrr := billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: month}
+	byTime := billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: month}
+	var lines []billing.MetricsBatchAnswer
+	require.NoError(t, a.alpha.QueryMetricsBatch(t.Context(), billing.QueryMetricsBatchParams{
+		Page: &billing.MetricsPage{Range: *month},
+		Queries: []billing.MetricsBatchQuery{
+			{ID: "tile", Query: mrr}, {ID: "chart", Query: byTime}, {ID: "again", Query: mrr},
+			{ID: "bad", Query: billing.QueryMetricsParams{Measures: []string{"mrrr"}, Range: month}},
+		},
+	}, func(line billing.MetricsBatchAnswer) error {
+		lines = append(lines, line)
+		return nil
+	}))
+	require.Len(t, lines, 5)
+	page := lines[0].Page
+	require.NotNil(t, page, "the page's settlement comes first")
+	require.Nil(t, lines[0].ID)
+	require.Equal(t, []catalog.Currency{"USD"}, page.Currencies)
+	require.NotNil(t, page.Currency)
+	require.Equal(t, catalog.Currency("USD"), *page.Currency)
+	answers := map[string]billing.MetricsBatchAnswer{}
+	for _, line := range lines[1:] {
+		require.Nil(t, line.Page)
+		require.NotNil(t, line.ID)
+		answers[*line.ID] = line
+	}
+	require.Len(t, answers, 4)
+	alone := func(q billing.QueryMetricsParams) *billing.MetricsResult {
+		q.Filters = map[string][]string{"currency": {"USD"}}
+		res, err := a.alpha.QueryMetrics(t.Context(), q)
+		require.NoError(t, err)
+		return res
+	}
+	for id, q := range map[string]billing.QueryMetricsParams{"tile": mrr, "chart": byTime, "again": mrr} {
+		answer := answers[id]
+		require.Nil(t, answer.Error, id)
+		require.NotNil(t, answer.Currency, id)
+		require.Equal(t, catalog.Currency("USD"), *answer.Currency, id)
+		want := alone(q)
+		require.Equal(t, want.Columns, answer.Result.Columns, id)
+		require.Equal(t, fmt.Sprint(want.Rows), fmt.Sprint(answer.Result.Rows), id)
+	}
+	bad := answers["bad"]
+	require.Nil(t, bad.Result)
+	require.NotNil(t, bad.Error)
+	require.Equal(t, billing.CodeMetricsQueryInvalid, bad.Error.Code)
+}
+
+// A metrics read compiles nothing: on connections where PostgreSQL JIT-
+// compiles every plan, the cohort read (whose estimate is the board's
+// costliest) runs without it as Execute runs it, while the same statement
+// on its own is compiled.
+func metricsWithoutJIT(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	cfg := a.pool.Config().Copy()
+	for name, value := range map[string]string{"jit": "on", "jit_above_cost": "0", "jit_inline_above_cost": "0", "jit_optimize_above_cost": "0"} {
+		cfg.ConnConfig.RuntimeParams[name] = value
+	}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	database, err := db.NewWithPGXPool(slog.Default(), pool, a.schema)
+	require.NoError(t, err)
+	q := billing.QueryMetricsParams{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"},
+		Range: &billing.MetricsRange{Last: "12m"}}
+	plan, refused := metrics.ValidateIn(&q, a.clock.Now(), time.UTC)
+	require.Nil(t, refused)
+	jitted := func(explained string) bool {
+		var plans []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(explained), &plans))
+		_, ok := plans[0]["JIT"]
+		return ok
+	}
+	statements, err := metrics.Statements(plan, a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	require.Len(t, statements, 1)
+	sql, err := sqlschema.Rewrite(statements[0].SQL, a.schema)
+	require.NoError(t, err)
+	var alone string
+	require.NoError(t, pool.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, statements[0].Args...).Scan(&alone))
+	require.True(t, jitted(alone), "these connections JIT-compile every plan: %s", alone)
+	explained, err := metrics.NewService(database).Explain(merchant.WithID(t.Context(), a.alpha.MerchantID()), plan)
+	require.NoError(t, err)
+	require.Len(t, explained, 1)
+	require.False(t, jitted(explained[0]), "a metrics read compiled its plan: %s", explained[0])
+}
+
+// distinctCustomers is the merchant's customers with MRR now, each once: the
+// customer-level logo changes of the movements dated by now, never below
+// none on the way.
 func distinctCustomers(t *testing.T, w *world) int64 {
 	t.Helper()
-	mid := w.alpha.MerchantID().UUID()
-	var n int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE((SELECT customers FROM "+booksTable(w, "mrr_customer_totals")+" WHERE merchant_id = $1), 0)",
-		mid).Scan(&n))
-	var flows int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(logos), 0)::bigint FROM "+booksTable(w, "mrr_customer_flows")+" WHERE merchant_id = $1",
-		mid).Scan(&flows))
-	require.Equal(t, n, flows, "the distinct customers are their flows summed")
+	var n, low int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), `SELECT COALESCE(sum(d), 0)::bigint, COALESCE(min(running), 0)::bigint FROM (
+		SELECT customer_logo_delta AS d, sum(customer_logo_delta) OVER (ORDER BY occurred_at, id) AS running
+		FROM `+booksTable(w, "mrr_movements")+` WHERE merchant_id = $1 AND occurred_at <= $2) x`,
+		w.alpha.MerchantID().UUID(), w.clock.Now()).Scan(&n, &low))
+	require.GreaterOrEqual(t, low, int64(0), "never fewer than no customers")
 	return n
 }
 
@@ -74,19 +208,19 @@ func mrrRefunded(t *testing.T) {
 	moves := mrrMoves(t, a.world, a.alpha, customerOf(a.alice))
 	require.Equal(t, []string{mrrKind("USD", "new", weeklyTenMRR), mrrKind("USD", "churn", -weeklyTenMRR)}, mrrKinds(moves), "one churn")
 	require.Equal(t, -1, moves[1].Logo)
-	require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, a.world, a.alpha, "USD"))
+	require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, a.world, a.alpha, "USD", a.clock.Now()))
 }
 
 // MRR leaving a product, a currency and a customer settles, each fall moving
-// the product totals and the distinct customers down: Alice's euro plan ends
+// the products' MRR and the distinct customers down: Alice's euro plan ends
 // at once while her dollar day plan stays, so she stays a customer; Bob's
-// only plan ends at once; then Alice cancels the day plan and the billing
-// pass's MRR scan churns her at its end. None is left.
+// only plan ends at once; then Alice cancels the day plan and its end churns
+// her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
-	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{UnitAmount: 120_000_000, Currency: currency, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	euro, year := yearly("s32-euro", "EUR"), yearly("s32-year", "USD")
 	day := buyAs(t, a, p, a.aliceToken, daily, 10_000_000, "s32-day")
@@ -96,8 +230,8 @@ func mrrLeaves(t *testing.T) {
 	customers := func() int64 { return distinctCustomers(t, a.world) }
 	products := func() map[string]int64 {
 		t.Helper()
-		rows, err := a.pool.Query(t.Context(), "SELECT currency || ' ' || mrr::text || ' ' || subscribers::text FROM "+booksTable(a.world, "mrr_product_totals")+
-			" WHERE merchant_id = $1", mid)
+		rows, err := a.pool.Query(t.Context(), "SELECT currency || ' ' || sum(delta)::text || ' ' || sum(subscriber_delta)::text FROM "+booksTable(a.world, "mrr_movement_lines")+
+			" WHERE merchant_id = $1 AND occurred_at <= $2 GROUP BY currency, product_id", mid, a.clock.Now())
 		require.NoError(t, err)
 		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -119,10 +253,9 @@ func mrrLeaves(t *testing.T) {
 	require.EqualValues(t, 1, customers())
 
 	customerCancel(t, a, day.ID)
+	require.EqualValues(t, 1, customers(), "Alice adds her MRR until the end")
 	a.clock.Advance(day.CurrentPeriodEndsAt.Sub(a.clock.Now()))
-	fleet := startFleet(t, a.world)
-	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	require.Eventually(t, func() bool { return customers() == 0 }, 20*time.Second, 20*time.Millisecond, "the period's end churns Alice")
+	require.EqualValues(t, 0, customers(), "the period's end churns Alice")
 	require.Equal(t, map[string]int64{"USD 0 0": 2, "EUR 0 0": 1}, products())
 	require.EqualValues(t, 0, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"},
 		Range: &billing.MetricsRange{From: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}}))["subscribers"]))
@@ -152,7 +285,7 @@ func recurringMeasures(t *testing.T) {
 	disputed := &disputedMembership{a: a, p: p, sub: membership, payment: paid.Items[0].ID, charge: effects[0].ID, intent: effects[0].Operation}
 	alice := mrrOf(t, a.alpha, membership.ID).Amount
 	yearly := func(key string, amount int64, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{UnitAmount: amount, Currency: currency, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	year, large, euro := yearly("mrr-year", 120_000_000, "USD"), yearly("mrr-year-large", 240_000_000, "USD"), yearly("mrr-year-eur", 120_000_000, "EUR")
 	merchantEnds := func(id billing.SubscriptionID) {
@@ -171,7 +304,7 @@ func recurringMeasures(t *testing.T) {
 	at(on(2))
 	startFleet(t, a.world)
 	disputed.notice(t, "evt_mrr_chargeback", "charge.dispute.created", disputed.dispute("dp_mrr", "needs_response", "chargeback", "fraudulent"))
-	require.Equal(t, "chargeback", *subscriptionState(t, a, membership.ID, "canceled").CancelType)
+	require.Equal(t, billing.CancelTypeChargeback, *subscriptionState(t, a, membership.ID, "canceled").CancelType)
 	ended := month(3).Add(19*24*time.Hour + 12*time.Hour)
 	at(ended)
 	merchantEnds(second.ID)
@@ -214,22 +347,48 @@ func recurringMeasures(t *testing.T) {
 		bucket(2) + " churn": -alice, bucket(3) + " churn": -30_000_000, bucket(3) + " reactivation": 20_000_000}, amounts)
 	require.Equal(t, map[string]int64{bucket(0) + " new": 2, bucket(2) + " churn": -1, bucket(3) + " churn": -2, bucket(3) + " reactivation": 2}, logos)
 
-	// Each month's MRR, customers and ratios as it began. A month's churn
-	// counts only its opening base: Bob's second loss in M3 is not churn of
-	// the base he began it in. LTV divides ARPA by the monthly churn of the
-	// three months ending at the bucket's end: none before M3's, whose base
-	// (as M1 began) all churned.
-	type opening struct {
+	// The Reports page's daily query is one row a day, so a year fits the
+	// 1,000-row limit (by time and movement it would not), and sums to the
+	// movements above: gained new and reactivation, lost churn.
+	lastDay := ended.Add(72 * time.Hour)
+	daily := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"subscribers_gained", "subscribers_lost", "subscriber_net_change"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Range:    &billing.MetricsRange{From: lastDay.AddDate(0, 0, -364).Format(time.DateOnly), To: lastDay.Format(time.DateOnly)},
+		Filters:  usd,
+	})
+	require.Len(t, daily, 365)
+	last := daily[len(daily)-1]
+	require.Equal(t, lastDay.Truncate(24*time.Hour).Format(time.RFC3339), last["time"])
+	require.EqualValues(t, 1, whole(t, last["subscribers_gained"]))
+	require.EqualValues(t, 0, whole(t, last["subscribers_lost"]))
+	require.EqualValues(t, 1, whole(t, last["subscriber_net_change"]))
+	sums := map[string]int64{}
+	for _, row := range daily {
+		for _, m := range []string{"subscribers_gained", "subscribers_lost", "subscriber_net_change"} {
+			sums[m] += whole(t, row[m])
+		}
+	}
+	require.Equal(t, map[string]int64{"subscribers_gained": 4, "subscribers_lost": 3, "subscriber_net_change": 1}, sums)
+
+	// Each month's MRR, customers, ARPA and LTV as it ended (M3, in
+	// progress, as of the read), and its churn and retention of the base it
+	// began with. A month's churn counts only its opening base: Bob's second
+	// loss in M3 is not churn of the base he began it in. LTV divides ARPA by
+	// the monthly churn of the three months ending at the bucket's end: none
+	// before M3's, whose base (as M1 began) all churned.
+	type monthly struct {
 		mrr, subscribers int64
 		arpa, ltv        any
 		churn, nrr, grr  any
 	}
 	half := func(n int64) int64 { return (n + 1) / 2 }
 	ratio := func(n, d int64) float64 { return float64(n) / float64(d) }
-	began := map[string]opening{}
+	read := map[string]monthly{}
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr", "subscribers", "arpa", "ltv", "subscriber_churn_rate", "nrr", "grr"},
 		By: []string{"time"}, Grain: "month", Range: months, Filters: usd}) {
-		s := opening{mrr: whole(t, row["mrr"]), subscribers: whole(t, row["subscribers"])}
+		s := monthly{mrr: whole(t, row["mrr"]), subscribers: whole(t, row["subscribers"])}
 		if row["arpa"] != nil {
 			s.arpa = whole(t, row["arpa"])
 		}
@@ -244,16 +403,16 @@ func recurringMeasures(t *testing.T) {
 				*r.to = fraction(t, row[r.name])
 			}
 		}
-		began[fmt.Sprint(row["time"])] = s
+		read[fmt.Sprint(row["time"])] = s
 	}
-	require.Equal(t, map[string]opening{
-		bucket(0): {},
-		bucket(1): {mrr: alice + 10_000_000, subscribers: 2, arpa: half(alice + 10_000_000), churn: 0.0,
+	require.Equal(t, map[string]monthly{
+		bucket(0): {mrr: alice + 10_000_000, subscribers: 2, arpa: half(alice + 10_000_000)},
+		bucket(1): {mrr: alice + 20_000_000, subscribers: 2, arpa: half(alice + 20_000_000), churn: 0.0,
 			nrr: ratio(alice+20_000_000, alice+10_000_000), grr: ratio(alice, alice+10_000_000)},
-		bucket(2): {mrr: alice + 20_000_000, subscribers: 2, arpa: half(alice + 20_000_000), churn: 0.5,
+		bucket(2): {mrr: 20_000_000, subscribers: 1, arpa: int64(20_000_000), churn: 0.5,
 			nrr: ratio(20_000_000, alice+20_000_000), grr: ratio(20_000_000, alice+20_000_000)},
-		bucket(3): {mrr: 20_000_000, subscribers: 1, arpa: int64(20_000_000), ltv: int64(20_000_000), churn: 1.0, nrr: 0.0, grr: 0.0},
-	}, began, "M0 begins with no MRR: no ratio")
+		bucket(3): {mrr: 10_000_000, subscribers: 1, arpa: int64(10_000_000), ltv: int64(10_000_000), churn: 1.0, nrr: 0.0, grr: 0.0},
+	}, read, "M0 begins with no MRR: no rate")
 
 	// Churn split by its cause.
 	byType := map[string]float64{}
@@ -263,8 +422,8 @@ func recurringMeasures(t *testing.T) {
 			byType[when+" "+fmt.Sprint(row["churn_type"])] = fraction(t, row["subscriber_churn_rate"])
 		}
 	}
-	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0,
-		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0}, byType)
+	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0, bucket(2) + " unknown": 0,
+		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0, bucket(3) + " unknown": 0}, byType)
 
 	// Churn is the period's own, read monthly at any grain: the day Alice
 	// charged back lost half its base, a monthly rate of 1 - 0.5^(days in
@@ -344,6 +503,8 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{"churn": -10_000_000}, scheduled())
 	_, err = a.alpha.ResumeSubscription(t.Context(), back.ID)
 	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"churn": -10_000_000}, scheduled(), "the same read is served from the cache for a minute")
+	a.clock.Advance(metrics.CacheTTL)
 	require.Empty(t, scheduled(), "a resume takes the scheduled churn back")
 
 	// Each cancel decision counts in the month it was made, by its type and
@@ -358,13 +519,20 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " chargeback false": 1, bucket(3) + " merchant false": 2,
 		bucket(3) + " user true": 1}, cancels)
 
-	// The overview reads the same: MRR and subscribers now, and every widget
-	// answers.
+	// The overview reads the same: MRR now, and every widget answers;
+	// subscribers stays a measure, the overview's Members tile replacing it.
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
+	require.NotEmpty(t, answers["kpi-expected-renewals"])
 	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-mrr"])["mrr"]))
-	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-subscribers"])["subscribers"]))
+	committed := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cmrr"}, Range: &billing.MetricsRange{Last: "1d"},
+		Filters: map[string][]string{"currency": {"USD"}}}))
+	require.EqualValues(t, 10_000_000, whole(t, committed["cmrr"]), "Bob's resume took back his cancel")
+	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
+		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
+	require.NotContains(t, answers, "kpi-subscribers")
+	require.NotEmpty(t, answers["kpi-members"])
 	require.NotEmpty(t, answers["cohort-retention"])
 }
 
@@ -428,19 +596,35 @@ func programLevels(t *testing.T) {
 
 // Every MRR measure, by itself, by each dimension it declares, by two, and
 // filtered by currency and by product, over time and not, in UTC and in New
-// York, plans on indexes: with sequential scans off no relation is scanned
-// whole, every scan's index condition names the merchant, and a rollup kept
-// by time is read by its time.
-func mrrOnRollups(t *testing.T) {
+// York, reads its facts as the indexes allow: with sequential scans off no
+// relation is scanned whole and every scan's index condition names the
+// merchant; a movement, line, case or episode is read by an index-only scan
+// bounded by its instant, run once: no read repeats per edge.
+func mrrOnFacts(t *testing.T) {
 	a, _, sub := purchasedMembership(t)
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	byTime := map[string]string{"mrr_flows": "bucket_at", "mrr_product_flows": "bucket_at", "mrr_customer_flows": "bucket_at", "mrr_streak_flows": "bucket_at",
-		"mrr_cohort_flows": "cohort_at", "mrr_risk_flows": "bucket_at", "mrr_scheduled": "effective_at", "subscription_cancellations": "decided_at",
-		"customer_mrr": "first_active_at"}
-	names := []string{"mrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
-		"subscriber_churn_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate"}
+	// The facts' visibility is known, as it is on any table vacuumed once.
+	facts := map[string]string{"mrr_movements": "occurred_at", "mrr_movement_lines": "occurred_at", "mrr_risk_cases": "closed_at", "mrr_risk_episodes": "_at"}
+	for table := range facts {
+		_, err := a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, table))
+		require.NoError(t, err)
+	}
+	byTime := map[string]string{"subscription_cancellations": "decided_at", "payment_attempts": "attempted_at"}
+	// What MRR is read from: the facts, and the state at-risk MRR and
+	// scheduled changes are read from now; checkouts and card testing read
+	// the attempts in their window.
+	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
+		"money_settings", "payment_methods", "scheduled_changes", "prices", "subscription_cancellations", "products",
+		"payment_attempts", "invoice_lines"}
+	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
+		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
+		"net_new_mrr", "net_new_mrr_at_risk",
+		"subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
+		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days",
+		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
+	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0
 	for _, zone := range []*time.Location{time.UTC, york} {
 		for _, name := range names {
@@ -464,79 +648,94 @@ func mrrOnRollups(t *testing.T) {
 			if len(measure.Dims) > 1 {
 				variants = append(variants, variant{by: measure.Dims[:2]})
 			}
+			// A measure read per a dimension is grouped by it too.
+			for i, v := range variants {
+				if measure.Per != "" && !slices.Contains(v.by, measure.Per) {
+					variants[i].by = append([]string{measure.Per}, v.by...)
+				}
+			}
 			for _, v := range variants {
 				for _, timed := range []bool{false, true} {
-					q := billing.QueryMetricsParams{Measures: []string{name}, By: v.by, Filters: v.filters, Range: window}
-					if name == "cohort_retention" {
-						if timed {
-							continue
-						}
-						q.By = []string{"cohort", "months_since_start"}
-						for _, d := range v.by {
-							if !slices.Contains(q.By, d) {
-								q.By = append(q.By, d)
-							}
-						}
-					}
-					if name == "scheduled_mrr" {
-						q.Range = &billing.MetricsRange{Next: "12w"}
-					}
-					if timed {
-						q.By, q.Grain = append([]string{"time"}, q.By...), "week"
-					}
-					plan, refused := metrics.ValidateIn(&q, a.clock.Now(), zone)
-					require.Nil(t, refused, "%+v", q)
-					statements, err := metrics.Statements(plan, a.alpha.MerchantID().UUID())
-					require.NoError(t, err)
-					require.NotEmpty(t, statements)
-					for _, st := range statements {
-						sql, err := sqlschema.Rewrite(st.SQL, a.schema)
-						require.NoError(t, err)
-						explained := explainWithoutSeqScan(t, a.pool, sql, st.Args, "%s: %s", st.Family, sql)
-						var plans []struct {
-							Plan planNode `json:"Plan"`
-						}
-						require.NoError(t, json.Unmarshal([]byte(explained), &plans))
-						nodes := plans[0].Plan.all()
-						for k, node := range nodes {
-							if node.Relation == "" {
+					for _, rng := range []*billing.MetricsRange{window, past} {
+						q := billing.QueryMetricsParams{Measures: []string{name}, By: v.by, Filters: v.filters, Range: rng}
+						if name == "cohort_retention" {
+							if timed {
 								continue
 							}
-							where := fmt.Sprintf("%s by %v in %s, %s", name, q.By, zone, node.Relation)
-							require.NotEqual(t, "Seq Scan", node.Type, "%s is scanned whole: %s", where, explained)
-							require.NotEqual(t, "mrr_movements", node.Relation, "%s reads the movements", where)
-							cond := node.IndexCond + node.RecheckCond
-							if node.Type == "Bitmap Heap Scan" && k+1 < len(nodes) {
-								cond += nodes[k+1].IndexCond
-							}
-							require.Contains(t, cond, "merchant_id", "%s: %s", where, explained)
-							if column, ok := byTime[node.Relation]; ok {
-								require.Contains(t, cond, column, "%s: %s", where, explained)
+							q.By = []string{"cohort", "months_since_start"}
+							for _, d := range v.by {
+								if !slices.Contains(q.By, d) {
+									q.By = append(q.By, d)
+								}
 							}
 						}
-						planned++
+						if name == "scheduled_mrr" {
+							q.Range = &billing.MetricsRange{Next: "12w"}
+						}
+						if timed {
+							q.By, q.Grain = append([]string{"time"}, q.By...), "week"
+						}
+						plan, refused := metrics.ValidateIn(&q, a.clock.Now(), zone)
+						require.Nil(t, refused, "%+v", q)
+						statements, err := metrics.Statements(plan, a.alpha.MerchantID().UUID())
+						require.NoError(t, err)
+						require.NotEmpty(t, statements)
+						for _, st := range statements {
+							sql, err := sqlschema.Rewrite(st.SQL, a.schema)
+							require.NoError(t, err)
+							explained := explainWithoutSeqScan(t, a.pool, sql, st.Args, "%s: %s", st.Family, sql)
+							var plans []struct {
+								Plan planNode `json:"Plan"`
+							}
+							require.NoError(t, json.Unmarshal([]byte(explained), &plans))
+							nodes := plans[0].Plan.all()
+							for k, node := range nodes {
+								if node.Relation == "" {
+									continue
+								}
+								where := fmt.Sprintf("%s by %v in %s, %s", name, q.By, zone, node.Relation)
+								require.NotEqual(t, "Seq Scan", node.Type, "%s is scanned whole: %s", where, explained)
+								require.Contains(t, readable, node.Relation, "%s is no fact of MRR: %s", where, explained)
+								cond := node.IndexCond + node.RecheckCond
+								if node.Type == "Bitmap Heap Scan" && k+1 < len(nodes) {
+									cond += nodes[k+1].IndexCond
+								}
+								require.Contains(t, cond, "merchant_id", "%s: %s", where, explained)
+								if column, ok := byTime[node.Relation]; ok {
+									require.Contains(t, cond, column, "%s: %s", where, explained)
+								}
+								if column, ok := facts[node.Relation]; ok {
+									require.Equal(t, "Index Only Scan", node.Type, "%s reads the heap: %s", where, explained)
+									// A covering index of another order may serve a read whose
+									// bound selects every row: the bound is then its filter.
+									require.Contains(t, cond+node.Filter, column, "%s is not bounded by its instant: %s", where, explained)
+									require.LessOrEqual(t, node.Loops, 1.0, "%s runs once per edge: %s", where, explained)
+								}
+							}
+							planned++
+						}
 					}
 				}
 			}
 		}
 	}
-	require.Greater(t, planned, 200)
+	require.Greater(t, planned, 300)
 }
 
-// explainWithoutSeqScan is the JSON plan of sql with sequential scans off. Its
-// transaction always ends, so a failed plan leaves no connection held for the
-// world's teardown to wait on.
+// explainWithoutSeqScan is the JSON plan of sql, run, with sequential and
+// bitmap scans off. Its transaction always ends, so a failed plan leaves no
+// connection held for the world's teardown to wait on.
 func explainWithoutSeqScan(t *testing.T, pool *pgxpool.Pool, sql string, args []any, msg ...any) string {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	for _, set := range []string{"SET LOCAL enable_seqscan = off", "SET LOCAL statement_timeout = '30s'", "SET LOCAL lock_timeout = '10s'"} {
+	for _, set := range []string{"SET LOCAL enable_seqscan = off", "SET LOCAL enable_bitmapscan = off", "SET LOCAL statement_timeout = '30s'", "SET LOCAL lock_timeout = '10s'"} {
 		_, err = tx.Exec(t.Context(), set)
 		require.NoError(t, err)
 	}
 	var explained string
-	require.NoError(t, tx.QueryRow(t.Context(), "EXPLAIN (FORMAT JSON) "+sql, args...).Scan(&explained), msg...)
+	require.NoError(t, tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&explained), msg...)
 	return explained
 }
 
@@ -546,6 +745,8 @@ type planNode struct {
 	Relation    string     `json:"Relation Name"`
 	IndexCond   string     `json:"Index Cond"`
 	RecheckCond string     `json:"Recheck Cond"`
+	Filter      string     `json:"Filter"`
+	Loops       float64    `json:"Actual Loops"`
 	Plans       []planNode `json:"Plans"`
 }
 

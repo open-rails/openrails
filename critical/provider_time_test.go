@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -29,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -51,7 +49,7 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	require.NoError(t, err)
 	client.ReadOnly = true
 	client.UseTransport(a.deps.NMITransport)
-	database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	binding := reconcile.PSPBinding{ID: psp.ID.UUID(), Rail: "nmi", AccountID: psp.GatewayID}
 	var res reconcile.PruneResult
@@ -63,52 +61,57 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	return res
 }
 
-// ccbillRebills lists a member in dataLink for each time, rebilled then, and
-// imports alpha's book of them with each rebill declared without its amount,
-// which the provider pull records. It answers each rebill's customer and time
-// by transaction id.
+// ccbillRebills lists a member in dataLink for each time, signed up a cycle
+// before and rebilled then, and lands alpha's book of them: each awaits a
+// read of CCBill. It answers each rebill's customer and time by transaction
+// id.
 func ccbillRebills(t *testing.T, w *world, dataLink *ccbillmock.Mock, times []time.Time) (map[string]billing.CustomerID, map[string]time.Time) {
 	t.Helper()
 	price := ccbillMemberPrice(t, w.alpha)
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}}
 	members, rebills := map[string]billing.CustomerID{}, map[string]time.Time{}
 	for i, rebill := range times {
-		sub, initial, txn := fmt.Sprintf("0223344556600000%03d", i), fmt.Sprintf("0812233445500000%03d", i), fmt.Sprintf("0912233445500000%03d", i)
-		start, next := rebill.Add(-720*time.Hour), rebill.Add(720*time.Hour)
+		sub, txn := fmt.Sprintf("0223344556600000%03d", i), fmt.Sprintf("0912233445500000%03d", i)
 		customer := billing.CustomerID(uuid.New())
 		rebills[txn], members[txn] = rebill, customer
-		dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member-" + sub, Email: "member-" + sub + "@critical.invalid", Signup: start, Rebill: &next})
+		ccbillMemberOn(&book, dataLink, price, customer, sub, rebill.Add(-720*time.Hour), rebill.Add(720*time.Hour))
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: sub, TransactionID: txn, At: rebill, Amount: "10.00"})
-		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
-		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "ccbill-member-" + sub, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: sub,
-			StartedAt: start, PaidThrough: &rebill,
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: sub, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: rebill}})
-		book.Transactions = append(book.Transactions,
-			billing.DeclaredTransaction{RailSubscriptionID: sub, TransactionID: initial, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start},
-			billing.DeclaredTransaction{RailSubscriptionID: sub, TransactionID: txn, Type: "sale", Success: true, Currency: "USD", OccurredAt: rebill})
 	}
-	res, err := w.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, res.Blocked, "%+v", res.Reasons)
+	landBook(t, w.alpha, book)
 	return members, rebills
 }
 
-// importCCBillMember imports alpha's CCBill member on sub, paid through
-// paid, and answers its customer, sub and paid.
+// importCCBillMember lands alpha's CCBill member on sub as a host's book
+// names it, awaiting a read of CCBill, and answers its customer, sub and
+// paid, when CCBill's record says its paid time ends.
 func importCCBillMember(t *testing.T, w *world, sub string, paid time.Time) (billing.CustomerID, string, time.Time) {
 	t.Helper()
-	price := ccbillMemberPrice(t, w.alpha)
 	customer := billing.CustomerID(uuid.New())
-	start := paid.Add(-720 * time.Hour)
-	txns := []billing.DeclaredTransaction{{RailSubscriptionID: sub, TransactionID: "08" + sub[2:], Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start}}
-	res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
-		Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member-" + sub, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: sub, StartedAt: start, PaidThrough: &paid,
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: sub, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paid}}},
-		Transactions: txns})
-	require.NoError(t, err)
-	require.Empty(t, res.Blocked, "%+v", res.Reasons)
+	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member-" + sub, Customer: customer, Price: ccbillMemberPrice(t, w.alpha), Rail: "ccbill", RailSubscriptionID: sub}}}
+	landBook(t, w.alpha, book)
+	require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status, "it awaits CCBill's read")
 	return customer, sub, paid
+}
+
+// ccbillMemberOn adds customer's CCBill membership on sub to book, and lists
+// it in dataLink as CCBill holds it: signed up at signup for $10 every 30
+// days, rebilling next at next.
+func ccbillMemberOn(book *billing.DeclaredBilling, dataLink *ccbillmock.Mock, price billing.PriceID, customer billing.CustomerID, sub string, signup, next time.Time) {
+	name := "member-" + sub
+	dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: sub, Username: name, Email: name + "@critical.invalid", At: signup, Initial: "10.00", Recurring: "10.00", InitialDays: 30, RecurringDays: 30})
+	dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: name, Email: name + "@critical.invalid", Signup: signup, Rebill: &next})
+	book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
+	book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "ccbill-member-" + sub, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: sub})
+}
+
+// landBook lands a host's book, every row of it.
+func landBook(t *testing.T, client *openrails.Client, book billing.DeclaredBilling) *billing.BillingImportResult {
+	t.Helper()
+	res, err := client.ImportBilling(t.Context(), book)
+	require.NoError(t, err)
+	require.Empty(t, res.Blocked, "%v", res.Reasons)
+	return res
 }
 
 // liveDataLink makes a sandbox CCBill PSP's DataLink clients ask as a live
@@ -121,8 +124,12 @@ func liveDataLink(dl *ccbill.DataLinkClient) { dl.DevMode = false }
 func liveCCBillRefresh(t *testing.T, w *world) (uuid.UUID, func() error, func() error) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
+	// The refresh verifies unverified rows through the Verifier, as its
+	// worker is wired.
+	verifier := worldVerifier(w)
+	verifier.Builder.WireDataLink = liveDataLink
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
-		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Log: slog.Default()}
+		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Verifier: verifier, Log: slog.Default()}
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -336,7 +343,7 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
 		absent := payments.Items[0]
-		invoice := nmiCheckoutInvoice(t, a, "pending-refund", false, 48*time.Hour)
+		invoice := nmiCheckoutInvoice(t, a, "pending-refund", false)
 		invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111"}), true)
 		pendingCharge := *invoice.Payment.PaymentID
 		p.core.Intercept(nmiRefundRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
@@ -348,11 +355,11 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, reservation.Status)
 		p.core.ClearIntercepts()
-		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiRefundOperation(t, a, pendingCharge, "unknown", false).Status)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, refundOperation(t, a, pendingCharge, "unknown", false).Status)
 
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", UnitAmount: 6_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
 		require.NoError(t, err)
 		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
@@ -412,7 +419,7 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		psp, mid := psps.Items[0].ID.UUID(), a.alpha.MerchantID().UUID()
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		scoped := func(fn func(context.Context, *gen.Queries) error) {
 			t.Helper()
@@ -498,9 +505,6 @@ func TestProviderTime(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			return len(attributionJobs(t, fleet, rivertype.JobStateScheduled)) == 1
-		}, 20*time.Second, 20*time.Millisecond, "the import's rebills wait for the pull")
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		for txn, customer := range members {
@@ -640,22 +644,13 @@ func TestProviderTime(t *testing.T) {
 		armWorldDestructive(t, w, true)
 		dataLink.SetClock(w.clock.Now)
 		now := w.clock.Now().Truncate(time.Second)
-		price := ccbillMemberPrice(t, w.alpha)
-		customer := billing.CustomerID(uuid.New())
-		sub, start, paid := "0223344556600000777", now.Add(-20*24*time.Hour), now.Add(10*24*time.Hour)
-		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
-			Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: sub, StartedAt: start, PaidThrough: &paid,
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: sub, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paid}}},
-			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: sub, TransactionID: "0812233445500000777", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start}}})
-		require.NoError(t, err)
-		require.Empty(t, res.Blocked, "%+v", res.Reasons)
-		require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"))
+		customer, sub, paid := importCCBillMember(t, w, "0223344556600000777", now.Add(10*24*time.Hour))
+		start := paid.Add(-720 * time.Hour)
 		// The member stopped rebilling three hours ago; its webhook never came.
 		dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: start, Expiry: &paid})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: sub, At: now.Add(-3 * time.Hour), Expires: paid})
 		psp, _, run := liveCCBillRefresh(t, w)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 			return database.Gen(ctx).UpsertPSPRefreshWatermark(ctx, gen.UpsertPSPRefreshWatermarkParams{MerchantID: w.alpha.MerchantID().UUID(), PspID: psp, WatermarkAt: now.Add(-30 * time.Hour)})
@@ -689,17 +684,6 @@ func TestProviderTime(t *testing.T) {
 		// webhook came, and CCBill holds the time paid for.
 		expires := lapsed.Add(720 * time.Hour)
 		dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: lapsed.Add(-720 * time.Hour), Expiry: &expires})
-		// The due pass asks CCBill about the lapsed period, keeping access.
-		rt := embedded.Graph(w.engine).Runtime
-		lc := subscriptions.NewSubscriptionLifecycleService(rt.DB, nil, nil, nil, nil, nil, w.clock)
-		lc.SetConfig(rt.Config)
-		id := onlySubscription(t, w.alpha, customer).ID.UUID()
-		require.NoError(t, rt.DB.RunInMerchantScope(t.Context(), w.alpha.MerchantID(), "overdue renewal", func(ctx context.Context) error {
-			_, err := lc.AskProviderOverdueRenewal(ctx, rt.DB, id, lapsed)
-			return err
-		}))
-		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status)
-		require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
 
 		// A live account's unverified row is read by a status read, which
 		// answers 1 (canceled, access left) and the expiration date.
@@ -730,7 +714,7 @@ func TestProviderTime(t *testing.T) {
 		})
 		armWorldDestructive(t, w, true)
 		dataLink.SetClock(w.clock.Now)
-		// Paid an hour ahead, the member is active.
+		// The member's paid time ends an hour ahead.
 		customer, sub, due := importCCBillMember(t, w, "0223344556600000779", w.clock.Now().Truncate(time.Second).Add(time.Hour))
 		// CCBill rebilled the member when due, and the member canceled ten
 		// minutes later; neither webhook came. One day's export holds both.
@@ -741,7 +725,7 @@ func TestProviderTime(t *testing.T) {
 		rebill := dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: sub, At: due, Amount: "10.00"})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: sub, At: due.Add(10 * time.Minute), Expires: paid})
 		psp, _, run := liveCCBillRefresh(t, w)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 			return database.Gen(ctx).UpsertPSPRefreshWatermark(ctx, gen.UpsertPSPRefreshWatermarkParams{MerchantID: w.alpha.MerchantID().UUID(), PspID: psp, WatermarkAt: now.Add(-30 * time.Hour)})

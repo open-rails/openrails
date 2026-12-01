@@ -110,7 +110,11 @@ func NewWithPgxTx(logger *slog.Logger, tx pgx.Tx) *DB {
 }
 
 func (d *DB) NewWithPgxTx(tx pgx.Tx) *DB {
-	return &DB{pgtx: schemaTx{Tx: tx, rw: d.rw, river: d.river}, rw: d.rw, river: d.river, Log: d.Log}
+	scoped := schemaTx{Tx: tx, rw: d.rw, river: d.river}
+	if existing, ok := tx.(schemaTx); ok {
+		scoped.work = existing.work
+	}
+	return &DB{pgtx: scoped, rw: d.rw, river: d.river, Log: d.Log}
 }
 
 // RequirePoolerSafe refuses a pool whose statements need a server-side

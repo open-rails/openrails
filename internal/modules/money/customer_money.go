@@ -85,7 +85,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: balance[k], AsOf: now}
 			if hasBalance[k] {
-				row, err := q.GetUnpostedAmounts(ctx, gen.GetUnpostedAmountsParams{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, AsOf: now})
+				row, err := ledger.ReadUnposted(ctx, q, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
@@ -134,11 +134,15 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		if ledger.AccountType(a.AccountType) != ledger.CustomerUnits {
 			continue
 		}
-		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency, AsOf: now})
+		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(customer), a.Currency, admissionCapacityFromRow(row))
+		accrued, err := ledger.Accrued(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}, now)
+		if err != nil {
+			return nil, err
+		}
+		capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, accrued[customer]))
 		if err != nil {
 			return nil, err
 		}

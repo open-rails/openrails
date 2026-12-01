@@ -80,6 +80,7 @@ func GetAdminSubscriptions(r *httprequest.Request) {
 		CanceledBefore: instant(params.CanceledBefore), ExpiresBefore: instant(params.ExpiresBefore),
 		ScheduledChangeBefore: instant(params.ScheduledChangeBefore), AtRisk: params.AtRisk, RiskReason: params.RiskReason,
 		Dunning: params.Dunning, Sort: params.Sort,
+		State: params.State, ProductID: params.ProductID, StartedAfter: instant(params.StartedAfter), StartedBefore: instant(params.StartedBefore),
 		IDs: uuidutil.Of(ids),
 	}
 	svc := r.State.AdminSubscriptionService

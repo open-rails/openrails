@@ -94,51 +94,6 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 	return i, err
 }
 
-const findInvalidUsageMinimum = `-- name: FindInvalidUsageMinimum :one
-WITH bound AS (
-    SELECT s.customer_id, s.currency, COALESCE(s.usage_minimum_invoice_amount,$1::bigint) AS minimum,
-        s.credit_limit_override, s.credit_limit_amount, $2::bigint AS terms_credit_limit,
-        $3::jsonb -> 'policies' -> COALESCE(
-        CASE WHEN $3::jsonb -> 'policies' -> c.billing_policy IS NOT NULL THEN c.billing_policy END,
-        $3::jsonb -> 'tiers' ->> billing.trust_tier($3::jsonb -> 'trust', s.currency, s.tier,
-            pt.net_paid_amount, pt.first_paid_at, $4::timestamptz),
-        $3::jsonb ->> 'default') AS policy
-    FROM billing.money_settings s JOIN billing.customers c ON c.merchant_id=s.merchant_id AND c.id=s.customer_id
-    LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id=s.merchant_id AND pt.customer_id=s.customer_id AND pt.currency=s.currency
-    WHERE s.merchant_id=$5::uuid AND s.currency=$6::text
-), scoped AS (
-    SELECT customer_id, minimum,
-        CASE WHEN credit_limit_override THEN credit_limit_amount
-        ELSE COALESCE(NULLIF(CASE WHEN COALESCE(policy ->> 'policy_currency', currency) = currency THEN (policy ->> 'outstanding_cap_amount')::bigint END, 0), terms_credit_limit) END AS credit_limit
-    FROM bound
-)
-SELECT customer_id FROM scoped WHERE credit_limit>0 AND minimum>credit_limit
-ORDER BY customer_id LIMIT 1
-`
-
-type FindInvalidUsageMinimumParams struct {
-	DefaultMinimum int64
-	DefaultCredit  int64
-	Policies       []byte
-	Now            time.Time
-	MerchantID     uuid.UUID
-	Currency       string
-}
-
-func (q *Queries) FindInvalidUsageMinimum(ctx context.Context, arg FindInvalidUsageMinimumParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, findInvalidUsageMinimum,
-		arg.DefaultMinimum,
-		arg.DefaultCredit,
-		arg.Policies,
-		arg.Now,
-		arg.MerchantID,
-		arg.Currency,
-	)
-	var customer_id uuid.UUID
-	err := row.Scan(&customer_id)
-	return customer_id, err
-}
-
 const flagUsageCollectionDue = `-- name: FlagUsageCollectionDue :exec
 UPDATE billing.money_settings SET usage_collection_due = true, usage_due_at = LEAST(usage_due_at, $1::timestamptz)
 WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
@@ -323,56 +278,43 @@ func (q *Queries) LockUsagePolicy(ctx context.Context, policyKey string) error {
 }
 
 const markUsageAccountsDue = `-- name: MarkUsageAccountsDue :exec
-WITH bound AS (
-    SELECT s.merchant_id, s.customer_id, s.currency, s.usage_next_bill_at, s.usage_minimum_invoice_amount,
-        s.credit_limit_override, s.credit_limit_amount, ($3::jsonb->>s.currency)::bigint AS terms_credit_limit,
-        $4::jsonb -> 'policies' -> COALESCE(
-        CASE WHEN $4::jsonb -> 'policies' -> c.billing_policy IS NOT NULL THEN c.billing_policy END,
-        $4::jsonb -> 'tiers' ->> billing.trust_tier($4::jsonb -> 'trust', s.currency, s.tier,
-            pt.net_paid_amount, pt.first_paid_at, $1::timestamptz),
-        $4::jsonb ->> 'default') AS policy
-    FROM billing.money_settings s JOIN billing.customers c ON c.merchant_id=s.merchant_id AND c.id=s.customer_id
-    LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id=s.merchant_id AND pt.customer_id=s.customer_id AND pt.currency=s.currency
-    WHERE s.merchant_id=$5::uuid AND $3::jsonb ? s.currency
-), scoped AS (
-    SELECT merchant_id, customer_id, currency, usage_next_bill_at, usage_minimum_invoice_amount,
-        CASE WHEN credit_limit_override THEN credit_limit_amount
-        ELSE COALESCE(NULLIF(CASE WHEN COALESCE(policy ->> 'policy_currency', currency) = currency THEN (policy ->> 'outstanding_cap_amount')::bigint END, 0), terms_credit_limit) END AS effective_credit_limit
-    FROM bound
+WITH s AS (
+    SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold
+    FROM jsonb_to_recordset($3::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
+    JOIN billing.money_settings m ON m.merchant_id = $4::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
 UPDATE billing.money_settings m SET usage_due_at = LEAST(m.usage_due_at, $1::timestamptz)
-FROM scoped s
+FROM s
 WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.currency = s.currency AND (
     EXISTS (SELECT 1 FROM billing.ledger_accounts ar
         WHERE ar.merchant_id=s.merchant_id AND ar.customer_id=s.customer_id AND ar.currency=s.currency AND ar.account_type='customer_owed'
-        AND ar.debits_posted-ar.credits_posted >= s.effective_credit_limit
+        AND ar.debits_posted-ar.credits_posted >= s.effective_threshold
         AND ar.debits_posted-ar.credits_posted > 0
         AND ar.debits_posted-ar.credits_posted >= COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)
-        AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.status='pending' AND oi.invoice_id IS NULL
+        AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.invoice_id IS NULL
             HAVING COALESCE(SUM(oi.amount),0) >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)))) OR
     (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.owed_items oi
         WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency
-        AND oi.status='pending' AND oi.invoice_id IS NULL)))
+        AND oi.invoice_id IS NULL)))
 `
 
 type MarkUsageAccountsDueParams struct {
 	Now        time.Time
 	Minimums   []byte
-	Limits     []byte
-	Policies   []byte
+	Accounts   []byte
 	MerchantID uuid.UUID
 }
 
 // The merchant's usage terms changed: each of its accounts in a configured
-// currency whose arrears reach the resulting credit limit with enough
+// currency whose arrears reach the resulting collection threshold with enough
 // unbilled to bill, or with unbilled charges and no bill date, is checked on
-// the next pass.
+// the next pass. accounts holds each account's effective threshold, bound by
+// money.MarkUsageAccountsDue.
 func (q *Queries) MarkUsageAccountsDue(ctx context.Context, arg MarkUsageAccountsDueParams) error {
 	_, err := q.db.Exec(ctx, markUsageAccountsDue,
 		arg.Now,
 		arg.Minimums,
-		arg.Limits,
-		arg.Policies,
+		arg.Accounts,
 		arg.MerchantID,
 	)
 	return err
@@ -386,7 +328,7 @@ UPDATE billing.money_settings s SET usage_due_at = CASE
 WHERE s.merchant_id = $2::uuid
   AND (s.usage_collection_due OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.owed_items oi
       WHERE oi.merchant_id = s.merchant_id AND oi.customer_id = s.customer_id AND oi.currency = s.currency
-        AND oi.status = 'pending' AND oi.invoice_id IS NULL))
+        AND oi.invoice_id IS NULL))
 `
 
 type RebuildUsageDueParams struct {

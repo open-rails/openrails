@@ -5,42 +5,32 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
 
 // NewDestructiveAdmissions is the shared admission owner, projecting its
 // incidents through this runtime.
 func (r *Runtime) NewDestructiveAdmissions(clock clockwork.Clock) *destructive.Admissions {
-	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold)
+	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold, intents.BreakerOperations())
 }
 
-// WireOneOffDestructiveAdmissions arms a one-off operator runtime (CLI tools
-// that write catalog or configuration without starting the server): the
-// admission owner, the River producer its incident alerts need, and a
-// writable Vault configuration's fingerprint key.
+// WireOneOffDestructiveAdmissions arms a one-off operator runtime for catalog
+// writes: the admission owner and the River producer its incident alerts need.
 func (r *Runtime) WireOneOffDestructiveAdmissions(ctx context.Context) error {
 	r.DestructiveAdmissions = r.NewDestructiveAdmissions(nil)
 	if err := r.BindRiverProducer(ctx); err != nil {
 		return fmt.Errorf("destructive admission: %w", err)
 	}
-	if r.MerchantConfig == nil {
-		return nil
-	}
-	vault, ok := r.MerchantConfig.Source().(*merchantdocs.VaultSource)
-	if !ok {
-		return nil
-	}
-	key, err := vault.FingerprintKey(ctx)
-	if err != nil {
-		return fmt.Errorf("configuration admission: %w", err)
-	}
-	return r.MerchantConfig.SetDestructiveAdmissions(r.DestructiveAdmissions, key)
+	return nil
 }
 
 // projectDestructiveHold is transactional: durable authority, the merchant's
@@ -55,11 +45,11 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if err != nil {
 			return err
 		}
-		action := "Ask an authorized operator to review and explicitly clear this incident."
+		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held until the window rolls back under quota or an authorized operator resets it."
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
-		if _, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return fmt.Errorf("project destructive finding: %w", err)
 		}
 		args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt}}
@@ -69,7 +59,13 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	} else {
 		eventType = billing.HostEventDestructiveHoldCleared
 		at = *hold.ClearedAt
-		if err := q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: hold.ClearedBy.Issuer + ":" + hold.ClearedBy.ID, Reason: hold.ClearReason}); err != nil {
+		by, reason := "openrails:breaker", "its windows rolled back under quota"
+		if hold.ClearedBy != nil {
+			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
+		}
+		if _, err := findings.CloseWith(ctx, q, hold.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: by, Reason: reason})
+		}); err != nil {
 			return err
 		}
 		if hold.Scope == destructive.ScopeErasure {
@@ -82,5 +78,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	if err != nil {
 		return err
 	}
-	return q.EnqueueDestructiveHoldEvent(ctx, gen.EnqueueDestructiveHoldEventParams{MerchantID: hold.MerchantID, EventType: string(eventType), HoldID: hold.ID, OccurredAt: at, Data: data, DedupeKey: string(eventType) + ":" + hold.ID.String()})
+	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: hold.MerchantID, EventType: string(eventType), SubjectType: "destructive_hold",
+		SubjectID: hold.ID, OccurredAt: at, Data: data, DedupeKey: string(eventType) + ":" + hold.ID.String()})
+	return err
 }

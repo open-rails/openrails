@@ -54,7 +54,7 @@ type SaleProbeResult struct {
 // ProbeSalesByOrderID queries NMI for transactions carrying the given order
 // reference and classifies the sale actions found. since (optional, zero =
 // unbounded) restricts the probe to actions on/after that instant — the
-// unknown-cohort prober uses it to ask "was THIS period charged?" without
+// Verifier's prober uses it to ask "was THIS period charged?" without
 // matching the signup-time sale that shares the subscription's order reference.
 func (c *NMIClient) ProbeSalesByOrderID(ctx context.Context, orderID string, since time.Time) (SaleProbeResult, error) {
 	if strings.TrimSpace(orderID) == "" {
@@ -227,32 +227,43 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 			return nil, err
 		}
 		for _, txn := range report.Transactions {
-			id := strings.TrimSpace(txn.TransactionID)
-			first, ok := txn.Authorization()
-			if (id != "" && seen[id]) || (ok && first.Is("validate")) {
-				continue
+			if t, ok := CycleTransactionOf(txn, since); ok && (t.TransactionID == "" || !seen[t.TransactionID]) {
+				seen[t.TransactionID] = true
+				out = append(out, t)
 			}
-			at, err := txn.at()
-			if err == nil && at.Before(since) {
-				continue
-			}
-			if !ok && len(txn.Actions) > 0 {
-				first = txn.Actions[0]
-			}
-			seen[id] = true
-			out = append(out, CycleTransaction{TransactionID: id, Action: strings.ToLower(strings.TrimSpace(first.ActionType)), Approved: first.Succeeded(),
-				Reversed: txn.Reversed(), Condition: strings.TrimSpace(txn.Condition), At: at})
 		}
 	}
 	return out, nil
 }
 
+// CycleTransactionOf is txn as a cycle's transaction when it was created on
+// or after since: a card validation moves no money and is not one. One with
+// an unreadable date counts.
+func CycleTransactionOf(txn QueryTransaction, since time.Time) (CycleTransaction, bool) {
+	first, ok := txn.Authorization()
+	if ok && first.Is("validate") {
+		return CycleTransaction{}, false
+	}
+	at, err := txn.at()
+	if err == nil && at.Before(since.Truncate(time.Second)) {
+		return CycleTransaction{}, false
+	}
+	if !ok && len(txn.Actions) > 0 {
+		first = txn.Actions[0]
+	}
+	return CycleTransaction{TransactionID: strings.TrimSpace(txn.TransactionID), Action: strings.ToLower(strings.TrimSpace(first.ActionType)), Approved: first.Succeeded(),
+		Reversed: txn.Reversed(), Condition: strings.TrimSpace(txn.Condition), At: at}, true
+}
+
 // RecurringLiveness is the parsed remote-truth view of one NMI recurring
-// subscription. Found=false means NMI says it is gone (E_NOT_FOUND or a
-// deletion tombstone); at NMI that IS terminal. NextChargeDate is zero when
-// absent/unparseable.
+// subscription. Found: NMI holds it live. Deleted: NMI's record shows it
+// deleted (a tombstone), which is terminal. Neither: NMI answers that it
+// holds no such schedule (E_NOT_FOUND), which proves nothing: the id may be
+// another gateway's, or the key another account's. NextChargeDate is zero
+// when absent/unparseable.
 type RecurringLiveness struct {
 	Found          bool
+	Deleted        bool
 	NextChargeDate time.Time
 	// Plan is the subscription's copy of its plan, nil when it names none.
 	Plan *V5Plan
@@ -270,6 +281,7 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 		return out, err
 	}
 	if !found {
+		out.Deleted = strings.TrimSpace(sub.ID) != ""
 		return out, nil
 	}
 	out.Found, out.Plan = true, sub.Plan
@@ -283,6 +295,9 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 // date) and returns a UTC time.
 // NextBilling is the schedule's next billing date.
 func (s V5Subscription) NextBilling() (time.Time, error) { return parseV5Date(s.NextBillingDate) }
+
+// Start is the schedule's start date.
+func (s V5Subscription) Start() (time.Time, error) { return parseV5Date(s.StartDate) }
 
 func parseV5Date(raw string) (time.Time, error) {
 	trimmed := strings.TrimSpace(raw)

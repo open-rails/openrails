@@ -12,12 +12,15 @@ import (
 
 // ApplyProviderPrice declares a price a provider owns and runs, linked to its
 // product for entitlements. OpenRails reads its terms and never writes it:
-// NMI plans and Stripe prices are read at apply, so only CCBill, which has no
-// read API, declares its amount and billing interval. AccessDurationHours and
+// NMI plans and Stripe prices are read at apply, and CCBill, which has no
+// read API, declares its amount and billing interval. An NMI plan may declare
+// them too: they stand in, unconfirmed, while NMI does not answer, and NMI's
+// own terms win once it does. AccessDurationHours and
 // OneOff default to the verified service-period end and recurring. Explicit
 // null access is indefinite, while explicit hours override the native boundary. A declaration states
 // the provider price whole; omitted Archived keeps its current value.
 type ApplyProviderPrice struct {
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 	// PSP is the merchant's PSP key that owns the price.
 	PSP string `json:"psp"`
 	// PlanID is an NMI recurring plan.
@@ -134,6 +137,9 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 // Validate checks the declaration's syntax; which references and terms its
 // PSP's rail takes is checked against the merchant's PSPs at apply.
 func (p ApplyProviderPrice) Validate() error {
+	if err := validateExpectedRevision(p.ExpectedRevision); err != nil {
+		return err
+	}
 	if strings.TrimSpace(p.PSP) == "" || strings.TrimSpace(p.PSP) != p.PSP {
 		return fmt.Errorf("psp must name the PSP that owns the price")
 	}

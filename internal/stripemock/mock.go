@@ -34,6 +34,8 @@ type Options struct {
 // authentication.
 type Card struct {
 	Brand, Last4, Decline string
+	// ExpMonth and ExpYear are its expiry; zero is 12/2035.
+	ExpMonth, ExpYear int
 }
 
 // Call is one request the mock received.
@@ -105,8 +107,9 @@ type Mock struct {
 	// thinEvents are the v2 events a thin destination was sent, by id.
 	thinEvents map[string]Object
 
-	// balances are the balance transactions charges, refunds and disputes
-	// made, settled in settlement at settleRate when it is set.
+	// balances are the balance transactions for charges, refunds and disputes,
+	// settled in settlement at settleRate when it
+	// is set.
 	balances   map[string]Object
 	settlement string
 	settleRate float64

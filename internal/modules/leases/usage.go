@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -36,6 +37,7 @@ type storeUsage struct {
 	caps    map[viewKey]money.AdmissionCapacity
 	failed  map[viewKey]error
 	loaded  map[uuid.UUID][]eventstore.LimitRow
+	pending map[uuid.UUID]bool
 	reached []reachedWindow
 }
 
@@ -49,15 +51,35 @@ type reachedWindow struct {
 // prefetch reads the money of every customer and currency the views name.
 func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 	u.caps, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]error{}
+	ids := make([]uuid.UUID, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, k.customer)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	v := u.v
+	pending, err := v.q.PendingUsageDeliveryCustomers(ctx, gen.PendingUsageDeliveryCustomersParams{
+		MerchantID: v.run.merchant, CustomerIds: ids,
+	})
+	if err != nil {
+		return err
+	}
+	u.pending = make(map[uuid.UUID]bool, len(pending))
+	for _, customer := range pending {
+		u.pending[customer] = true
+	}
 	byCurrency := map[string][]uuid.UUID{}
 	var currencies []string
 	for _, k := range keys {
+		if u.pending[k.customer] {
+			continue
+		}
 		if _, ok := byCurrency[k.currency]; !ok {
 			currencies = append(currencies, k.currency)
 		}
 		byCurrency[k.currency] = append(byCurrency[k.currency], k.customer)
 	}
-	v := u.v
 	for _, currency := range currencies {
 		caps, failed, err := v.money.ViewCapacities(ctx, v.q, byCurrency[currency], currency)
 		if err != nil {
@@ -99,10 +121,7 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 // once, back as far as the longest rolling or rate limit counts.
 func (u *storeUsage) rows(ctx context.Context, customer uuid.UUID) ([]eventstore.LimitRow, error) {
 	if u.loaded != nil {
-		if rows, ok := u.loaded[customer]; ok {
-			return rows, nil
-		}
-		return nil, nil
+		return u.loaded[customer], nil
 	}
 	if u.store == nil {
 		return nil, eventstore.Required("a view")
@@ -120,7 +139,7 @@ func (u *storeUsage) rows(ctx context.Context, customer uuid.UUID) ([]eventstore
 	}
 	var customers []billing.CustomerID
 	for _, vp := range r.p.Views {
-		if !vp.CustomerID.IsZero() && (r.Allows == nil || r.Allows(vp.CustomerID)) {
+		if !vp.CustomerID.IsZero() && !u.pending[vp.CustomerID.UUID()] && (r.Allows == nil || r.Allows(vp.CustomerID)) {
 			customers = append(customers, vp.CustomerID)
 		}
 	}

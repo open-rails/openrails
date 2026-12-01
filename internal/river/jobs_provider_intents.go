@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/logx"
@@ -45,13 +46,16 @@ func (ProviderOperationWorker) Kind() string { return wake.Kind }
 
 const operationInfrastructureRetry = time.Minute
 
+// unresolvedNoted is each operation's unresolved cause last logged.
+var unresolvedNoted logx.States
+
 func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.Args]) (result error) {
 	var successorCommitted bool
 	// A handler panic is still unresolved money. River snoozing leaves the job
 	// active without spending its finite infrastructure-crash rescue attempts.
 	defer func() {
 		if p := recover(); p != nil {
-			w.Log.ErrorContext(ctx, "provider operation panicked; retained for retry", logx.Err(fmt.Errorf("panic: %v", p)))
+			w.Log.ErrorContext(ctx, "provider operation panicked; retained for retry", logx.Err(fmt.Errorf("panic: %v", p)), "intent_id", job.Args.IntentID, "merchant_id", job.Args.MerchantID)
 			if successorCommitted {
 				result = nil
 			} else {
@@ -98,13 +102,20 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
 			wake = *row.LeaseExpiresAt
 		}
-		if wake.After(now) {
+		// One the write posture held runs once the posture admits it: a
+		// change of writes wakes it before its recheck.
+		lifted := wake.After(now) && runner.HoldLifted(ctx, row)
+		if wake.After(now) && !lifted {
 			delay = wake.Sub(now)
 			return nil
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
-			row, err = runner.ExecuteDueByID(ctx, row.ID)
+			if lifted {
+				row, err = runner.ExecuteNowByID(ctx, row.ID)
+			} else {
+				row, err = runner.ExecuteDueByID(ctx, row.ID)
+			}
 		case intents.StatusUnknownNeedsVerify:
 			row, err = runner.VerifyByID(ctx, row.ID)
 		case intents.StatusInFlight:
@@ -142,9 +153,15 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		return nil
 	}
 	if err != nil {
-		w.Log.ErrorContext(ctx, "provider operation unresolved; River will retry", logx.Err(err), "intent_id", args.IntentID)
+		// A cause that persists logs once per operation.
+		level := slog.LevelDebug
+		if unresolvedNoted.Changed(args.IntentID, failures.Cause(err)) {
+			level = slog.LevelError
+		}
+		w.Log.Log(ctx, level, "provider operation unresolved; River will retry", logx.Err(err), "intent_id", args.IntentID, "merchant_id", args.MerchantID)
 		return river.JobSnooze(operationInfrastructureRetry)
 	}
+	unresolvedNoted.Clear(args.IntentID)
 	if terminal {
 		return nil
 	}

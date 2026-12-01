@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,37 +19,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// limitsCatalog is a Claude-style plan: a five-hour session in weighted
-// tokens, a weekly cap, and an add-on that raises the cap.
+// limitsCatalog declares independent allowances for two products.
 const limitsCatalog = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   five_hour:
+    product: pro
+    capacity: '1000'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: session, window_seconds: 18000}
     overrun: admit_while_positive
-    counts:
-    - {meter: input-tokens, per: 1000, filter: {model: [small]}}
-    - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
   weekly:
+    product: pro
+    capacity: '5000'
+    meter: input-tokens
+    unit: usage_units
+    reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
+    overrun: admit_while_positive
+  boost_weekly:
+    product: boost
+    capacity: '1500'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
 products:
-  pro: {display_name: Pro, limits: {five_hour: "1000", weekly: "5000"}}
-  boost: {display_name: Boost, limits: {weekly: "1500"}}
+  pro: {display_name: Pro}
+  boost: {display_name: Boost}
 `
 
-func applyLimits(t *testing.T, client *openrails.Client, document string, params ...billing.ApplyCatalogParams) *billing.CatalogApplicationReceipt {
+func applyLimits(t *testing.T, client *openrails.Client, document string) *billing.CatalogApplicationReceipt {
 	t.Helper()
 	app, err := catalog.ParseApplicationYAML([]byte(document))
 	require.NoError(t, err)
-	var p billing.ApplyCatalogParams
-	if len(params) > 0 {
-		p = params[0]
-	}
-	receipt, err := client.ApplyCatalog(t.Context(), app, p)
+	receipt, err := client.ApplyCatalog(t.Context(), app)
 	require.NoError(t, err)
 	return receipt
 }
@@ -118,51 +124,53 @@ func TestUsageLimits(t *testing.T) {
 		require.Equal(t, "usage_units", five.Unit)
 		require.Equal(t, catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: 18000}, five.Reset)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, five.Overrun)
-		require.Equal(t, []catalog.LimitCount{
-			{Meter: "input-tokens", Weight: 1, Per: 1000, Filter: map[string][]string{"model": {"small"}}},
-			{Meter: "input-tokens", Weight: 5, Per: 1000, Filter: map[string][]string{"model": {"large"}}},
-		}, five.Counts, "a count is stored with its weight and per")
-		require.Equal(t, []billing.LimitProduct{{ProductID: limitProduct(t, a.alphaRemote, "pro"), ProductKey: "pro", Capacity: 1000}}, five.Products)
+		require.Equal(t, ptr("input-tokens"), five.Meter)
+		require.Equal(t, "pro", five.ProductKey)
+		require.Equal(t, limitProduct(t, a.alphaRemote, "pro"), five.ProductID)
+		require.EqualValues(t, 1000, five.Capacity)
 		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
-		require.Len(t, weekly.Products, 2, "both products give the weekly limit capacity")
+		require.Equal(t, "pro", weekly.ProductKey)
+		require.EqualValues(t, 5000, weekly.Capacity)
 
 		first, err := a.alpha.ListLimits(t.Context(), billing.PageRequest{Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, first.Items, 1)
-		require.Equal(t, "five_hour", first.Items[0].Key)
+		require.Equal(t, "boost_weekly", first.Items[0].Key)
 		require.NotEmpty(t, first.Next)
 		second, err := a.alpha.ListLimits(t.Context(), billing.PageRequest{Limit: 1, Cursor: first.Next})
 		require.NoError(t, err)
-		require.Equal(t, "weekly", second.Items[0].Key)
+		require.Equal(t, "five_hour", second.Items[0].Key)
 
-		daily, err := a.alpha.SetLimit(t.Context(), "daily", billing.SetLimitParams{Unit: "messages", Reset: catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 86400, Anchor: catalog.AnchorFirstUse}})
+		dailyParams := billing.SetLimitParams{Product: "pro", Unit: "USD", Capacity: 100, Reset: catalog.LimitReset{Kind: catalog.ResetMonth}}
+		daily, err := a.alpha.SetLimit(t.Context(), "daily", dailyParams)
 		require.NoError(t, err)
-		require.Equal(t, catalog.OverrunRequireEstimate, daily.Overrun, "an edit's overrun defaults to the safe one")
+		require.Equal(t, catalog.OverrunRequireEstimate, daily.Overrun)
 		require.EqualValues(t, 1, daily.Revision)
-		require.Empty(t, daily.Counts)
-		require.Empty(t, daily.Products)
-		_, err = a.alphaRemote.SetLimit(t.Context(), "daily", billing.SetLimitParams{Unit: "messages", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, ExpectedRevision: ptr(int64(0))})
+		require.Nil(t, daily.Meter)
+		dailyParams.ExpectedRevision = ptr(int64(0))
+		_, err = a.alphaRemote.SetLimit(t.Context(), "daily", dailyParams)
 		requireCode(t, err, billing.CodeRevisionMismatch)
 
-		// An edit owns the field it set: a document naming it differently skips
-		// the limit, and force applies it.
-		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Unit: weekly.Unit, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
+		// A changed limit requires its current revision.
+		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Product: weekly.ProductKey, Meter: *weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 		require.Greater(t, edited.Revision, weekly.Revision)
-		changed := limitsCatalog + "  extra: {display_name: Extra, limits: {weekly: \"10\"}}\n"
+		changed := limitsCatalog + "  extra: {display_name: Extra}\n"
 		conflict := applyLimits(t, a.alphaRemote, changed)
 		require.Len(t, conflict.Conflicts, 1)
 		require.Equal(t, billing.CatalogObjectLimit, conflict.Conflicts[0].Object)
 		require.Equal(t, "weekly", conflict.Conflicts[0].Key)
-		require.Len(t, conflict.Conflicts[0].Fields, 1)
-		require.Equal(t, "overrun", conflict.Conflicts[0].Fields[0].Field)
+		require.Nil(t, conflict.Conflicts[0].ExpectedRevision)
+		require.Equal(t, edited.Revision, *conflict.Conflicts[0].CurrentRevision)
 		kept, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunRequireEstimate, kept.Overrun)
-		require.Len(t, kept.Products, 3, "the rest of the document applied")
-		forced := applyLimits(t, a.alphaRemote, changed, billing.ApplyCatalogParams{Force: true})
-		require.Empty(t, forced.Conflicts)
+		require.Equal(t, "pro", kept.ProductKey)
+		limitProduct(t, a.alphaRemote, "extra")
+		changed = strings.Replace(changed, "  weekly:\n", fmt.Sprintf("  weekly:\n    expected_revision: %d\n", edited.Revision), 1)
+		reconciled := applyLimits(t, a.alphaRemote, changed)
+		require.Empty(t, reconciled.Conflicts)
 		kept, err = a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, kept.Overrun)
@@ -179,25 +187,25 @@ func TestUsageLimits(t *testing.T) {
 			require.Error(t, err, invalid)
 		}
 		for key, params := range map[string]billing.SetLimitParams{
-			"balance":   {Unit: "credits", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
-			"spend":     {Unit: "USD", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, Counts: []catalog.LimitCount{{Meter: "input-tokens"}}},
-			"unmetered": {Unit: "requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, Counts: []catalog.LimitCount{{Meter: "undeclared"}}},
-			"negative":  {Unit: "requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, Counts: []catalog.LimitCount{{Meter: "input-tokens", Weight: -2}}},
-			"elsewhere": {Unit: "requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, Counts: []catalog.LimitCount{{Meter: "input-tokens", Filter: map[string][]string{"region": {"eu"}}}}},
-			"shouting":  {Unit: "Requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
+			"balance":   {Product: "pro", Unit: "credits", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
+			"spend":     {Product: "pro", Unit: "USD", Meter: "input-tokens", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
+			"unmetered": {Product: "pro", Unit: "requests", Meter: "undeclared", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
+			"negative":  {Product: "pro", Unit: "requests", Meter: "input-tokens", Capacity: -2, Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
+			"unbound":   {Product: "undeclared", Unit: "requests", Meter: "input-tokens", Reset: catalog.LimitReset{Kind: catalog.ResetWeek}},
+			"shouting":  {Product: "pro", Unit: "Requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
 		} {
 			_, err := a.alphaRemote.SetLimit(t.Context(), key, params)
 			require.ErrorIs(t, err, billing.ErrInvalid, key)
 			_, err = a.alphaRemote.GetLimit(t.Context(), key)
-			require.ErrorIs(t, err, billing.ErrNotFound, "a refused declaration stores nothing: %s", key)
+			require.ErrorIs(t, err, billing.ErrNotFound, key)
 		}
-		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, limits: {undeclared: \"1\"}}\n"))
+		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost}\nlimits:\n  ghost_limit: {product: unknown, meter: input-tokens, capacity: 1, reset: {kind: week}}\n"))
 		require.NoError(t, err)
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
-		require.ErrorIs(t, err, billing.ErrInvalid, "a product gives capacity only to a declared limit")
+		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document)
+		require.ErrorIs(t, err, billing.ErrInvalid)
 		ghosts, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"ghost"}})
 		require.NoError(t, err)
-		require.Empty(t, ghosts.Items, "the refused document applied nothing")
+		require.Empty(t, ghosts.Items)
 
 		_, err = a.alphaRemote.GetLimit(t.Context(), "missing")
 		requireCode(t, err, billing.CodeLimitNotFound)
@@ -224,13 +232,13 @@ func TestUsageLimits(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, meters.Items, "the refused document applied nothing")
 
-		applyLimits(t, a.alphaRemote, strings.Replace(document, `rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]`, "counts: [{meter: tokens}]", 1))
+		applyLimits(t, a.alphaRemote, strings.Replace(document, `rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]`, "product: pro\n    capacity: 100\n    meter: tokens\nproducts:\n  pro: {display_name: Pro}", 1))
 		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
-		require.Equal(t, []catalog.LimitCount{{Meter: "tokens", Weight: 1, Per: 1}}, weekly.Counts, "the one-to-one count")
+		require.Equal(t, ptr("tokens"), weekly.Meter)
 	})
 
-	t.Run("OR-J23-S08/capacity-sums-the-customers-live-products", func(t *testing.T) {
+	t.Run("OR-J23-S08/live-products-each-give-their-own-allowance", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, limitsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -241,15 +249,15 @@ func TestUsageLimits(t *testing.T) {
 		grantLimitProduct(t, w.alpha, boosted, "boost", 24)
 		only, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: boosted})
 		require.NoError(t, err)
-		require.Equal(t, []string{"weekly"}, limitKeys(only.Items), "a customer is subject only to the limits it is granted")
+		require.Equal(t, []string{"boost_weekly"}, limitKeys(only.Items), "a customer is subject only to the limits it is granted")
 		pro := grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
 		grantLimitProduct(t, w.alpha, customer, "boost", 24)
 		page, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(page.Items), "every limit the customer is granted, by key")
+		require.Equal(t, []string{"boost_weekly", "five_hour", "weekly"}, limitKeys(page.Items), "every limit the customer is granted, by key")
 		weekly := customerLimit(t, w.alpha, customer, "weekly")
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "weekly", Unit: "usage_units", Capacity: 6500, Remaining: 6500}, weekly,
-			"two live products add up; a first-use window opens at first use")
+		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "weekly", Unit: "usage_units", Capacity: 5000, Remaining: 5000}, weekly,
+			"a second product keeps its own allowance")
 		require.EqualValues(t, 1000, customerLimit(t, w.alpha, customer, "five_hour").Capacity)
 		w.clock.Advance(25 * time.Hour)
 		require.EqualValues(t, 5000, customerLimit(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
@@ -259,7 +267,7 @@ func TestUsageLimits(t *testing.T) {
 		require.Empty(t, limitKeys(ended.Items), "a revoked product gives nothing, and leaves the customer subject to no limit")
 		other := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, other, "boost", 24)
-		require.EqualValues(t, 1500, customerLimit(t, w.alpha, other, "weekly").Capacity, "capacity is per customer")
+		require.EqualValues(t, 1500, customerLimit(t, w.alpha, other, "boost_weekly").Capacity, "capacity is per customer")
 	})
 
 	t.Run("OR-J23-S09/an-override-replaces-the-products-capacity", func(t *testing.T) {
@@ -268,21 +276,21 @@ func TestUsageLimits(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
 		grantLimitProduct(t, w.alpha, customer, "boost", 24*30)
-		require.EqualValues(t, 6500, customerLimit(t, w.alpha, customer, "weekly").Capacity)
+		require.EqualValues(t, 5000, customerLimit(t, w.alpha, customer, "weekly").Capacity)
 		saved, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: "weekly", Capacity: 200}}})
 		require.NoError(t, err)
 		require.Equal(t, []billing.LimitOverride{{Limit: "weekly", Capacity: 200}}, saved.Settings.Limits)
 		weekly := customerLimit(t, w.alpha, customer, "weekly")
-		require.EqualValues(t, 200, weekly.Capacity, "an override replaces the products' sum")
+		require.EqualValues(t, 200, weekly.Capacity, "an override replaces the product's allowance")
 		require.EqualValues(t, 200, weekly.Remaining)
-		require.EqualValues(t, 1000, customerLimit(t, w.alpha, customer, "five_hour").Capacity, "a limit with no override keeps its products' capacity")
+		require.EqualValues(t, 1000, customerLimit(t, w.alpha, customer, "five_hour").Capacity, "a limit with no override keeps its product's allowance")
 		_, err = w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: "weekly", Capacity: 0}}})
 		require.NoError(t, err)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "weekly").Capacity, "an override of zero gives none")
 		saved, err = w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: "weekly", Inherit: true}}})
 		require.NoError(t, err)
 		require.Empty(t, saved.Settings.Limits)
-		require.EqualValues(t, 6500, customerLimit(t, w.alpha, customer, "weekly").Capacity, "inherit restores the products' sum")
+		require.EqualValues(t, 5000, customerLimit(t, w.alpha, customer, "weekly").Capacity, "inherit restores the product's allowance")
 
 		_, err = w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: "undeclared", Capacity: 1}}})
 		failure := requireCode(t, err, billing.CodeLimitNotFound)
@@ -297,19 +305,41 @@ func TestUsageLimits(t *testing.T) {
 			_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: invalid})
 			require.ErrorIs(t, err, billing.ErrInvalid)
 		}
-		require.EqualValues(t, 6500, customerLimit(t, w.alpha, customer, "weekly").Capacity, "a refused change writes nothing")
+		require.EqualValues(t, 5000, customerLimit(t, w.alpha, customer, "weekly").Capacity, "a refused change writes nothing")
 	})
 
 	t.Run("OR-J23-S10/an-adjustment-adds-to-the-current-window-only", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  hourly: {unit: requests, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
-  session: {unit: requests, reset: {kind: session, window_seconds: 600}}
-  ever: {unit: requests, reset: {kind: lifetime}}
-  burst: {unit: requests, reset: {kind: rate, window_seconds: 60}}
+  hourly:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: requests
+    reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
+  session:
+    product: plan
+    capacity: '10'
+    meter: work
+    unit: requests
+    reset: {kind: session, window_seconds: 600}
+  ever:
+    product: plan
+    capacity: '1000'
+    meter: work
+    unit: requests
+    reset: {kind: lifetime}
+  burst:
+    product: plan
+    capacity: '5'
+    meter: work
+    unit: requests
+    reset: {kind: rate, window_seconds: 60}
 products:
-  plan: {display_name: Plan, limits: {hourly: "100", session: "10", ever: "1000", burst: "5"}}
+  plan: {display_name: Plan}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*30)
@@ -368,7 +398,7 @@ products:
 	t.Run("OR-J23-S11/limit-reads-stay-within-their-merchant-and-customer", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyLimits(t, a.alphaRemote, limitsCatalog)
-		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {unit: usage_units, reset: {kind: fixed, window_seconds: 604800, anchor: first_use}}\nproducts:\n  basic: {display_name: Basic, limits: {weekly: \"7\"}}\n")
+		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {product: basic, unit: USD, capacity: 7, reset: {kind: week}}\nproducts:\n  basic: {display_name: Basic}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
 		_, err := a.alphaRemote.AdjustCustomerLimit(t.Context(), alice, billing.AdjustCustomerLimitParams{Limit: "weekly", Amount: 100, SourceID: "adjust-8"})
@@ -434,12 +464,94 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var bobs billing.ListPage[billing.CustomerLimit]
 		require.NoError(t, json.Unmarshal(raw, &bobs))
-		require.Equal(t, []string{"weekly"}, limitKeys(bobs.Items), "a customer reads the limits it is granted")
+		require.Equal(t, []string{"boost_weekly"}, limitKeys(bobs.Items), "a customer reads the limits it is granted")
 		for _, line := range bobs.Items {
 			require.Equal(t, bob, line.CustomerID, "a customer reads only its own limits")
 			require.EqualValues(t, 1500, line.Capacity)
 		}
 		status, raw = a.request(t, http.MethodGet, "/v1/me/limits", "", nil)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
+	})
+}
+
+func TestCalendarProductLimits(t *testing.T) {
+	t.Run("OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		today := a.clock.Now().UTC().Truncate(24 * time.Hour)
+		monday := today.AddDate(0, 0, (int(time.Monday)-int(today.Weekday())+7)%7)
+		start := monday.Add(14*time.Hour + 100*time.Millisecond)
+		advanceTo(a.world, start)
+		applyLimits(t, a.alphaRemote, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+products:
+  free: {display_name: Free, tier_group: plans, tier_rank: 1}
+  pro: {display_name: Pro, tier_group: plans, tier_rank: 2}
+  proplus: {display_name: ProPlus, tier_group: plans, tier_rank: 3}
+  metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
+limits:
+  free_month: {product: free, meter: work, unit: units, capacity: 100, reset: {kind: month}}
+  pro_week: {product: pro, meter: work, unit: units, capacity: 60, reset: {kind: week}}
+  proplus_week: {product: proplus, meter: work, unit: units, capacity: 100, reset: {kind: week}}
+`)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, a.alphaRemote, customer, "free", 24*30)
+		report := func(key string, units int64, admitted *time.Time) billing.LeaseUsage {
+			return billing.LeaseUsage{N: 1, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+				Currency: "USD", EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)),
+				Source: "critical", SourceID: key, AdmittedAt: admitted}
+		}
+		settleUsage(t, a.alpha, newLease(), report("free-usage", 55, nil))
+		free := customerLimit(t, a.alpha, customer, "free_month")
+		require.EqualValues(t, 55, free.Used)
+		require.Equal(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
+
+		grantLimitProduct(t, a.alphaRemote, customer, "pro", 24*30)
+		// Settling usage opened the USD account, whose balance is also listed.
+		require.Equal(t, []string{catalog.BalanceLimit, "pro_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
+		pro := customerLimit(t, a.alpha, customer, "pro_week")
+		require.EqualValues(t, 55, pro.Used)
+		require.EqualValues(t, 5, pro.Remaining)
+		settleUsage(t, a.alpha, newLease(), report("finish-pro", 5, nil))
+		require.Zero(t, customerLimit(t, a.alpha, customer, "pro_week").Remaining)
+		grantLimitProduct(t, a.alphaRemote, customer, "proplus", 24*30)
+		require.Equal(t, []string{catalog.BalanceLimit, "proplus_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
+		upgraded := customerLimit(t, a.alpha, customer, "proplus_week")
+		require.EqualValues(t, 60, upgraded.Used)
+		require.EqualValues(t, 40, upgraded.Remaining)
+		require.Equal(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
+
+		admitted := a.clock.Now()
+		heldLease := newLease()
+		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: heldLease, InFlight: []billing.InFlight{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
+		a.clock.Advance(10 * time.Microsecond)
+		resetAt := a.clock.Now()
+		path := "/v1/admin/customers/" + customer.String() + "/limit-resets"
+		params := billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "new-allowance"}
+		reset := func() billing.CustomerLimit {
+			status, raw := a.request(t, http.MethodPost, path, a.alphaKey.Secret, params)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.CustomerLimit
+			require.NoError(t, json.Unmarshal(raw, &result))
+			return result
+		}
+		fresh := reset()
+		require.Equal(t, ptr(resetAt), fresh.WindowStartsAt)
+		require.Equal(t, upgraded.ResetsAt, fresh.ResetsAt)
+		require.Zero(t, fresh.Used)
+		require.EqualValues(t, 9, fresh.Held)
+		require.EqualValues(t, 91, fresh.Remaining)
+
+		// This capture belongs to the previous boundary even though the reset
+		// and its admission occurred in the same second.
+		settleUsage(t, a.alpha, heldLease, report("capture-old-hold", 9, &admitted))
+		require.Zero(t, customerLimit(t, a.alpha, customer, "proplus_week").Used)
+		a.clock.Advance(time.Second)
+		settleUsage(t, a.alpha, newLease(), report("after-reset", 8, nil))
+		replayed := reset()
+		require.Equal(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
+		require.EqualValues(t, 8, replayed.Used)
+		require.Zero(t, replayed.Held)
+		require.EqualValues(t, 77, storeCount(t, a.world, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}"))
 	})
 }

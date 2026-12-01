@@ -61,6 +61,8 @@ export function DataTable<TData>({
   const headerLabel = (header: unknown) =>
     typeof header === "string" ? adminText(header) : undefined
 
+  // The table is read during render only; nothing memoizes its functions.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data,
     columns,

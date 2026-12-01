@@ -49,6 +49,16 @@ type RenewalTerms struct {
 	ScheduledChangeID *uuid.UUID `json:"scheduled_change_id,omitempty"`
 }
 
+// RenewalQuote is one charge a due renewal or retry would make: its terms,
+// the card it charges, the PSP it goes through and which attempt it is.
+type RenewalQuote struct {
+	Terms           RenewalTerms
+	PaymentMethodID uuid.UUID
+	PSPID           uuid.UUID
+	Rail            string
+	Attempt         int
+}
+
 // UnitAmount is the price of one seat.
 func (t RenewalTerms) UnitAmount() int64 { return t.Amount / int64(SeatCount(t.Quantity)) }
 

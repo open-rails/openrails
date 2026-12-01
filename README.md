@@ -6,7 +6,7 @@ OpenRails is a billing engine you add to an existing application. It keeps a mer
 |---|---|---|
 | Embedded | in your Go server's process | [Embedded guide](docs/embedded.md) · [example](examples/embedded) |
 | Standalone, with the Go SDK | as the `openrails` server you host | [Standalone guide](docs/standalone.md) · [example](examples/standalone) |
-| SaaS, with the Go SDK | on the hosted platform at [openrails.dev](https://openrails.dev) | [Client guide](docs/client.md#credentials) |
+| SaaS, with the Go SDK | on the hosted platform at [openrails.app](https://openrails.app) | [Client guide](docs/client.md#credentials) |
 | HTTP only | any of the three, from any language | [Without the Go client](docs/client.md#without-the-go-client) |
 
 [The integration guide](docs/guide.md) is the overview and the shortest working integration. [The client guide](docs/client.md) covers everything the Go client does, on every path. The browser SDK is [`@openrails/billing-ui`](web/billing-ui/README.md). Generated references: [routes](docs/api/routes.md), [error codes](docs/api/error-codes.md), [OpenAPI](api/openapi.json).
@@ -20,10 +20,11 @@ OpenRails is a billing engine you add to an existing application. It keeps a mer
 Start a standalone server for development:
 
 ```sh
+task dev:services
 task dev
 ```
 
-It starts PostgreSQL, Valkey, ClickHouse and Vault in Docker Compose, then the API server on 127.0.0.1:3053, rebuilt by Air on every change, and the merchant dashboard on localhost:3054/admin/, served by Vite for fast reloads. Sign in as `operator@localhost.test` with the password `openrails`; `task dev:login` prints it again. [Local development](docs/standalone.md#local-development) has the details.
+`task dev:services` starts PostgreSQL, Redis, ClickHouse and Vault in Docker Compose; `task dev:services:stop` stops them. `task dev` runs the API server on 127.0.0.1:3053, rebuilt by Air on every change, with its output also in `tmp/dev.log`, and the merchant dashboard on localhost:3054/admin/, served by Vite for fast reloads. Sign in as `operator@localhost.test` with the password `openrails`; `task dev:login` prints it again. [Local development](docs/standalone.md#local-development) has the details.
 
 ## License
 

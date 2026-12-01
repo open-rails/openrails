@@ -1,5 +1,5 @@
 "use client"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 
@@ -40,7 +40,7 @@ function TooltipContent({
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
   return (
-    <TooltipPrimitive.Portal container={useAdminContext().portal}>
+    <TooltipPrimitive.Portal container={usePortal()}>
       <TooltipPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}

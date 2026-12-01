@@ -41,7 +41,6 @@ func armAlternateStripe(t *testing.T, w *world) *providerLedger {
 	t.Cleanup(wire.CloseIdleConnections)
 	w.deps.StripeTransport = accountWire{primary: w.deps.StripeTransport, alternate: loopbackWire{target: target, wire: wire}}
 	declaration := cfgMerchant(w.cfg, "alpha")
-	declaration.CardVault = ""
 	declaration.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"stripe", "alternate"}}}
 	declaration.PSPs["alternate"] = openrails.StripePSP{AccountID: "acct_other", Environment: billing.EnvironmentTest, SecretKey: "sk_test_alternate", WebhookSigningSecret: "whsec_alternate", PublishableKey: "pk_test_alternate"}.PSPConfig()
 	setCfgMerchant(&w.cfg, "alpha", declaration)

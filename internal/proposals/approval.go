@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -123,7 +124,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			result.Outcome = billing.ProposalAlreadyResolved
 			return nil
 		}
-		rec := reconcile.FindingRecordFromRow(row)
+		rec := reconcile.FindingRecordFromRow(row, a.e.now())
 		if rec.Change != nil && a.allowed != nil && !slices.Contains(a.allowed, rec.Change.Kind) {
 			result.Outcome = billing.ProposalFailed
 			result.Error = &billing.ProposalError{Code: billing.CodePermissionRequired, Message: "the proposal now changes " + string(rec.Change.Kind) + ", which this approval was not allowed"}
@@ -154,8 +155,10 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		if a.run == uuid.Nil {
 			return errNeedRun
 		}
-		if d := rec.Change.Apply.Decide; d != nil && d.Decision.Kind == reconcile.TransitionCancel {
-			command, err := a.cancellationCommand(ctx, id, d.SubscriptionID, rec.Change.Basis.RowVersion)
+		// A cancel, and a provider schedule's stop, is the approver's admitted
+		// command.
+		if target, cancels := cancelTarget(rec.Change); cancels {
+			command, err := a.cancellationCommand(ctx, id, target, rec.Change.Basis.RowVersion)
 			if err != nil {
 				result.Outcome = billing.ProposalHeld
 				result.Error = &billing.ProposalError{Code: billing.CodeDestructiveActionsHeld, Message: err.Error()}
@@ -204,8 +207,9 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			return nil
 		}
 		if touches {
-			// The provider's evidence now owns the row: a host book skips it.
-			if _, err := q.TakeProviderFacts(ctx, gen.TakeProviderFactsParams{MerchantID: a.mid, Ids: []uuid.UUID{touched}}); err != nil {
+			// An approved proposal rests on a read of the provider: the row is
+			// its provider's now, and an import no longer changes its end.
+			if err := subscriptions.StampProviderRead(ctx, q, a.mid, touched, now); err != nil {
 				return err
 			}
 			after, err := lockSubscription(ctx, txdb, touched)
@@ -248,6 +252,21 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		return apply(ctx, tx, a.e.DB.NewWithPgxTx(tx))
 	})
 	return result, err
+}
+
+// cancelTarget is the subscription a change cancels (a correction ending
+// it included), or whose provider schedule it stops.
+func cancelTarget(c *reconcile.Change) (uuid.UUID, bool) {
+	if d := c.Apply.Decide; d != nil && d.Decision.Kind == reconcile.TransitionCancel {
+		return d.SubscriptionID, true
+	}
+	if stop := c.Apply.CancelSchedule; stop != nil {
+		return stop.SubscriptionID, true
+	}
+	if co := c.Apply.Correct; co != nil && co.End != nil && co.End.Kind == reconcile.TransitionCancel {
+		return co.SubscriptionID, true
+	}
+	return uuid.Nil, false
 }
 
 func (a *approval) cancellationCommand(ctx context.Context, proposal, subscription uuid.UUID, version *int64) (destructive.Command, error) {

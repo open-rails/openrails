@@ -43,16 +43,19 @@ type PaymentAttempt struct {
 	AVSResult         string `json:"avs_result"`
 	CVVResult         string `json:"cvv_result"`
 	// Card is the card the PSP answered for; CardBIN its leading digits.
-	Card          *CardDetails     `json:"card"`
-	CardBIN       string           `json:"card_bin"`
-	TokenType     string           `json:"token_type"`
-	TransactionID string           `json:"transaction_id"`
-	Rail          Rail             `json:"rail"`
-	PSPID         PSPID            `json:"psp_id"`
-	CustomerID    CustomerID       `json:"customer_id"`
-	Amount        int64            `json:"amount,string"`
-	Currency      catalog.Currency `json:"currency"`
-	AttemptedAt   time.Time        `json:"attempted_at"`
+	Card          *CardDetails `json:"card"`
+	CardBIN       string       `json:"card_bin"`
+	TokenType     string       `json:"token_type"`
+	TransactionID string       `json:"transaction_id"`
+	Rail          Rail         `json:"rail"`
+	PSPID         PSPID        `json:"psp_id"`
+	CustomerID    CustomerID   `json:"customer_id"`
+	// CustomerContact is the customer's directory contact on a staff list;
+	// absent when the directory holds none or could not answer.
+	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	Amount          int64            `json:"amount,string"`
+	Currency        catalog.Currency `json:"currency"`
+	AttemptedAt     time.Time        `json:"attempted_at"`
 	// InvoiceID is the invoice the attempt tried to pay.
 	InvoiceID       *InvoiceID       `json:"invoice_id"`
 	CycleID         *RenewalID       `json:"cycle_id"`
@@ -92,12 +95,14 @@ type PaymentAttemptListParams struct {
 	InvoiceID      InvoiceID          `form:"invoice_id"`
 	SubscriptionID SubscriptionID     `form:"subscription_id"`
 	CycleID        RenewalID          `form:"cycle_id"`
+	TransactionID  []string           `form:"transaction_id,comma"`
 	Since          time.Time          `form:"since"`
 	Until          time.Time          `form:"until"`
 }
 
 // Renewal is one paid period that came due (#1111) and what its attempts
-// decided. Outcome is collected, lost (closed without a collection) or open;
+// decided. Outcome is collected, unobserved (its provider collects it and no
+// attempt or miss is recorded), lost (closed without a collection) or open;
 // a cycle closes when collected, when its subscription is canceled, or 15
 // days past due.
 type Renewal struct {

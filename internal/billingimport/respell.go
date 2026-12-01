@@ -11,10 +11,9 @@ import (
 )
 
 // respellHeld names each subscription of the book that OpenRails holds as its
-// row spells it, in the book's subscriptions and charges. Rows match by
-// identity (a CCBill id is a number), and a row keeps the provider's spelling
-// it took on contact where a legacy book lost a leading zero. The caller's
-// book is not changed.
+// row spells it. Rows match by identity (a CCBill id is a number), and a row
+// keeps the provider's spelling it took on contact where a legacy book lost a
+// leading zero. The caller's book is not changed.
 func respellHeld(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, book billing.DeclaredBilling) (billing.DeclaredBilling, error) {
 	psps, err := newPSPResolver(ctx, q, merchantID, book.DefaultPSP)
 	if err != nil {
@@ -47,12 +46,6 @@ func respellHeld(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, book
 	for i, s := range book.Subscriptions {
 		if stored, ok := spelled[s.RailSubscriptionID]; ok {
 			book.Subscriptions[i].RailSubscriptionID = stored
-		}
-	}
-	book.Transactions = slices.Clone(book.Transactions)
-	for i, t := range book.Transactions {
-		if stored, ok := spelled[t.RailSubscriptionID]; ok {
-			book.Transactions[i].RailSubscriptionID = stored
 		}
 	}
 	return book, nil

@@ -15,7 +15,7 @@ func TestCCBillCancellationKeepsOnlyUnreversedRebills(t *testing.T) {
 	decide := func(reversal ...reconcile.RemoteTransaction) reconcile.Decision {
 		txns := append([]reconcile.RemoteTransaction{{TransactionID: "0912233445500000001", SubscriptionID: "0223344556600000001",
 			Type: reconcile.TransactionTypeSale, Success: true, Amount: "10.00", OccurredAt: end}}, reversal...)
-		return reconcile.Decide(reconcile.SubscriptionState{Status: "active", Rail: "ccbill", RailSubscriptionID: "0223344556600000001", PeriodStart: &start, PeriodEnd: &end},
+		return reconcile.Decide(reconcile.SubscriptionState{Status: "active", Rail: "ccbill", RailSubscriptionID: "0223344556600000001", PeriodStart: &start, PeriodEnd: &end, CycleHours: 720},
 			reconcile.EvidenceBundle{Snapshot: &reconcile.RemoteSnapshot{Provider: reconcile.ProviderCCBill, FetchedAt: now,
 				Subscriptions: []reconcile.RemoteSubscription{{RailSubscriptionID: "0223344556600000001", Status: reconcile.SubscriptionStatusCanceled, RawStatus: "CANCELLATION"}},
 				Transactions:  txns}}, now, 0)

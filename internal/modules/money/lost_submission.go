@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -21,6 +22,9 @@ import (
 // reads cannot settle: the read is unavailable or contradictory, or the
 // Stripe resend cap is spent. Active subscriptions keep the renewal allowance.
 const FindingSubmissionUnresolved = "life.submission.unresolved"
+
+// FindingRenewalVaultMissing marks a renewal whose saved NMI card no longer exists.
+const FindingRenewalVaultMissing = "life.renewal.vault_missing"
 
 const unresolvedRenewalGraceKey = "unresolved_renewal_grace_at"
 
@@ -160,9 +164,9 @@ func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.B
 		if in.Rail == "nmi" {
 			action += fmt.Sprintf(": `openrails intents resolve --intent %s --receipt <transaction id>` if charged, `--not-executed` once NMI shows the order declined or empty", in.ID)
 		}
-		if _, err := h.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+		if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
 			MerchantID: in.MerchantID, FindingType: FindingSubmissionUnresolved, SubjectKey: in.ID.String(),
-			Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 		}); err != nil {
 			h.Log.ErrorContext(ctx, "engine collection: could not record the unresolved-submission finding", logx.Err(err), "operation_id", in.ID)
 		}

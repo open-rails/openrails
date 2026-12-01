@@ -2,20 +2,17 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -23,8 +20,8 @@ import (
 
 // A verified webhook is only a wake-up signal: the coalesced fetch job probes
 // provider truth for one subscription and converges it through the same
-// snapshot → Decide → side effects → ApplyDecision pipeline the unknown-cohort
-// resolution uses.
+// snapshot → Decide → side effects → ApplyDecision pipeline the Verifier
+// uses.
 
 // SubscriptionConvergence reports one converge pass.
 type SubscriptionConvergence struct {
@@ -35,7 +32,18 @@ type SubscriptionConvergence struct {
 
 // SubscriptionStateOf maps a local row onto the decider's view of it.
 func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
+	var hours, months int
+	if p := sub.Price; p != nil {
+		switch {
+		case p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
+			months = *p.BillingIntervalMonths
+		case p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
+			hours = *p.BillingIntervalHours
+		}
+	}
 	return SubscriptionState{
+		CycleHours:         hours,
+		CycleMonths:        months,
 		CollectionPolicy:   sub.CollectionPolicy,
 		Status:             string(sub.Status),
 		Rail:               string(sub.Rail),
@@ -45,7 +53,38 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		GraceEndsAt:        sub.GraceEndsAt,
 		NextRetryScheduled: sub.NextRetryAt != nil,
 		AdviceDeferred:     sub.AdviceDeferred(),
+		LastRetryAt:        sub.LastRetryAt,
+		ResumedAt:          sub.ResumedAt,
+		NextRetryAt:        sub.NextRetryAt,
 	}
+}
+
+// subscriptionStateFor is SubscriptionStateOf with what an updater said of
+// an NMI schedule's card this period.
+func subscriptionStateFor(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
+	state := SubscriptionStateOf(sub)
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodStartsAt == nil {
+		return state, nil
+	}
+	q := database.Gen(ctx)
+	id, err := subscriptions.PaymentMethodOf(ctx, q, sub)
+	if err != nil || id == nil {
+		return state, err
+	}
+	m, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: sub.MerchantID, ID: *id})
+	if db.IsNotFound(err) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	switch {
+	case m.Status == paymentmethods.StatusClosed:
+		state.CardAdvice = billing.DeclineInvalidAccount
+	case m.ContactCardholderAt != nil && !m.ContactCardholderAt.Before(*sub.CurrentPeriodStartsAt):
+		state.CardAdvice = billing.DeclineCallIssuer
+	}
+	return state, nil
 }
 
 // dunningWindowOf is how long past its period end a failed renewal of sub stays
@@ -57,6 +96,19 @@ func dunningWindowOf(ctx context.Context, database *db.DB, sub *models.Subscript
 		var err error
 		if policy, err = subscriptions.CasePolicy(ctx, database, sub); err != nil {
 			return 0, err
+		}
+	}
+	// The cycle is the price's: a period's width is no cycle.
+	hours, err := cycleHours(ctx, database, sub)
+	if err != nil {
+		return 0, err
+	}
+	if len(policy.Tiers) == 0 {
+		policy = collection.DefaultPolicy
+	}
+	if hours > 0 {
+		if window, err := policy.Window(hours); err == nil {
+			return window, nil
 		}
 	}
 	return windowOf(policy, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt), nil
@@ -103,7 +155,11 @@ func merchantDunningPolicy(ctx context.Context, database *db.DB) collection.Poli
 // transaction id), materialize the provider customer id, then ApplyDecision.
 // Repeat calls against the same truth are no-ops. Must run merchant-scoped.
 // Terminal/pending rows take no transition, but their charges are still
-// backfilled: money truth is not lifecycle truth.
+// backfilled: money truth is not lifecycle truth. Nor does lifecycle truth
+// wait on money truth: a charge no bill can hold stays its finding and the
+// decision, which rests on the provider's record, applies. An NMI schedule
+// its provider ended is ended first, so its charges land as an ended
+// subscription's history.
 func ConvergeSubscriptionFromSnapshot(ctx context.Context, logger *slog.Logger, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) (SubscriptionConvergence, error) {
 	var floor time.Time
 	if database != nil && sub != nil {
@@ -113,11 +169,8 @@ func ConvergeSubscriptionFromSnapshot(ctx context.Context, logger *slog.Logger, 
 }
 
 // convergeSubscriptionFromSnapshotLookback is the core with a backfill
-// lookback: live planes cap it; the declared import unbounds it (a legacy
-// book's charges are all in scope by declaration). floor is the evidence
-// staleness floor: the merchant's first-pull instant live, zero for the
-// declared import, whose AsOf declaration is the observation and becomes the
-// floor (see EvidenceBundle.EvidenceFloor).
+// lookback. floor is the evidence staleness floor: the merchant's first-pull
+// instant (see EvidenceBundle.EvidenceFloor).
 func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.Logger, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration, lookback time.Duration, floor time.Time) (SubscriptionConvergence, error) {
 	out := SubscriptionConvergence{}
 	if database == nil || lc == nil || sub == nil || snap == nil {
@@ -130,8 +183,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 	}
 
-	d := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
-	d.Declared = snap.Provider == ProviderDeclared
+	state, err := subscriptionStateFor(ctx, database, sub)
+	if err != nil {
+		return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+	}
+	d := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 	if d.EvidenceFloored {
 		recordEvidenceStaleFinding(ctx, logger, database.Gen(ctx), billing.MerchantID(sub.MerchantID), snap.Provider, sub.ID.String(), d.Reason)
 	}
@@ -143,11 +199,18 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	d.Backfill = snapshotChargesFor(sub, snap)
 	out.Decision = d
 
-	backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback)
-	if err != nil {
-		return out, err
+	mirror := func() error {
+		backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback)
+		out.Backfilled = backfilled
+		return err
 	}
-	out.Backfilled = backfilled
+	endFirst := d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
+	if !endFirst {
+		// A renewal rests on the bills its charges settle.
+		if err := mirror(); err != nil {
+			return out, err
+		}
+	}
 
 	applied, err := ApplyDecision(ctx, database, lc, sub, d, now)
 	if err != nil {
@@ -162,8 +225,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 		if d.stale(cur) {
 			*sub = *cur
-			d = Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
-			d.Declared, d.Backfill = snap.Provider == ProviderDeclared, snapshotChargesFor(sub, snap)
+			if state, err = subscriptionStateFor(ctx, database, sub); err != nil {
+				return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+			}
+			d = Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
+			d.Backfill = snapshotChargesFor(sub, snap)
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {
 				return out, err
@@ -171,21 +237,19 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 	}
 	out.Applied = applied
-	// Provider evidence now owns the row: a host's legacy book skips it.
-	if snap.Provider != ProviderDeclared {
-		if _, err := database.Gen(ctx).TakeProviderFacts(ctx, gen.TakeProviderFactsParams{MerchantID: sub.MerchantID, Ids: []uuid.UUID{sub.ID}}); err != nil {
-			return out, fmt.Errorf("converge subscription: take provider facts: %w", err)
-		}
-	}
 	if applied && d.Reason == reasonRenewedBeforeDecline {
 		// The renewed row now ends where the later decline's period begins.
 		next := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
-		next.Declared = d.Declared
 		if next.Kind == TransitionPastDue {
 			if _, err := ApplyDecision(ctx, database, lc, sub, next, now); err != nil {
 				return out, err
 			}
 			out.Decision = next
+		}
+	}
+	if endFirst {
+		if err := mirror(); err != nil {
+			return out, err
 		}
 	}
 	return out, nil
@@ -216,16 +280,15 @@ func snapshotChargesFor(sub *models.Subscription, snap *RemoteSnapshot) []Remote
 func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time, lookbackCap time.Duration) (int, bool, error) {
 	q := database.Gen(ctx)
 	backfilled, err := backfillSubscriptionPayments(ctx, database, sub, d.Backfill, now, lookbackCap)
-	if err != nil {
+	var unplaced *UnresolvedReceiptError
+	if err != nil && !errors.As(err, &unplaced) {
 		return 0, false, fmt.Errorf("converge: backfill %s: %w", sub.ID, err)
 	}
-	if !d.Declared {
-		if err := recordScheduleAttempts(ctx, q, sub, d.Backfill); err != nil {
-			return backfilled, false, fmt.Errorf("converge: record schedule attempts %s: %w", sub.ID, err)
-		}
-		if err := refundChargesAfterCancel(ctx, database, sub, d.Backfill, now); err != nil {
-			return backfilled, false, fmt.Errorf("converge: charges after cancel %s: %w", sub.ID, err)
-		}
+	if err := recordScheduleAttempts(ctx, q, sub, d.Backfill); err != nil {
+		return backfilled, false, fmt.Errorf("converge: record schedule attempts %s: %w", sub.ID, err)
+	}
+	if err := refundChargesAfterCancel(ctx, database, sub, d.Backfill, now); err != nil {
+		return backfilled, false, fmt.Errorf("converge: charges after cancel %s: %w", sub.ID, err)
 	}
 
 	railCustomer := false
@@ -240,33 +303,28 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 	return backfilled, railCustomer, nil
 }
 
-// refundChargesAfterCancel queues the refund of each mirrored provider charge
-// that landed after OpenRails canceled sub for good (a provider stop that has
-// not taken effect). Idempotent per charge.
+// refundChargesAfterCancel proposes the refund of each mirrored provider
+// charge that landed after sub was canceled for good (a provider stop that
+// has not taken effect, or a member's cancel the provider ignored), and
+// makes sure a member's schedule is stopped. Nothing is refunded
+// automatically: a person decides each proposal. Idempotent per charge.
 func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time) error {
 	cancelType := ""
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
+	charged := false
 	for _, t := range txns {
 		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, t.OccurredAt) {
 			continue
 		}
-		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			d := database.NewWithPgxTx(tx)
-			clock := clockwork.NewFakeClockAt(now)
-			payment, err := payments.NewPaymentService(d, clock).GetByPSPTransactionID(ctx, sub.Rail, t.TransactionID)
-			if db.IsNotFound(err) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			return intents.RefundChargeAfterCancel(ctx, d, payment, clock)
-		})
-		if err != nil {
+		if err := ProposeRefundAfterCancel(ctx, database, sub, t.TransactionID, now); err != nil {
 			return err
 		}
+		charged = true
 	}
-	return nil
+	if !charged {
+		return nil
+	}
+	return StopMemberCanceled(ctx, database, sub, now)
 }

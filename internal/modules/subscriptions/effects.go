@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -37,7 +38,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 	for _, effect := range effects {
 		switch effect.(type) {
 		case lifecycle.EndAccess, lifecycle.QueueProviderCancel:
-			if err := s.CheckCancellationWritePosture(ctx, d, sub); err != nil {
+			if err := s.CheckEnding(ctx, d, sub, now); err != nil {
 				return nil, err
 			}
 		}
@@ -51,14 +52,19 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			granted = &e
 			// A paid period replaces every prior renewal allowance, including
 			// benefits removed by a scheduled tier change. Purchased grants keep
-			// their own independent expiry.
-			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, e.Start, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
+			// their own independent expiry. A period no evidence dates is held
+			// from now.
+			start, from := periodStart(e), now
+			if start != nil {
+				from = *start
+			}
+			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, from, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 				return nil, fmt.Errorf("end superseded renewal grace %s: %w", sub.ID, err)
 			}
-			if _, err := ents.PushAccess(ctx, subscriptionAccessForPeriod(sub, e.Start, &e.End)); err != nil {
+			if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
 				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
 			}
-			if err := pushRenewalGrace(ctx, d, ents, sub, e.Start, e.End); err != nil {
+			if err := pushRenewalGrace(ctx, d, ents, sub, start, e.End); err != nil {
 				return nil, err
 			}
 
@@ -85,8 +91,8 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 				return nil, err
 			}
 		case lifecycle.ProbeProvider, lifecycle.ReopenAccess:
-			if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-				if err := pushRenewalGrace(ctx, d, ents, sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
+			if sub.CurrentPeriodEndsAt != nil {
+				if err := pushRenewalGrace(ctx, d, ents, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
 					return nil, err
 				}
 			}
@@ -117,11 +123,11 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		s.Log.WarnContext(ctx, "no provider-cancel scheduler wired: the provider cancel is NOT queued (wiring gap)", "subscription_id", sub.ID, "rail", sub.Rail)
 		return nil
 	}
+	at, queues := ProviderStopDue(sub, now)
+	if !queues {
+		return nil
+	}
 	if rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
-		if sub.DeletionScheduledAt != nil {
-			return nil
-		}
-		at := SystemDeferredDeleteAt(sub, now)
 		sub.DeletionScheduledAt = &at
 	}
 	if err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -130,6 +136,19 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		return fmt.Errorf("queue provider cancel %s: %w", sub.ID, err)
 	}
 	return nil
+}
+
+// ProviderStopDue is when the provider stop a terminal transition queues for
+// sub at now is due: an NMI delete waits out the system cooling-off window;
+// queues is false when an NMI delete is scheduled already.
+func ProviderStopDue(sub *models.Subscription, now time.Time) (due time.Time, queues bool) {
+	if !rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
+		return now, true
+	}
+	if sub.DeletionScheduledAt != nil {
+		return time.Time{}, false
+	}
+	return SystemDeferredDeleteAt(sub, now), true
 }
 
 func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRevokeReason {
@@ -146,6 +165,35 @@ func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRev
 // queueNotice queues one customer notice, idempotent per subscription, kind
 // and period so a replayed transition never notifies twice.
 func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB, sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) (*models.NotificationEvent, error) {
+	n := NoticeOf(sub, kind, granted, opts, now)
+	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
+	}
+	return n, nil
+}
+
+// PaymentIssueNoticeID is the one payment-issue notice of sub's dunning case
+// for the renewal it is due: the case's first failed attempt tells the
+// member whether and when it is retried, and its retries, and any later ask
+// for a card in the same case, tell them nothing more. The end is its own
+// notice.
+func PaymentIssueNoticeID(sub *models.Subscription) uuid.UUID {
+	key, at := "payment_issue", uuidutil.TimeOf(sub.ID)
+	if sub.CurrentPeriodEndsAt != nil {
+		key, at = key+":"+sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano), *sub.CurrentPeriodEndsAt
+	}
+	return uuidutil.DerivedV7(at, sub.ID, key)
+}
+
+// inDunning reports a notice of kind about sub's dunning case: a payment
+// issue while it is past_due or awaiting a card.
+func inDunning(sub *models.Subscription, kind lifecycle.NoticeKind) bool {
+	return (kind == lifecycle.NoticePaymentFailed || kind == lifecycle.NoticeUpdateMethod) &&
+		(sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
+}
+
+// NoticeOf is the customer notice of kind a transition of sub queues.
+func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) *models.NotificationEvent {
 	data := opts.Notice
 	data.SubscriptionID = billing.SubscriptionID(sub.ID)
 	data.ProductID = billing.ProductID(sub.ProductID)
@@ -173,16 +221,19 @@ func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB
 	}
 	if granted != nil {
 		start, end := granted.Start, granted.End
-		data.PeriodStartsAt, data.PeriodEndsAt = &start, &end
+		data.PeriodStartsAt, data.PeriodEndsAt = periodStart(*granted), &end
 		if kind == lifecycle.NoticeRenewed {
 			key, at = renewalNoticeKey(start, end), start
+			if start.IsZero() {
+				at = end
+			}
 		}
 	}
-	n := &models.NotificationEvent{ID: uuidutil.DerivedV7(at, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
-		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
+	id := uuidutil.DerivedV7(at, sub.ID, key)
+	if inDunning(sub, kind) {
+		id = PaymentIssueNoticeID(sub)
 	}
-	return n, nil
+	return &models.NotificationEvent{ID: id, CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
 }
 
 // ApplyScheduledTier opens a scheduled period-end tier change on a provider
@@ -218,14 +269,23 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 
 var ErrCancellationWriteDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "provider writes are disabled for this merchant")
 
-// CheckCancellationWritePosture respects the merchant's readonly write posture.
-// Unrelated findings and provider observation age never hold a cancellation.
-func (s *SubscriptionLifecycleService) CheckCancellationWritePosture(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	if sub.Rail != models.RailNMI && sub.Rail != models.RailStripe {
+// CheckEnding refuses ending sub at at under the merchant's readonly write
+// posture, or on a record of its PSP that stops short of at (ErrRecordStale).
+// Unrelated findings never hold an end.
+func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
+	if sub.Rail == models.RailNMI || sub.Rail == models.RailStripe {
+		if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
+			return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
+		}
+	}
+	return checkRecordKnown(ctx, d, sub, at)
+}
+
+// periodStart is a granted period's start, nil when no evidence dates it.
+func periodStart(g lifecycle.GrantPeriod) *time.Time {
+	if g.Start.IsZero() {
 		return nil
 	}
-	if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
-		return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
-	}
-	return nil
+	at := g.Start
+	return &at
 }

@@ -70,14 +70,12 @@ The browser never reads the catalog: your server reads the products it sells
   one invoice.
 - `onPaid` is a hint. Grant access from your server's own check, or from the
   `invoice.completed` event, never from the browser.
-- `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`):
-  saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay
-  through Stripe. `onSettled` follows completion. `returnUrl` must be on one of
-  your app's return origins.
+- `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
 - A rail's own step is the invoice's `payment.next_action`: `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
   `reusable: true`, the customer's own opt-in.
+- Saved payment methods report `reusable` for one-click buys and `default_eligible` when an agreement permits making the card a default.
 - `fallbacks` keeps a PSP back until the PSPs it stands in for fail
   (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
   "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
@@ -132,7 +130,7 @@ account administration and billing together (needs `@openrails/auth-ui`):
 <AdminConsole authBaseUrl="/auth/v1" billingBaseUrl="/billing/v1" merchant={merchant} basePath="/admin" />
 ```
 
-`BillingAdmin` is the billing pages alone, inside your own admin app:
+`AdminShell` is the admin's one shell, as `AdminConsole` and the standalone console use it: the merchant switcher top-left, your sections in the sidebar, a top bar with the breadcrumb, your actions and the profile menu (the person, account settings, theme, sign out), and the page. `BillingAdmin` is the billing pages alone, content only, inside your own shell or `AdminShell`:
 
 ```tsx
 import { BillingAdmin } from "@openrails/billing-ui/admin"
@@ -142,16 +140,16 @@ import "@openrails/billing-ui/admin.css"
   navigation={{ pathname, search, navigate }} appearance={{ theme: "inherit" }} />
 ```
 
+To put billing's navigation and bell in the shell, wrap it in `BillingAdminProvider` (the same props) and render `BillingAdminPages` as the page; inside it `useBillingNav()` is the Billing section's items and the merchant's Settings, and `BillingNotifications` the findings bell. `billingNav(access, basePath)` is the same list for a shell of your own.
+
 - `auth` supplies `authFetch`; the component stores no tokens. Mount it for the
-  signed-in person and remount when that changes. Each tab shows only to whoever
+  signed-in person and remount when that changes. Each page shows only to whoever
   holds its permission (`GET /v1/admin/access`); the API checks every request.
-- `merchant` fixes the merchant (`merchants` and `onMerchantChange` add a
-  switcher); `settingsTabs`, `customerPanels` and `userHref` add your content.
-- `useBillingAdminAccess` reads the staff member's access for your navigation;
-  `BillingCustomerSummary` previews a customer's billing on your page;
-  `billingConfirmWarnings` words a ban or deletion warning (neither cancels
-  subscriptions).
-- The customer imports load no admin code or styles.
+- `merchant` fixes the merchant; the shell switches it (`AdminShell`'s `merchants` and `onMerchantChange`). `settingsTabs`, `customerPanels` and `userHref` add your content.
+- Keep each prop the same object while it holds (memoize `navigation` and your
+  callbacks): a new one re-renders every billing page.
+- `useBillingAdminAccess` reads the staff member's access for your navigation; pass what it read as `access` and the console opens without reading it again. `BillingCustomerSummary` previews a customer's billing on your page; `billingConfirmWarnings` words a ban or deletion warning (neither cancels subscriptions).
+- The customer imports load no admin code or styles. The customer stylesheet is installed when the first component mounts; importing a helper adds no CSS.
 
 ## Developing
 

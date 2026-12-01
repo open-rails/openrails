@@ -14,12 +14,16 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
 type Result struct {
@@ -163,13 +167,16 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 	return classify(err)
 }
 
-// Restore validates and inserts in one transaction. Footer failure, disconnect,
-// mismatched identity, unsupported state or integrity errors roll back all rows.
+// Restore validates and inserts billing rows in one PostgreSQL transaction.
+// It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
 func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
+	}
+	if database.DataPool() == nil {
+		return result, db.ErrCallerTransaction
 	}
 	if clock == nil {
 		return result, errors.New("merchantarchive: a restore needs the deployment's clock")
@@ -209,6 +216,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		var previousDigest *string
 		var previousRows *int64
+		var receipt uuid.UUID
 		var restoredCatalogRevision int64
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
@@ -222,15 +230,13 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if err := destructiveArchiveBarrier(ctx, tx, id, &undoSince); err != nil {
 				return err
 			}
-			receipt, err := q.BeginBillingRestore(ctx, id.UUID())
-			if err != nil {
+			var done *gen.GetCompletedBillingRestoreRow
+			if receipt, done, err = beginRestore(ctx, tx, q, id); err != nil {
 				return err
 			}
-			previous, err := q.GetBillingRestoreReceipt(ctx, gen.GetBillingRestoreReceiptParams{MerchantID: id.UUID(), ID: receipt})
-			if err != nil {
-				return err
+			if done != nil {
+				previousDigest, previousRows = done.Digest, &done.Rows
 			}
-			previousDigest, previousRows = previous.Digest, previous.Rows
 			return nil
 		}, func(p contract.Profile, values []*string) error {
 			if previousDigest != nil {
@@ -239,13 +245,17 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if usage.takes(p) {
 				return usage.add(ctx, p, values)
 			}
-			args := make([]any, len(values), len(values)+1)
+			derived, err := derive(p, values)
+			if err != nil {
+				return err
+			}
+			args := make([]any, len(values), len(values)+len(derived))
 			for i, v := range values {
 				if v != nil {
 					args[i] = *v
 				}
 			}
-			_, err := tx.Exec(ctx, insertQuery(p), args...)
+			_, err = tx.Exec(ctx, insertQuery(p, strings.Fields(derivedColumns[p.Name])...), append(args, derived...)...)
 			return err
 		})
 		if err != nil {
@@ -279,33 +289,22 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		uid := id.UUID()
-		if err := q.RaiseInvoiceNumberSequence(ctx, &uid); err != nil {
+		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
+		if err != nil {
 			return err
 		}
-		// A running charge restored is watched again, due at once.
-		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
-		// Every payer with an open usage invoice, in grace or delinquent, is
-		// evaluated again at once.
-		if err := q.RebuildDelinquencyDue(ctx, gen.RebuildDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
-		if err := q.MarkDelinquencyDue(ctx, gen.MarkDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
-		// Its NMI PSPs' history is read again from NMI.
-		if err := q.QueueRestoredNMIHistory(ctx, gen.QueueRestoredNMIHistoryParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
+		for _, account := range accounts {
+			args := balancedeadline.Args{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+				return err
+			}
 		}
 		// Usage accounts are due again at their bill dates.
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// The source's queued risk changes stay there: every customer whose
-		// MRR could be at risk is re-evaluated.
-		if err := q.QueueRestoredMRRRisk(ctx, gen.QueueRestoredMRRRiskParams{MerchantID: id.UUID(), At: restoreNow.UTC()}); err != nil {
+		// Its PSPs are stale from the restore until the destination reads them.
+		if err := q.OpenRestoredPSPEpisodes(ctx, gen.OpenRestoredPSPEpisodesParams{MerchantID: id.UUID(), RestoredAt: restoreNow}); err != nil {
 			return err
 		}
 		// The source's wakes stay in its River schema.
@@ -315,14 +314,29 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO billing.notification_channel_state(merchant_id,restore_required)
-VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
+		// Hold the inbox in the same transaction as the restored book.
+		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
+			return err
+		} else if n != 1 {
+			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
+		}
+		// The archive carries no rollups or totals: they are rebuilt from
+		// the transfers and payments it restored, and proved at commit.
+		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
 			return err
 		}
-		return q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows})
+		if err := paymentlog.Rebuild(ctx, q, id.UUID()); err != nil {
+			return err
+		}
+		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {
+			return err
+		}
+		return restartInvoiceNumbers(ctx, tx, q, id)
 	})
 	if err != nil {
-		usage.discard(ctx)
+		if cleanupErr := usage.discard(ctx, database, id); cleanupErr != nil {
+			return Result{}, &Error{Code: "database", Err: errors.Join(err, fmt.Errorf("discard failed restore usage: %w", cleanupErr))}
+		}
 		return Result{}, classify(err)
 	}
 	return result, nil
@@ -371,14 +385,40 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return nil
 }
 
-// insertQuery inserts one archived row.
-func insertQuery(p contract.Profile) string {
-	cols, params := make([]string, len(p.Columns)), make([]string, len(p.Columns))
+// insertQuery inserts one archived row, then the derived text columns named.
+func insertQuery(p contract.Profile, derived ...string) string {
+	cols, params := make([]string, 0, len(p.Columns)+len(derived)), make([]string, 0, len(p.Columns)+len(derived))
 	for i, c := range p.Columns {
-		cols[i] = pgx.Identifier{c.Name}.Sanitize()
-		params[i] = fmt.Sprintf("$%d::text::%s", i+1, c.Type)
+		cols = append(cols, pgx.Identifier{c.Name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text::%s", i+1, c.Type))
+	}
+	for i, name := range derived {
+		cols = append(cols, pgx.Identifier{name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
+}
+
+// derive is the values of the row's derivedColumns, as their writers set
+// them.
+func derive(p contract.Profile, values []*string) ([]any, error) {
+	switch p.Name {
+	case "subscriptions":
+		// An unverified row awaits its provider until the destination reads it.
+		var reason any
+		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
+			reason = string(billing.UnverifiedAwaitingProvider)
+		}
+		return []any{reason}, nil
+	}
+	return nil, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func countQuery(p contract.Profile) string {
@@ -417,9 +457,6 @@ func exportQuery(p contract.Profile) string {
 	if p.Name == "payments" {
 		parent, childParent = "refunded_payment_id", "c.refunded_payment_id"
 	}
-	if p.Name == "grants" {
-		parent, childParent = "COALESCE(import_root_id,supersedes_id)", "COALESCE(c.import_root_id,c.supersedes_id)"
-	}
 	if parent != "" {
 		prefix = "WITH RECURSIVE lineage AS (SELECT id,0 depth FROM billing." + p.Name + " WHERE merchant_id=$1 AND " + parent + " IS NULL UNION ALL SELECT c.id,l.depth+1 FROM billing." + p.Name + " c JOIN lineage l ON " + childParent + "=l.id WHERE c.merchant_id=$1) "
 		from += " JOIN lineage l ON l.id=t.id"
@@ -437,6 +474,11 @@ func exportWhere(table string) string {
 	// limits, carry their usage and staff adjustments to the destination.
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+	}
+	// An interrupted bulk verification is the source's read in progress; the
+	// destination verifies again.
+	if table == "psp_refresh_watermarks" {
+		where += " AND t.event_domain <> 'bulk_verify'"
 	}
 	return where
 }

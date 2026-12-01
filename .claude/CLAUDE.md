@@ -88,9 +88,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   own pages (`billing.BuyerPrices`). Customer-support permissions
   are `merchant:customer:read` and `merchant:customer:manage` (or their `root:` twins); catalog, config
   and metrics remain separate capabilities. There are no legacy-path aliases.
-  No route registers a merchant or manages a
-  team, API keys or the merchant directory: those are `server` Go methods and
-  the `openrails` CLI; a hosted product builds its own routes on them.
+  No engine route registers a merchant or manages a team, API keys or the merchant directory: those are `server` Go methods and the `openrails` CLI; a hosted product builds its own routes on them, as the standalone console does for a root operator's New merchant (`POST /admin/merchants`, `root:merchants:create`).
 - A merchant route acts on the merchant its credential is bound to: its group, the
   declared `Issuer`, or an OpenRails object. The request names none; anything else is
   403 `merchant_unresolved`.
@@ -174,9 +172,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - One document model, `catalog.Application` (`catalog.ParseApplicationYAML`). Applying
   one is an operator action: `Client.ApplyCatalog` (a host's own command),
   `POST /v1/catalog/apply` or `openrails catalog apply FILE`. Startup never applies or
-  mutates a catalog; don't add a boot-time apply. Files and console edits share
-  fields by ownership: a field an edit changed last is not overwritten by the
-  file, and the conflict is reported.
+  mutates a catalog; don't add a boot-time apply. Changing a declared object
+  requires its current `expected_revision`. The receipt reports stale changes
+  and equal declarations are no-ops. Entitlement replacements guard the whole
+  selection with `expected_catalog_revision`.
 - `prices` are OpenRails-owned terms; new card subscriptions always use its billing
   cycle. `provider_prices` mirror existing NMI/Stripe objects and declare CCBill
   FlexForms, read-only. NMI and Stripe catalog objects are never created or edited.
@@ -188,27 +187,27 @@ through `host-four`; these are placeholders, not customer or repository names.
   other schema is reached by one token-aware rewriter (`internal/sqlschema`) that moves
   schema references only.
 - One hand-written baseline, `internal/migrate/postgres/0001_schema.up.sql`: tables in
-  foreign-key order, each followed by its constraints, indexes and triggers. A released
-  migration is immutable (`scripts/check-released-migrations.sh`): a schema change is a new
-  numbered migration (`0002_…`, added to `sqlc.yaml`) and `api/schema.txt` shows it. Nothing
-  upgrades a database built before v0.284.0: rebuild it.
-- `Migrate`/`New` refuse a database whose applied migration was edited (migratekit
-  `WithImmutableMigrations`, `ErrMigrationEdited`); nothing is re-stamped, and migrations a
-  newer build applied are left alone. Only OpenRails' objects live in its schema.
+  foreign-key order, each followed by its constraints, indexes and triggers.
+- Pre-launch (owner, 2026-12-01): there are no numbered migrations and no legacy support. A
+  schema change edits `0001` directly and every database is rebuilt (dropped, migrated fresh,
+  data re-imported); never write a data migration, backfill or compatibility shim. Numbered
+  migrations start at v1.0.0, when `0001` becomes immutable.
+- The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,
+  the ledger's balance check and append-only guards. Business logic and derived state (MRR
+  history, risk, rollups, totals) are written by Go in the domain transaction, never by
+  triggers or SQL functions; the metrics' aggregations stay SQL queries built in Go.
 - `New` applies the migrations; the pool it runs with owns every object (another owner is
   the operator's `SET ROLE`). No grants, no runtime role.
 - There is NO row-level security: tenant isolation is the explicit `merchant_id` (or
   `psp_id`) predicate on every tenant query, plus composite foreign keys and
   `PRIMARY KEY (merchant_id, id)` on tenant tables.
-- Session settings (GUCs) are `openrails.<what the value holds>`:
-  `openrails.merchant_id`, `openrails.subscription_decision`, `openrails.retention_table`,
-  `openrails.billing_restore_id`, `openrails.catalog_batch_merchant_id`. Never `app.*`
-  (the host's) or the schema name; they are string literals the schema rewriter never moves.
+- Session settings (GUCs) are `openrails.<what the value holds>`: `openrails.merchant_id`
+  and `openrails.retention_table`. Never `app.*` (the host's) or the schema name; they are
+  string literals the schema rewriter never moves.
 - Instants end in `_at`. A surrogate id defaults to `uuidv7()`; `created_at`, `updated_at`
   and a table's own creation instant to `now()`. No other column defaults to a value every
   writer supplies (one stated exception: `payments.money_movement` fails closed to `'none'`).
-- Absent text is NULL, and a CHECK refuses `''`; `''` is stored only as part of a key
-  (`payment_attempts.step`, `nmi_history_months.reason`). No `varchar`.
+- Absent text is NULL, and a CHECK refuses `''`; `''` is stored only as part of a key (`payment_attempts.step`). No `varchar`.
 - Text + CHECK, never Postgres enums. SQL lives in sqlc queries, and `sqlc vet` prepares
   every one against PostgreSQL.
 - Every table has a retention class (`internal/retention`: permanent, rows, state),
@@ -218,19 +217,17 @@ through `host-four`; these are placeholders, not customer or repository names.
   with its `invoice_lines` (`il_`), provider-run renewals included (`billing.Invoice`'s doc);
   an `invoice_attempts` row (`iat_`) is a provider attempt; a host
   charges its own metered price with a `running_charges` row.
-- Spellings matched against stored or provider records still say "order": NMI's `orderid`
-  and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys,
-  River kinds (`openrails.order_expiry`, `openrails.usage_orders`), the
-  `waive_order` destructive kind, idempotency and derived-id namespaces, ledger and books
-  sources (`order`, `order_line`). Never rename them.
-- A new table also goes in the merchant archive's `ownedTables` and the restore guard.
-- Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily once its day ends in `accounting.timezone`, and before any other movement of the balance) books the period's total price less what its earlier receipts took, as ledger transfers and one immutable `usage_receipts` row. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
+- Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, ledger and books sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
+- A new table also goes in the merchant archive's `ownedTables` (the restore reads its emptiness from it).
+- Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily at midnight in `accounting.timezone`, and before any other movement of the balance) books usage and running charges together: each period's total price less what it already posted (its posted `usage_totals` row), as ledger transfers and one immutable `usage_receipts` row per posting. A running charge's stop posts nothing; the next posting takes it. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
 - User-facing records soft-delete: `deleted_at`, and reads filter `deleted_at IS NULL`.
   Hard deletes only for privacy erasure and derived or short-lived rows.
 - Abuse state (rate limits, lockouts, captcha, card-testing counts, replay ids) and
   caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres.
   Several instances need Redis. Destructive-command admissions and holds are the
   deliberate exception (`DestructiveActionLimitsConfig`'s doc).
+- The Redis-protocol store is called Redis everywhere (service names, docs, messages),
+  whichever compatible server runs it; only the image reference names the server.
 
 ## Layer altitude
 - A layer earns its existence by doing work at its own altitude. Modules talk to sqlc `gen`

@@ -54,15 +54,43 @@ WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-      AND psp_id IS NULL AND subject_key = sqlc.arg(subject_key)::text
+      AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
       AND status IN ('reconcile_required', 'requires_review')
 )::bool;
 
 -- The vault answered again: its refused-key finding is over.
--- name: ResolveStoredCardVaultHold :execrows
+-- name: ResolveStoredCardVaultHold :many
 UPDATE billing.reconciliation_findings
-SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NULL AND subject_key = sqlc.arg(subject_key)::text
-  AND status IN ('reconcile_required', 'requires_review');
+  AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
+  AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
+
+-- The merchants with an active subscription renewing in (now, horizon]
+-- whose card's month ends at or before the renewal: a page after the cursor.
+-- name: ListExpiringCardMerchants :many
+SELECT DISTINCT s.merchant_id FROM billing.subscriptions s
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+ AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+WHERE s.status = 'active' AND s.deleted_at IS NULL
+  AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.current_period_ends_at <= sqlc.arg(horizon)::timestamptz
+  AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
+  AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+  AND s.merchant_id > sqlc.arg(after_merchant_id)::uuid
+ORDER BY s.merchant_id
+LIMIT sqlc.arg(merchant_limit)::int;
+
+-- One merchant's active subscriptions renewing in (now, horizon] whose card's
+-- month ends at or before the renewal, a page after the cursor.
+-- name: ListExpiringCardRenewals :many
+SELECT s.id FROM billing.subscriptions s
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+ AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'active' AND s.deleted_at IS NULL
+  AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.current_period_ends_at <= sqlc.arg(horizon)::timestamptz
+  AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
+  AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+  AND s.id > sqlc.arg(after_id)::uuid
+ORDER BY s.id
+LIMIT sqlc.arg(row_limit)::int;

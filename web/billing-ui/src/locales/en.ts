@@ -105,6 +105,7 @@ export const en = {
     browsePlans: "Browse plans",
     fallbackName: "Subscription",
     renews: "Renews {date}",
+    lastPayment: "Active, last payment {date}",
     endsOn: "Access until {date}",
     noMorePayments: "No further payments",
     endedOn: "Ended {date}",
@@ -173,14 +174,14 @@ export const en = {
       "Also cancel on chain (requires a wallet signature and network fee).",
     solanaDescription:
       "Your wallet signs an on-chain cancellation. You keep access already purchased.",
-    reasonLabel: "Why are you cancelling?",
+    reasonLabel: "Why are you canceling?",
     reasonPlaceholder: "Your feedback helps us improve.",
     reasonHint: "{count}/{max}",
     reasonTooShort: "Enter at least {min} characters.",
     keep: "Keep subscription",
     confirm: "Cancel subscription",
     confirmWallet: "Sign with wallet",
-    working: "Cancelling...",
+    working: "Canceling...",
     preparing: "Preparing transaction...",
     signing: "Confirm in your wallet...",
     confirming: "Recording cancellation...",
@@ -219,6 +220,12 @@ export const en = {
     removeConfirm: "Remove card",
     removed: "Card removed.",
     removeFailed: "Card removal could not be confirmed. Please try again.",
+    removePending:
+      "Card removal is pending. The card can’t be used for payments.",
+    removeNeedsSupport:
+      "Support needs to finish removing this card. Contact support with reference {reference}.",
+    retryRemoval: "Retry removal",
+    contactSupport: "Contact support",
     inUse:
       "This card pays for an active subscription. Switch that subscription to another card first.",
   },

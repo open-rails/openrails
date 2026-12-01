@@ -7,8 +7,12 @@ import (
 	"sort"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
@@ -28,15 +32,22 @@ const (
 
 // Starting thresholds; each rate needs its minimum volume first.
 const (
-	spikeWindow          = 24 * time.Hour
-	baselineWindow       = 28 * 24 * time.Hour
-	spikeRisePoints      = 10 // percentage points above the baseline
+	spikeWindow     = 24 * time.Hour
+	baselineWindow  = 28 * 24 * time.Hour
+	spikeRisePoints = 10 // percentage points above the baseline
+	// A spike already raised holds until it falls below these lower lines,
+	// so a rate on the line does not open and close it each hour.
+	spikeClearPoints     = 5
+	rebillClearPercent   = 20
+	systemErrorClearPct  = 1
 	spikeMinVolume       = 50
 	rebillFailurePercent = 25
 	systemErrorWindow    = time.Hour
 	systemErrorPercent   = 2
 	systemErrorMin       = 20
-	unmappedLookback     = 30 * 24 * time.Hour
+	// Longer than the hourly retry, so an ongoing refusal never drops out between passes.
+	refusalWindow    = 3 * time.Hour
+	unmappedLookback = 30 * 24 * time.Hour
 	// A PSP whose provider charges arrived by webhook over the baseline, with
 	// none by webhook in the silence window while pulls found some, is silent.
 	silenceWindow      = 24 * time.Hour
@@ -48,6 +59,11 @@ const (
 // merchant configuration, 411 inactive merchant account): every charge fails
 // until the operator fixes it, so one is critical at once.
 var credentialCodes = []string{"410", "411"}
+
+// renewalRefusalCodes are NMI's refusals of a renewal's request (440, 441
+// processor format, 460 processor feature): the renewal is retried without
+// dunning until the operator fixes it, so any one is raised.
+var renewalRefusalCodes = []string{"440", "441", "460"}
 
 var newCardFilters = map[string][]string{"kind": {"verify", "initial"}, "card_entry": {"new"}}
 
@@ -68,6 +84,16 @@ func (p *healthPass) paymentHealthFindings(ctx context.Context, now time.Time) (
 
 // healthKey is one PSP account and owner.
 type healthKey struct{ account, owner string }
+
+// pspOf is the PSP a metrics psp dimension names.
+func pspOf(account string) *uuid.UUID {
+	id, err := billing.ParsePSPID(account)
+	if err != nil {
+		return nil
+	}
+	u := id.UUID()
+	return &u
+}
 
 func (k healthKey) subject() string { return "psp:" + k.account + ":owner:" + k.owner }
 
@@ -139,17 +165,40 @@ func (p *healthPass) spikes(ctx context.Context, f funnel, filters map[string][]
 	return recent, baseline, err
 }
 
+// raised is the subjects of a health type open now: they hold to the
+// lower clear lines.
+func (p *healthPass) raised(ctx context.Context, findingType string) (map[string]bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := p.e.DB.Gen(ctx).ListOpenFindingSubjectKeys(ctx, gen.ListOpenFindingSubjectKeysParams{MerchantID: mid.UUID(), FindingType: findingType})
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out, err
+}
+
 // newCardSpikes: the trailing-24h new-card decline rate at least ten points
-// above its 28-day baseline, both with the minimum volume.
+// above its 28-day baseline (five once raised), both with the minimum volume.
 func (p *healthPass) newCardSpikes(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	recent, baseline, err := p.spikes(ctx, attemptFunnel, newCardFilters, now)
+	if err != nil {
+		return nil, err
+	}
+	open, err := p.raised(ctx, findingNewCardDeclineSpike)
 	if err != nil {
 		return nil, err
 	}
 	var out []ConvergeFinding
 	for _, k := range sortedKeys(recent) {
 		cur, base := recent[k], baseline[k]
-		if cur.total < spikeMinVolume || base.total < spikeMinVolume || !cur.atLeastPoints(base, spikeRisePoints) {
+		rise := int64(spikeRisePoints)
+		if open[k.subject()] {
+			rise = spikeClearPoints
+		}
+		if cur.total < spikeMinVolume || base.total < spikeMinVolume || !cur.atLeastPoints(base, rise) {
 			continue
 		}
 		out = append(out, spikeFinding(findingNewCardDeclineSpike, k, cur, base, fmt.Sprintf(
@@ -160,9 +209,14 @@ func (p *healthPass) newCardSpikes(ctx context.Context, now time.Time) ([]Conver
 }
 
 // rebillSpikes: the trailing-24h rebill first-attempt failure rate at least
-// ten points above its baseline, or above 25%, over the minimum cycles.
+// ten points above its baseline, or above 25% (five points or 20% once
+// raised), over the minimum cycles.
 func (p *healthPass) rebillSpikes(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	recent, baseline, err := p.spikes(ctx, rebillFunnel, nil, now)
+	if err != nil {
+		return nil, err
+	}
+	open, err := p.raised(ctx, findingRebillFailureSpike)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +226,12 @@ func (p *healthPass) rebillSpikes(ctx context.Context, now time.Time) ([]Converg
 		if cur.total < spikeMinVolume {
 			continue
 		}
-		risen := base.total >= spikeMinVolume && cur.atLeastPoints(base, spikeRisePoints)
-		if !risen && !cur.over(rebillFailurePercent) {
+		rise, percent := int64(spikeRisePoints), int64(rebillFailurePercent)
+		if open[k.subject()] {
+			rise, percent = spikeClearPoints, rebillClearPercent
+		}
+		risen := base.total >= spikeMinVolume && cur.atLeastPoints(base, rise)
+		if !risen && !cur.over(percent) {
 			continue
 		}
 		out = append(out, spikeFinding(findingRebillFailureSpike, k, cur, base, fmt.Sprintf(
@@ -186,7 +244,7 @@ func (p *healthPass) rebillSpikes(ctx context.Context, now time.Time) ([]Converg
 func spikeFinding(kind string, k healthKey, cur, base share, action string) ConvergeFinding {
 	return ConvergeFinding{
 		Type: kind, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
-		SubjectKey: k.subject(), Provider: "self",
+		SubjectKey: k.subject(), Provider: "self", PSPID: pspOf(k.account),
 		Evidence: map[string]any{
 			"psp": k.account, "owner": k.owner, "window_hours": int(spikeWindow.Hours()),
 			"failed": cur.failed, "count": cur.total, "rate": cur.String(),
@@ -197,7 +255,8 @@ func spikeFinding(kind string, k healthKey, cur, base share, action string) Conv
 }
 
 // systemErrors: system errors above 2% of the last hour's attempts (at least
-// 20), or any answer about our own credentials, which is critical.
+// 20), or, over refusalWindow, any renewal request refusal or answer about our
+// own credentials (critical).
 func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	from := now.Add(-systemErrorWindow)
 	rows, err := p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "rail", "response_code"}}, from, now, now)
@@ -205,8 +264,10 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 		return nil, err
 	}
 	errs := map[healthKey]share{}
+	keys := map[healthKey]struct{}{}
 	for _, r := range rows {
 		k := healthKey{str(r["psp"]), str(r["owner"])}
+		keys[k] = struct{}{}
 		s := errs[k]
 		s.total += count(r["attempts"])
 		if systemError(str(r["rail"]), str(r["response_code"])) {
@@ -215,24 +276,45 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 		errs[k] = s
 	}
 	rows, err = p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"},
-		Filters: map[string][]string{"rail": {"nmi"}, "response_code": credentialCodes}}, from, now, now)
+		Filters: map[string][]string{"rail": {"nmi"}, "response_code": credentialCodes}}, now.Add(-refusalWindow), now, now)
 	if err != nil {
 		return nil, err
 	}
 	credentials := map[healthKey][]string{}
 	for _, r := range rows {
 		k := healthKey{str(r["psp"]), str(r["owner"])}
+		keys[k] = struct{}{}
 		credentials[k] = append(credentials[k], str(r["response_code"]))
 	}
+	rows, err = p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"},
+		Filters: map[string][]string{"rail": {"nmi"}, "owner": {"engine"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry", "customer_retry"}}}, now.Add(-refusalWindow), now, now)
+	if err != nil {
+		return nil, err
+	}
+	renewalRefusals := map[healthKey][]string{}
+	for _, r := range rows {
+		k := healthKey{str(r["psp"]), str(r["owner"])}
+		keys[k] = struct{}{}
+		renewalRefusals[k] = append(renewalRefusals[k], str(r["response_code"]))
+	}
+	open, err := p.raised(ctx, findingSystemErrors)
+	if err != nil {
+		return nil, err
+	}
 	var out []ConvergeFinding
-	for _, k := range sortedKeys(errs) {
+	for _, k := range sortedKeys(keys) {
 		s, codes := errs[k], credentials[k]
-		if len(codes) == 0 && (s.total < systemErrorMin || !s.over(systemErrorPercent)) {
+		refusals := renewalRefusals[k]
+		percent := int64(systemErrorPercent)
+		if open[k.subject()] {
+			percent = systemErrorClearPct
+		}
+		if len(codes) == 0 && len(refusals) == 0 && (s.total < systemErrorMin || !s.over(percent)) {
 			continue
 		}
 		f := ConvergeFinding{
 			Type: findingSystemErrors, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
-			SubjectKey: k.subject(), Provider: "self",
+			SubjectKey: k.subject(), Provider: "self", PSPID: pspOf(k.account),
 			Evidence: map[string]any{"psp": k.account, "owner": k.owner, "window_minutes": int(systemErrorWindow.Minutes()),
 				"count": s.total, "system_errors": s.failed, "share": s.String()},
 			RecommendedAction: fmt.Sprintf("%d of the last hour's %d attempts on %s (%s) failed on a system error: check the PSP's status and our connection to it.",
@@ -242,8 +324,15 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			sort.Strings(codes)
 			f.Severity = SeverityCritical
 			f.Evidence["credential_codes"] = codes
-			f.RecommendedAction = fmt.Sprintf("%s answered %v in the last hour: our merchant account or credentials are refused, so every charge on it fails. Fix the account with the PSP now.",
-				k.account, codes)
+			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
+			f.RecommendedAction = fmt.Sprintf("%s answered %v in the last %d hours: our merchant account or credentials are refused, so every charge on it fails. Fix the account with the PSP now.",
+				k.account, codes, int(refusalWindow.Hours()))
+		} else if len(refusals) > 0 {
+			sort.Strings(refusals)
+			f.Evidence["renewal_refusal_codes"] = refusals
+			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
+			f.RecommendedAction = fmt.Sprintf("%s refused engine renewals with %v in the last %d hours: NMI rejected our request or a processor feature, so the renewals are retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
+				k.account, refusals, int(refusalWindow.Hours()))
 		}
 		out = append(out, f)
 	}
@@ -316,7 +405,7 @@ func (p *healthPass) webhookSilence(ctx context.Context, now time.Time) ([]Conve
 		}
 		out = append(out, ConvergeFinding{
 			Type: findingWebhookSilence, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
-			SubjectKey: "psp:" + account, Provider: "self",
+			SubjectKey: "psp:" + account, Provider: "self", PSPID: pspOf(account),
 			Evidence: map[string]any{"psp": account, "window_hours": int(silenceWindow.Hours()),
 				"pulled": cur["pull"], "baseline_days": int(baselineWindow.Hours()) / 24, "baseline_webhook": base["webhook"]},
 			RecommendedAction: fmt.Sprintf("%s sent no webhooks in the last 24 hours, but pulls found %d of its charges; it had sent %d in the 28 days before. Its charges and declines reach OpenRails late: check the webhook registration and signing key at the gateway.",

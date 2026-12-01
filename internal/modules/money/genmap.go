@@ -49,7 +49,7 @@ func moneyTransactionFromTransfer(r gen.BillingLedgerTransfer) *models.MoneyTran
 	case "credit_expire", "expire":
 		amount = -amount
 		txType = "expiry"
-	case "credit_revoke", "credit_refund":
+	case "credit_refund":
 		amount = -amount
 	case "usage_reversed":
 		// Back to a lot's balance, or (no lot) less owed.
@@ -88,17 +88,20 @@ func balanceTransactionFromTransfer(r gen.BillingLedgerTransfer) billing.Balance
 	txType, amount := billing.BalanceTransactionType(r.TransferType), r.Amount
 	switch r.TransferType {
 	case "credit_refund":
-		txType, amount = billing.BalanceTransactionRevoke, -amount
+		txType, amount = billing.BalanceTransactionRefund, -amount
 	case "credit_refund_restore":
-		txType = billing.BalanceTransactionReinstate
+		txType = billing.BalanceTransactionRefundReversed
+	case "credit_refund_funding":
+		// A refund owes again the debt its lot's units repaid (repaid_owed);
+		// undoing it repays that debt again.
+		txType = billing.BalanceTransactionOwedReopened
+		if r.Source != "repaid_owed" {
+			txType, amount = billing.BalanceTransactionOwedRepayment, -amount
+		}
 	case "credit_spend":
 		txType, amount = billing.BalanceTransactionSpend, -amount
 	case "credit_expire":
 		txType, amount = billing.BalanceTransactionExpire, -amount
-	case "credit_revoke":
-		txType, amount = billing.BalanceTransactionRevoke, -amount
-	case "credit_reinstate":
-		txType = billing.BalanceTransactionReinstate
 	case "owed_payment", "owed_writeoff", "owed_repayment":
 		amount = -amount
 	case "usage_reversed":

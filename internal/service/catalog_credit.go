@@ -46,7 +46,7 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 }
 
 func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.CreatePriceParams) error {
-	if price.Archived {
+	if price.Archived || price.Metered != nil {
 		return nil
 	}
 	if credit == nil {
@@ -85,8 +85,7 @@ func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.Pr
 		return err
 	}
 	for _, price := range prices {
-		if err := validateCreditPrice(credit, billing.CreatePriceParams{Currency: price.Currency, UnitAmount: price.UnitAmount, BillingIntervalHours: price.BillingIntervalHours, BillingIntervalMonths: price.BillingIntervalMonths, CustomerAmount: price.CustomerAmount,
-			TrialUnitAmount: price.TrialUnitAmount, TrialDurationHours: price.TrialDurationHours, Quantity: price.Quantity}); err != nil {
+		if err := validateCreditPrice(credit, billing.CreatePriceParams{Currency: price.Currency, Kind: price.Kind, FixedPriceTerms: price.FixedPriceTerms, Metered: price.Metered}); err != nil {
 			return err
 		}
 	}

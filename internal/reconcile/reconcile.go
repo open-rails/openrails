@@ -132,6 +132,10 @@ type RemoteSubscription struct {
 	// says it was made, zero when unknown.
 	BookID    string    `json:"book_id,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
+	// StartedAt is the subscription's own start as the provider states it
+	// (Stripe's start_date); nil when it states none. NMI's start_date is
+	// its schedule's, which a signup before it precedes: it is CreatedAt.
+	StartedAt *time.Time `json:"started_at,omitempty"`
 	// CanceledAt and CancelKind are the cancel the provider states for a
 	// subscription it ended: when, and why in OpenRails' cancel vocabulary
 	// (user, expired, chargeback). Nil and empty when it states none or the
@@ -172,17 +176,17 @@ type RemoteTransaction struct {
 	Success     bool            `json:"success"`
 	// AmountCents is in rail minor units of Currency. Zero for Solana (base
 	// units, preserved in Raw) and when the amount is not exact in Currency.
-	// Currency is the provider's verbatim; empty when it reports none (CCBill
-	// DataLink), never defaulted.
+	// Currency is the billed currency the provider reported, never defaulted.
 	AmountCents int64  `json:"amount_cents"`
 	Currency    string `json:"currency,omitempty"`
-	// Amount is the provider's verbatim major-unit decimal when it names no
-	// currency: minorIn reads it in the currency the matched local record
-	// denominates the row in (txnCurrency).
-	Amount     string    `json:"amount,omitempty"`
-	OccurredAt time.Time `json:"occurred_at"`
+	// Amount is a provider's major-unit decimal without a stated billed
+	// currency. AccountingCurrency denominates Amount when the provider
+	// supplies its accounting amount instead (CCBill DataLink).
+	Amount             string    `json:"amount,omitempty"`
+	AccountingCurrency string    `json:"accounting_currency,omitempty"`
+	OccurredAt         time.Time `json:"occurred_at"`
 	// DeclineReason carries the rail's failure/decline text for declined
-	// attempts; it is the raw material for the dunning-forensics report.
+	// attempts.
 	DeclineReason string `json:"decline_reason,omitempty"`
 	// DeclineCode is the rail's decline code verbatim (NMI response_code,
 	// Stripe failure_code), stamped as payments.failure_code: a backfilled
@@ -306,6 +310,27 @@ const (
 
 // isReversal is a refund, void or dispute: money going back, which no
 // deadline probe backstops.
+// Evidence is the provider's answer as an attempt records it: the full
+// answer when the read gave one, else its code and text.
+func (t *RemoteTransaction) Evidence(rail string) decline.Evidence {
+	e := t.Answer
+	e.Rail = rail
+	if strings.TrimSpace(e.Code) == "" {
+		e.Code = strings.TrimSpace(t.DeclineCode)
+	}
+	if strings.TrimSpace(e.Text) == "" {
+		e.Text = strings.TrimSpace(t.DeclineReason)
+	}
+	return e
+}
+
+// dunningAnswer is what dunning reads of a seen decline, as of OpenRails' own
+// retries: the code, its text and the issuer's code.
+func (t *RemoteTransaction) dunningAnswer(rail string) decline.Evidence {
+	e := t.Evidence(rail)
+	return decline.Evidence{Rail: e.Rail, Code: e.Code, Text: e.Text, IssuerCode: e.IssuerCode}
+}
+
 func (t *RemoteTransaction) isReversal() bool {
 	switch t.Type {
 	case TransactionTypeRefund, TransactionTypeVoid, TransactionTypeChargeback:
@@ -372,6 +397,9 @@ func (t *RemoteTransaction) setAmount(amount string) {
 // transaction is recorded in: Currency when the provider named one, else the
 // matched local record's. A verbatim amount not exact there is an error.
 func (t *RemoteTransaction) minorIn(currency string) (moneyutil.Cents, error) {
+	if t.AccountingCurrency != "" && !strings.EqualFold(currency, t.AccountingCurrency) {
+		return 0, fmt.Errorf("provider reports an accounting amount in %s without a billed amount in %s", t.AccountingCurrency, currency)
+	}
 	if t.Amount == "" {
 		return moneyutil.Cents(t.AmountCents), nil
 	}
@@ -387,6 +415,15 @@ func (t *RemoteTransaction) nativeIn(currency string) (int64, error) {
 	return moneyutil.RailMinorToNative(currency, minor)
 }
 
+func (t *RemoteTransaction) recordCurrencyProvenance(metadata map[string]any, inherited bool, from string) {
+	if inherited {
+		metadata["currency_provenance"] = from
+	}
+	if t.AccountingCurrency != "" {
+		metadata["accounting_currency"] = t.AccountingCurrency
+	}
+}
+
 // positive reports a positive amount. A verbatim decimal's sign needs no
 // currency: it is positive when unsigned with a non-zero digit.
 func (t *RemoteTransaction) positive() bool {
@@ -399,6 +436,9 @@ func (t *RemoteTransaction) positive() bool {
 // formatAmount names the amount for findings and timelines.
 func (t *RemoteTransaction) formatAmount() string {
 	if t.Amount != "" {
+		if t.AccountingCurrency != "" {
+			return fmt.Sprintf("%s %s (accounting amount)", t.Amount, t.AccountingCurrency)
+		}
 		return fmt.Sprintf("%s (no currency reported)", t.Amount)
 	}
 	if native, err := moneyutil.RailMinorToNative(t.Currency, moneyutil.Cents(t.AmountCents)); err == nil {

@@ -1,17 +1,17 @@
 # Catalog
 
-What a merchant sells: products, prices, meters, rate cards and usage limits, and how recurring subscribers move to other prices and products ([price migrations](#moving-subscribers-to-other-prices-and-products)). It changes by documents (`catalog.Application`) an operator applies and by edits from the console, the catalog routes and `Client` methods; starting OpenRails never applies one (`internal/engine/engine.go`). Guides: [catalog](../client.md#catalog), [billing export](../standalone.md#backup-and-restore).
+What a merchant sells: products, fixed and metered prices, meters and usage limits, and how recurring subscribers move to other prices and products ([price migrations](#moving-subscribers-to-other-prices-and-products)). It changes by documents (`catalog.Application`) an operator applies and by edits from the console, the catalog routes and `Client` methods; starting OpenRails never applies one (`internal/engine/engine.go`). Guides: [catalog](../client.md#catalog), [billing export](../standalone.md#backup-and-restore).
 
 ## Concepts
 
-- **Product**: a merchant-set `key` (unique in the merchant), display fields, entitlements, tier group and rank, ownership rule, credit grant, rate cards and limit capacities. Products are edited in place; `products.revision`, set only by OpenRails, advances on every change to the product, its keys or its rate cards, never on a change to its prices.
-- **Merchant units**: a credit grant may count one of the merchant's own units and a rate card may price in one; a price in one is a one-off the customer's balance pays, never recurring, a trial, `customer_amount`, per seat, sold via a method, or the price of a credit product. A document names a unit by `currency` and `unit_amount` (the `amount` shorthand cannot read its scale); one the merchant does not declare is `currency_unsupported` (`checkCatalogUnits`).
+- **Product**: a merchant-set `key` (unique in the merchant), display fields, entitlements, tier group and rank, ownership rule, credit grant. Products are edited in place. The product revision advances on changes to the product and its entitlement keys. Prices and product limits have their own revisions.
+- **Merchant units**: a credit grant may count one of the merchant's own units and a metered price may charge usage in one. A fixed price in one is a one-off the customer's balance pays, never recurring, a trial, `customer_amount`, per seat, sold via a method, or the price of a credit product. A document names a fixed price in a unit by `currency` and `fixed.unit_amount` (the `amount` shorthand cannot read its scale); one the merchant does not declare is `currency_unsupported` (`checkCatalogUnits`).
 - **Price**: an immutable financial version of a price key, id `product:key:vN` (`billing.PriceID`). The key is merchant-set and unique within its product; changing a price's terms writes the next version (`v2`, `v3`, …) and archives the current one, whose subscribers stay on it until a price migration moves them. `Price.Revision` is the key's concurrency counter: it advances on any change to the key's versions or their PSP links.
+- A **fixed Price** holds the amount and terms of a checkout or renewal. A **metered Price** names a meter and holds the rules for charging its usage. OpenRails writes the accepted metered price ID, currency and terms into an immutable usage print. Archiving a metered version ends its use for new events. Previously accepted usage posts from its print.
 - **Version and revision**: a *version* is a new immutable row (only prices have versions); a *revision* counts edits to something mutable (products and price keys).
 - **Provider price**: mirrors an NMI plan, Stripe price or CCBill FlexForm; read,
   never written. Its **binding** (`price_psp_bindings`) names the object.
-- **Manager**: who last set a field, `apply` (a document) or `edit`
-  (`catalog_field_owners`).
+- **Catalog revision**: the merchant-wide revision advances when a transaction changes its catalog. It guards entitlement replacements spanning multiple products. Each independently editable object has its own revision.
 - **Price migration** (`price_migrations`, id `pmig_`): moves a price's subscribers to another recurring price, possibly of another product; each subscriber's **move** is a `scheduled_changes` row.
 
 ## How it works
@@ -23,50 +23,30 @@ What a merchant sells: products, prices, meters, rate cards and usage limits, an
    `readCatalogState`): list the existing objects it changes.
 2. Admit them, if any, as one destructive command (`destructive.CatalogChange`).
 3. Commit in one merchant transaction (`catalogMutation`): lock the revision
-   (`LockCatalogRevision`), record edit ownership (`recordCatalogEdit`) and the
-   change's history (`recordCatalogHistory`), refuse a new recurring benefit
-   overlap (`catalog_benefit_overlap`), finish the admission.
+   (`LockCatalogRevision`), record the change's history (`recordCatalogHistory`), refuse a new recurring benefit overlap (`catalog_benefit_overlap`) and finish the admission.
 4. If the catalog moved since planning, or a changed object was not admitted
    (`errCatalogSnapshotMoved`), release the admission as no-effect and plan
    again, up to three times, then answer `409 catalog_revision_conflict`.
 
 **History.** The commit compares the catalog before and after (`readCatalogState`) and appends one `change_log` entry per changed object ([history](history.md)) (`catalogHistory`, `internal/service/catalog_history.go`) through `history.Record`, in the same transaction, so an entry commits and rolls back with its change. A product, price key, meter or limit gets `create`, `update`, `archive`, `unarchive` or `delete` with each changed field before and after; a product's keys get `key_add`, `key_remove` and `key_rename` entries of their own (a rename is what `replaceEntitlements` reported); a price key records a move (`priceMove`) when it comes to name another of its versions, or none because the price, its product or both were archived or the price deleted; its object's entry adds `move: {price_id, archived}` to the fields payload, carrying the public id of the version it names or stopped naming. A move without another price change keeps its standalone `move` entry, and `ListPriceHistory` reads both. Every entry but a delete carries the object's revision after the change: a product's, which a price change never moves, or a price key's. The actor is the route gate's invoker (`staff:<id>`) or `system`; the source is `console` for a signed-in person, `api`, `catalog_apply` for a document (with its `application_id`) or `cli` for the operator's apply.
 
-The `catalog_authored_*` triggers advance `merchants.catalog_revision` once per
-transaction for the first row written (`openrails.catalog_revision_merchant_ids`
-remembers it), unless `openrails.catalog_batch_merchant_id` names the merchant (a
-document, which advances it once with `AdvanceCatalogRevision`). A write that
-changes nothing advances nothing.
+Every writer of the catalog tables calls `catalogrev` in its transaction: `catalogrev.Authored` advances `merchants.catalog_revision` once per transaction for the first row written (`openrails.catalog_revision_merchant_ids` remembers it), unless `openrails.catalog_batch_merchant_id` names the merchant (a document or a restore, which set it themselves; a document with `AdvanceCatalogRevision`). A write that changes nothing advances nothing; one that finds the merchant row held by another transaction is refused as a serialization failure (`40001`) to retry. A product, meter or limit write advances the object's `revision` when its content changed; a price version's revision and public id (`catalogrev.PriceIdentity`) and its key's revision (`catalogrev.StepPriceKeys`, once per version or PSP link written) are set by the writer; a restore rebuilds `price_keys`. A product's moved tier group is refused while a live subscription of it has a plan change in flight, else its subscriptions take it (`catalogrev.TierGroupMoved`, through `subscriptionlog`). A PSP link is checked against its price (`checkBinding`): our prices link only published Solana plans, a provider's price its one provider's object.
 
 **Prices are versions.** `writeCatalogPrice` archives the key's current row and creates or revives the row whose id derives from the terms (`RevivePrice`); the key's move is folded into its change's payload in `change_log`, while a product's archive makes a standalone `move` entry; a price migration archives its sources with the catalog command, as an edit. `immutable_price_terms` lets only `archived`, `updated_at`, `deleted_at` and `sell_via` change, so an invoice keeps its terms. Product keys are valid-time rows in `product_entitlements`; a change emits `product.entitlements_changed`. `DeleteProduct` soft-deletes only what nothing refers to (`ProductHoldsReferences`, `PricesHoldReferences`), else `409 product_in_use`.
 
-**Applying a document** (`internal/service/catalog_application.go`):
+**Applying a document.** Validate and hash the canonical input, including its preconditions. Under the catalog lock, return a completed receipt if its hash already applied. Otherwise compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. A document with a conflict or warning is retryable. The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
 
-1. Validate (1 MiB, 2000 items), normalize through the JSON wire form, and hash
-   (`CanonicalDigest`, plus the Solana PSPs in `treasuryDigest`).
-2. Prepare (`prepareCatalogApplication`): under the lock, return the stored
-   receipt if the hash applied before (`catalogApplicationGate`); then, with no
-   transaction open, read provider terms, find or publish Solana plans, collect warnings.
-3. Commit: plan against `catalog_field_owners` (`planCatalogApplication`), apply
-   products, prices, meters, rate cards and limits, prune, take ownership of the
-   named fields (`recordCatalogApply`). Only a document that skipped and warned
-   nothing, and changed the catalog or its ownership, is stored in
-   `catalog_applications`; any other runs again when re-applied. A skip also raises `life.catalog.conflicts`, which the next apply
-   that skips nothing resolves.
-
-An object is skipped whole when a field it names has a live value an edit set
-differently (`fieldConflicts`), unless `Force`. `prune: true` deletes an omitted
-product or price only documents set and nothing refers to, archives it when
-something does, and releases one an edit touched to the edit
-(`pruneCatalogObjects`); meters and limits are never pruned. The stored receipt
-keeps ids, revisions and counts, not the change list.
+Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects.
 
 **Provider prices.** NMI and Stripe terms come from `provider_catalog_objects`
 via `providerobjects.Observer`, read by id when absent (`readProviderPriceTerms`,
 `observedTerms`); CCBill declares its terms. The row is `provider_owned` with a
 `provider_snapshot`, its id salted with the provider object (`providerPriceID`).
 A provider that does not answer refuses a new provider price and leaves an
-existing one on cached terms, with a warning. Stripe product and price events queue
+existing one on cached terms, with a warning. An NMI plan may declare its amount
+and billing interval: while NMI does not answer, a new price takes them with a
+warning and stays unconfirmed (`VerifyPrice` reads `unknown`) until NMI does;
+when NMI answers, its own terms win and a declaration that differs is a warning. Stripe product and price events queue
 `ProviderObjectObserveWorker`, which syncs the unmapped-price finding.
 
 **Solana plans.** A recurring USD price of ours that sells on Solana gets an
@@ -76,7 +56,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products`, `product_entitlements`, `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_rate_cards`, `catalog_limits`, `catalog_product_limits`, `catalog_field_owners`, `catalog_applications`; read-only here, `provider_catalog_objects`.
+Tables: `products`, `product_entitlements`, `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_product_limits`, `catalog_applications`; read-only here, `provider_catalog_objects`.
 
 ### Moving subscribers to other prices and products
 
@@ -109,7 +89,7 @@ A price migration (`PriceMigrationService`, `internal/modules/subscriptions/pric
 - A move to another product grants that product's access from the next renewal; a Stripe move swaps it as it is adopted.
 - While an accepted renewal owns the terms, a move can be neither scheduled nor canceled (`RefuseOwnedRebillTerms`, `rebill_terms_committed`), so that renewal bills what it admitted. Each resolution drops the move's waiting push and settles its migration if it was the last (`resolved`).
 
-**Retiring prices and products.** Archiving stops sales and keeps subscribers; a migration moves them. A price or product a migration, a move or a PSP import's price pick refers to is never deleted (`PricesHoldReferences`, `ProductHoldsReferences`; OR-J38-S77): `DeleteProduct` answers `409 product_in_use` and `prune: true` archives it.
+**Retiring prices and products.** Archiving stops sales and keeps subscribers; a migration moves them. A price or product a migration, a move or a PSP import's price pick refers to is never deleted (`PricesHoldReferences`, `ProductHoldsReferences`; OR-J38-S77): `DeleteProduct` answers `409 product_in_use` so archive it explicitly.
 
 Tables: `price_migrations`; moves are `scheduled_changes` ([subscriptions](subscriptions.md)).
 
@@ -119,9 +99,9 @@ Tables: `price_migrations`; moves are `scheduled_changes` ([subscriptions](subsc
   included), meter and limit methods and `ApplyCatalog`;
   `CatalogApplicationReceipt.String`, `catalog.ReadFile`, `billing.BuyerPrices`.
   Reads are cached per handle (`ReadCatalog`, `ReadMeters`).
-- HTTP: `POST /v1/catalog/apply`, `/v1/catalog/products`, `/v1/catalog/prices`, `POST /v1/catalog/provider-prices`, `/v1/catalog/meters`, `/v1/catalog/limits`; reads need `merchant:catalog:read`, writes `merchant:catalog:manage` (or `root:` twins). No public route reads the catalog.
+- HTTP: `POST /v1/catalog/apply`, `GET /v1/catalog/document`, `/v1/catalog/products`, `/v1/catalog/prices`, `POST /v1/catalog/provider-prices`, `/v1/catalog/meters`, `/v1/catalog/limits`; reads need `merchant:catalog:read`, writes `merchant:catalog:manage` (or `root:` twins). No public route reads the catalog.
 - Price migrations: `PreviewPriceMigration`, `CreatePriceMigration`, `ListPriceMigrations`, `GetPriceMigration`, `CancelPriceMigration` on `POST /v1/catalog/price-migrations/preview`, `POST /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations/{id}`, `POST /v1/catalog/price-migrations/{id}/cancel`, with the catalog permissions (preview is a read); events `subscription_reprice_scheduled`, `subscription_plan_change_scheduled` ([events](../client.md#events)); configuration `reprice_notice_window_days`.
-- CLI: `openrails catalog apply FILE --merchant NAME [--force-conflicts]`;
+- CLI: `openrails catalog apply FILE --merchant NAME`;
   `openrails billing export|import` preserves the catalog in the billing archive.
 
 ## Guarantees
@@ -164,7 +144,6 @@ A migration never changes a subscriber's currency, pushes an NMI amount only whe
 
 Checks:
 - OR-J05-S01 and OR-J05-S02 pin exact amounts and refuse bad ones.
-- OR-J38-S42 pins NMI decimals per currency.
 - `immutable_price_terms` refuses an update to `amount` or `currency`.
 - OR-J19-S02 pins the pushed NMI amount `"20.00"`; OR-J19-S06 the notice per unit of time and seats.
 
@@ -200,7 +179,7 @@ Checks:
 
 `products`, `product_entitlements`, `prices`, `catalog_applications` and `price_migrations` are permanent, the rest state; none is partitioned. Products and prices soft-delete.
 
-`change_log`, the history of every catalog and configuration change, is permanent and append-only (`immutable_change_log`): no update or delete, a merchant purge keeps it, and the merchant archive moves it. It is not in the billing restore guard: a destination records its own configuration's history as soon as that configuration loads, and a restore adds the archive's entries to it, once per merchant (the restore receipt makes a replay a no-op).
+`change_log`, the history of every catalog and configuration change, is permanent and append-only (`immutable_change_log`): no update or delete, a merchant purge keeps it, and the merchant archive moves it. A restore does not require it empty (`merchantarchive.freshTables`): a destination records its own configuration's history as soon as that configuration loads, and a restore adds the archive's entries to it, once per merchant (the restore receipt makes a replay a no-op).
 
 Checks:
 - `internal/retention/tables.go` lists every catalog table (`TestTablesMatchSchema`).
@@ -234,7 +213,7 @@ a display name or description, spends none. A CLI file spends the merchant's
 autonomous budget (`AdmitAutonomous`, `operator_catalog`). A held command never
 starts; a document is admitted after preparation, so a refused one can leave an
 unlinked Solana plan, never a catalog change. Deletes are soft and refused for
-anything referenced. `catalog_field_owners.actor` records who set each field.
+anything referenced. The change log records the actor.
 
 A migration is one `destructive.CatalogChange` whose units are its counted subscribers and the sources it archives, admitted before any is read and reserved until its last scheduled move resolves; its archives are catalog edits under it, spending no unit of their own (`catalogAdmission.outer`); canceling spends nothing, and `cancel_at_period_end` cancels nothing.
 
@@ -261,12 +240,11 @@ Journeys:
 - OR-J14-S07: a calendar subscription previews as blocked. OR-J01-S02 covers the migration routes.
 - OR-J43-S01, S02, S05, S06, S07 (`TestConfigurationHistory`): an edit and its entry commit and roll back together; a document records each changed object once; the list filters by object and time; a product's revision moves with its keys, not its prices, and its entries carry it; a stale `expected_revision` is refused.
 
-Other tests: `TestBillingIntervalUnits`; rate cards in
+Other tests: `TestBillingIntervalUnits`; metered pricing in
 `internal/modules/money/rating_test.go`, OR-J24-S09, OR-J24-S10; Solana plans
 are published only as setup (`CreatePrice` in `TestSolanaPlanChanges`).
 
 Gaps:
-- Nothing covers `prune: true`, entitlement replacements or a warned document.
 - No scenario shows a catalog edit spending a unit or held by an incident.
 - No scenario crashes between a Solana plan publish and the commit, or asserts
   the re-publish guard or the `limited`/`readonly` attach.

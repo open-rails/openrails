@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -44,12 +45,8 @@ func CheckApplications(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]O
 	return out, nil
 }
 
-// UnscheduledLine is a completed bill's revenue line with no revenue
-// schedule. Reason says why: unscheduled (money paid for it recognises
-// nothing: a failure), before_books (its invoice was made and completed before
-// the merchant's books started; the books' rebuild schedules it) or
-// adjustment (a provider's tax or shipping, unapplied until its tax is
-// booked). The last two are warnings.
+// UnscheduledLine is a completed revenue line with no revenue schedule.
+// Provider tax and shipping lines are adjustment warnings.
 type UnscheduledLine struct {
 	InvoiceID     uuid.UUID `json:"invoice_id"`
 	InvoiceLineID uuid.UUID `json:"invoice_line_id"`
@@ -61,15 +58,12 @@ type UnscheduledLine struct {
 // Reasons a revenue line has no schedule.
 const (
 	LineUnscheduled = "unscheduled"
-	LineBeforeBooks = "before_books"
 	LineAdjustment  = "adjustment"
 )
 
 func (u UnscheduledLine) String() string {
 	amount := moneyutil.FormatAmount(u.Amount, u.Currency)
 	switch u.Reason {
-	case LineBeforeBooks:
-		return fmt.Sprintf("unscheduled line: invoice=%s line=%s amount=%s completed before the books started, awaiting their rebuild (warning)", u.InvoiceID, u.InvoiceLineID, amount)
 	case LineAdjustment:
 		return fmt.Sprintf("unapplied adjustment: invoice=%s line=%s amount=%s awaits its tax booking (warning)", u.InvoiceID, u.InvoiceLineID, amount)
 	}
@@ -99,25 +93,21 @@ func CheckSchedules(ctx context.Context, q gen.DBTX, merchant uuid.UUID) (failin
 			continue
 		}
 		line := UnscheduledLine{InvoiceID: r.InvoiceID, InvoiceLineID: r.InvoiceLineID, Currency: r.Currency, Amount: r.Amount, Reason: LineUnscheduled}
-		switch {
-		case r.Adjustment:
+		if r.Adjustment {
 			line.Reason = LineAdjustment
-		case r.BeforeBooks:
-			line.Reason = LineBeforeBooks
-		default:
-			done, known := spent[r.InvoiceID]
-			if !known {
-				if done, err = invoiceSpent(ctx, gen.New(q), merchant, r.InvoiceID); err != nil {
-					return nil, nil, err
-				}
-				spent[r.InvoiceID] = done
-			}
-			if !done {
-				failing = append(failing, line)
-			}
+			warnings = append(warnings, line)
 			continue
 		}
-		warnings = append(warnings, line)
+		done, known := spent[r.InvoiceID]
+		if !known {
+			if done, err = invoiceSpent(ctx, gen.New(q), merchant, r.InvoiceID); err != nil {
+				return nil, nil, err
+			}
+			spent[r.InvoiceID] = done
+		}
+		if !done {
+			failing = append(failing, line)
+		}
 	}
 	released, err := gen.New(q).ListUnscheduledCreditReleases(ctx, merchant)
 	if err != nil {
@@ -170,9 +160,7 @@ func (u UnpostedPayment) String() string {
 }
 
 // CheckPostings returns the merchant's receipts and settled reversals with
-// no general-ledger posting, stored since the books started (a payment from
-// before them waits for their rebuild). An empty slice is the healthy
-// answer.
+// no general-ledger posting. An empty slice is the healthy answer.
 func CheckPostings(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]UnpostedPayment, error) {
 	if merchant == uuid.Nil {
 		return nil, fmt.Errorf("books: merchant is required")
@@ -214,9 +202,8 @@ func (m MisbalancedReversal) String() string {
 		moneyutil.FormatAmount(m.Amount, m.Currency), moneyutil.FormatAmount(m.Moved, m.Currency))
 }
 
-// CheckReversalCash returns the merchant's settled reversals, stored since
-// the books started, whose cash legs sum to other than their amount. An empty
-// slice is the healthy answer.
+// CheckReversalCash returns settled reversals whose cash legs differ from
+// their amount. An empty slice is the healthy answer.
 func CheckReversalCash(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]MisbalancedReversal, error) {
 	if merchant == uuid.Nil {
 		return nil, fmt.Errorf("books: merchant is required")
@@ -249,8 +236,8 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 		if err != nil {
 			return "", err
 		}
-		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant, FindingType: typ,
-			SubjectKey: subject, Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchant, FindingType: typ,
+			SubjectKey: subject, Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 			return "", fmt.Errorf("books: raise %s: %w", typ, err)
 		}
 		return subject, nil
@@ -258,7 +245,7 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	reported := map[string][]string{UnpostedFindingType: {}, MisbalancedFindingType: {}}
 	for _, u := range unposted {
 		subject, err := raise(UnpostedFindingType, u.PaymentID, map[string]string{"payment_id": u.PaymentID.String(), "kind": u.Kind, "currency": u.Currency, "amount": strconv.FormatInt(u.Amount, 10)},
-			"The payment was stored without its general-ledger posting. Find the writer that skipped the poster; the books' rebuild posts the payment.")
+			"The payment was stored without its general-ledger posting. Find the writer that skipped the posting and reconcile the missing entry.")
 		if err != nil {
 			return err
 		}
@@ -267,14 +254,16 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	for _, m := range misbalanced {
 		subject, err := raise(MisbalancedFindingType, m.PaymentID, map[string]string{"payment_id": m.PaymentID.String(), "kind": m.Kind, "currency": m.Currency,
 			"amount": strconv.FormatInt(m.Amount, 10), "moved": strconv.FormatInt(m.Moved, 10)},
-			"The reversal's general-ledger postings moved other cash than its amount. Find the poster that split it twice; the books' rebuild reposts it.")
+			"The reversal's general-ledger postings moved other cash than its amount. Find the posting that caused the difference and reconcile it.")
 		if err != nil {
 			return err
 		}
 		reported[MisbalancedFindingType] = append(reported[MisbalancedFindingType], subject)
 	}
 	for typ, subjects := range reported {
-		if _, err := q.ResolveVanishedBooksFindings(ctx, gen.ResolveVanishedBooksFindingsParams{MerchantID: merchant, FindingType: typ, Reported: subjects}); err != nil {
+		if _, err := findings.ClearWith(ctx, q, merchant, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+			return q.ListVanishedBooksFindings(ctx, gen.ListVanishedBooksFindingsParams{MerchantID: merchant, FindingType: typ, Reported: subjects})
+		}); err != nil {
 			return fmt.Errorf("books: close %s: %w", typ, err)
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -193,6 +194,14 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			if errors.Is(callErr, nmi.ErrSaleRefused) {
 				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID}
 				reason = "provider refused the sale request"
+				if p.Token == "" && client.VaultGone(ctx, refusal, p.Instrument.RailCustomerRef) {
+					parked, err := h.database().Gen(ctx).ParkNMIVaultPaymentMethod(ctx, gen.ParkNMIVaultPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, PspID: *in.PspID, RailCustomerRef: p.Instrument.RailCustomerRef})
+					if err != nil {
+						h.Log.WarnContext(ctx, "NMI sale: park saved card whose vault is gone", logx.Err(err), "payment_method_id", p.PaymentMethodID)
+					} else if parked > 0 {
+						h.Log.ErrorContext(ctx, "NMI sale: saved card PARKED — its vault is gone at NMI; the customer must add a card", "payment_method_id", p.PaymentMethodID)
+					}
+				}
 			}
 			// A new card is known only to NMI: its report names the card tried.
 			if p.Token != "" && refusal.TransactionID != "" {
@@ -205,8 +214,8 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			// A declined card is no stored credential: drop a vault the
 			// sale asked for and the gateway made anyway.
 			if params.SaveCard != nil && refusal.CustomerVaultID != "" {
-				if err := client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: refusal.CustomerVaultID}); err != nil {
-					h.Log.WarnContext(ctx, "delete the declined new card's vault", logx.Err(err), "vault_id", refusal.CustomerVaultID)
+				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+					h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 				}
 			}
 		}
@@ -268,8 +277,8 @@ func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingP
 			return intents.Ambiguous(decodeErr.Error())
 		}
 		if p.Token != "" && p.SavesCard() && refusal.CustomerVaultID != "" {
-			if err := client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: refusal.CustomerVaultID}); err != nil {
-				h.Log.WarnContext(ctx, "delete the declined new card's vault", logx.Err(err), "vault_id", refusal.CustomerVaultID)
+			if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+				h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 			}
 		}
 	case err != nil:
@@ -482,8 +491,8 @@ func (h *NMISaleIntentHandler) unresolvedSale(ctx context.Context, in gen.Billin
 	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after 24h from submission.", subject, p.UserID, reason, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	if _, err := h.database().Gen(wctx).UpsertReconciliationFinding(wctx, gen.UpsertReconciliationFindingParams{MerchantID: in.MerchantID, FindingType: SaleUnresolvedFinding,
-		SubjectKey: in.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+	if _, err := findings.Raise(wctx, h.database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleUnresolvedFinding,
+		SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 		h.Log.ErrorContext(ctx, "nmi sale: could not record the unresolved-sale finding", logx.Err(err), "operation_id", in.ID)
 	}
 	return intents.Ambiguous(reason)
@@ -610,7 +619,7 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			return nil
 		}
 		now := h.Sale.now().UTC()
-		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: SaleUnresolvedFinding, SubjectKey: in.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleUnresolvedFinding, in.ID.String()); err != nil {
 			return err
 		}
 		if err := h.completeInvoice(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
@@ -620,13 +629,13 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			evidence["operator_resolution"] = record
 		}
 		if outcome.Evidence["released_unconfirmed"] == true {
-			action := fmt.Sprintf("Sale for customer %s, invoice %s was released without proof of nonexecution. Check order %s at NMI. If money appears later, reconcile the exact transaction with this invoice and any replacement payment, then refund the unhonored charge at NMI and record the refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, billing.InvoiceID(p.InvoiceID), payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+			action := fmt.Sprintf("Sale for customer %s, invoice %s was released without proof of nonexecution. Check order %s at NMI. If the sale appears at NMI later, refund it in the NMI dashboard. OpenRails books neither that sale nor its refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, billing.InvoiceID(p.InvoiceID), payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 			facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "invoice_id": billing.InvoiceID(p.InvoiceID).String(), "order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID), "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
 			raw, err := json.Marshal(facts)
 			if err != nil {
 				return err
 			}
-			if _, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: in.MerchantID, FindingType: SaleReleasedFinding, SubjectKey: in.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+			if _, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleReleasedFinding, SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 				return err
 			}
 		}
@@ -645,14 +654,14 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			if err != nil {
 				return err
 			}
-			if _, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: in.MerchantID, FindingType: SaleCardNotSavedFinding, SubjectKey: in.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+			if _, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleCardNotSavedFinding, SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 				return err
 			}
 			// The receipt already prevents another charge. Keep this intent open
 			// for card conversion while committing the invoice's paid access.
 			return nil
 		}
-		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: SaleCardNotSavedFinding, SubjectKey: in.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleCardNotSavedFinding, in.ID.String()); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(evidence)
@@ -718,7 +727,7 @@ func saleResultEvidence(evidence map[string]any) map[string]any {
 func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.At, a.Target, a.Step = attempts.Initial, at, p.InvoiceID.String(), "charge"
-	a.InvoiceID, a.NewCard = &p.InvoiceID, p.NewCard
+	a.InvoiceID, a.NewCard, a.ClientNetwork = &p.InvoiceID, p.NewCard, p.ClientNetwork
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(p)
 	a.Sent = p.Instrument.Mandate
@@ -732,4 +741,11 @@ func saleTokenType(p payments.NMISalePayload) string {
 		return payments.DefaultTokenType("nmi", p.Instrument.Custodian)
 	}
 	return charge.TokenTypePSPToken
+}
+
+func uuidOf(id *uuid.UUID) uuid.UUID {
+	if id == nil {
+		return uuid.Nil
+	}
+	return *id
 }

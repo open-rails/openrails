@@ -12,10 +12,6 @@ import (
 
 // ApplyCatalog applies a catalog document, JSON or YAML.
 func ApplyCatalog(r *httprequest.Request) {
-	var query billing.ApplyCatalogParams
-	if !r.BindQuery(&query) {
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Request.Body, catalog.MaxApplicationBytes+1))
 	if err != nil {
 		r.ErrorCode(billing.CodeInvalidRequestBody, "could not read catalog application")
@@ -40,10 +36,24 @@ func ApplyCatalog(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	receipt, err := svc.ApplyCatalog(r.Request.Context(), *application, query)
+	receipt, err := svc.ApplyCatalog(r.Request.Context(), *application)
 	if err != nil {
 		writeCatalogError(r, err)
 		return
 	}
 	r.JSON(http.StatusOK, receipt)
+}
+
+// GetCatalogDocument reads the catalog as the document ApplyCatalog takes.
+func GetCatalogDocument(r *httprequest.Request) {
+	svc, ok := newAdminBillingService(r)
+	if !ok {
+		return
+	}
+	document, err := svc.CatalogDocument(r.Request.Context())
+	if err != nil {
+		writeCatalogError(r, err)
+		return
+	}
+	r.JSON(http.StatusOK, document)
 }

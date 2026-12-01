@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -103,7 +104,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 			return w.askUnlessReissued(ctx, args)
 		}
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return subscriptions.WakeForReplacedMethod(ctx, w.DB.NewWithPgxTx(tx), args.MerchantID, method.ID, now)
+			return subscriptions.WakeForReplacedMethod(ctx, w.DB.NewWithPgxTx(tx), args.MerchantID, method.ID, now, intents.NewProviderCancelScheduler(w.DB, intents.OriginSystem, "a reissued card is on the NMI schedule"))
 		})
 	}
 	_, armed, err := w.Updaters.AccountUpdater(ctx, method)
@@ -112,7 +113,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 	}
 	if armed {
 		if blocked, reason := intents.GateExecution(ctx, w.Intents.Config, args.MerchantID, intents.OriginSystem); blocked {
-			w.Log.InfoContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
+			w.Log.DebugContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
 			armed = false
 		}
 	}
@@ -286,7 +287,9 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	case err != nil:
 		return intents.Retryable(err.Error())
 	}
-	if _, err := h.DB.Gen(ctx).ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()}); err != nil {
+	if _, err := findings.CloseWith(ctx, h.DB.Gen(ctx), m.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()})
+	}); err != nil {
 		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key finding", logx.Err(err))
 	}
 	change, err := h.apply(ctx, in, m, update)
@@ -335,8 +338,8 @@ func (h *AccountUpdaterHandler) stamp(ctx context.Context, m gen.BillingPaymentM
 func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaymentMethod, cause error) intents.Outcome {
 	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CustodianID, "custodian": m.Custodian, "error": cause.Error()})
 	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this finding"
-	if _, err := h.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
-		SubjectKey: m.CustodianID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+	if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
+		SubjectKey: m.CustodianID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 		return intents.Retryable("record refused vault key: " + err.Error())
 	}
 	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CustodianID)
@@ -353,8 +356,8 @@ func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaym
 		if _, err := q.StampAccountUpdaterChecked(ctx, gen.StampAccountUpdaterCheckedParams{MerchantID: m.MerchantID, ID: m.ID, CheckedAt: workerNow(h.Clock)}); err != nil {
 			return err
 		}
-		_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
-			SubjectKey: m.ID.String(), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
+			SubjectKey: m.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 		return err
 	})
 	if err != nil {
@@ -458,7 +461,58 @@ func (w StoredCardRefreshDueWorker) Pass(ctx context.Context) error {
 	if queued > 0 {
 		logger.InfoContext(ctx, "stored card refresh pass: refreshes queued", "checks", looked, "queued", queued)
 	}
-	return passErr
+	return errors.Join(passErr, w.expiringCards(ctx, now))
+}
+
+// expiringCards asks the member of each active subscription renewing within
+// subscriptions.CardExpiringNotice whose card expires before the renewal for
+// another card, once per paid period: the updaters (the vault's ahead of the
+// renewal, the provider's own) have had their turn by then. Work is the
+// week's renewals on expiring cards.
+func (w StoredCardRefreshDueWorker) expiringCards(ctx context.Context, now time.Time) error {
+	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, nil, nil, w.Clock)
+	horizon := now.Add(subscriptions.CardExpiringNotice)
+	var errs error
+	after := uuid.Nil
+	for {
+		page, err := w.DB.GenDirectory().ListExpiringCardMerchants(ctx, gen.ListExpiringCardMerchantsParams{Now: now, Horizon: horizon, AfterMerchantID: after, MerchantLimit: storedCardBatch})
+		if err != nil {
+			return errors.Join(errs, fmt.Errorf("expiring cards: list merchants: %w", err))
+		}
+		for _, mid := range page {
+			errs = errors.Join(errs, w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "expiring cards", func(ctx context.Context) error {
+				return w.askExpiring(ctx, lc, mid, now, horizon)
+			}))
+		}
+		if len(page) < storedCardBatch {
+			return errs
+		}
+		after = page[len(page)-1]
+	}
+}
+
+// askExpiring asks for a card on each of one merchant's renewals the
+// expiring-card scan finds.
+func (w StoredCardRefreshDueWorker) askExpiring(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, mid uuid.UUID, now, horizon time.Time) error {
+	after := uuid.Nil
+	for {
+		ids, err := w.DB.Gen(ctx).ListExpiringCardRenewals(ctx, gen.ListExpiringCardRenewalsParams{MerchantID: mid, Now: now, Horizon: horizon, AfterID: after, RowLimit: storedCardBatch})
+		if err != nil {
+			return fmt.Errorf("expiring cards: list renewals: %w", err)
+		}
+		for _, id := range ids {
+			if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := lc.AskForExpiringCard(ctx, w.DB.NewWithPgxTx(tx), id, now)
+				return err
+			}); err != nil {
+				return fmt.Errorf("expiring cards: %s: %w", id, err)
+			}
+		}
+		if len(ids) < storedCardBatch {
+			return nil
+		}
+		after = ids[len(ids)-1]
+	}
 }
 
 // dueCheck is one card due for a look.

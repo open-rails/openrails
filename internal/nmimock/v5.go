@@ -189,7 +189,7 @@ func (m *Mock) v5(method string, seg []string, q url.Values, body []byte) (int, 
 		}
 		response, code, text := "1", "100", "SUCCESS"
 		if !s.Approved() {
-			response, code, text = "2", s.Declined, "DECLINE"
+			response, code, text = "2", s.Declined, s.declineText()
 		}
 		actions := []obj{{"id": s.TransactionID, "type": "sale", "amount": s.Amount, "success": s.Approved(), "response": response, "response_code": code}}
 		for _, r := range m.refunds {

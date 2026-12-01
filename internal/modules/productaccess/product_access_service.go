@@ -22,9 +22,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -32,8 +33,11 @@ import (
 // ErrProductNotFound: a grant names no product of the merchant.
 var ErrProductNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "product not found")
 
-// ErrIdempotencyKeyReused: the key already granted another customer or product.
-var ErrIdempotencyKeyReused = apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "idempotency key already granted another product or customer")
+// ErrIdempotencyKeyReused: the key was first sent with other grants.
+var ErrIdempotencyKeyReused = apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key was first sent with other grants")
+
+// ErrGrantedWindowRemoved: the key's granted window was removed.
+var ErrGrantedWindowRemoved = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "the window granted by this Idempotency-Key was removed; a new grant needs a new key")
 
 // Service owns free product grants and product access reads.
 type Service struct {
@@ -65,15 +69,15 @@ type Grant struct {
 	StartsAt       *time.Time
 	EndsAt         *time.Time
 	Hours          *int
-	Reason         grants.GrantReason
+	Reason         models.GrantReason
 	Note           *string
 	IdempotencyKey string
 	Actor          string
 }
 
 // GrantProduct records one free grant once per idempotency key, with its
-// customer's convergence. A replay returns the recorded window and
-// created=false.
+// customer's convergence. A replay with the same terms returns the recorded
+// window and created=false; a removed window is a conflict.
 func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAccess, bool, error) {
 	if s == nil || s.db == nil {
 		return nil, false, fmt.Errorf("product access service not initialized")
@@ -92,16 +96,15 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	if err != nil {
 		return nil, false, err
 	}
-	recorded, err := s.db.Gen(ctx).GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: g.IdempotencyKey})
+	recorded, err := s.db.Gen(ctx).GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: g.IdempotencyKey})
 	if err == nil {
-		if recorded.CustomerID != g.CustomerID || recorded.ProductID == nil || *recorded.ProductID != g.ProductID {
+		if recorded.CustomerID != g.CustomerID || recorded.ProductID != g.ProductID || !sameGrantTerms(recorded, g) {
 			return nil, false, ErrIdempotencyKeyReused
 		}
-		window, err := s.db.Gen(ctx).GetProductAccessByGrant(ctx, gen.GetProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: recorded.ID})
-		if err != nil {
-			return nil, false, err
+		if recorded.DeletedAt != nil {
+			return nil, false, ErrGrantedWindowRemoved
 		}
-		return models.ProductAccessFromGen(window), false, nil
+		return models.ProductAccessFromGen(recorded), false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
@@ -140,15 +143,35 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	return window, true, convergejob.Queue(ctx, s.db, mid, g.CustomerID)
 }
 
-// RevokeProductAccess revokes a window on actor's behalf; a revoked window
-// stays as it is. Not found reports found=false.
-func (s *Service) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, actor string) (bool, error) {
-	return s.RevokeProductAccessAsOf(ctx, accessID, reason, nil, actor)
+// sameGrantTerms reports whether g asks for the grant recorded under its key.
+func sameGrantTerms(recorded gen.BillingProductAccess, g Grant) bool {
+	if *recorded.GrantReason != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
+		return false
+	}
+	if recorded.Note != nil && *recorded.Note != *g.Note {
+		return false
+	}
+	granted := recorded.GrantedEndsAt
+	switch {
+	case g.Hours != nil:
+		return granted != nil && granted.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
+	case g.EndsAt != nil:
+		return granted != nil && granted.Equal(g.EndsAt.Truncate(time.Microsecond))
+	default:
+		return granted == nil
+	}
+}
+
+// RevokeProductAccess revokes a window as a destructive command, which
+// records who revoked it; a revoked window stays as it is. Not found reports
+// found=false.
+func (s *Service) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason) (bool, error) {
+	return s.RevokeProductAccessAsOf(ctx, accessID, reason, nil)
 }
 
 // RevokeProductAccessAsOf is the operator finding's explicit effective-time
 // revocation. Its admission time always comes from the command clock.
-func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time, actor string) (bool, error) {
+func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
 	ents := entitlements.NewEntitlementService(s.db, s.clock)
 	window, err := ents.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -166,6 +189,9 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 	}
 	if window.EndsAt != nil && !window.EndsAt.After(at) {
 		return true, nil
+	}
+	if err := s.refuseLiveSubscriptionWindow(ctx, window); err != nil {
+		return true, err
 	}
 	command, err := destructive.CommandFromContext(ctx, destructive.RevokeAccess, accessID.String(), "access-revoke:"+accessID.String(), struct {
 		Reason models.AccessRevokeReason
@@ -186,12 +212,77 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if current.RevokedAt != nil || current.DeletedAt != nil || current.EndsAt != nil && !current.EndsAt.After(at) {
 			return false, nil
 		}
-		if err := local.RevokeGrantedAccess(ctx, current, reason, actor, asOf); err != nil {
+		if err := local.RevokeAccess(ctx, entitlements.RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
+			return true, err
+		}
+		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now().UTC()); err != nil {
 			return true, err
 		}
 		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
 	})
 	return true, err
+}
+
+// subscriptionAccessRefusal refuses to revoke a window of a subscription that
+// still bills: its next renewal would grant the access again while the
+// customer kept paying. Canceling the subscription with its access revoked
+// ends both at once, at the provider too.
+func subscriptionAccessRefusal(sub billing.SubscriptionID) error {
+	return apperr.New(http.StatusConflict, billing.CodeResourceConflict, fmt.Sprintf(
+		"This access belongs to subscription %s, which still bills; cancel it with its access revoked instead (a provider-billed one needs destructive provider actions armed).", sub))
+}
+
+// refuseLiveSubscriptionWindow refuses a subscription period's or its renewal
+// grace's window while the subscription is live and not canceled.
+func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *models.ProductAccess) error {
+	if window.SourceType != models.AccessSourceSubscription && window.SourceType != models.AccessSourceGrace {
+		return nil
+	}
+	id, err := uuid.Parse(window.SourceID)
+	if err != nil {
+		return nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
+		return subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
+	}
+	return nil
+}
+
+// tellAccessEnded records premium_ended in the revoke's transaction when the
+// revoked window was the customer's last live window of its product. A window
+// removed before it started never granted access and tells nothing.
+func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.EntitlementService, merchantID, accessID uuid.UUID, now time.Time) error {
+	window, err := ents.GetAccessByID(ctx, accessID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The window was live when revoked, so it closed at revoked_at.
+	if window.RevokedAt == nil || window.RevokedAt.After(now) {
+		return nil
+	}
+	live, err := txDB.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+		MerchantID: merchantID, CustomerID: window.CustomerID, ProductID: window.ProductID, AtTime: now,
+	})
+	if err != nil || live {
+		return err
+	}
+	var subscriptionID billing.SubscriptionID
+	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
+		if id, err := uuid.Parse(window.SourceID); err == nil {
+			subscriptionID = billing.SubscriptionID(id)
+		}
+	}
+	return subscriptions.NewNotificationService(txDB).RecordAccessEnded(ctx, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual")
 }
 
 // HasPermanentAccess reports whether the customer holds the product
@@ -253,9 +344,10 @@ func (s *Service) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]gen.ListPro
 	return out, nil
 }
 
-// GrantProducts records free grants all or none, in one transaction, and
-// returns each window with its product and grant attribution, in order.
-func (s *Service) GrantProducts(ctx context.Context, batch []Grant) ([]gen.ListProductAccessPageRow, error) {
+// GrantProducts records free grants all or none under key, in one transaction
+// that holds the key's lock, and returns each window with its product and grant
+// attribution, in order. A replay needs the same item count and terms.
+func (s *Service) GrantProducts(ctx context.Context, key string, batch []Grant) ([]gen.ListProductAccessPageRow, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("product access service not initialized")
 	}
@@ -265,14 +357,34 @@ func (s *Service) GrantProducts(ctx context.Context, batch []Grant) ([]gen.ListP
 	}
 	var out []gen.ListProductAccessPageRow
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := gen.New(tx).LockAccessGrantKey(ctx, gen.LockAccessGrantKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key}); err != nil {
+			return err
+		}
 		bound := NewService(s.db.NewWithPgxTx(tx), s.clock)
 		ids := make([]uuid.UUID, len(batch))
+		createdCount := 0
 		for i, g := range batch {
-			window, _, err := bound.GrantProduct(ctx, g)
+			g.IdempotencyKey = fmt.Sprintf("%s:%d", key, i)
+			window, created, err := bound.GrantProduct(ctx, g)
 			if err != nil {
 				return err
 			}
+			if created {
+				createdCount++
+			}
 			ids[i] = window.ID
+		}
+		if createdCount > 0 && createdCount < len(batch) {
+			return ErrIdempotencyKeyReused
+		}
+		if createdCount == 0 {
+			_, err := gen.New(tx).GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: fmt.Sprintf("%s:%d", key, len(batch))})
+			if err == nil {
+				return ErrIdempotencyKeyReused
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 		views, err := gen.New(tx).ListProductAccessViews(ctx, gen.ListProductAccessViewsParams{MerchantID: mid.UUID(), Ids: ids})
 		if err != nil {

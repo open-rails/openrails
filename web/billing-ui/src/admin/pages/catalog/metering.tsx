@@ -30,7 +30,7 @@ import {
   TableRow,
 } from "#orck/admin/components/ui/table"
 import { ApiError } from "#orck/admin/lib/api/client"
-import type { Meter } from "#orck/client/generated/wire"
+import type { Meter, Price } from "#orck/client/generated/wire"
 import { formatDate } from "#orck/admin/lib/format"
 
 import { useCatalogWrites } from "#orck/admin/lib/capabilities"
@@ -39,9 +39,10 @@ import { MeterFormDialog } from "./meter-form"
 import {
   meterCollectionState,
   meterDefinitionLocked,
-  summarizeRateCard,
+  summarizeMeteredPrice,
 } from "./metering-model"
-import { RateCardEditor } from "./rate-card-editor"
+import { MeteredPriceEditor } from "./metered-price-editor"
+import { ProductLimits } from "./product-limits"
 
 const PAGE_SIZE = 200
 
@@ -65,7 +66,7 @@ export function CatalogMeteringPage() {
           meter.event_type,
           meter.aggregation,
           meter.unit,
-          meter.rate_card?.product_key,
+          meter.price_id,
         ].some((value) => value?.toLowerCase().includes(normalizedSearch))
       )
     : meters
@@ -85,7 +86,7 @@ export function CatalogMeteringPage() {
           <p className="mt-1 text-sm text-pretty text-muted-foreground">
             <AdminMessage
               id={
-                "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately."
+                "Define usage streams and the metered prices charged when usage is recorded. Applications report the events separately."
               }
             />
           </p>
@@ -208,6 +209,7 @@ export function CatalogMeteringPage() {
           />
         </>
       )}
+      {state !== "permission" && <ProductLimits writesAllowed={writesAllowed} />}
     </div>
   )
 }
@@ -231,9 +233,9 @@ function MeterRow({ meter }: { meter: Meter }) {
         <Badge variant="secondary">{meter.aggregation}</Badge>
       </TableCell>
       <TableCell className="font-medium tabular-nums">
-        {summarizeRateCard(meter.rate_card)}
+        {meter.price_id ? "Metered" : "Not priced"}
       </TableCell>
-      <TableCell>{meter.rate_card?.product_key ?? "—"}</TableCell>
+      <TableCell>{meter.price_id ?? "—"}</TableCell>
       <TableCell>
         <span className="inline-flex items-center gap-1.5 text-sm">
           <span
@@ -264,6 +266,9 @@ export function MeterDetailPage() {
   const meterKey = key
   const navigate = useNavigate()
   const meterQuery = useQuery(adminQueries.usageMeter(meterKey))
+  const priceQuery = useQuery(
+    adminQueries.price(meterQuery.data?.price_id ?? "")
+  )
   const writesAllowed = useCatalogWrites()
   const productsQuery = useQuery(
     adminQueries.allProducts({ errorAction: "Load products for metering" })
@@ -312,6 +317,8 @@ export function MeterDetailPage() {
   const meter = meterQuery.data
   if (!meter) return null
   const definitionLock = meterDefinitionLocked(meter, writesAllowed)
+  const price =
+    priceQuery.data?.id === meter.price_id ? priceQuery.data : undefined
 
   return (
     <div className="flex min-w-0 flex-col gap-8">
@@ -342,9 +349,10 @@ export function MeterDetailPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <MeterFormDialog meter={meter} writesAllowed={writesAllowed} />
-          <RateCardEditor
+          <MeteredPriceEditor
             meter={meter}
-            writesAllowed={writesAllowed}
+            price={price}
+            writesAllowed={writesAllowed && (!meter.price_id || Boolean(price))}
             products={productsQuery.data?.data ?? []}
             productsPending={productsQuery.isPending}
             productsError={Boolean(productsQuery.error)}
@@ -415,16 +423,22 @@ export function MeterDetailPage() {
         )}
       </section>
 
-      <DefaultRateSection meter={meter} writesAllowed={writesAllowed} />
+      <DefaultRateSection
+        meter={meter}
+        price={price}
+        writesAllowed={writesAllowed}
+      />
     </div>
   )
 }
 
 function DefaultRateSection({
   meter,
+  price,
   writesAllowed,
 }: {
   meter: Meter
+  price?: Price
   writesAllowed: boolean
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
@@ -433,25 +447,27 @@ function DefaultRateSection({
 
   const confirm = useConfirm()
   const queryClient = useQueryClient()
-  const remove = useMutation(
-    adminMutations.deleteDefaultUsageRateCard(queryClient)
-  )
-  const card = meter.rate_card
+  const remove = useMutation(adminMutations.setPriceActive(queryClient))
+  const card = price?.metered
   const handleDelete = async () => {
     const removing = await confirm({
-      title: "Remove the default rate?",
+      title: "Remove the metered price?",
       description:
         "New usage for this meter will stop being rated after removal. Billed usage invoices and accrued amounts remain unchanged.",
       confirmLabel: "Remove default",
       cancelLabel: "Keep rate",
       tone: "destructive",
     })
-    if (!removing) return
+    if (!removing || !price) return
     try {
-      await remove.mutateAsync(meter)
-      toast.success("Default rate removed")
+      await remove.mutateAsync({
+        id: price.id,
+        active: false,
+        revision: price.revision,
+      })
+      toast.success("Metered price removed")
     } catch (error) {
-      toastApiError(error, "Remove default rate")
+      toastApiError(error, "Remove metered price")
     }
   }
   return (
@@ -459,7 +475,7 @@ function DefaultRateSection({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold">
-            <AdminMessage id={"Default rate"} />
+            <AdminMessage id={"Metered price"} />
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
             <AdminMessage id={"Used for every customer."} />
@@ -489,7 +505,7 @@ function DefaultRateSection({
         <p className="border-y py-6 text-sm text-muted-foreground">
           <AdminMessage
             id={
-              "No default rate. Usage is recorded but is not billed by this meter."
+              "No metered price. Usage is recorded but is not billed by this meter."
             }
           />
         </p>
@@ -497,12 +513,15 @@ function DefaultRateSection({
         <dl className="grid gap-x-8 gap-y-4 border-y py-4 sm:grid-cols-2 lg:grid-cols-4">
           <ContractFact
             label={adminText("Price")}
-            value={summarizeRateCard(card)}
+            value={summarizeMeteredPrice(price)}
           />
-          <ContractFact label={adminText("Product")} value={card.product_key} />
+          <ContractFact
+            label={adminText("Product")}
+            value={price?.product_id ?? ""}
+          />
           <ContractFact
             label={adminText("Model")}
-            value={card.price.model.replace("_", " ")}
+            value={card.pricing.model.replace("_", " ")}
           />
           <ContractFact
             label={adminText("Filter")}
@@ -524,7 +543,7 @@ function DefaultRateSection({
           />
           <ContractFact
             label={adminText("Updated")}
-            value={formatDate(card.updated_at)}
+            value={formatDate(price?.updated_at)}
           />
         </dl>
       )}

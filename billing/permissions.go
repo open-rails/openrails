@@ -54,6 +54,13 @@ const (
 	// The metrics group: revenue, sales, the dashboard.
 	MerchantMetricsRead Permission = "merchant:metrics:read"
 	RootMetricsRead     Permission = "root:metrics:read"
+	// Pending actions: the forecast of what OpenRails would do with the
+	// merchant's controls open, and the provider operations waiting for
+	// them, read, then approved or denied.
+	MerchantPendingActionsRead   Permission = "merchant:pending-actions:read"
+	RootPendingActionsRead       Permission = "root:pending-actions:read"
+	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"
+	RootPendingActionsManage     Permission = "root:pending-actions:manage"
 
 	// The programmatic routes' (/v1/app). The content gate.
 	MerchantEntitlementsRead Permission = "merchant:entitlements:read"
@@ -89,6 +96,7 @@ func Permissions() []Permission {
 		MerchantCustomerRead, RootCustomerRead, MerchantCustomerManage, RootCustomerManage,
 		MerchantCatalogManage, RootCatalogManage, MerchantConfigRead, RootConfigRead, MerchantConfigManage, RootConfigManage,
 		MerchantMetricsRead, RootMetricsRead,
+		MerchantPendingActionsRead, RootPendingActionsRead, MerchantPendingActionsManage, RootPendingActionsManage,
 		MerchantEntitlementsRead, RootEntitlementsRead, MerchantCatalogRead, RootCatalogRead,
 		MerchantUsageRead, RootUsageRead, MerchantUsageManage, RootUsageManage,
 		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage,
@@ -98,11 +106,14 @@ func Permissions() []Permission {
 }
 
 // Platform-operator (root) permissions of the standalone server's accounts.
-// No route checks them, so Permissions leaves them out; a hosted product
-// gates its own operator pages with them. RootAdminRateLimitsUnlock is the
-// exception: clearing a destructive hold checks it, so Permissions lists it.
+// No catalog route checks them, so Permissions leaves them out; a hosted
+// product gates its own operator pages with them, as the standalone console
+// gates New merchant with RootMerchantsCreate. RootAdminRateLimitsUnlock is
+// the exception: clearing a destructive hold checks it, so Permissions lists
+// it.
 const (
 	RootMerchantsRead    Permission = "root:merchants:read"
+	RootMerchantsCreate  Permission = "root:merchants:create"
 	RootMerchantsDelete  Permission = "root:merchants:delete"
 	RootMerchantsRestore Permission = "root:merchants:restore"
 	// RootWorkerHealthRead is for a worker-health view, whose last_error

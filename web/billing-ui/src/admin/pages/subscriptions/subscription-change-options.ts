@@ -4,8 +4,10 @@ import type {
   ScheduledChange,
   SubscriptionChangeOption as ListedChangeOption,
 } from "#orck/client/generated/wire"
-import { formatNativeAmount } from "#orck/admin/lib/format"
-import { priceIntervalLabel } from "#orck/admin/pages/catalog/price-format"
+import {
+  priceAmountLabel,
+  priceIntervalLabel,
+} from "#orck/admin/pages/catalog/price-format"
 
 export interface SubscriptionChangeOption {
   direction: "current" | "upgrade" | "downgrade"
@@ -17,7 +19,7 @@ export function subscriptionChangeOptionLabel(
   option: SubscriptionChangeOption
 ): string {
   const price = option.price
-  const amount = `${formatNativeAmount(price.unit_amount, price.currency)}${price.quantity ? " per seat" : ""}`
+  const amount = `${priceAmountLabel(price)}${price.fixed?.quantity ? " per seat" : ""}`
   return [
     option.product.display_name,
     option.direction,
@@ -32,7 +34,7 @@ export function initialSeats(
   price: Price,
   current: number | null
 ): number | null {
-  const bounds = price.quantity
+  const bounds = price.fixed?.quantity
   if (!bounds) return null
   if (current !== null && current >= bounds.min && current <= bounds.max) {
     return current
@@ -55,7 +57,7 @@ export function subscriptionChangeOptions({
   targets: ListedChangeOption[]
 }): SubscriptionChangeOption[] {
   const current: SubscriptionChangeOption[] =
-    product && price && (price.quantity || scheduledChange)
+    product && price && (price.fixed?.quantity || scheduledChange)
       ? [{ direction: "current", price, product }]
       : []
   return current.concat(

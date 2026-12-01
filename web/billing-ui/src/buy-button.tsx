@@ -7,7 +7,11 @@ import { cn } from "cn"
 
 import type { BillingAppearance } from "#orck/appearance"
 import { isBillingError, localError, toBillingError } from "#orck/client/errors"
-import type { Invoice, InvoiceAttribution, Price } from "#orck/client/types"
+import type {
+  FixedPrice,
+  Invoice,
+  InvoiceAttribution,
+} from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
@@ -15,7 +19,8 @@ import { priceLabel } from "#orck/lib/price-label"
 import { EmbeddedModal, InvoiceModal } from "#orck/modal"
 import { useCurrencyScales } from "#orck/react/config"
 import { useBillingContext } from "#orck/react/context"
-import { useScopeProps, useUiSettings } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
+import { useUiSettings } from "#orck/scope-context"
 
 export interface BuyButtonProps {
   /**
@@ -23,7 +28,7 @@ export interface BuyButtonProps {
    * Go Client's ListProducts, its prices as a buyer sees them:
    * `billing.BuyerPrices`). The browser never reads the catalog.
    */
-  price: Price
+  price: FixedPrice
   /** The button's text; by default the price's amount and terms. */
   label?: string
   /**
@@ -65,7 +70,7 @@ function heldBy(err: unknown): string | undefined {
 
 // Where the invoice is paid: on this page, or framed from the checkout origin.
 type Paying =
-  | { kind: "inline"; invoiceId: string }
+  | { kind: "inline"; invoiceId: string; invoice?: Invoice }
   | { kind: "embedded"; invoiceId: string; url: string }
 
 // A page on an origin the merchant registered to frame its pay URLs pays
@@ -91,7 +96,7 @@ export function BuyButton({
   const { locale } = useUiSettings()
   const scales = useCurrencyScales()
   const scope = useScopeProps(appearance)
-  const { client } = useBillingContext()
+  const { client, customerConfig } = useBillingContext()
   const [paying, setPaying] = React.useState<Paying>()
   const [starting, setStarting] = React.useState(false)
   const [failure, setFailure] = React.useState<string>()
@@ -106,7 +111,7 @@ export function BuyButton({
     setFailure(undefined)
     setStarting(true)
     try {
-      const { merchant } = await client.getCustomerConfig()
+      const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
       let invoice: Invoice
       try {
@@ -126,15 +131,12 @@ export function BuyButton({
       }
       if (invoice.status === "complete") return paid(invoice)
       if (!embedded) {
-        setPaying({ kind: "inline", invoiceId: invoice.id })
+        setPaying({ kind: "inline", invoiceId: invoice.id, invoice })
         return
       }
       const url = invoice.pay_url
       if (!url)
-        throw localError(
-          "invalid_response",
-          "the invoice answered no pay URL"
-        )
+        throw localError("invalid_response", "the invoice answered no pay URL")
       setPaying({ kind: "embedded", invoiceId: invoice.id, url })
     } catch (err) {
       if (isBillingError(err) && err.status === 401) onSignInRequired()
@@ -165,6 +167,7 @@ export function BuyButton({
           open
           onOpenChange={close}
           invoiceId={paying.invoiceId}
+          invoice={paying.invoice}
           returnUrl={returnUrl}
           fallbacks={fallbacks}
           appearance={appearance}

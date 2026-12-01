@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -124,8 +125,9 @@ func historyValue(v any) bool {
 // the archive preserves it without interpreting keys or filtering string values.
 func metadataJSON(any) bool { return true }
 
-func textValue(v any) bool { s, ok := v.(string); return ok && safeText(s) }
-func uuidValue(v any) bool { s, ok := v.(string); return ok && uuidPattern.MatchString(s) }
+func textValue(v any) bool  { s, ok := v.(string); return ok && safeText(s) }
+func phoneValue(v any) bool { s, ok := v.(string); return ok && safePhone(s) }
+func uuidValue(v any) bool  { s, ok := v.(string); return ok && uuidPattern.MatchString(s) }
 func sha256Value(v any) bool {
 	s, ok := v.(string)
 	if !ok || len(s) != 64 || s != strings.ToLower(s) {
@@ -134,6 +136,16 @@ func sha256Value(v any) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
+
+func clientNetworkDigest(v any) bool {
+	s, ok := v.(string)
+	if !ok || len(s) != base64.RawURLEncoding.EncodedLen(16) || !safeText(s) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && len(decoded) == 16
+}
+
 func integerValue(v any) bool {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -237,8 +249,7 @@ var budgetWindow = object(map[string]jsonRule{"key": textValue, "window_seconds"
 var contactsJSON = array(object(map[string]jsonRule{"name": textValue, "email": textValue}))
 var operatorResolutionJSON = object(map[string]jsonRule{"actor": textValue, "reason": textValue, "resolved_at": textValue, "step": textValue, "not_executed": booleanValue, "provider_reference": textValue})
 var rateJSON = object(map[string]jsonRule{
-	"model": textValue, "currency": textValue,
-	"flat": object(map[string]jsonRule{"amount": moneyStringValue}),
+	"model": textValue,
 	"per_unit": object(map[string]jsonRule{
 		"unit_amount": moneyStringValue, "divide_by": integerValue, "round": textValue, "maximum_amount": moneyStringValue,
 		"matrix": object(map[string]jsonRule{"dimension": textValue, "cells": dictionary(object(map[string]jsonRule{"unit_amount": moneyStringValue, "maximum_amount": moneyStringValue}))}),
@@ -248,7 +259,7 @@ var rateJSON = object(map[string]jsonRule{
 })
 
 // pinnedRateCardJSON is a rate card as an admission pins it.
-var pinnedRateCardJSON = object(map[string]jsonRule{"meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
+var pinnedRateCardJSON = object(map[string]jsonRule{"price_id": textValue, "currency": textValue, "meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
 	"group_by": dictionary(textValue), "filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "price": rateJSON})
 
 var collectedReceiptJSON = object(map[string]jsonRule{
@@ -284,11 +295,13 @@ var jsonRules = map[string]jsonRule{
 	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
 	"prices.provider_snapshot":                          providerPriceSnapshotJSON,
 	"prices.customer_amount":                            nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
+	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "pricing": rateJSON})),
 	"prices.quantity":                                   nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
-	"payments.credit_grant_snapshot":                    creditGrantJSON,
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
 	"provider_intents.nmi_vault_delete.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),
 
+	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue, "billing_id": textValue}),
+	"provider_intents.nmi_vault_discard.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "already_absent": booleanValue, "verified_absent": booleanValue, "vault_id": textValue}),
 	"provider_intents.platform_method_delete.payload": object(map[string]jsonRule{
 		"customer_id": uuidValue, "payment_method_id": uuidValue, "instrument": instrumentJSON, "tenant_id": textValue, "environment": textValue,
 	}),
@@ -335,7 +348,7 @@ var jsonRules = map[string]jsonRule{
 		"submitted_at": textValue, "declined": booleanValue, "response_code": integerValue, "not_executed": booleanValue, "not_executed_code": textValue,
 		"operator_resolution":               operatorResolutionJSON,
 		"collection_candidate":              object(map[string]jsonRule{"binding": receiptBindingJSON, "transaction_id": textValue, "external_invoice_id": textValue}),
-		"rebill_decline":                    object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue}),
+		"rebill_decline":                    object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue, "response_text": textValue}),
 		"qualified_collection_nonexecution": object(map[string]jsonRule{"binding": receiptBindingJSON, "submitted_at": textValue, "code": textValue, "reason": textValue}),
 	})),
 	"provider_intents.nmi_recurring_confirmation.payload": object(map[string]jsonRule{
@@ -366,25 +379,25 @@ var jsonRules = map[string]jsonRule{
 			"binding": receiptBindingJSON, "subscription_id": textValue, "customer_vault_id": textValue, "amount": textValue, "next_billing_date": textValue,
 			"plan": object(map[string]jsonRule{"object": textValue, "id": textValue, "plan_name": textValue, "plan_amount": textValue, "plan_payments": textValue, "day_frequency": textValue, "month_frequency": textValue, "day_of_month": textValue}),
 		}),
-		"rebill_decline": object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue}),
+		"rebill_decline": object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue, "response_text": textValue}),
 	})),
 	"payments.metadata":          metadataJSON,
 	"payments.discount_metadata": metadataJSON,
 	"payment_methods.capture":    nullable(captureJSON),
 	"payment_methods.metadata":   metadataJSON,
 	"owed_items.metadata":        metadataJSON,
-	// Successful purchase intents prune their submission payloads. Nonempty
-	// payloads remain unqualified; retain only the exact typed replay results.
+	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
-		"instrument": frozenInstrumentJSON,
+		"instrument":     frozenInstrumentJSON,
+		"client_network": clientNetworkDigest,
 		// An invoice's sale: its invoice, and a new card the charge saves.
 		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
-		"billing":     object(map[string]jsonRule{"first_name": textValue, "last_name": textValue, "address1": textValue, "address2": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue, "phone": textValue, "email": textValue}),
+		"billing":     object(map[string]jsonRule{"first_name": textValue, "last_name": textValue, "address1": textValue, "address2": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue, "phone": phoneValue, "email": textValue}),
 		"card":        object(map[string]jsonRule{"brand": textValue, "last4": textValue, "exp_month": integerValue, "exp_year": integerValue}),
 	}),
 	"provider_intents.nmi_sale.result_evidence": nullable(object(map[string]jsonRule{
@@ -428,17 +441,13 @@ var jsonRules = map[string]jsonRule{
 	"invoices.last_payment_error":      object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"catalog_meters.group_by":          nullable(dictionary(textValue)),
 	"price_psp_bindings.configuration": priceBindingConfigurationJSON,
-	"catalog_rate_cards.filter":        nullable(dictionary(array(textValue))),
-	"catalog_rate_cards.allowance":     nullable(object(map[string]jsonRule{"included": integerValue})),
-	"catalog_rate_cards.price":         rateJSON,
-	"catalog_limits.counts":            array(object(map[string]jsonRule{"meter": textValue, "weight": integerValue, "per": integerValue, "filter": nullable(dictionary(array(textValue)))})),
 	"invoices.tax":                     nullable(emptyObject), "invoices.billing_contacts": nullable(contactsJSON),
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.
-	"invoice_lines.credit_grant":    nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
-	"customer_invoice_profiles.tax": emptyObject, "customer_invoice_profiles.billing_contacts": contactsJSON,
-	"grants.spec_snapshot":           nullable(object(map[string]jsonRule{"entitlements": array(textValue)})),
-	"usage_receipts.lines":           array(object(map[string]jsonRule{"meter_key": textValue, "cell": textValue, "print": textValue, "requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue})),
-	"usage_receipts.forgiven_lines":  nullable(array(object(map[string]jsonRule{"invoker": textValue, "event_type": textValue, "meter_key": textValue, "cell": textValue, "amount": integerValue}))),
+	"invoice_lines.credit_grant": nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
+	"customers.invoice_tax":      nullable(emptyObject), "customers.invoice_billing_contacts": nullable(contactsJSON),
+	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
+		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
+	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
 	"usage_card_prints.card":         metadataJSON,
 	"event_store.usage_events.event": metadataJSON,
 	"invoice_attempts.metadata":      metadataJSON,
@@ -450,15 +459,9 @@ var jsonRules = map[string]jsonRule{
 		"plan_id": solanaPlanIDValue, "mint_symbol": textValue, "amount_base_units": moneyStringValue, "period_hours": textValue, "plan_created_at": textValue,
 		"payer": textValue, "subscriber_wallet": textValue, "subscription_pda": textValue, "plan_owner": textValue, "treasury": textValue,
 	})),
-	"host_outbox.data": object(map[string]jsonRule{"customer_id": textValue, "currency": textValue, "state": textValue, "overdue_started_at": textValue, "overdue_amount": integerValue, "overdue_invoices": integerValue, "entered_at": textValue, "evaluated_at": textValue,
-		// An invoice's transition: its statuses, number, payment and decline reason.
-		"status": textValue, "payment_status": textValue, "number": integerValue, "payment_id": uuidValue, "reason": textValue, "settlement_source": textValue,
-		// A balance event: the balance as its crossing was seen.
-		"available_amount": moneyStringValue, "owed_amount": moneyStringValue, "accrual_rate_per_hour": moneyStringValue, "as_of": textValue, "depletes_at": nullable(textValue),
-		"usage_rate_per_hour": moneyStringValue, "low_balance_amount": moneyStringValue, "runway_ends_at": nullable(textValue)}),
 	"provider_intents.solana_pull.payload": object(map[string]jsonRule{"subscription_pda": textValue, "row_id": uuidValue, "next_pull_at": textValue}),
 	"provider_intents.payload":             nullable(object(map[string]jsonRule{"original_payment_id": textValue, "reservation_id": textValue, "amount_cents": integerValue, "currency": textValue, "reason": textValue, "revoke_access": booleanValue, "provider_target": textValue, "provider_transaction_id": textValue})),
-	"provider_intents.result_evidence":     nullable(object(map[string]jsonRule{"transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue})),
+	"provider_intents.result_evidence":     nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue})),
 	// A Solana plan change's frozen agreement, and how its chain outcome ended.
 	"provider_intents.solana_tier_change.payload": object(map[string]jsonRule{
 		"reference": textValue, "last_valid_block_height": unsignedValue, "old_subscription_id": uuidValue, "customer_id": uuidValue, "old_period_ends_at": nullable(textValue),
@@ -539,7 +542,7 @@ func readJSON(d *json.Decoder, depth int) (any, error) {
 }
 
 func safeText(s string) bool {
-	if strings.Contains(s, "-----BEGIN ") || strings.Contains(s, "sk_live_") || strings.Contains(s, "sk_test_") {
+	if secretText(s) {
 		return false
 	}
 	// One card detector for the whole product (internal/cardguard). The archive
@@ -548,4 +551,11 @@ func safeText(s string) bool {
 	// exemptions are what made it diverge. It can conservatively refuse a
 	// numeric provider handle; it never exports one.
 	return !cardguard.ContainsPAN(s)
+}
+
+// safePhone is safeText for a phone: an E.164 number after a + is no card.
+func safePhone(s string) bool { return !secretText(s) && !cardguard.ContainsPhonePAN(s) }
+
+func secretText(s string) bool {
+	return strings.Contains(s, "-----BEGIN ") || strings.Contains(s, "sk_live_") || strings.Contains(s, "sk_test_")
 }

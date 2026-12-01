@@ -1,5 +1,5 @@
 "use client"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import * as React from "react"
 import { Select as SelectPrimitive } from "@base-ui/react/select"
@@ -48,11 +48,10 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon
-        render={
-          <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
-        }
-      />
+      {/* Its own child: Base UI's default "▼" would be the trigger's text. */}
+      <SelectPrimitive.Icon className="flex">
+        <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+      </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   )
 }
@@ -72,7 +71,7 @@ function SelectContent({
     "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"
   >) {
   return (
-    <SelectPrimitive.Portal container={useAdminContext().portal}>
+    <SelectPrimitive.Portal container={usePortal()}>
       <SelectPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

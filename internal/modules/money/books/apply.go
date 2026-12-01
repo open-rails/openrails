@@ -15,6 +15,7 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -183,7 +184,7 @@ func apply(ctx context.Context, d *db.DB, invoiceID uuid.UUID, services map[uuid
 		if err != nil {
 			return err
 		}
-		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: mid.UUID(), FindingType: findingUnappliedLine, SubjectKey: "order_line:" + line.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, q, mid.UUID(), findingUnappliedLine, "order_line:"+line.ID.String()); err != nil {
 			return err
 		}
 		schedules = append(schedules, made{index: i, row: row, steps: steps})
@@ -198,8 +199,8 @@ func apply(ctx context.Context, d *db.DB, invoiceID uuid.UUID, services map[uuid
 	}
 
 	// Every transaction takes the general ledger's accounts in one order:
-	// receipts, cash applied, non-cash, then recognition. A receipt was booked
-	// when its payment was stored; one stored before the books is booked now.
+	// receipts, cash applied, non-cash, then recognition. Receipt posting
+	// uses the same idempotent coordinates as the payment writer.
 	b := New(q, mid.UUID())
 	for r, p := range receipts {
 		if sum(a.cash[r]) > 0 {
@@ -312,7 +313,7 @@ func applyUnitInvoice(ctx context.Context, d *db.DB, q *gen.Queries, invoice gen
 			if err != nil {
 				return err
 			}
-			if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: invoice.MerchantID, FindingType: findingUnappliedLine, SubjectKey: "order_line:" + line.ID.String()}); err != nil {
+			if _, err := findings.Clear(ctx, q, invoice.MerchantID, findingUnappliedLine, "order_line:"+line.ID.String()); err != nil {
 				return err
 			}
 			if err := b.recognize(ctx, row, steps); err != nil {
@@ -343,8 +344,8 @@ func unappliedLine(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoi
 		return err
 	}
 	action := "The line's timed access was never granted, so its money stays in unapplied_cash: grant the access and apply the invoice again, or refund it."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: invoice.MerchantID, FindingType: findingUnappliedLine,
-		SubjectKey: "order_line:" + line.ID.String(), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: invoice.MerchantID, FindingType: findingUnappliedLine,
+		SubjectKey: "order_line:" + line.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -353,8 +354,8 @@ func unappliedLine(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoi
 // application never reopens one a person settled.
 func unbookedAdjustment(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, amount int64) error {
 	subject := "order:" + invoice.ID.String()
-	_, err := q.GetPSPFindingByIdentity(ctx, gen.GetPSPFindingByIdentityParams{MerchantID: invoice.MerchantID, FindingType: findingUnappliedAdjustment, SubjectKey: subject})
-	if err == nil || !errors.Is(err, pgx.ErrNoRows) {
+	recorded, err := q.FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: invoice.MerchantID, FindingType: findingUnappliedAdjustment, SubjectKey: subject})
+	if err != nil || recorded {
 		return err
 	}
 	evidence, err := json.Marshal(map[string]any{"invoice_id": invoice.ID.String(), "currency": invoice.Currency, "amount": strconv.FormatInt(amount, 10)})
@@ -362,8 +363,8 @@ func unbookedAdjustment(ctx context.Context, q *gen.Queries, invoice gen.Billing
 		return err
 	}
 	action := "The provider billed tax, discounts or shipping beyond the invoice's catalog lines; that money stays in unapplied_cash until its tax is booked."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: invoice.MerchantID, FindingType: findingUnappliedAdjustment,
-		SubjectKey: subject, Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: invoice.MerchantID, FindingType: findingUnappliedAdjustment,
+		SubjectKey: subject, Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

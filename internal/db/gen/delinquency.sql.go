@@ -12,164 +12,210 @@ import (
 	"github.com/google/uuid"
 )
 
-const getCustomerDelinquency = `-- name: GetCustomerDelinquency :one
-SELECT merchant_id, customer_id, currency, state, overdue_started_at, entered_at, overdue_amount, overdue_invoices, transition_seq, evaluated_at, created_at, updated_at, next_evaluation_at FROM billing.customer_delinquency
-WHERE merchant_id = $1
-  AND customer_id = $2
-  AND currency = $3
-`
+const listCustomerOverdueUsageInvoices = `-- name: ListCustomerOverdueUsageInvoices :many
 
-type GetCustomerDelinquencyParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-func (q *Queries) GetCustomerDelinquency(ctx context.Context, arg GetCustomerDelinquencyParams) (BillingCustomerDelinquency, error) {
-	row := q.db.QueryRow(ctx, getCustomerDelinquency, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingCustomerDelinquency
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.State,
-		&i.OverdueStartedAt,
-		&i.EnteredAt,
-		&i.OverdueAmount,
-		&i.OverdueInvoices,
-		&i.TransitionSeq,
-		&i.EvaluatedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.NextEvaluationAt,
-	)
-	return i, err
-}
-
-const getOverdueInvoiceAggregate = `-- name: GetOverdueInvoiceAggregate :one
-WITH pol AS (
-    SELECT (bound.body ->> 'delinquency_grace_days')::int AS grace_days,
-           CASE WHEN bound.body ->> 'policy_currency' = $4::text
-                THEN (bound.body ->> 'delinquency_amount_floor')::bigint END AS amount_floor
-    FROM billing.customers c
-    LEFT JOIN billing.money_settings ms
-      ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = $4
-    LEFT JOIN billing.customer_paid_totals pt
-      ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = $4
-    CROSS JOIN LATERAL (
-        SELECT $5::jsonb -> 'policies' -> COALESCE(
-            CASE WHEN $5::jsonb -> 'policies' -> c.billing_policy IS NOT NULL THEN c.billing_policy END,
-            $5::jsonb -> 'tiers' ->> billing.trust_tier($5::jsonb -> 'trust', $4::text, ms.tier,
-                pt.net_paid_amount, pt.first_paid_at, $1::timestamptz),
-            $5::jsonb ->> 'default') AS body
-    ) bound
-    WHERE c.merchant_id = $2 AND c.id = $3
-)
-SELECT COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at < $1::timestamptz), $1::timestamptz)::timestamptz AS overdue_started_at,
-       COALESCE(SUM(o.total - o.amount_paid) FILTER (WHERE o.due_at < $1::timestamptz), 0)::bigint AS overdue_amount,
-       (COUNT(*) FILTER (WHERE o.due_at < $1::timestamptz))::bigint AS overdue_invoices,
-       COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at >= $1::timestamptz), $1::timestamptz)::timestamptz AS next_due_at,
-       (COUNT(*) FILTER (WHERE o.due_at >= $1::timestamptz))::bigint AS pending_invoices,
-       COALESCE((SELECT grace_days FROM pol), -1)::int AS grace_days,
-       COALESCE((SELECT amount_floor FROM pol), -1)::bigint AS amount_floor
+SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint AS due, o.status, o.created_at
 FROM billing.invoices o
-WHERE o.merchant_id = $2
-  AND o.customer_id = $3
-  AND o.currency = $4
-  AND o.origin = 'usage'
-  AND o.status IN ('open', 'processing')
-  AND o.amount_paid < o.total
+WHERE o.merchant_id = $1::uuid AND o.customer_id = $2::uuid
+  AND o.currency = $3::text
+  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.due_at < $4::timestamptz
+ORDER BY o.due_at, o.id
 `
 
-type GetOverdueInvoiceAggregateParams struct {
-	Now        time.Time
+type ListCustomerOverdueUsageInvoicesParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	Policies   []byte
+	At         time.Time
 }
 
-type GetOverdueInvoiceAggregateRow struct {
-	OverdueStartedAt time.Time
-	OverdueAmount    int64
-	OverdueInvoices  int64
-	NextDueAt        time.Time
-	PendingInvoices  int64
-	GraceDays        int32
-	AmountFloor      int64
+type ListCustomerOverdueUsageInvoicesRow struct {
+	ID        uuid.UUID
+	DueAt     time.Time
+	Due       int64
+	Status    string
+	CreatedAt time.Time
 }
 
-// One payer's usage invoices in a currency against now: how much is overdue and
-// since when, and when the next one falls due. Every evaluation and the
-// admission gate's live recompute read it, so the stored state and the gate
-// agree. grace_days and amount_floor are the bound billing policy's overrides,
-// -1 for none; its floor is in its policy_currency, and overrides only there. policies is the merchant's settings, {policies: {name: body},
-// tiers: {tier: name}, default: name, trust}; the payer's policy is its own
-// assignment while the settings still declare it, else its trust tier's
-// (billing.trust_tier), else the default.
-//
-// overdue_started_at and next_due_at are COALESCEd to now so the row is total:
-// they mean nothing when their count is 0, and every caller reads it first.
-func (q *Queries) GetOverdueInvoiceAggregate(ctx context.Context, arg GetOverdueInvoiceAggregateParams) (GetOverdueInvoiceAggregateRow, error) {
-	row := q.db.QueryRow(ctx, getOverdueInvoiceAggregate,
-		arg.Now,
+// Arrears delinquency, computed from usage invoices (internal/modules/delinquency):
+// the overdue invoices it is read from, the inputs of each customer's policy,
+// and the customers time may have moved since the last passes.
+// One customer's usage invoices in a currency still owed at at and due before
+// it, oldest first: admission's one indexed read (invoices_usage_open_idx).
+func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg ListCustomerOverdueUsageInvoicesParams) ([]ListCustomerOverdueUsageInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerOverdueUsageInvoices,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
-		arg.Policies,
+		arg.At,
 	)
-	var i GetOverdueInvoiceAggregateRow
-	err := row.Scan(
-		&i.OverdueStartedAt,
-		&i.OverdueAmount,
-		&i.OverdueInvoices,
-		&i.NextDueAt,
-		&i.PendingInvoices,
-		&i.GraceDays,
-		&i.AmountFloor,
-	)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerOverdueUsageInvoicesRow
+	for rows.Next() {
+		var i ListCustomerOverdueUsageInvoicesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DueAt,
+			&i.Due,
+			&i.Status,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const listCustomersDelinquency = `-- name: ListCustomersDelinquency :many
-SELECT merchant_id, customer_id, currency, state, overdue_started_at, entered_at, overdue_amount, overdue_invoices, transition_seq, evaluated_at, created_at, updated_at, next_evaluation_at FROM billing.customer_delinquency
-WHERE merchant_id = $1
-  AND customer_id = ANY($2::uuid[])
-ORDER BY customer_id, currency
-LIMIT $3::int
+const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, ms.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
+FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
+JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
+LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = k.currency
+LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = k.currency
 `
 
-type ListCustomersDelinquencyParams struct {
+type ListCustomerPolicyInputsParams struct {
+	CustomerIds []uuid.UUID
+	Currencies  []string
+	MerchantID  uuid.UUID
+}
+
+type ListCustomerPolicyInputsRow struct {
+	CustomerID    uuid.UUID
+	Currency      string
+	BillingPolicy *string
+	Tier          *string
+	NetPaidAmount int64
+	FirstPaidAt   *time.Time
+}
+
+// What binds each named customer's billing policy in its currency, settings
+// or not.
+func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomerPolicyInputsParams) ([]ListCustomerPolicyInputsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerPolicyInputs, arg.CustomerIds, arg.Currencies, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerPolicyInputsRow
+	for rows.Next() {
+		var i ListCustomerPolicyInputsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.BillingPolicy,
+			&i.Tier,
+			&i.NetPaidAmount,
+			&i.FirstPaidAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDelinquencyCandidates = `-- name: ListDelinquencyCandidates :many
+SELECT DISTINCT o.customer_id, o.currency
+FROM unnest($1::timestamptz[], $2::timestamptz[]) AS w (lo, hi)
+JOIN billing.invoices o ON o.merchant_id = $3::uuid AND o.status = 'open' AND o.due_at IS NOT NULL
+  AND o.due_at > w.lo AND o.due_at <= w.hi
+WHERE o.origin = 'usage' AND o.amount_paid < o.total
+ORDER BY o.customer_id, o.currency
+`
+
+type ListDelinquencyCandidatesParams struct {
+	Lo         []time.Time
+	Hi         []time.Time
+	MerchantID uuid.UUID
+}
+
+type ListDelinquencyCandidatesRow struct {
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// The customers and currencies of the merchant's open usage invoices due in
+// any window (lo, hi]: those whose delinquency time may have moved in it, by
+// an invoice falling due or a grace window running out
+// (invoices_due_at_open_idx).
+func (q *Queries) ListDelinquencyCandidates(ctx context.Context, arg ListDelinquencyCandidatesParams) ([]ListDelinquencyCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listDelinquencyCandidates, arg.Lo, arg.Hi, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDelinquencyCandidatesRow
+	for rows.Next() {
+		var i ListDelinquencyCandidatesRow
+		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOverdueUsageInvoices = `-- name: ListOverdueUsageInvoices :many
+SELECT o.customer_id, o.currency, o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint AS due, o.status, o.created_at
+FROM billing.invoices o
+WHERE o.merchant_id = $1::uuid
+  AND ($2::uuid[] IS NULL OR o.customer_id = ANY($2::uuid[]))
+  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.due_at < $3::timestamptz
+ORDER BY o.customer_id, o.currency, o.due_at, o.id
+`
+
+type ListOverdueUsageInvoicesParams struct {
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
-	RowLimit    int32
+	At          time.Time
 }
 
-// Every currency the named customers have been overdue in: at most one row
-// per customer and registered currency, which bounds row_limit.
-func (q *Queries) ListCustomersDelinquency(ctx context.Context, arg ListCustomersDelinquencyParams) ([]BillingCustomerDelinquency, error) {
-	rows, err := q.db.Query(ctx, listCustomersDelinquency, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
+type ListOverdueUsageInvoicesRow struct {
+	CustomerID uuid.UUID
+	Currency   string
+	ID         uuid.UUID
+	DueAt      time.Time
+	Due        int64
+	Status     string
+	CreatedAt  time.Time
+}
+
+// The usage invoices still owed at at and due before it, of the named
+// customers or, with customer_ids NULL, of every customer: at most the
+// merchant's receivables past due.
+func (q *Queries) ListOverdueUsageInvoices(ctx context.Context, arg ListOverdueUsageInvoicesParams) ([]ListOverdueUsageInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, listOverdueUsageInvoices, arg.MerchantID, arg.CustomerIds, arg.At)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingCustomerDelinquency
+	var items []ListOverdueUsageInvoicesRow
 	for rows.Next() {
-		var i BillingCustomerDelinquency
+		var i ListOverdueUsageInvoicesRow
 		if err := rows.Scan(
-			&i.MerchantID,
 			&i.CustomerID,
 			&i.Currency,
-			&i.State,
-			&i.OverdueStartedAt,
-			&i.EnteredAt,
-			&i.OverdueAmount,
-			&i.OverdueInvoices,
-			&i.TransitionSeq,
-			&i.EvaluatedAt,
+			&i.ID,
+			&i.DueAt,
+			&i.Due,
+			&i.Status,
 			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.NextEvaluationAt,
 		); err != nil {
 			return nil, err
 		}
@@ -181,268 +227,30 @@ func (q *Queries) ListCustomersDelinquency(ctx context.Context, arg ListCustomer
 	return items, nil
 }
 
-const listDueDelinquency = `-- name: ListDueDelinquency :many
-
-SELECT merchant_id, customer_id, currency, next_evaluation_at::timestamptz AS next_evaluation_at
-FROM billing.customer_delinquency
-WHERE next_evaluation_at < $1::timestamptz
-  AND ($2::timestamptz IS NULL
-       OR (next_evaluation_at, merchant_id, customer_id, currency)
-          > ($2::timestamptz, $3::uuid, $4::uuid, $5::text))
-ORDER BY next_evaluation_at, merchant_id, customer_id, currency
-LIMIT $6::int
+const listOverdueUsageMerchants = `-- name: ListOverdueUsageMerchants :many
+SELECT m.id FROM billing.merchants m
+WHERE EXISTS (SELECT 1 FROM billing.invoices o
+              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
+ORDER BY m.id
 `
 
-type ListDueDelinquencyParams struct {
-	Now             time.Time
-	AfterAt         *time.Time
-	AfterMerchantID *uuid.UUID
-	AfterCustomerID *uuid.UUID
-	AfterCurrency   *string
-	RowLimit        int32
-}
-
-type ListDueDelinquencyRow struct {
-	MerchantID       uuid.UUID
-	CustomerID       uuid.UUID
-	Currency         string
-	NextEvaluationAt time.Time
-}
-
-// Arrears delinquency: the state projection, its due work, and the durable
-// host-lifecycle signal feed.
-// CROSS-MERCHANT: the payers whose delinquency time alone changes now (a usage
-// invoice fell due, a grace window ran out), in due order. Strictly before now:
-// an invoice is overdue only once its due_at has passed. An idle pass reads no
-// row.
-func (q *Queries) ListDueDelinquency(ctx context.Context, arg ListDueDelinquencyParams) ([]ListDueDelinquencyRow, error) {
-	rows, err := q.db.Query(ctx, listDueDelinquency,
-		arg.Now,
-		arg.AfterAt,
-		arg.AfterMerchantID,
-		arg.AfterCustomerID,
-		arg.AfterCurrency,
-		arg.RowLimit,
-	)
+// CROSS-MERCHANT: the merchants owed an open usage invoice past its due date.
+func (q *Queries) ListOverdueUsageMerchants(ctx context.Context, now time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOverdueUsageMerchants, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueDelinquencyRow
+	var items []uuid.UUID
 	for rows.Next() {
-		var i ListDueDelinquencyRow
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.Currency,
-			&i.NextEvaluationAt,
-		); err != nil {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
-}
-
-const markDelinquencyDue = `-- name: MarkDelinquencyDue :exec
-UPDATE billing.customer_delinquency
-SET next_evaluation_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND state <> 'current'
-  AND next_evaluation_at IS DISTINCT FROM $1::timestamptz
-`
-
-type MarkDelinquencyDueParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-}
-
-// The merchant's delinquency policy may have changed: every payer it holds
-// in grace or delinquent is evaluated again on the next pass.
-func (q *Queries) MarkDelinquencyDue(ctx context.Context, arg MarkDelinquencyDueParams) error {
-	_, err := q.db.Exec(ctx, markDelinquencyDue, arg.Now, arg.MerchantID)
-	return err
-}
-
-const notifyOverdueInvoices = `-- name: NotifyOverdueInvoices :exec
-INSERT INTO billing.notification_events (id, merchant_id, customer_id, event_type, data, created_at)
-SELECT encode(set_byte(set_byte(n.b, 6, (get_byte(n.b, 6) & 15) | 112), 8, (get_byte(n.b, 8) & 63) | 128), 'hex')::uuid,
-       o.merchant_id, o.customer_id, 'invoice_overdue',
-       jsonb_build_object('invoice_id', 'in_' || o.id::text, 'amount_due', (o.total - o.amount_paid)::text, 'currency', o.currency, 'due_at', o.due_at),
-       $1::timestamptz
-FROM billing.invoices o
-CROSS JOIN LATERAL (SELECT CASE WHEN get_byte(uuid_send(o.id), 6) >> 4 = 7 THEN substring(uuid_send(o.id) FROM 1 FOR 6) ELSE decode('000000000000', 'hex') END
-    || substring(sha256(uuid_send(o.id) || convert_to('invoice_overdue', 'UTF8')) FROM 1 FOR 10) AS b) n
-WHERE o.merchant_id = $2::uuid AND o.customer_id = $3::uuid
-  AND o.currency = $4::text
-  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
-  AND o.due_at < $1::timestamptz
-ON CONFLICT (merchant_id, id) DO NOTHING
-`
-
-type NotifyOverdueInvoicesParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Tells the payer once about each of its open usage invoices in the currency
-// past its due date; the notice id derives from the invoice's (uuidutil.ChildV7
-// of "invoice_overdue": its timestamp, then SHA-256 of the invoice id and name),
-// so a later evaluation adds none. One with a collection in flight waits for
-// its outcome.
-func (q *Queries) NotifyOverdueInvoices(ctx context.Context, arg NotifyOverdueInvoicesParams) error {
-	_, err := q.db.Exec(ctx, notifyOverdueInvoices,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
-	return err
-}
-
-const rebuildDelinquencyDue = `-- name: RebuildDelinquencyDue :exec
-INSERT INTO billing.customer_delinquency (merchant_id, customer_id, currency, state, overdue_amount, overdue_invoices,
-    entered_at, transition_seq, evaluated_at, next_evaluation_at)
-SELECT DISTINCT o.merchant_id, o.customer_id, o.currency, 'current', 0, 0,
-       $1::timestamptz, 0, $1::timestamptz, $1::timestamptz
-FROM billing.invoices o
-WHERE o.merchant_id = $2::uuid AND o.origin = 'usage'
-  AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET next_evaluation_at = EXCLUDED.next_evaluation_at
-`
-
-type RebuildDelinquencyDueParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-}
-
-// A restored merchant's payers with an open usage invoice are evaluated again
-// at once; MarkDelinquencyDue covers the ones in grace or delinquent.
-func (q *Queries) RebuildDelinquencyDue(ctx context.Context, arg RebuildDelinquencyDueParams) error {
-	_, err := q.db.Exec(ctx, rebuildDelinquencyDue, arg.Now, arg.MerchantID)
-	return err
-}
-
-const scheduleDelinquency = `-- name: ScheduleDelinquency :exec
-INSERT INTO billing.customer_delinquency (merchant_id, customer_id, currency, state, overdue_amount, overdue_invoices,
-    entered_at, transition_seq, evaluated_at, next_evaluation_at)
-VALUES ($1::uuid, $2::uuid, $3::text, 'current', 0, 0,
-    $4::timestamptz, 0, $4::timestamptz, $4::timestamptz)
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
-SET next_evaluation_at = LEAST(billing.customer_delinquency.next_evaluation_at, EXCLUDED.next_evaluation_at)
-`
-
-type ScheduleDelinquencyParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Now        time.Time
-}
-
-// The payer is evaluated on the next pass: its policy could not be read when
-// one of its usage invoices changed.
-func (q *Queries) ScheduleDelinquency(ctx context.Context, arg ScheduleDelinquencyParams) error {
-	_, err := q.db.Exec(ctx, scheduleDelinquency,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Now,
-	)
-	return err
-}
-
-const upsertCustomerDelinquency = `-- name: UpsertCustomerDelinquency :one
-WITH previous AS (
-    SELECT state, entered_at, transition_seq
-    FROM billing.customer_delinquency
-    WHERE merchant_id = $1::uuid
-      AND customer_id = $2::uuid
-      AND currency = $3::text
-), upserted AS (
-    INSERT INTO billing.customer_delinquency AS d (
-        merchant_id, customer_id, currency, state, overdue_started_at, overdue_amount,
-        overdue_invoices, entered_at, transition_seq, evaluated_at, next_evaluation_at, created_at, updated_at)
-    VALUES (
-        $1::uuid, $2::uuid, $3::text, $4::text,
-        $5::timestamptz, $6::bigint,
-        $7::bigint, $8::timestamptz,
-        CASE WHEN $4::text = 'current' THEN 0 ELSE 1 END,
-        $8::timestamptz, $9::timestamptz, $8::timestamptz, $8::timestamptz)
-    ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
-    SET state = EXCLUDED.state,
-        overdue_started_at = EXCLUDED.overdue_started_at,
-        overdue_amount = EXCLUDED.overdue_amount,
-        overdue_invoices = EXCLUDED.overdue_invoices,
-        entered_at = CASE WHEN d.state IS DISTINCT FROM EXCLUDED.state THEN EXCLUDED.entered_at ELSE d.entered_at END,
-        transition_seq = d.transition_seq + (CASE WHEN d.state IS DISTINCT FROM EXCLUDED.state THEN 1 ELSE 0 END),
-        evaluated_at = EXCLUDED.evaluated_at,
-        next_evaluation_at = EXCLUDED.next_evaluation_at,
-        updated_at = EXCLUDED.updated_at
-    RETURNING d.state, d.overdue_started_at, d.overdue_amount, d.overdue_invoices, d.entered_at, d.transition_seq
-)
-SELECT upserted.state,
-       upserted.overdue_started_at,
-       upserted.overdue_amount,
-       upserted.overdue_invoices,
-       upserted.entered_at,
-       upserted.transition_seq,
-       COALESCE((SELECT previous.state FROM previous), '')::text AS previous_state
-FROM upserted
-`
-
-type UpsertCustomerDelinquencyParams struct {
-	MerchantID       uuid.UUID
-	CustomerID       uuid.UUID
-	Currency         string
-	State            string
-	OverdueStartedAt *time.Time
-	OverdueAmount    int64
-	OverdueInvoices  int64
-	Now              time.Time
-	NextEvaluationAt *time.Time
-}
-
-type UpsertCustomerDelinquencyRow struct {
-	State            string
-	OverdueStartedAt *time.Time
-	OverdueAmount    int64
-	OverdueInvoices  int64
-	EnteredAt        time.Time
-	TransitionSeq    int64
-	PreviousState    string
-}
-
-// One evaluation, atomic, returning BOTH the state that was there and the state
-// that is there now — the edge, which is what the signal is cut from.
-//
-// transition_seq advances only on a real change, so it is a deterministic
-// coordinate for the emitted event: two evaluators racing the same transition
-// compute the same sequence, hence the same dedupe key, hence one event.
-func (q *Queries) UpsertCustomerDelinquency(ctx context.Context, arg UpsertCustomerDelinquencyParams) (UpsertCustomerDelinquencyRow, error) {
-	row := q.db.QueryRow(ctx, upsertCustomerDelinquency,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.State,
-		arg.OverdueStartedAt,
-		arg.OverdueAmount,
-		arg.OverdueInvoices,
-		arg.Now,
-		arg.NextEvaluationAt,
-	)
-	var i UpsertCustomerDelinquencyRow
-	err := row.Scan(
-		&i.State,
-		&i.OverdueStartedAt,
-		&i.OverdueAmount,
-		&i.OverdueInvoices,
-		&i.EnteredAt,
-		&i.TransitionSeq,
-		&i.PreviousState,
-	)
-	return i, err
 }

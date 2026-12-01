@@ -116,7 +116,7 @@ def main():
         if not selection:
             parser.error("a focused run names journeys or scenarios")
         for item in selection:
-            if not re.fullmatch(r"J[0-9]{2}|OR-J[0-9]{2}-S[0-9]{2}", item):
+            if not re.fullmatch(r"J[0-9]{2}|OR-J[0-9]{2}-S[0-9]{2,}", item):
                 parser.error(f"not a journey or scenario: {item}")
     elif selection:
         parser.error("only a focused run takes --critical")

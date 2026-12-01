@@ -73,8 +73,21 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	case name == "catalog.Capacity":
 		return reflect.TypeFor[string](), true
 	case name == "billing.UpdateMerchantConfigurationParams":
-		// Its codec only enforces strictness; the members are the wire.
-		return t, true
+		type plain billing.UpdateMerchantConfigurationParams
+		type UpdateMerchantConfigurationParams struct {
+			plain
+			Profile *struct {
+				LogoURL             *string `json:"logo_url"`
+				FromEmail           *string `json:"from_email"`
+				SupportURL          *string `json:"support_url"`
+				SubscribeURL        *string `json:"subscribe_url"`
+				BillingURL          *string `json:"billing_url"`
+				TermsURL            *string `json:"terms_url"`
+				PrivacyURL          *string `json:"privacy_url"`
+				StatementDescriptor *string `json:"statement_descriptor"`
+			} `json:"profile,omitempty"`
+		}
+		return reflect.TypeFor[UpdateMerchantConfigurationParams](), true
 	case strings.HasPrefix(name, "catalog.Field["):
 		// A declared, omitted or null value: T on the wire, an int64 (money)
 		// as a decimal string.
@@ -359,10 +372,19 @@ func newModel(fsys fs.FS, list []routes.Route) (*model, error) {
 				}
 			}
 			for _, reply := range r.Responses {
-				if reply.Body != nil {
-					if err := visit(reflect.TypeOf(reply.Body), false); err != nil {
+				body := reply.Body
+				if stream, ok := body.(routes.Stream); ok && stream.Item != nil {
+					body = stream.Item
+				}
+				if body != nil {
+					if err := visit(reflect.TypeOf(body), false); err != nil {
 						return fmt.Errorf("%s response: %w", r.Key(), err)
 					}
+				}
+			}
+			for _, key := range errorMetadataKeys(r) {
+				if err := visit(reflect.TypeOf(r.ErrorMetadata[key]), false); err != nil {
+					return fmt.Errorf("%s error metadata %s: %w", r.Key(), key, err)
 				}
 			}
 		}
@@ -488,6 +510,16 @@ func (e *enumIndex) of(t reflect.Type) []string {
 	sort.Strings(out)
 	e.values[key] = out
 	return out
+}
+
+// errorMetadataKeys lists a route's declared error.metadata members, sorted.
+func errorMetadataKeys(r routes.Route) []string {
+	keys := make([]string, 0, len(r.ErrorMetadata))
+	for key := range r.ErrorMetadata {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // pathParams lists a route path's {wildcards}.

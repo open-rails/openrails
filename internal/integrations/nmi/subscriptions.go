@@ -58,6 +58,8 @@ type ManualRebillResponse struct {
 	// (0 when approved or unavailable). Used by dunning to distinguish hard
 	// declines (stop retries) from soft declines (keep retrying).
 	ResponseCode int
+	// ResponseText is the gateway's responsetext of a refusal.
+	ResponseText string
 	// AVSResponse and CVVResponse are the gateway's verification letters.
 	AVSResponse, CVVResponse string
 }
@@ -163,10 +165,62 @@ func (c *NMIClient) UpdateSubscriptionPaymentSource(ctx context.Context, subscri
 		return err
 	}
 	if !isDirectResponseApproved(output) {
-		return fmt.Errorf("failed to update subscription payment source: %s", responseText(output, response))
+		err := fmt.Errorf("failed to update subscription payment source: %s", responseText(output, response))
+		if UncertainResponseCode(parseMobiusResponseCode(output)) {
+			return ambiguous(err)
+		}
+		return err
 	}
 
 	return nil
+}
+
+// SetRecurringSubscriptionPaused pauses or resumes a schedule through classic
+// Direct Post (recurring=update_subscription, paused_subscription): v5 has no
+// live subscription-update route (see UpdateRecurringSubscription). A paused
+// schedule charges nothing until resumed. An absolute set, safe to re-send.
+func (c *NMIClient) SetRecurringSubscriptionPaused(ctx context.Context, subscriptionID string, paused bool) error {
+	if err := c.checkConfiguration(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(subscriptionID) == "" {
+		return errors.New("subscription ID is required")
+	}
+	values := url.Values{
+		"recurring":           {"update_subscription"},
+		"security_key":        {c.SecurityKey},
+		"subscription_id":     {subscriptionID},
+		"paused_subscription": {strconv.FormatBool(paused)},
+	}
+	response, err := c.sendDirectRequest(ctx, values)
+	if err != nil {
+		return err
+	}
+	output, err := parseDirectResponse(response)
+	if err != nil {
+		return err
+	}
+	if !isDirectResponseApproved(output) {
+		err := fmt.Errorf("failed to set subscription paused=%t: %s", paused, responseText(output, response))
+		if UncertainResponseCode(parseMobiusResponseCode(output)) {
+			return ambiguous(err)
+		}
+		return err
+	}
+	return nil
+}
+
+// Paused reports a schedule NMI holds paused: it charges nothing.
+func (s V5Subscription) Paused() bool {
+	switch v := s.PausedSubscription.(type) {
+	case bool:
+		return v
+	case string:
+		return v == "1" || strings.EqualFold(v, "true")
+	case float64:
+		return v != 0
+	}
+	return false
 }
 
 // ErrProviderReadOnly is returned by every NMI mutation when the provider is
@@ -254,6 +308,7 @@ func (c *NMIClient) AttemptManualRebill(ctx context.Context, params ManualRebill
 		TransactionID: strings.TrimSpace(output.Get("transactionid")),
 		ErrorMessage:  rejection.Error(),
 		ResponseCode:  parseMobiusResponseCode(output),
+		ResponseText:  strings.TrimSpace(output.Get("responsetext")),
 		AVSResponse:   strings.TrimSpace(output.Get("avsresponse")),
 		CVVResponse:   strings.TrimSpace(output.Get("cvvresponse")),
 	}

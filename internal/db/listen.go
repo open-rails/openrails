@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 const (
@@ -30,13 +32,27 @@ type Listener struct {
 	Connected func(ctx context.Context)
 	// Notified runs for each notification on Channel.
 	Notified func(ctx context.Context, payload string)
-	// Interrupted reports why the session ended before a redial.
+	// Interrupted reports the interruption that starts an outage; the redials
+	// failing until a session listens again are logged at debug.
 	Interrupted func(ctx context.Context, err error)
 }
 
 // Listen holds l on a session of its own until ctx ends, redialing with
-// backoff after any failure, a failed ping included.
+// backoff after any failure, a failed ping included. The session that
+// listens again after an outage is logged once.
 func (d *DB) Listen(ctx context.Context, l Listener) {
+	log := logx.Or(d.Log)
+	down := false
+	connected := l.Connected
+	l.Connected = func(ctx context.Context) {
+		if down {
+			down = false
+			log.InfoContext(ctx, "notifications listen again", "channel", l.Channel)
+		}
+		if connected != nil {
+			connected(ctx)
+		}
+	}
 	wait := listenRetry
 	for ctx.Err() == nil {
 		listening, err := d.listenOnce(ctx, l)
@@ -46,9 +62,13 @@ func (d *DB) Listen(ctx context.Context, l Listener) {
 		if listening {
 			wait = listenRetry
 		}
-		if l.Interrupted != nil {
+		switch {
+		case down:
+			log.DebugContext(ctx, "notifications still interrupted; reconnecting", logx.Err(err), "channel", l.Channel)
+		case l.Interrupted != nil:
 			l.Interrupted(ctx, err)
 		}
+		down = true
 		select {
 		case <-ctx.Done():
 			return

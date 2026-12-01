@@ -36,7 +36,7 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 	finished := finishPass(t, fleet, kind, func() []int64 {
 		ids := make([]int64, 0, copies)
 		for range copies {
-			job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: registeredQueue(kind)})
+			job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: openrails.QueueBilling})
 			require.NoError(t, err)
 			ids = append(ids, job.Job.ID)
 		}
@@ -58,14 +58,6 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 			}
 		}
 	}
-}
-
-// registeredQueue is the queue OpenRails serves kind on.
-func registeredQueue(kind string) string {
-	if kind == "openrails.nmi_history" {
-		return "nmi_history"
-	}
-	return openrails.QueueBilling
 }
 
 func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *billing.Subscription, due time.Time) {
@@ -245,9 +237,9 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", UnitAmount: 50_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		newPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		require.NotEqual(t, sub.PriceID, newPrice.ID)
+		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()
 		renewalSettled(t, a, p, sub, due)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)

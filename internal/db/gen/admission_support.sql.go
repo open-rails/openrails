@@ -75,7 +75,6 @@ FROM (
     SELECT a.currency AS code FROM billing.ledger_accounts a WHERE a.merchant_id = $1::uuid AND a.customer_id IS NULL
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = $1::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL
-    UNION ALL SELECT c.price ->> 'currency' FROM billing.catalog_rate_cards c WHERE c.merchant_id = $1::uuid
     UNION ALL SELECT l.unit FROM billing.ledger_units l WHERE l.merchant_id = $1::uuid
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL($2::text[])
@@ -116,7 +115,6 @@ SELECT DISTINCT u.code::text AS code
 FROM (
     SELECT p.currency AS code FROM billing.prices p WHERE p.merchant_id = $1::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL
-    UNION ALL SELECT c.price ->> 'currency' FROM billing.catalog_rate_cards c WHERE c.merchant_id = $1::uuid
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL($2::text[])
   AND NOT EXISTS (SELECT 1 FROM billing.ledger_units l WHERE l.merchant_id = $1::uuid AND l.unit = u.code)
@@ -169,7 +167,7 @@ type SetCustomerBillingPolicyParams struct {
 // budget_reservations + FOR UPDATE) was removed in the #513 hard cut — budget
 // accounting now lives in the Redis spendgate.
 // The customer's own billing policy, by its name in the merchant's settings:
-// staff's lever for one payer, beating the tier and the default. NULL clears it.
+// staff's lever for one customer, beating the tier and the default. NULL clears it.
 func (q *Queries) SetCustomerBillingPolicy(ctx context.Context, arg SetCustomerBillingPolicyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setCustomerBillingPolicy, arg.Policy, arg.MerchantID, arg.CustomerID)
 	if err != nil {

@@ -18,11 +18,13 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,6 +35,57 @@ type solanaWorld struct {
 	node                     *solanafake.Node
 	treasury, payer, cranker *solanago.Wallet
 	wire                     *solanaWire
+	timers                   *timerSeam
+}
+
+// timerSeam is the world's clock with a seam where a sleeper arms its timer
+// from a reading of the clock it took a query earlier: a clock moved in
+// between leaves the sleeper armed past the new time.
+type timerSeam struct {
+	*clockwork.FakeClock
+	mu    sync.Mutex
+	armed time.Time
+	held  *heldArming
+}
+
+type heldArming struct{ arrived, release chan struct{} }
+
+func (c *timerSeam) NewTimer(d time.Duration) clockwork.Timer {
+	c.mu.Lock()
+	held := c.held
+	c.held, c.armed = nil, time.Now()
+	c.mu.Unlock()
+	if held != nil {
+		close(held.arrived)
+		<-held.release
+	}
+	return c.FakeClock.NewTimer(d)
+}
+
+// holdArming parks the next sleeper's arming, once none has armed for half a
+// second so the sleeper has no wake pending; wake makes it arm. It returns the
+// release.
+func (c *timerSeam) holdArming(t *testing.T, wake func()) func() {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return !c.armed.IsZero() && time.Since(c.armed) > 500*time.Millisecond
+	}, 10*time.Second, 20*time.Millisecond, "the poller sleeps")
+	held := &heldArming{arrived: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(held.release) }) }
+	t.Cleanup(release)
+	c.mu.Lock()
+	c.held = held
+	c.mu.Unlock()
+	wake()
+	select {
+	case <-held.arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the poller never armed its sleep")
+	}
+	return release
 }
 
 type solanaWire struct {
@@ -215,6 +268,8 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		w.clock.Advance(-30 * 24 * time.Hour)
 		w.clock.Advance(w.clock.Now().Truncate(time.Second).Sub(w.clock.Now()))
 		s.node.SetClock(w.clock.Now)
+		s.timers = &timerSeam{FakeClock: w.clock}
+		w.deps.Clock = s.timers
 		w.posture = "full"
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		if option.fx != nil {
@@ -241,6 +296,20 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 	return s
 }
 
+// wakePoller rings the Solana Pay poller, as a rescheduled reference does.
+func (s *solanaWorld) wakePoller(t *testing.T) {
+	_, err := s.pool.Exec(context.Background(), "SELECT pg_notify($1, '')", "openrails_solana_pay:"+s.schema)
+	assert.NoError(t, err)
+}
+
+// advance moves the clock by d. The poller arms its sleep from a reading of
+// the clock it took a query earlier, so a move in between leaves it asleep
+// past the new time: a moved clock wakes it, as wakeOperations wakes River's.
+func (s *solanaWorld) advance(t *testing.T, d time.Duration) {
+	s.clock.Advance(d)
+	s.wakePoller(t)
+}
+
 func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	t.Helper()
 	ownership := catalog.OwnershipConsumable
@@ -249,7 +318,7 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	}
 	p, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: ownership, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
-	priceInput := billing.CreatePriceParams{ProductID: p.ID, UnitAmount: 10_000_000, Currency: "USD", SellVia: []catalog.SellVia{catalog.SellViaSolana}}
+	priceInput := billing.CreatePriceParams{ProductID: p.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}}
 	if recurring {
 		priceInput.BillingIntervalHours = ptr(168)
 		priceInput.AccessDurationHours = ptr(168)
@@ -383,6 +452,53 @@ func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.
 }
 
 func TestSolanaContracts(t *testing.T) {
+	t.Run("OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		s.walletTransaction(t, invoice)
+		reference := invoice.Payment.NextAction.Payload["reference"]
+		table := pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()
+		var created, next time.Time
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT created_at, next_poll_at FROM "+table+" WHERE reference = $1", reference).Scan(&created, &next))
+		require.WithinDuration(t, created, next, 3*time.Second)
+		sequence := pgx.Identifier{s.schema, "scan_progress_writes"}.Sanitize()
+		function := pgx.Identifier{s.schema, "count_scan_progress_writes"}.Sanitize()
+		_, err := s.pool.Exec(t.Context(), "CREATE SEQUENCE "+sequence+"; CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('"+sequence+"'); RETURN NEW; END $$; CREATE TRIGGER count_scan_progress_writes AFTER UPDATE OF seen_until, scan_stack, scan_below ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+function+"()")
+		require.NoError(t, err)
+		startFleet(t, s.world)
+		for _, step := range []struct {
+			age, interval time.Duration
+		}{{0, 3 * time.Second}, {2 * time.Minute, 12 * time.Second}, {10 * time.Minute, 30 * time.Second}} {
+			at := created.Add(step.age)
+			reads := s.wire.historyReads(reference)
+			switch step.age {
+			case 0:
+				reads = 0
+			case 2 * time.Minute:
+				// The clock moves after the poller read it and before it arms
+				// its sleep: it sleeps past the move until woken.
+				release := s.timers.holdArming(t, func() { s.wakePoller(t) })
+				s.advance(t, at.Sub(s.clock.Now()))
+				release()
+			default:
+				s.advance(t, at.Sub(s.clock.Now()))
+			}
+			require.Eventually(t, func() bool {
+				if s.clock.Now().Before(at.Add(time.Second)) {
+					s.advance(t, 100*time.Millisecond)
+				}
+				err := s.pool.QueryRow(t.Context(), "SELECT next_poll_at FROM "+table+" WHERE reference = $1", reference).Scan(&next)
+				return err == nil && s.wire.historyReads(reference) > reads && next.After(s.clock.Now()) && next.Before(at.Add(45*time.Second))
+			}, 10*time.Second, 20*time.Millisecond)
+			require.WithinDuration(t, at.Add(step.interval), next, 2*time.Second, "reference age %s", step.age)
+			if step.age == 0 {
+				require.LessOrEqual(t, next.Sub(s.clock.Now()), 3*time.Second)
+			}
+		}
+		var called bool
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT is_called FROM "+sequence).Scan(&called))
+		require.False(t, called, "an idle read writes no scan progress")
+	})
 	t.Run("OR-J37-S02/signed-pull-survives-process-death-before-network-submission", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
@@ -522,7 +638,7 @@ func TestSolanaContracts(t *testing.T) {
 			s := newSolanaWorld(t, false, solanaFixtureOptions{network: "mainnet"})
 			product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "wrong-chain", DisplayName: "Wrong chain"})
 			require.NoError(t, err)
-			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 			require.NoError(t, err)
 			status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))

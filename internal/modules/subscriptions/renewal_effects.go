@@ -67,7 +67,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
 	}
 	if !effects.PreserveLifecycle && effects.PeriodEnd.After(s.now().UTC()) {
-		if err := pushRenewalGrace(ctx, d, entitlementsService, sub, effects.PeriodStart, effects.PeriodEnd); err != nil {
+		if err := pushRenewalGrace(ctx, d, entitlementsService, sub, &effects.PeriodStart, effects.PeriodEnd); err != nil {
 			return nil, err
 		}
 	}

@@ -1,11 +1,46 @@
 package subscriptions
 
 import (
+	"context"
+
 	"github.com/open-rails/openrails/billing"
+	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
+
+// renewalAmountDue is what a failed renewal of sub asked of the member, for
+// its notices: the accepted engine terms, else its price for its seats; nil
+// when unknown.
+func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *models.Subscription, failure *FailMembershipParams) (*int64, catalogwire.Currency) {
+	if p := failure.Prepared; p != nil {
+		amount := p.Amount
+		return &amount, catalogwire.Currency(p.Currency)
+	}
+	price := sub.Price
+	if price == nil || price.ID != sub.PriceID {
+		var err error
+		if price, err = prices.GetByID(ctx, sub.PriceID); err != nil {
+			return nil, ""
+		}
+	}
+	amount, err := SeatAmount(price.Amount, sub.Quantity)
+	if err != nil {
+		return nil, ""
+	}
+	return &amount, catalogwire.Currency(price.Currency)
+}
+
+// UnpaidEndOptions are the notice options of sub's end for failure to pay
+// that no decline of its own ended (a renewal unpaid past the resume
+// cutoff): the reason, and the renewal it did not pay.
+func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) EffectOptions {
+	amount, currency := renewalAmountDue(ctx, catalog.NewPriceService(d), sub, &FailMembershipParams{})
+	return EffectOptions{EndedReason: PremiumEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
+}
 
 // subscriptionFailureNotice describes the committed collection decision. It
 // never derives a retry promise from a decline code alone.

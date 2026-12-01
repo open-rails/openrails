@@ -61,7 +61,6 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
     const low = await c.setLowBalanceLine({
       currency: "usd",
       amount: "25000000",
-      runwayHours: 4,
     })
     const changed = await c.getAccount()
     const usage = await c.getUsage({
@@ -105,7 +104,6 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
   expect(facts.low).toMatchObject({
     currency: "USD",
     amount: "25000000",
-    runway_hours: 4,
     source: "customer",
   })
   expect(facts.changed.low_balance_lines).toContainEqual(facts.low)
@@ -428,10 +426,10 @@ test("OR-UI-03: invalid checkout reporting retains typed errors", async ({
   )
 })
 
-test("OR-UI-07: supported card deletion removes actual NMI custody", async ({
+test("OR-UI-07: double clicks and a lost response reuse the NMI card removal", async ({
   page,
 }) => {
-  const result = await page.evaluate(async () => {
+  const saved = await page.evaluate(async () => {
     const f = window.fixture
     if (!f.nmiToken || !f.nmiPSP || !f.nmiCardToken)
       throw new Error("the actual NMI wire fixture is required")
@@ -441,14 +439,43 @@ test("OR-UI-07: supported card deletion removes actual NMI custody", async ({
       token: f.nmiCardToken,
       billing_details: { address: { country: "US", postal_code: "10001" } },
     })
-    const before = await client.listPaymentMethods()
-    await client.removePaymentMethod(saved.id)
-    const after = await client.listPaymentMethods()
-    return { saved, before, after }
+    window.showPaymentMethods(client)
+    return saved
   })
-  expect(result.saved.card).toMatchObject({ brand: "visa", last4: "5454" })
-  expect(result.before.data.map((method) => method.id)).toEqual([
-    result.saved.id,
-  ])
-  expect(result.after.data).toEqual([])
+  expect(saved.card).toMatchObject({ brand: "visa", last4: "5454" })
+  const row = page.getByTestId("payment-method-row")
+  await expect(row).toContainText("5454")
+  let removalRequests = 0
+  const responseStatuses: number[] = []
+  await page.route(
+    `**/__nmi/v1/me/payment-methods/${saved.id}`,
+    async (route) => {
+      if (route.request().method() !== "DELETE") return route.continue()
+      const first = ++removalRequests === 1
+      const response = await route.fetch()
+      responseStatuses.push(response.status())
+      if (first) return route.abort("failed")
+      await route.fulfill({ response })
+    }
+  )
+  await row.getByRole("button", { name: /Remove/ }).click()
+  const dialog = page.getByRole("alertdialog")
+  await dialog
+    .getByRole("button", { name: "Remove card" })
+    .evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Card removal could not be confirmed"
+  )
+  expect(removalRequests).toBe(1)
+  expect(responseStatuses).toEqual([204])
+  await expect(row).toBeVisible()
+  await dialog.getByRole("button", { name: "Retry removal" }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(row).toHaveCount(0)
+  await expect(page.getByText("Card removed.")).toBeVisible()
+  expect(removalRequests).toBe(2)
+  expect(responseStatuses).toEqual([204, 204])
 })

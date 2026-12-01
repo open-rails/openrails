@@ -6,20 +6,19 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
-	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Host-owned usage meters and rate cards.
+// Host-owned usage meters.
 
-// EnsureUsageMeter idempotently upserts a catalog meter.
-func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.Meter) error {
+// EnsureUsageMeter idempotently upserts a catalog meter. Catalog application
+// validates the meter's price after writing all related Price changes.
+func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.Meter, checkPrice bool) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("money service not initialized")
 	}
@@ -67,150 +66,24 @@ func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.
 			if active {
 				return ErrMeterInUse
 			}
-			if err := validateUsageMeterRateCardContracts(ctx, queries, tid.UUID(), meter); err != nil {
-				return err
+			if checkPrice {
+				if err := ValidateMeteredPriceForMeter(ctx, queries, tid.UUID(), meter); err != nil {
+					return err
+				}
 			}
 		}
-		if err := queries.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
-			MerchantID:    tid.UUID(),
-			MeterKey:      meter.Key,
-			EventType:     meter.EventType,
-			ValueProperty: meter.ValueProperty,
-			Aggregation:   string(meter.Aggregation),
-			Unit:          meter.Unit,
-			GroupBy:       groupByJSON,
+		if _, err := catalogrev.Write(ctx, queries, tid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
+				MerchantID:    tid.UUID(),
+				MeterKey:      meter.Key,
+				EventType:     meter.EventType,
+				ValueProperty: meter.ValueProperty,
+				Aggregation:   string(meter.Aggregation),
+				Unit:          meter.Unit,
+				GroupBy:       groupByJSON,
+			})
 		}); err != nil {
 			return fmt.Errorf("%s: %w", operation, err)
-		}
-		return nil
-	})
-}
-
-// UsageRateCardInput declares a meter's usage rate card under the product
-// whose invoices carry it.
-type UsageRateCardInput struct {
-	ProductID *uuid.UUID
-	MeterKey  string
-	Filter    map[string][]string
-	Price     catalog.RatePrice
-	Allowance *catalog.Allowance
-}
-
-// SetUsageRateCard upserts a meter's in_arrears usage rate card.
-func (s *MoneyService) SetUsageRateCard(ctx context.Context, in UsageRateCardInput) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("money service not initialized")
-	}
-	meterKey := in.MeterKey
-	if err := syntax.ValidateApplicationKey(meterKey, "meter"); err != nil {
-		return invalidUsageRateCard(err)
-	}
-	if in.ProductID == nil || *in.ProductID == uuid.Nil {
-		return invalidUsageRateCard(fmt.Errorf("product_id required for a rate card"))
-	}
-	if err := catalogrules.ValidateUsagePrice("usage rate card", &in.Price); err != nil {
-		return invalidUsageRateCard(err)
-	}
-	if in.Price.Currency == "" {
-		return invalidUsageRateCard(fmt.Errorf("usage rate card: currency is required"))
-	}
-	if err := moneyutil.ValidateBalanceCurrency(string(in.Price.Currency)); err != nil {
-		return invalidUsageRateCard(err)
-	}
-	if err := catalogrules.ValidateUsageAllowance("usage rate card", in.Price, in.Allowance); err != nil {
-		return invalidUsageRateCard(err)
-	}
-	if err := catalogrules.ValidateFilter("usage rate card", &in.Filter); err != nil {
-		return invalidUsageRateCard(err)
-	}
-	priceJSON, err := json.Marshal(in.Price)
-	if err != nil {
-		return fmt.Errorf("encode rate card price: %w", err)
-	}
-	var allowanceJSON []byte
-	if in.Allowance != nil {
-		if allowanceJSON, err = json.Marshal(in.Allowance); err != nil {
-			return fmt.Errorf("encode rate card allowance: %w", err)
-		}
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		queries := gen.New(tx)
-		meter, err := loadUsageMeterForRateCard(ctx, tx, tid.UUID(), meterKey)
-		if err != nil {
-			return err
-		}
-		if err := catalogrules.ValidateMeterPrice("usage rate card", meter.Aggregation, in.Price); err != nil {
-			return invalidUsageRateCard(err)
-		}
-		if err := catalogrules.ValidateDimensions("usage rate card", meter.GroupBy, in.Filter, &in.Price); err != nil {
-			return invalidUsageRateCard(err)
-		}
-		if err := ensureActiveProduct(ctx, tx, tid.UUID(), *in.ProductID); err != nil {
-			return err
-		}
-		if err := queries.LockUsageRateCardProduct(
-			ctx,
-			tid.UUID().String()+":"+in.ProductID.String(),
-		); err != nil {
-			return fmt.Errorf("lock rate card product: %w", err)
-		}
-		filterJSON, err := json.Marshal(in.Filter)
-		if err != nil {
-			return fmt.Errorf("encode rate card filter: %w", err)
-		}
-		if err := queries.UpsertUsageRateCard(ctx, gen.UpsertUsageRateCardParams{
-			MerchantID: tid.UUID(),
-			ProductID:  in.ProductID,
-			MeterKey:   meterKey,
-			Filter:     filterJSON,
-			Allowance:  allowanceJSON,
-			Price:      priceJSON,
-		}); err != nil {
-			return fmt.Errorf("upsert default usage rate card: %w", err)
-		}
-		return nil
-	})
-}
-
-// DeleteDefaultUsageRateCard removes a meter's rate card.
-func (s *MoneyService) DeleteDefaultUsageRateCard(ctx context.Context, meterKey string) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("money service not initialized")
-	}
-	if err := syntax.ValidateApplicationKey(meterKey, "meter"); err != nil {
-		return err
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := loadUsageMeterForRateCard(ctx, tx, tid.UUID(), meterKey); err != nil {
-			return err
-		}
-		queries := gen.New(tx)
-		exists, err := queries.DefaultUsageRateCardExists(
-			ctx,
-			gen.DefaultUsageRateCardExistsParams{
-				MerchantID: tid.UUID(),
-				MeterKey:   meterKey,
-			},
-		)
-		if err != nil {
-			return fmt.Errorf("load default usage rate card: %w", err)
-		}
-		if !exists {
-			return ErrDefaultRateCardNotFound
-		}
-		if err := queries.DeleteDefaultUsageRateCard(ctx, gen.DeleteDefaultUsageRateCardParams{
-			MerchantID: tid.UUID(),
-			MeterKey:   meterKey,
-		}); err != nil {
-			return fmt.Errorf("delete default usage rate card: %w", err)
 		}
 		return nil
 	})

@@ -6,7 +6,6 @@ package attempts
 import (
 	"context"
 	"errors"
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -107,6 +106,9 @@ type Attempt struct {
 	// Sent is the mandate whose lineage the attempt referenced, nil for a
 	// storing transaction or a purchase.
 	Sent *charge.Mandate
+	// ClientNetwork is the keyed hash of the network the customer attempted
+	// from (abuse.FailureLedger.Network), empty when none was present.
+	ClientNetwork string
 }
 
 // Cycle is one expected rebill: the subscription's paid period that came due
@@ -114,8 +116,15 @@ type Attempt struct {
 type Cycle struct {
 	SubscriptionID uuid.UUID
 	DueAt          time.Time
-	// Quantity is the seats the cycle bills; nil unless per seat.
-	Quantity *int
+	// Terms is what the cycle bills, nil for the attempt's own amount and
+	// currency.
+	Terms *CycleTerms
+}
+
+// CycleTerms is what a cycle bills: the subscription's terms.
+type CycleTerms struct {
+	Amount   int64
+	Currency string
 }
 
 // RebillKind is a cycle charge's kind: the customer paying now, the cycle's
@@ -152,7 +161,8 @@ var (
 )
 
 // Record writes an attempt once: a replay with the same transaction id, or the
-// same operation step, is a no-op.
+// same operation step, is a no-op. A host's report of the same transaction
+// gives way to it.
 func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if q == nil || a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PSPID == uuid.Nil || a.Kind == "" || a.At.IsZero() {
 		return errors.New("attempt: merchant, customer, PSP, kind and time are required")
@@ -166,6 +176,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
 		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
+		ClientNetwork: optional(a.ClientNetwork),
 	}
 	c := cardOf(a.Answer)
 	row.CardBin, row.CardBrand, row.CardLast4, row.AvsResult, row.CvvResult, row.IssuerCode, row.IssuerText = c.bin, c.brand, c.last4, c.avs, c.cvv, c.issuerCode, c.issuerText
@@ -209,13 +220,19 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		row.AdviceCode, row.NetworkAdviceCode = optional(truncate(a.Answer.Advice, 32)), optional(truncate(a.Answer.NetworkAdvice, 8))
 	}
 	if a.Cycle != nil {
-		if row.Currency == nil || row.Owner == string(OwnerNone) || a.Cycle.Quantity != nil && (*a.Cycle.Quantity < 1 || *a.Cycle.Quantity > math.MaxInt32) {
+		terms := CycleTerms{Amount: a.Amount}
+		if row.Currency != nil {
+			terms.Currency = *row.Currency
+		}
+		if a.Cycle.Terms != nil {
+			terms = *a.Cycle.Terms
+		}
+		if terms.Currency == "" || row.Owner == string(OwnerNone) {
 			return errors.New("attempt: a rebill needs its currency and owner")
 		}
 		cycle, err := q.UpsertRebillCycle(ctx, gen.UpsertRebillCycleParams{
 			ID: uuidutil.NewV7(), MerchantID: a.MerchantID, SubscriptionID: a.Cycle.SubscriptionID, CustomerID: a.CustomerID, PspID: a.PSPID,
-			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: a.Amount, Currency: *row.Currency,
-			Quantity: models.IntPtrTo32(a.Cycle.Quantity),
+			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: terms.Amount, Currency: strings.ToUpper(terms.Currency),
 		})
 		if err != nil {
 			return err
@@ -251,8 +268,10 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 			}
 		}
 	}
-	_, err := q.InsertPaymentAttempt(ctx, row)
-	return err
+	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
+		return err
+	}
+	return nil
 }
 
 // card is an answer's card and issuer columns, as stored.

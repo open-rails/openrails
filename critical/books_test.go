@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 func TestBooks(t *testing.T) {
@@ -44,14 +45,14 @@ func TestBooks(t *testing.T) {
 		booksOpen(t, w, mid, "USD")
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 			for _, a := range books.Chart() {
-				var cust, p *uuid.UUID
+				r := books.Ref{Type: a.Type}
 				switch a.Scope {
 				case books.Customer:
-					cust = &c
+					r.Customer = &c
 				case books.PSP:
-					p = &psp
+					r.PSP = &psp
 				}
-				if _, _, err := books.EnsureAccount(ctx, q, mid, a.Type, "USD", cust, p); err != nil {
+				if _, _, err := books.EnsureAccount(ctx, q, mid, r, "USD"); err != nil {
 					return err
 				}
 			}
@@ -309,7 +310,7 @@ func TestBooks(t *testing.T) {
 			var id uuid.UUID
 			require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 				var err error
-				id, _, err = books.EnsureAccount(ctx, q, mid, typ, currency, customer, nil)
+				id, _, err = books.EnsureAccount(ctx, q, mid, books.Ref{Type: typ, Customer: customer}, currency)
 				return err
 			}))
 			return id
@@ -320,7 +321,7 @@ func TestBooks(t *testing.T) {
 		before := booksSnapshot(t, w)
 
 		// The database refuses each, whichever writer inserts it.
-		insert := "INSERT INTO " + booksTable(w, "ledger_transfers") + " (merchant_id, book, debit_account_id, credit_account_id, amount, currency, transfer_type, allow_debit_negative_up_to, operation, source, source_id, customer_id, effective_at) VALUES ($1, $2, $3, $4, 100, $5, $6, 0, 'critical', 'critical', $7, $8, now())"
+		insert := "INSERT INTO " + booksTable(w, "ledger_transfers") + " (merchant_id, book, debit_account_id, credit_account_id, amount, currency, transfer_type, operation, source, source_id, customer_id, effective_at) VALUES ($1, $2, $3, $4, 100, $5, $6, 'critical', 'critical', $7, $8, now())"
 		for _, bad := range []struct {
 			name, book    string
 			debit, credit uuid.UUID
@@ -338,10 +339,6 @@ func TestBooks(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), insert, mid, bad.book, bad.debit, bad.credit, bad.currency, bad.typ, bad.name, bad.customer)
 			require.ErrorContains(t, err, bad.refusal, bad.name)
 		}
-
-		// A general-ledger transfer carries no floor.
-		_, err := w.pool.Exec(t.Context(), strings.Replace(insert, "$6, 0,", "$6, 5,", 1), mid, "general", receivable, revenue, "USD", "usage_accrued", "floor", &a)
-		require.ErrorContains(t, err, "ledger_transfers_general_floor_check")
 
 		// The units book's writer reaches the same refusals.
 		for _, bad := range []struct {
@@ -378,7 +375,7 @@ func TestBooks(t *testing.T) {
 
 		// The general ledger is opened outside business transactions, never
 		// inside one.
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		require.ErrorIs(t, booksRawTx(t, w, func(ctx context.Context, _ pgx.Tx, _ *gen.Queries) error {
 			return books.Open(ctx, database.DataPool(), mid, "EUR")
@@ -403,7 +400,7 @@ func TestBooks(t *testing.T) {
 		}
 		breach := func() (status string, findings int) {
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT max(status), count(*) FROM "+booksTable(w, "reconciliation_findings")+
-				" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND subject_key='unapplied_cash/USD'", mid).Scan(&status, &findings))
+				" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND cause_key='unapplied_cash/USD'", mid).Scan(&status, &findings))
 			return status, findings
 		}
 		require.NoError(t, draw("unfunded"))
@@ -433,8 +430,9 @@ func TestBooks(t *testing.T) {
 			return err
 		}))
 		var customerBreach string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+booksTable(w, "reconciliation_findings")+
-			" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND subject_key=$2", mid, "usage_receivable/USD/"+a.String()).Scan(&customerBreach))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT f.status FROM "+booksTable(w, "reconciliation_findings")+" f JOIN "+booksTable(w, "finding_subjects")+
+			" s ON s.merchant_id=f.merchant_id AND s.finding_id=f.id WHERE f.merchant_id=$1 AND f.finding_type='books.sign_breach' AND f.cause_key='usage_receivable/USD' AND s.subject_key=$2",
+			mid, "customer:"+a.String()).Scan(&customerBreach))
 		require.Equal(t, "requires_review", customerBreach)
 		output, err = hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
@@ -610,28 +608,44 @@ func TestBooks(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		w := a.world
 		mid := w.alpha.MerchantID().UUID()
-		price := ccbillMemberPrice(t, a.alpha)
-		res, err := a.alpha.ImportBilling(t.Context(), ccbillBook(price, a.clock.Now().UTC().Truncate(time.Second), 0, 2))
-		require.NoError(t, err)
-		require.Len(t, res.Imported, 2, "%v", res.Reasons)
-		rows, err := w.pool.Query(t.Context(), "SELECT id, customer_id FROM "+booksTable(w, "subscriptions")+" WHERE merchant_id=$1 ORDER BY id", mid)
-		require.NoError(t, err)
+		ccbillMemberPrice(t, a.alpha)
+		var price, product, psp uuid.UUID
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id, product_id, provider_psp_id FROM "+booksTable(w, "prices")+" WHERE merchant_id=$1 AND key='ccbill-monthly'", mid).Scan(&price, &product, &psp))
+		// Two members CCBill bills, read started a cycle ago and paid through
+		// five days on, written as a read lands them: each adds MRR.
+		now := a.clock.Now().UTC().Truncate(time.Second)
 		type member struct{ Sub, Customer uuid.UUID }
-		members, err := pgx.CollectRows(rows, pgx.RowToStructByPos[member])
-		require.NoError(t, err)
-		require.Len(t, members, 2)
+		var members []member
+		for i := range 2 {
+			m := member{Customer: uuid.New()}
+			require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
+				if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", mid, m.Customer); err != nil {
+					return err
+				}
+				_, err := subscriptionlog.WriteIDs(ctx, q, mid, nil, subscriptionlog.By(ctx, ""), func(*gen.Queries) ([]uuid.UUID, error) {
+					// No issuer's range starts with 9: no id reads as a card number.
+					err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+						" started_at, current_period_starts_at, current_period_ends_at, provider_read_at) VALUES ($1, $2, $3, $4, 'active', 'ccbill', 'provider', $5, $6, $7, $7, $8, $9) RETURNING id",
+						mid, m.Customer, product, price, fmt.Sprintf("9%017d", i), psp, now.Add(-25*24*time.Hour), now.Add(5*24*time.Hour), now).Scan(&m.Sub)
+					return []uuid.UUID{m.Sub}, err
+				})
+				return err
+			}))
+			members = append(members, m)
+		}
 		booksOpen(t, w, mid, "USD")
 		// A CCBill membership holds no seats (subscriptions_quantity_check):
 		// its MRR changes with its price, here to one twice the member's.
-		var product uuid.UUID
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT product_id FROM "+booksTable(w, "subscriptions")+" WHERE merchant_id=$1 AND id=$2", mid, members[0].Sub).Scan(&product))
-		_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: billing.ProductID(product), Key: "ccbill-double", PSP: "ccbill", FlexID: "critical-double-flex",
+		_, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: billing.ProductID(product), Key: "ccbill-double", PSP: "ccbill", FlexID: "critical-double-flex",
 			Currency: "USD", UnitAmount: ptr(int64(2 * ccbillMemberMRR)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		var double uuid.UUID
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "prices")+" WHERE merchant_id=$1 AND product_id=$2 AND key='ccbill-double'", mid, product).Scan(&double))
-		seat := func(ctx context.Context, tx pgx.Tx, sub uuid.UUID) error {
-			_, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "subscriptions")+" SET price_id=$3, updated_at=now() WHERE merchant_id=$1 AND id=$2", mid, sub, double)
+		seat := func(ctx context.Context, tx pgx.Tx, q *gen.Queries, sub uuid.UUID) error {
+			_, err := subscriptionlog.WriteIDs(ctx, q, mid, []uuid.UUID{sub}, subscriptionlog.By(ctx, ""), func(*gen.Queries) ([]uuid.UUID, error) {
+				_, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "subscriptions")+" SET price_id=$3, updated_at=now() WHERE merchant_id=$1 AND id=$2", mid, sub, double)
+				return []uuid.UUID{sub}, err
+			})
 			return err
 		}
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
@@ -649,14 +663,14 @@ func TestBooks(t *testing.T) {
 			if err := booksAccrue(ctx, q, w, mid, members[0].Customer, "posted-first"); err != nil {
 				return err
 			}
-			return seat(ctx, tx, members[0].Sub)
+			return seat(ctx, tx, q, members[0].Sub)
 		})
 		first.blocked(t, w, "the transaction that posted first")
 		// The second adds a seat, then posts: its commit settles the ledger
 		// before MRR too, so it waits on the first's totals holding nothing
 		// the first needs.
 		second := booksCommit(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
-			if err := seat(ctx, tx, members[1].Sub); err != nil {
+			if err := seat(ctx, tx, q, members[1].Sub); err != nil {
 				return err
 			}
 			return booksAccrue(ctx, q, w, mid, members[1].Customer, "seated-first")
@@ -665,7 +679,7 @@ func TestBooks(t *testing.T) {
 		release()
 		require.NoError(t, first.wait())
 		require.NoError(t, second.wait())
-		require.Equal(t, [3]int64{2 * 2 * ccbillMemberMRR, 2, 2}, mrrTotals(t, w, a.alpha, "USD"))
+		require.Equal(t, [3]int64{2 * 2 * ccbillMemberMRR, 2, 2}, mrrTotals(t, w, a.alpha, "USD", settledBy(t, w)))
 		require.Equal(t, [2]int64{4 * 100, 0}, booksTotal(t, w, "general", "usage_revenue"))
 		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
@@ -701,10 +715,14 @@ products:
   books-eur:
     display_name: Books in euros
     prices:
-      monthly: {amount: 20 EUR, billing_interval: 1 month}
+      monthly:
+        kind: fixed
+        fixed:
+          amount: 20 EUR
+          billing_interval: 1 month
 `))
 		require.NoError(t, err)
-		_, err = w.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		_, err = w.alpha.ApplyCatalog(t.Context(), document)
 		require.NoError(t, err)
 		var firsts [2]error
 		var group sync.WaitGroup
@@ -724,6 +742,18 @@ products:
 		require.NoError(t, firsts[0])
 		require.NoError(t, firsts[1])
 
+		// A meter's rate card opens its currency's books too.
+		accounts := "SELECT count(*) FROM " + booksTable(w, "ledger_accounts") + " WHERE merchant_id=$1 AND book='general' AND currency='JPY' AND account_type IN ('usage_revenue', 'promotional_credit')"
+		var opened int
+		require.NoError(t, w.pool.QueryRow(t.Context(), accounts, mid).Scan(&opened))
+		require.Zero(t, opened)
+		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "books-usage", DisplayName: "Books usage"})
+		require.NoError(t, err)
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "books-usage", billing.SetMeterParams{EventType: "books-usage", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}}}, Currency: "JPY"})
+		require.NoError(t, err)
+		require.NoError(t, w.pool.QueryRow(t.Context(), accounts, mid).Scan(&opened))
+		require.Equal(t, 2, opened)
+
 		// A posting that meets an account nothing opened still posts: it
 		// creates the account in its own transaction and raises
 		// books.account.opened_late, once per account.
@@ -732,7 +762,7 @@ products:
 				return checkout(ctx, q, "GBP", fmt.Sprintf("unopened-%d", i))
 			}))
 		}
-		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "reconciliation_findings")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
+		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "finding_subjects")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
 		require.NoError(t, err)
 		late, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -820,7 +850,8 @@ products:
 		fundBooks(t, w, second, "USD", 1000)
 		a, b := first.UUID(), second.UUID()
 		notify := func(ctx context.Context, q *gen.Queries, customer uuid.UUID) error {
-			return q.CreateNotificationIfAbsent(ctx, gen.CreateNotificationIfAbsentParams{ID: uuid.New(), MerchantID: mid, CustomerID: customer, EventType: "invoice_due"})
+			_, err := billingfact.Record(ctx, q, billingfact.Fact{ID: uuid.New(), MerchantID: mid, CustomerID: customer, EventType: "invoice_due"})
+			return err
 		}
 		// Every row both commits lock exists, the merchant's stream included.
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
@@ -862,20 +893,6 @@ products:
 		require.Equal(t, events+2, after, "both events are numbered")
 		require.Equal(t, [2]int64{4 * 100, 0}, booksTotal(t, w, "general", "usage_revenue"))
 		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
-
-		// Ledger work queued once the event streams have flushed would lock out
-		// of order: it is refused. (Settling early stands in for a later
-		// deferred trigger that posts.)
-		err := booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
-			if err := booksAccrue(ctx, q, w, mid, a, "settled-early"); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "SET CONSTRAINTS "+booksTable(w, "ledger_rollups_settle")+" IMMEDIATE"); err != nil {
-				return err
-			}
-			return booksAccrue(ctx, q, w, mid, a, "after-the-flush")
-		})
-		require.ErrorContains(t, err, "ledger or MRR work queued after the event log flushed")
 	})
 
 	t.Run("OR-J40-S24/one-transaction-posting-for-two-merchants-in-either-order-both-commit", func(t *testing.T) {
@@ -929,6 +946,98 @@ products:
 			require.Equal(t, int64(300), credits)
 		}
 	})
+
+	t.Run("OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards", func(t *testing.T) {
+		w := newWorld(t)
+		// The writers of counters, rollups, lots, paid totals and network
+		// activity are Go's: no SQL function or trigger keeps them.
+		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
+			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
+				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_refunding",
+				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
+				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
+				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})
+		require.NoError(t, err)
+		functions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Empty(t, functions)
+		// What the database keeps of the books is guards: the balance
+		// invariant and append-only facts whose counters only grow.
+		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
+			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
+			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "customer_paid_totals", "network_activity_daily"})
+		require.NoError(t, err)
+		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{
+			"ledger_accounts.guard_ledger_account_facts", "ledger_accounts.immutable_ledger_accounts_truncate",
+			"ledger_transfers.immutable_ledger_transfers", "ledger_transfers.immutable_ledger_transfers_truncate", "ledger_transfers.trg_ledger_transfers_book_rules",
+			"ledger_type_totals.guard_ledger_type_totals", "ledger_type_totals.immutable_ledger_type_totals_truncate",
+			"ledger_daily.guard_ledger_daily", "ledger_daily.immutable_ledger_daily_truncate",
+			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
+		}, triggers)
+		// A counter never goes back, whoever writes it.
+		customer := billing.CustomerID(uuid.New())
+		fundBooks(t, w, customer, "USD", 1000)
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "ledger_accounts")+" SET credits_posted = credits_posted - 1 WHERE merchant_id = $1 AND customer_id = $2",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.ErrorContains(t, err, "counters only grow")
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "credit_grants")+" SET units_credited = units_credited - 1 WHERE merchant_id = $1 AND customer_id = $2",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.ErrorContains(t, err, "counters only grow")
+		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
+		require.ErrorContains(t, err, "never deleted")
+	})
+
+	t.Run("OR-J40-S65/a-savepoint-rolled-back-keeps-no-rollup-and-a-host-transaction-keeps-its-own", func(t *testing.T) {
+		w := newWorld(t)
+		mid := w.alpha.MerchantID().UUID()
+		booksOpen(t, w, mid, "USD")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		receive := func(ctx context.Context, q *gen.Queries, key string) error {
+			_, _, err := books.New(q, mid).Post(ctx, books.Posting{
+				Debit: books.Ref{Type: books.ExternalReceipts}, Credit: books.Ref{Type: books.UnappliedCash},
+				Amount: 100, Currency: "USD", Type: books.CashReceived, EffectiveAt: w.clock.Now(),
+				Coord: books.Coord{Operation: "cash_receipt", Source: "critical", SourceID: key},
+			})
+			return err
+		}
+		// Rollups wait for the commit: a savepoint rolled back takes its
+		// legs with it, one released keeps them.
+		require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, _ *gen.Queries) error {
+			for i, keep := range []bool{false, true} {
+				sp, err := tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				if err := receive(ctx, database.NewWithPgxTx(sp).Gen(ctx), fmt.Sprintf("savepoint-%d", i)); err != nil {
+					return err
+				}
+				if keep {
+					err = sp.Commit(ctx)
+				} else {
+					err = sp.Rollback(ctx)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		require.Equal(t, [2]int64{100, 0}, booksTotal(t, w, "general", "unapplied_cash"))
+		// A host's transaction, which OpenRails does not commit, writes its
+		// rollups as it posts and commits them with its own work.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		ctx, host, err := database.BindMerchantTx(t.Context(), tx, w.alpha.MerchantID())
+		require.NoError(t, err)
+		require.NoError(t, receive(ctx, host.Gen(ctx), "host"))
+		require.NoError(t, tx.Commit(t.Context()))
+		require.Equal(t, [2]int64{200, 0}, booksTotal(t, w, "general", "unapplied_cash"))
+		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+	})
 }
 
 // booksTx runs fn in one of alpha's transactions, over the engine's queries.
@@ -940,7 +1049,7 @@ func booksTx(t *testing.T, w *world, fn func(ctx context.Context, q *gen.Queries
 // booksRawTx is booksTx with the transaction, for a statement no query names.
 // It reports rather than fails, so a goroutine may run it.
 func booksRawTx(t *testing.T, w *world, fn func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error) error {
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	if err != nil {
 		return err
 	}
@@ -965,7 +1074,7 @@ func booksAwait(step <-chan struct{}, what string) error {
 // a currency becomes sellable do.
 func booksOpen(t *testing.T, w *world, merchant uuid.UUID, currency string) {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	require.NoError(t, books.Open(t.Context(), database.DataPool(), merchant, currency))
 }

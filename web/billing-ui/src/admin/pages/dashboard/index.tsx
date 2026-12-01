@@ -2,21 +2,27 @@ import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 // The merchant's dashboard: a per-merchant widget grid over the metrics API
 // on react-grid-layout v2 — drag, resize, add, edit, remove; the layout
-// persists via PUT (debounced). With no saved row it is the health overview
-// built for the merchant's profile. The page's range, currency and
-// comparison apply to every widget.
+// persists via PUT (debounced) once its viewer changes it, never on the
+// grid's own compaction. With no saved row it is the health overview
+// built for the merchant's profile. The page's range, currency,
+// comparison and products apply to every widget.
 import type { AdminAccess } from "#orck/client/generated/wire"
 import { useAccess, useDashboardLayout } from "#orck/admin/lib/capabilities"
 import * as React from "react"
 import { Link, Navigate } from "#orck/admin/router"
 import { GridLayout, type Layout } from "react-grid-layout"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 
 import "react-grid-layout/css/styles.css"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { Button } from "#orck/admin/components/ui/button"
-import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import { DashboardSkeleton } from "#orck/admin/components/page-skeleton"
 import {
   Select,
   SelectContent,
@@ -24,15 +30,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orck/admin/components/ui/select"
-import type { Compare, Widget } from "#orck/admin/lib/api/metrics"
-import { currencyScale } from "#orck/admin/lib/format"
+import type { Compare, MetricsPage, Widget } from "#orck/admin/lib/api/metrics"
 
-import { metricsRange, type DashboardRange } from "./range"
+import { metricsRange, resolvedDates } from "./range"
+import { FreshnessNote } from "./freshness-note"
+import { ProductPicker } from "./product-picker"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
 import { WidgetEditor, type WidgetDraft } from "./widget-editor"
-import { isTile, WidgetTile } from "./widget-tile"
+import { isTile, WidgetTile, type PSPChoice } from "./widget-tile"
+import { PaymentSetup } from "./payment-setup"
 
 const COLS = 12
 const ROW_HEIGHT = 56
@@ -58,13 +66,15 @@ function useMeasuredWidth() {
 
 // A tile's label is uppercase 12px medium text at 0.05em tracking, clamped
 // to two lines; it needs its best two-line break (the split whose longer
-// line is shortest) plus the tile's 16px padding on each side. The saved
-// grid is kept wherever every tile has that room; narrower, the dashboard
-// reflows instead of cutting labels.
-const TILE_PADDING = 32
+// line is shortest), its info icon beside it and the tile's 16px padding on
+// each side. The saved grid is kept wherever every tile has that room;
+// narrower, the dashboard reflows instead of cutting labels.
+const TILE_PADDING = 32 + 20
 const MARGIN = 12
+let measuring: CanvasRenderingContext2D | null | undefined
 function labelRoom(widgets: Widget[], font: string): number {
-  const context = document.createElement("canvas").getContext("2d")
+  measuring ??= document.createElement("canvas").getContext("2d")
+  const context = measuring
   if (!context) return 0
   context.font = `500 12px ${font}`
   const line = (words: string[]) => {
@@ -87,6 +97,7 @@ function labelRoom(widgets: Widget[], font: string): number {
 }
 
 type Kind = "tile" | "chart" | "heading"
+// A forecast reflows with the charts: its chain needs their width.
 const kindOf = (widget: Widget): Kind =>
   widget.viz === "heading" ? "heading" : isTile(widget) ? "tile" : "chart"
 
@@ -134,14 +145,9 @@ function balancedColumns(count: number, width: number, min: number) {
 function reflowHeight(widget: Widget): string {
   if (widget.viz === "heading") return "h-9"
   if (widget.viz === "kpi") return "h-[164px]"
+  if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
-// The loading skeleton's rows: auto-fit, so a few placeholders spread over
-// the row rather than leaving empty tracks.
-const TILE_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3"
-const CHART_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3"
 
 // stackedWidgets orders widgets by their grid position (top-left first) for
 // the single-column mobile flow.
@@ -172,27 +178,39 @@ function firstArea(access: AdminAccess): string {
   return "/settings"
 }
 
-// useCurrencies lists the currencies with activity in the range, the one
-// with the most cash (in major units) first.
-function useCurrencies(range: DashboardRange, enabled: boolean): string[] {
+// usePage is the page as the server settles it, read in the same batch as
+// its widgets once they are on it: its range's dates, the currencies with
+// activity there (cash, MRR, usage, credits sold, or credit held in a
+// merchant's own unit), the most cash first, the one shown (the one picked
+// if it has activity, else the first), the products it offers and each
+// PSP's known-through. The note beside the range and the PSP pickers take
+// them from it, so they say what the figures shown knew, and nothing polls
+// them. The products are the merchant's whatever the range: a new range
+// keeps them while it settles.
+function usePage(page: MetricsPage, enabled: boolean) {
   const { adminQueries } = useAdminServices()
-  const { data } = useQuery({
-    ...adminQueries.widgetMetrics({
-      measures: ["cash", "usage_charged", "credits_sold"],
-      by: ["currency"],
-      range: metricsRange(range),
-    }),
-    enabled,
+  const { data: last, isPlaceholderData } = useQuery({
+    ...adminQueries.metricsPage(page, enabled),
+    placeholderData: keepPreviousData,
   })
-  return React.useMemo(() => {
-    if (!data) return []
-    const cash = data.columns.findIndex((c) => c.name === "cash")
-    const major = (row: (typeof data.rows)[number]) =>
-      Number(row[cash] ?? 0) / 10 ** (currencyScale(String(row[0])) ?? 0)
-    return [...data.rows]
-      .sort((a, b) => major(b) - major(a))
-      .map((row) => String(row[0]))
-  }, [data])
+  const data = isPlaceholderData ? undefined : last
+  // Keyed on the range, not the read: a read that moves only a PSP's
+  // known-through hands every widget the same dates.
+  const from = data?.range?.from
+  const to = data?.range?.to
+  const timezone = data?.timezone
+  const dates = React.useMemo(
+    () =>
+      from && to ? resolvedDates({ range: { from, to }, timezone }) : undefined,
+    [from, to, timezone]
+  )
+  return {
+    currencies: (data?.currencies ?? []) as string[],
+    currency: data?.currency ?? undefined,
+    freshness: data?.freshness,
+    products: last?.products,
+    dates,
+  }
 }
 
 const COMPARES: { value: Compare; label: string }[] = [
@@ -249,14 +267,35 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  const currencies = useCurrencies(view.range, !!data && !empty)
-  // The page's currency: the one picked if it has activity, else the one
-  // with the most cash.
-  const currency =
-    view.currency && currencies.includes(view.currency)
-      ? view.currency
-      : currencies[0]
-  const shown = { ...view, currency }
+  // The page its widgets read on: their range, the currency and the
+  // products picked.
+  const page = React.useMemo<MetricsPage>(
+    () => ({
+      range: metricsRange(view.range),
+      currency: view.currency ?? "",
+      products: view.products,
+    }),
+    [view.range, view.currency, view.products]
+  )
+  // Read with the widgets: they are on the page once it is measured and
+  // the schema says what they take.
+  const { currencies, currency, freshness, products, dates } = usePage(
+    page,
+    !!widgets && mounted && registry.loaded
+  )
+  const shown = React.useMemo(
+    () => ({ ...view, currency, dates, offered: products }),
+    [view, currency, dates, products]
+  )
+  // The same PSPs while they hold, though each read tells a moved
+  // freshness.
+  const pspList = JSON.stringify(
+    (freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key }))
+  )
+  const psps = React.useMemo<PSPChoice[]>(
+    () => JSON.parse(pspList) as PSPChoice[],
+    [pspList]
+  )
 
   React.useEffect(
     () => () => {
@@ -285,6 +324,26 @@ function MetricsDashboard() {
     },
     [persist]
   )
+
+  // A drag or a resize that moved its widget is the viewer's change; the
+  // grid's own compaction of a board on first view is not, so a board nobody
+  // changed is never saved and keeps following the overview's defaults.
+  const onMoved = (
+    layout: Layout,
+    before: Layout[number] | null,
+    after: Layout[number] | null
+  ) => {
+    if (
+      !before ||
+      !after ||
+      (before.x === after.x &&
+        before.y === after.y &&
+        before.w === after.w &&
+        before.h === after.h)
+    )
+      return
+    onLayoutChange(layout)
+  }
 
   const onLayoutChange = (layout: Layout) => {
     if (!widgets || !editable) return
@@ -332,7 +391,7 @@ function MetricsDashboard() {
       <h1 className="text-2xl font-semibold tracking-tight">
         <AdminMessage id={"Dashboard"} />
       </h1>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3" data-page-controls="">
         {currencies.length > 1 ? (
           <Select
             items={currencies.map((c) => ({ value: c, label: c }))}
@@ -379,7 +438,9 @@ function MetricsDashboard() {
             ))}
           </SelectContent>
         </Select>
-        <RangePicker />
+        {freshness ? <FreshnessNote freshness={freshness} /> : null}
+        <ProductPicker products={products} />
+        <RangePicker dates={dates} />
         {editable && widgets ? (
           <Button
             size="sm"
@@ -395,27 +456,46 @@ function MetricsDashboard() {
     </div>
   )
 
-  if (loading && !widgets) {
+  // The saved grid needs room for each tile label; the reflow also keeps
+  // room for a four-digit amount, and never less than the widest label.
+  const labels = React.useMemo(
+    () =>
+      el && widgets ? labelRoom(widgets, getComputedStyle(el).fontFamily) : 0,
+    [el, widgets]
+  )
+  const layout = React.useMemo<Layout>(
+    () =>
+      (widgets ?? []).map((w) => ({
+        i: w.id,
+        x: w.grid.x,
+        y: w.grid.y,
+        w: w.grid.w,
+        h: w.grid.h,
+        minW: w.viz === "heading" ? COLS : 2,
+        minH: w.viz === "heading" ? 1 : 2,
+      })),
+    [widgets]
+  )
+
+  if (loading && !widgets)
+    return (
+      <DashboardSkeleton
+        before={
+          <>
+            {header}
+            <PaymentSetup />
+          </>
+        }
+      />
+    )
+  if (!widgets)
     return (
       <div className="flex flex-col gap-4">
         {header}
-        <div className={TILE_FLOW}>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[164px]" />
-          ))}
-        </div>
-        <div className={CHART_FLOW}>
-          <Skeleton className="h-64" />
-          <Skeleton className="h-64" />
-        </div>
+        <PaymentSetup />
       </div>
     )
-  }
-  if (!widgets) return null
 
-  // The saved grid needs room for each tile label; the reflow also keeps
-  // room for a four-digit amount, and never less than the widest label.
-  const labels = el ? labelRoom(widgets, getComputedStyle(el).fontFamily) : 0
   const tileMin = Math.max(TILE_MIN, labels)
   const fits =
     mounted &&
@@ -424,20 +504,13 @@ function MetricsDashboard() {
       ? narrowest(widgets, width, "tile") >= labels
       : narrowest(widgets, width, "chart") >= CHART_MIN)
 
-  const layout: Layout = widgets.map((w) => ({
-    i: w.id,
-    x: w.grid.x,
-    y: w.grid.y,
-    w: w.grid.w,
-    h: w.grid.h,
-    minW: w.viz === "heading" ? COLS : 2,
-    minH: w.viz === "heading" ? 1 : 2,
-  }))
   const tile = (w: Widget) => (
     <WidgetTile
       widget={w}
       view={shown}
+      page={page}
       registry={registry}
+      psps={psps}
       empty={empty}
       editable={editable}
       onEdit={() => setEditing({ widget: w, added: false })}
@@ -448,6 +521,7 @@ function MetricsDashboard() {
   return (
     <div className="flex flex-col gap-4">
       {header}
+      <PaymentSetup />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Nothing to show yet. Add products in "} />
@@ -508,7 +582,8 @@ function MetricsDashboard() {
               margin: [12, 12],
             }}
             dragConfig={{ handle: ".widget-drag-handle" }}
-            onLayoutChange={onLayoutChange}
+            onDragStop={onMoved}
+            onResizeStop={onMoved}
           >
             {widgets.map((w) => (
               <div key={w.id}>{tile(w)}</div>

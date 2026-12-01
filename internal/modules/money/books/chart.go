@@ -74,7 +74,6 @@ const (
 	UnitsGranted  AccountType = "units_granted"
 	UnitsRedeemed AccountType = "units_redeemed"
 	UnitsExpired  AccountType = "units_expired"
-	UnitsRevoked  AccountType = "units_revoked"
 	UnitsRefunded AccountType = "units_refunded"
 )
 
@@ -127,7 +126,6 @@ var chart = []Account{
 	{Type: UnitsGranted, Book: Units, Class: Issued, Scope: System},
 	{Type: UnitsRedeemed, Book: Units, Class: Retired, Scope: System},
 	{Type: UnitsExpired, Book: Units, Class: Retired, Scope: System},
-	{Type: UnitsRevoked, Book: Units, Class: Retired, Scope: System},
 	{Type: UnitsRefunded, Book: Units, Class: Retired, Scope: System},
 
 	{Type: CashClearing, Book: General, Class: Asset, Scope: PSP},
@@ -191,8 +189,6 @@ const (
 	DisputeWon               TransferType = "dispute_won"
 	CreditReleased           TransferType = "credit_released"
 	CreditBreakage           TransferType = "credit_breakage"
-	CreditForfeited          TransferType = "credit_forfeited"
-	CreditForfeitReversed    TransferType = "credit_forfeit_reversed"
 	PromotionalCreditApplied TransferType = "promotional_credit_applied"
 	UsageAccrued             TransferType = "usage_accrued"
 	UsageCollected           TransferType = "usage_collected"
@@ -210,7 +206,8 @@ const (
 var GeneralTransferTypes = []TransferType{
 	CashReceived, CashApplied, CashReturned, RevenueAdjusted, RevenueRecognized,
 	RefundDeferred, RefundRecognized, ChargebackDeferred, ChargebackRecognized, DisputeWon,
-	CreditReleased, CreditBreakage, CreditForfeited, CreditForfeitReversed, PromotionalCreditApplied,
+	CreditReleased, CreditBreakage, PromotionalCreditApplied,
 	UsageAccrued, UsageCollected, UsageRepaid, UsageWaived, UsageReopened, UsageReversed,
-	BadDebtWrittenOff, BadDebtRecovered, ProcessorFee, ChargebackFee, OpeningBalance,
+	BadDebtWrittenOff, BadDebtRecovered, ProcessorFee, ChargebackFee,
+	OpeningBalance,
 }

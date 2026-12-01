@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,135 +13,218 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// catalogPlan is a document reduced to the objects it may apply: an object
-// with a named field an edit set differently is skipped whole.
+// catalogPlan carries the declarations admitted at one locked catalog revision.
 type catalogPlan struct {
 	document  catalogwire.Application
-	named     map[catalogObject][]string // applied objects' named fields
-	declared  map[catalogObject]bool     // objects the document itself declares
 	conflicts []billing.CatalogConflict
-	prune     []catalogObject
-	release   []catalogObject // omitted by a whole catalog, not archived
-	// renamed are the products whose keys only the entitlement replacements
-	// change: an operator's rename, which applies to every product, edited or
-	// not, and leaves the keys' owners as they were.
-	renamed map[catalogObject]bool
+	renamed   map[string]json.RawMessage
 }
 
-func planCatalogApplication(params catalogwire.Application, live catalogState, owners catalogOwners, providers map[[2]string]*providerPrice, refused map[[2]string]bool, force bool) (catalogPlan, error) {
-	plan := catalogPlan{named: map[catalogObject][]string{}, declared: map[catalogObject]bool{}, conflicts: []billing.CatalogConflict{}, renamed: map[catalogObject]bool{}}
-	plan.document = catalogwire.Application{SchemaVersion: params.SchemaVersion, EntitlementReplacements: params.EntitlementReplacements}
-	renamed, err := renamedProducts(live, params.EntitlementReplacements)
-	if err != nil {
-		return plan, err
-	}
-	for _, key := range renamed {
-		if !params.Products[key].Entitlements.Set {
-			plan.renamed[productObject(key)] = true
+func planCatalogApplication(params catalogwire.Application, live catalogState, revision int64) (catalogPlan, error) {
+	plan := catalogPlan{document: catalogwire.Application{
+		SchemaVersion: params.SchemaVersion,
+		Products:      make(map[string]catalogwire.ApplyProduct, len(params.Products)),
+		Meters:        make(map[string]catalogwire.ApplyMeter, len(params.Meters)),
+		Limits:        make(map[string]catalogwire.ApplyLimit, len(params.Limits)),
+	}, conflicts: []billing.CatalogConflict{}}
+	if len(params.EntitlementReplacements) > 0 {
+		renamed, err := renamedProducts(live, params.EntitlementReplacements)
+		if err != nil {
+			return plan, err
 		}
-	}
-	consider := func(obj catalogObject, fields map[string]json.RawMessage) bool {
-		if len(fields) == 0 {
-			return true
+		if len(renamed) > 0 {
+			if params.ExpectedCatalogRevision != nil && *params.ExpectedCatalogRevision == revision {
+				plan.renamed = renamed
+				plan.document.EntitlementReplacements = params.EntitlementReplacements
+			} else {
+				plan.conflicts = append(plan.conflicts, billing.CatalogConflict{
+					Object: billing.CatalogObjectEntitlementReplacements, Key: "entitlement_replacements",
+					ExpectedRevision: params.ExpectedCatalogRevision, CurrentRevision: &revision,
+				})
+			}
 		}
-		if conflict, ok := fieldConflicts(obj, fields, live[obj], owners, force); ok {
-			plan.conflicts = append(plan.conflicts, conflict)
-			return false
-		}
-		plan.named[obj] = slices.Sorted(maps.Keys(fields))
-		return true
-	}
-	if len(params.Products) > 0 {
-		plan.document.Products = map[string]catalogwire.ApplyProduct{}
 	}
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
+		obj := productObject(key)
 		fields, err := documentProductFields(key, decl)
 		if err != nil {
 			return plan, err
 		}
-		plan.declared[productObject(key)] = true
-		if !consider(productObject(key), fields) {
-			// Its prices are their own objects and may still apply.
-			decl = catalogwire.ApplyProduct{Prices: decl.Prices, ProviderPrices: decl.ProviderPrices}
+		current := live[obj]
+		effective := current
+		if entitlements, renamed := plan.renamed[key]; renamed && decl.Entitlements.Set {
+			afterReplacement := *current
+			afterReplacement.fields = maps.Clone(current.fields)
+			afterReplacement.fields["entitlements"] = entitlements
+			effective = &afterReplacement
 		}
-		prices := map[string]catalogwire.ApplyPrice{}
-		for _, priceKey := range slices.Sorted(maps.Keys(decl.Prices)) {
-			price := decl.Prices[priceKey]
-			plan.declared[priceObject(key, priceKey)] = true
-			if consider(priceObject(key, priceKey), documentPriceFields(price)) {
-				prices[priceKey] = price
+		apply := (effective == nil || !catalogFieldsEqual(effective, fields)) &&
+			plan.admit(obj, current, decl.ExpectedRevision, nil)
+		if !apply && live[obj] == nil {
+			continue
+		}
+		product := decl
+		product.Prices, product.ProviderPrices = nil, nil
+		if !apply {
+			product = catalogwire.ApplyProduct{}
+		}
+		for _, name := range slices.Sorted(maps.Keys(decl.Prices)) {
+			price := decl.Prices[name]
+			obj := priceObject(key, name)
+			if plan.admit(obj, live[obj], price.ExpectedRevision, func(st *catalogObjectState) bool {
+				return bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
+					(price.Kind == catalogwire.PriceMetered || string(st.fields["provider"]) == "null") &&
+					(price.ID == "" || price.ID == st.publicID.String()) &&
+					catalogFieldsEqual(st, documentPriceFields(price))
+			}) {
+				if product.Prices == nil {
+					product.Prices = map[string]catalogwire.ApplyPrice{}
+				}
+				product.Prices[name] = price
 			}
 		}
-		providerPrices := map[string]catalogwire.ApplyProviderPrice{}
-		for _, priceKey := range slices.Sorted(maps.Keys(decl.ProviderPrices)) {
-			price := decl.ProviderPrices[priceKey]
-			plan.declared[priceObject(key, priceKey)] = true
-			if consider(priceObject(key, priceKey), documentProviderPriceFields(price, providers[[2]string{key, priceKey}])) {
-				providerPrices[priceKey] = price
+		for _, name := range slices.Sorted(maps.Keys(decl.ProviderPrices)) {
+			price := decl.ProviderPrices[name]
+			obj := priceObject(key, name)
+			if plan.admit(obj, live[obj], price.ExpectedRevision, func(st *catalogObjectState) bool {
+				return providerDeclarationEqual(st, price)
+			}) {
+				if product.ProviderPrices == nil {
+					product.ProviderPrices = map[string]catalogwire.ApplyProviderPrice{}
+				}
+				product.ProviderPrices[name] = price
 			}
 		}
-		decl.Prices, decl.ProviderPrices = nil, nil
-		if len(prices) > 0 {
-			decl.Prices = prices
+		children := len(product.Prices) + len(product.ProviderPrices)
+		// A price-only wrapper with no admitted children needs no product write.
+		if current == nil && !decl.DisplayName.Set && children == 0 && len(decl.Prices)+len(decl.ProviderPrices) > 0 {
+			continue
 		}
-		if len(providerPrices) > 0 {
-			decl.ProviderPrices = providerPrices
+		if apply || children > 0 {
+			plan.document.Products[key] = product
 		}
-		plan.document.Products[key] = decl
 	}
 	for _, key := range slices.Sorted(maps.Keys(params.Meters)) {
-		plan.declared[meterObject(key)] = true
-		if consider(meterObject(key), documentMeterFields(key, params.Meters[key])) {
-			if plan.document.Meters == nil {
-				plan.document.Meters = map[string]catalogwire.ApplyMeter{}
-			}
-			plan.document.Meters[key] = params.Meters[key]
+		decl := params.Meters[key]
+		obj := meterObject(key)
+		if plan.admit(obj, live[obj], decl.ExpectedRevision, func(st *catalogObjectState) bool {
+			return catalogFieldsEqual(st, documentMeterFields(key, decl))
+		}) {
+			plan.document.Meters[key] = decl
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(params.Limits)) {
-		fields, err := documentLimitFields(key, params.Limits[key])
+		decl := params.Limits[key]
+		obj := limitObject(key)
+		fields, err := documentLimitFields(key, decl)
 		if err != nil {
 			return plan, err
 		}
-		plan.declared[limitObject(key)] = true
-		if consider(limitObject(key), fields) {
-			if plan.document.Limits == nil {
-				plan.document.Limits = map[string]catalogwire.ApplyLimit{}
-			}
-			plan.document.Limits[key] = params.Limits[key]
-		}
-	}
-	if params.Prune {
-		// A whole catalog: an omitted product or price only documents set is
-		// deleted when nothing refers to it and archived otherwise; one an edit
-		// touched or created is released to the edit.
-		for _, obj := range slices.SortedFunc(maps.Keys(live), compareCatalogObjects) {
-			product, declared := params.Products[obj.key]
-			_, kept := product.Prices[obj.priceKey]
-			_, keptProvider := product.ProviderPrices[obj.priceKey]
-			// Prices refused during preparation are still declared.
-			kept = kept || keptProvider || refused[[2]string{obj.key, obj.priceKey}]
-			switch {
-			case obj.kind == billing.CatalogObjectMeter, obj.kind == billing.CatalogObjectLimit,
-				obj.kind == billing.CatalogObjectProduct && declared,
-				obj.kind == billing.CatalogObjectPrice && kept:
-			case owners.soleFileOwned(obj):
-				plan.prune = append(plan.prune, obj)
-			default:
-				plan.release = append(plan.release, obj)
-			}
+		if plan.admit(obj, live[obj], decl.ExpectedRevision, func(st *catalogObjectState) bool {
+			return catalogFieldsEqual(st, fields)
+		}) {
+			plan.document.Limits[key] = decl
 		}
 	}
 	return plan, nil
 }
 
-// renamedProducts are the products whose keys the replacements change.
-func renamedProducts(live catalogState, pairs []catalogwire.EntitlementReplacement) ([]string, error) {
-	var out []string
+// admit leaves an equal stale declaration out of execution altogether. An
+// exact precondition can also authorize changes derived from provider state.
+func (p *catalogPlan) admit(obj catalogObject, live *catalogObjectState, expected *int64, equal func(*catalogObjectState) bool) bool {
+	rev := int64(0)
+	var current *int64
+	if live != nil {
+		rev = live.revision
+		current = &rev
+	}
+	if live == nil && (expected == nil || *expected == 0) || live != nil && expected != nil && *expected > 0 && *expected == rev {
+		return true
+	}
+	if live != nil && equal != nil && equal(live) {
+		return false
+	}
+	p.conflicts = append(p.conflicts, billing.CatalogConflict{
+		Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey(),
+		ExpectedRevision: expected, CurrentRevision: current,
+	})
+	return false
+}
+
+func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessage) bool {
+	for name, value := range fields {
+		if !bytes.Equal(st.fields[name], value) {
+			return false
+		}
+	}
+	return true
+}
+
+// A stale provider declaration can only agree with the local record. It is
+// never authorized to fetch terms, move bindings or alter inherited access.
+func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice) bool {
+	rail := st.binding[models.RailKeyRail]
+	if checkProviderPriceRail(decl.PSP, rail, decl) != nil {
+		return false
+	}
+	provider := decl.References()
+	provider["psp"] = decl.PSP
+	if !bytes.Equal(st.fields["provider"], catalogJSON(provider)) {
+		return false
+	}
+	current, err := documentProviderPrice(st)
+	if err != nil || current == nil {
+		return false
+	}
+	if decl.OneOff != (string(current["one_off"]) == "true") ||
+		decl.AccessDurationHours.Set != (string(st.fields["provider_access_default"]) == "false") {
+		return false
+	}
+	if decl.AccessDurationHours.Set {
+		var access *int
+		if !decl.AccessDurationHours.Null {
+			access = &decl.AccessDurationHours.Value
+		}
+		if !bytes.Equal(st.fields["access_duration_hours"], catalogJSON(access)) {
+			return false
+		}
+	}
+	interval := st.fields["billing_interval_hours"]
+	if decl.OneOff {
+		interval = current["billing_interval_hours"]
+	}
+	if decl.BillingIntervalHours != nil && !bytes.Equal(interval, catalogJSON(decl.BillingIntervalHours)) {
+		return false
+	}
+	fields := map[string]json.RawMessage{}
+	currency := string(decl.Currency)
+	if currency == "" && rail == string(models.RailNMI) {
+		currency = "USD"
+	}
+	if currency != "" {
+		fields["currency"] = catalogJSON(moneyutil.NormalizeCurrency(currency))
+	}
+	if decl.UnitAmount != nil {
+		fields["unit_amount"] = catalogOptionalMoney(decl.UnitAmount)
+	}
+	if rail == string(models.RailCCBill) {
+		fields["trial_unit_amount"] = catalogOptionalMoney(decl.TrialUnitAmount)
+		fields["trial_duration_hours"] = catalogJSON(decl.TrialDurationHours)
+	}
+	if decl.Archived.Set {
+		fields["archived"] = catalogJSON(decl.Archived.Value)
+	}
+	return catalogFieldsEqual(st, fields)
+}
+
+func renamedProducts(live catalogState, pairs []catalogwire.EntitlementReplacement) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
 	if len(pairs) == 0 {
 		return out, nil
 	}
@@ -165,155 +247,36 @@ func renamedProducts(live catalogState, pairs []catalogwire.EntitlementReplaceme
 		}
 		slices.Sort(next)
 		if !slices.Equal(next, keys) {
-			out = append(out, obj.key)
+			out[obj.key] = catalogJSON(next)
 		}
 	}
 	return out, nil
 }
 
-// fieldConflicts lists the fields of an existing object the document names
-// whose live values an edit set differently.
-func fieldConflicts(obj catalogObject, fields map[string]json.RawMessage, live *catalogObjectState, owners catalogOwners, force bool) (billing.CatalogConflict, bool) {
-	conflict := billing.CatalogConflict{Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey()}
-	if live == nil || force {
-		return conflict, false
-	}
-	if obj.kind == billing.CatalogObjectPrice {
-		var currency string
-		if json.Unmarshal(live.fields["currency"], &currency) == nil {
-			conflict.Currency = (*catalogwire.Currency)(&currency)
-		}
-	}
-	for _, field := range catalogFields[obj.kind] {
-		value, named := fields[field]
-		if !named || bytes.Equal(value, live.fields[field]) {
-			continue
-		}
-		edit, edited := owners[obj][field][catalogManagerEdit]
-		if !edited {
-			continue
-		}
-		conflict.Fields = append(conflict.Fields, billing.CatalogFieldConflict{Field: field, FileValue: value, LiveValue: live.fields[field], SetBy: edit.actor, SetAt: edit.setAt.UTC()})
-	}
-	return conflict, len(conflict.Fields) > 0
-}
-
-// pruneCatalogObjects deletes the omitted objects only the document held when
-// nothing refers to them, and archives the rest. Prices sort before their
-// product, so a product's unreferenced prices are gone before it is weighed.
-func (s *Service) pruneCatalogObjects(ctx context.Context, objects []catalogObject) error {
-	for _, obj := range objects {
-		state := s.catalogBefore[obj]
-		archived := string(state.fields["archived"]) == "true"
-		var err error
-		switch obj.kind {
-		case billing.CatalogObjectProduct:
-			err = s.deleteProduct(ctx, state.productID)
-			if errors.Is(err, ErrProductInUse) {
-				err = nil
-				if !archived {
-					_, err = s.DeactivateProduct(ctx, billing.ProductID(state.productID))
-				}
-			}
-		case billing.CatalogObjectPrice:
-			var deleted bool
-			if deleted, err = s.deletePriceKey(ctx, state.productID, obj.priceKey); err == nil && !deleted && !archived {
-				var id billing.PriceID
-				if id, err = s.catalogDatabase().PriceReference(ctx, state.priceID); err == nil {
-					_, err = s.DeactivatePrice(ctx, id)
-				}
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("prune %s: %w", obj, err)
-		}
-	}
-	return nil
-}
-
-// recordCatalogApply makes the document the owner of every field it set or
-// named equal; an edit keeps an equal field too, and loses one the document
-// changed (only force changes an edited field). A field an applied object
-// no longer names is relinquished. It returns the objects changed and
-// whether ownership changed.
-func (s *Service) recordCatalogApply(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState, plan catalogPlan, actor string) ([]billing.CatalogChange, bool, error) {
-	d := diffCatalogState(before, after)
-	var w catalogOwnerWrites
-	owners, err := readCatalogOwners(ctx, q, merchantID)
+// catalogApplyChanges records resulting revisions for the receipt. Writers
+// already advance their rows. Product limits and meter projections are handled
+// here when they changed without a direct row write.
+func catalogApplyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState) ([]billing.CatalogChange, error) {
+	diff := diffCatalogState(before, after)
+	revisions, err := stepUnmovedRevisions(ctx, q, merchantID, before, after, diff)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	owned := func(obj catalogObject, field string) bool {
-		return !(field == "entitlements" && plan.renamed[obj])
-	}
-	for _, obj := range slices.SortedFunc(maps.Keys(d.changed), compareCatalogObjects) {
-		for _, field := range d.changed[obj] {
-			if owned(obj, field) {
-				w.release = append(w.release, catalogFieldRef{obj, field})
-			}
-		}
-	}
-	for _, obj := range slices.SortedFunc(maps.Keys(plan.named), compareCatalogObjects) {
-		named := plan.named[obj]
-		for _, field := range named {
-			// An unchanged field keeps the document that last set it.
-			if _, held := owners[obj][field][catalogManagerApply]; !held || slices.Contains(d.changed[obj], field) {
-				w.take = append(w.take, catalogFieldRef{obj, field})
-			}
-		}
-		if !plan.declared[obj] {
-			continue // touched only by a replacement: it relinquishes nothing
-		}
-		for field, managers := range owners[obj] {
-			if _, held := managers[catalogManagerApply]; held && !slices.Contains(named, field) && !slices.Contains(d.changed[obj], field) {
-				w.drop = append(w.drop, catalogFieldRef{obj, field})
-			}
-		}
-	}
-	for obj, fields := range d.changed {
-		if _, named := plan.named[obj]; named {
-			continue
-		}
-		for _, field := range fields {
-			if owned(obj, field) {
-				w.take = append(w.take, catalogFieldRef{obj, field})
-			}
-		}
-	}
-	for _, obj := range plan.release {
-		for field, managers := range owners[obj] {
-			if _, held := managers[catalogManagerApply]; held && !slices.Contains(d.changed[obj], field) {
-				w.drop = append(w.drop, catalogFieldRef{obj, field})
-			}
-		}
-	}
-	w.gone = slices.Clone(d.gone)
-	revisions, err := stepUnmovedRevisions(ctx, q, merchantID, before, after, d)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := w.write(ctx, q, merchantID, owners, catalogManagerApply, actor, s.now().UTC()); err != nil {
-		return nil, false, err
-	}
-	changes := []billing.CatalogChange{}
-	objects := append(slices.Collect(maps.Keys(d.changed)), d.gone...)
-	slices.SortFunc(objects, compareCatalogObjects)
-	for _, obj := range objects {
-		fields := d.changed[obj]
+	changes := make([]billing.CatalogChange, 0, len(diff.changed))
+	for _, obj := range slices.SortedFunc(maps.Keys(diff.changed), compareCatalogObjects) {
+		fields := diff.changed[obj]
 		if fields == nil {
 			fields = []string{}
 		}
-		revision, deleted := revisions[obj], after[obj] == nil
-		if deleted {
-			revision = before[obj].revision
-		}
-		changes = append(changes, billing.CatalogChange{Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey(), Fields: fields, Revision: revision, Deleted: deleted})
+		changes = append(changes, billing.CatalogChange{
+			Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey(), Fields: fields, Revision: revisions[obj],
+		})
 	}
-	return changes, len(w.take)+len(w.release)+len(w.drop)+len(w.gone) > 0, nil
+	return changes, nil
 }
 
 // FindingCatalogConflicts is the one finding that names the objects the
-// latest catalog document skipped because an edit set their fields.
+// latest catalog document skipped because its revisions were stale.
 const FindingCatalogConflicts reconcile.FindingType = "life.catalog.conflicts"
 
 const catalogConflictsSubject = "catalog"
@@ -331,7 +294,7 @@ func (s *Service) reportCatalogConflicts(ctx context.Context, receipt *billing.C
 	}
 	_, err := store.RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingCatalogConflicts, SubjectKey: catalogConflictsSubject, Severity: reconcile.SeverityMedium,
-		RecommendedAction: fmt.Sprintf("The catalog document %s skipped %d object(s) whose fields an edit set differently; everything else applied. Change the document to agree, remove those fields from it, or apply it with force.", receipt.ApplicationID, len(receipt.Conflicts)),
+		RecommendedAction: fmt.Sprintf("The catalog document %s skipped %d object(s) because their revisions changed. Read the live catalog and reapply the intended changes.", receipt.ApplicationID, len(receipt.Conflicts)),
 		Evidence:          map[string]any{"application_id": receipt.ApplicationID, "conflicts": lines},
 	})
 	return err

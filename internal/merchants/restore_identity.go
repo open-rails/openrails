@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventlog"
 )
 
 // ErrMerchantRestoreConflict refuses a restore destination whose UUID, name or
@@ -59,6 +60,11 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 		return nil, false, fmt.Errorf("merchants: create restore destination: %w", err)
 	}
 	created := err == nil
+	if created {
+		if err := eventlog.EnsureStream(ctx, q, id.UUID()); err != nil {
+			return nil, false, fmt.Errorf("merchants: create restore destination: %w", err)
+		}
+	}
 	row, err := q.GetUnretiredLiveMerchant(ctx, id.UUID())
 	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
 	if errors.Is(err, billing.ErrMerchantNotFound) {

@@ -1,23 +1,10 @@
 package billing
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
-
-	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/shared/cadence"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
-
-// ApplyCatalogParams is how a catalog document applies. Force overwrites the
-// fields an edit set and takes them; without it an object with such a field
-// is skipped and reported in Conflicts.
-type ApplyCatalogParams struct {
-	Force bool `form:"force"`
-}
 
 // CatalogApplicationReceipt is the result of applying a catalog document:
 // the revisions before and after, and how many products and prices changed.
@@ -53,10 +40,6 @@ func (r *CatalogApplicationReceipt) String() string {
 		fmt.Fprintf(&b, "%s: catalog revision %d -> %d\n", r.ApplicationID, r.BaseRevision, r.AppliedRevision)
 	}
 	for _, c := range r.Changes {
-		if c.Deleted {
-			fmt.Fprintf(&b, "  deleted %s\n", catalogObjectName(c.Object, c.Key, c.ProductKey))
-			continue
-		}
 		fmt.Fprintf(&b, "  changed %s (%s), now revision %d\n", catalogObjectName(c.Object, c.Key, c.ProductKey), strings.Join(c.Fields, ", "), c.Revision)
 	}
 	for _, c := range r.Conflicts {
@@ -73,7 +56,7 @@ func (r *CatalogApplicationReceipt) String() string {
 		}
 	}
 	if len(r.Conflicts) > 0 {
-		fmt.Fprintf(&b, "%d object(s) skipped: an edit set the fields above. Change the file to agree, remove those fields, or apply with force.\n", len(r.Conflicts))
+		fmt.Fprintf(&b, "%d object(s) skipped: revisions differ. Read the live catalog and reapply the intended changes.\n", len(r.Conflicts))
 	}
 	if refused > 0 {
 		fmt.Fprintf(&b, "%d price(s) refused and left out; the rest of the document applied. Fix the file and apply it again.\n", refused)
@@ -98,98 +81,53 @@ type CatalogWarning struct {
 type CatalogObjectKind string
 
 const (
-	CatalogObjectProduct CatalogObjectKind = "product"
-	CatalogObjectPrice   CatalogObjectKind = "price"
-	CatalogObjectMeter   CatalogObjectKind = "meter"
-	CatalogObjectLimit   CatalogObjectKind = "limit"
+	CatalogObjectProduct                 CatalogObjectKind = "product"
+	CatalogObjectPrice                   CatalogObjectKind = "price"
+	CatalogObjectMeter                   CatalogObjectKind = "meter"
+	CatalogObjectLimit                   CatalogObjectKind = "limit"
+	CatalogObjectEntitlementReplacements CatalogObjectKind = "entitlement_replacements"
 )
 
 // CatalogChange is one object a document changed: the fields it set and the
 // object's revision after. ProductKey names a price's product.
-// Deleted marks an object removed by the apply: Fields is empty and Revision
-// is its last revision before deletion.
 type CatalogChange struct {
 	Object     CatalogObjectKind `json:"object"`
 	Key        string            `json:"key"`
 	ProductKey *string           `json:"product_key"`
 	Fields     []string          `json:"fields"`
 	Revision   int64             `json:"revision"`
-	Deleted    bool              `json:"deleted"`
 }
 
-// CatalogConflict is one object a document skipped: none of its changes
-// applied, because each of Fields names a value an edit set differently.
-// Fix the document to agree, drop the fields from it, or apply with force.
+// CatalogConflict is one rejected object or entitlement replacement group.
+// A missing ExpectedRevision means the document omitted the precondition.
+// A missing CurrentRevision means the catalog has no live object at that key.
 type CatalogConflict struct {
-	Object     CatalogObjectKind `json:"object"`
-	Key        string            `json:"key"`
-	ProductKey *string           `json:"product_key"`
-	// Currency is a price's live currency, which its money fields are in.
-	Currency *catalog.Currency      `json:"currency"`
-	Fields   []CatalogFieldConflict `json:"fields"`
+	Object           CatalogObjectKind `json:"object"`
+	Key              string            `json:"key"`
+	ProductKey       *string           `json:"product_key"`
+	ExpectedRevision *int64            `json:"expected_revision"`
+	CurrentRevision  *int64            `json:"current_revision"`
 }
 
-// String is the skipped object for a person: each field's two values,
-// money and durations in readable units, and who set the live one and when.
 func (c CatalogConflict) String() string {
-	var file, live string
-	if c.Currency != nil {
-		file, live = string(*c.Currency), string(*c.Currency)
+	requested, current := "omitted", "absent"
+	if c.ExpectedRevision != nil {
+		requested = strconv.FormatInt(*c.ExpectedRevision, 10)
 	}
-	for _, f := range c.Fields {
-		if f.Field == "currency" {
-			_ = json.Unmarshal(f.FileValue, &file)
-			_ = json.Unmarshal(f.LiveValue, &live)
-		}
+	if c.CurrentRevision != nil {
+		current = strconv.FormatInt(*c.CurrentRevision, 10)
 	}
-	fields := make([]string, 0, len(c.Fields))
-	for _, f := range c.Fields {
-		fields = append(fields, fmt.Sprintf("%s: the file says %s, an edit set %s (%s, %s)", f.Field,
-			readableCatalogValue(f.Field, f.FileValue, file), readableCatalogValue(f.Field, f.LiveValue, live), f.SetBy, f.SetAt.UTC().Format(time.RFC3339)))
-	}
-	return fmt.Sprintf("%s skipped: %s", catalogObjectName(c.Object, c.Key, c.ProductKey), strings.Join(fields, "; "))
+	return fmt.Sprintf("%s skipped (expected revision %s, current revision %s)", catalogObjectName(c.Object, c.Key, c.ProductKey), requested, current)
 }
 
 func catalogObjectName(object CatalogObjectKind, key string, productKey *string) string {
 	if productKey != nil {
 		return fmt.Sprintf("price %s of product %s", key, *productKey)
 	}
+	if object == CatalogObjectEntitlementReplacements {
+		return "entitlement replacements"
+	}
 	return fmt.Sprintf("%s %s", object, key)
-}
-
-func readableCatalogValue(field string, raw json.RawMessage, currency string) string {
-	if string(raw) == "null" {
-		return "none"
-	}
-	switch field {
-	case "unit_amount", "trial_unit_amount":
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			if amount, err := strconv.ParseInt(text, 10, 64); err == nil {
-				if _, known := moneyutil.LookupCurrency(currency); known {
-					return moneyutil.FormatAmount(amount, currency)
-				}
-				return fmt.Sprintf("%d micros", amount)
-			}
-		}
-	case "access_duration_hours", "billing_interval_hours", "billing_interval_months", "trial_duration_hours":
-		var hours int
-		if json.Unmarshal(raw, &hours) == nil {
-			return cadence.FormatHours(hours)
-		}
-	}
-	return string(raw)
-}
-
-// CatalogFieldConflict is one field a document names whose live value an
-// edit set: the document's value, the live one (each as the document writes
-// it), and who set the live value and when.
-type CatalogFieldConflict struct {
-	Field     string          `json:"field"`
-	FileValue json.RawMessage `json:"file_value"`
-	LiveValue json.RawMessage `json:"live_value"`
-	SetBy     string          `json:"set_by"`
-	SetAt     time.Time       `json:"set_at"`
 }
 
 // EntitlementChange is how one catalog edit changed an existing product's

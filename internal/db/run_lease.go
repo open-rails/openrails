@@ -23,12 +23,6 @@ const RunLeaseTTL = 2 * time.Minute
 // not confirmed in time to be sure it had not lapsed.
 var ErrLeaseLost = errors.New("db: run lease lost")
 
-// MerchantLeaseKind names a merchant's exclusive work.
-type MerchantLeaseKind string
-
-// LeasePull is one mutating provider pull of the merchant at a time.
-const LeasePull MerchantLeaseKind = "pull"
-
 // RunLease is one run's hold on exclusive work: a row it renews every quarter
 // ttl while the work runs. It holds no session and pins no connection; a
 // holder that dies stops renewing and loses it at its expiry.
@@ -47,32 +41,29 @@ func (l *RunLease) Release() { l.stop() }
 // TryPassLease takes the deployment-wide lease on a running pass of kind,
 // across every fleet. It is nil while another run holds it.
 func (d *DB) TryPassLease(ctx context.Context, kind string, ttl time.Duration) (*RunLease, error) {
-	key, holder, q := kind+".run", uuidutil.NewV7().String(), d.GenDirectory()
-	return d.holdRunLease(ctx, ttl, func(ctx context.Context) (bool, error) {
-		n, err := q.ClaimPeriodicLease(ctx, gen.ClaimPeriodicLeaseParams{Kind: key, Holder: holder, TtlSeconds: ttl.Seconds()})
-		return n > 0, err
-	}, func(ctx context.Context) error {
-		return q.ReleasePeriodicLease(ctx, gen.ReleasePeriodicLeaseParams{Kind: key, Holder: holder})
-	})
+	return d.tryRunLease(ctx, kind+".run", ttl)
 }
 
-// TryMerchantLease takes the merchant's lease on kind, across every replica
-// and the operator's CLI. It is nil while another run holds it.
-func (d *DB) TryMerchantLease(ctx context.Context, merchant uuid.UUID, kind MerchantLeaseKind, ttl time.Duration) (*RunLease, error) {
-	holder, q := uuidutil.NewV7(), d.GenDirectory()
-	return d.holdRunLease(ctx, ttl, func(ctx context.Context) (bool, error) {
-		n, err := q.ClaimMerchantLease(ctx, gen.ClaimMerchantLeaseParams{MerchantID: merchant, Kind: string(kind), Holder: holder, TtlSeconds: ttl.Seconds()})
-		return n > 0, err
-	}, func(ctx context.Context) error {
-		return q.ReleaseMerchantLease(ctx, gen.ReleaseMerchantLeaseParams{MerchantID: merchant, Kind: string(kind), Holder: holder})
-	})
+// PullLeaseKey is the run lease key of a merchant's pull.
+func PullLeaseKey(merchant uuid.UUID) string { return "pull:" + merchant.String() }
+
+// TryPullLease takes the merchant's pull lease, across every replica and the
+// operator's CLI. It is nil while another run holds it.
+func (d *DB) TryPullLease(ctx context.Context, merchant uuid.UUID, ttl time.Duration) (*RunLease, error) {
+	return d.tryRunLease(ctx, PullLeaseKey(merchant), ttl)
 }
 
-func (d *DB) holdRunLease(ctx context.Context, ttl time.Duration, claim func(context.Context) (bool, error), release func(context.Context) error) (*RunLease, error) {
+func (d *DB) tryRunLease(ctx context.Context, key string, ttl time.Duration) (*RunLease, error) {
 	if d == nil || d.pool == nil {
 		return nil, errors.New("db: a run lease needs a pool-backed DB")
 	}
-	return holdRunLease(ctx, logx.Or(d.Log), ttl, claim, release)
+	holder, q := uuidutil.NewV7().String(), d.GenDirectory()
+	return holdRunLease(ctx, logx.Or(d.Log), ttl, func(ctx context.Context) (bool, error) {
+		n, err := q.ClaimRunLease(ctx, gen.ClaimRunLeaseParams{Key: key, Holder: holder, TtlSeconds: ttl.Seconds()})
+		return n > 0, err
+	}, func(ctx context.Context) error {
+		return q.ReleaseRunLease(ctx, gen.ReleaseRunLeaseParams{Key: key, Holder: holder})
+	})
 }
 
 // holdRunLease claims and, once held, renews by claim again; release ends it.
@@ -96,6 +87,8 @@ func holdRunLease(ctx context.Context, log *slog.Logger, ttl time.Duration, clai
 		defer renew.Stop()
 		lapse := time.NewTimer(time.Until(confirmed.Add(ttl - margin)))
 		defer lapse.Stop()
+		// failing counts the renewals failed since the last one held.
+		failing := 0
 		for {
 			select {
 			case <-quit:
@@ -116,11 +109,16 @@ func holdRunLease(ctx context.Context, log *slog.Logger, ttl time.Duration, clai
 					cancel(ErrLeaseLost)
 					return
 				case err != nil:
-					if run.Err() == nil {
-						log.WarnContext(run, "run lease renewal failed; retrying", logx.Err(err))
+					if failing++; run.Err() == nil {
+						level := slog.LevelDebug
+						if failing == 1 {
+							level = slog.LevelWarn
+						}
+						log.Log(run, level, "run lease renewal failed; retrying", logx.Err(err), "failures", failing)
 					}
 					continue
 				}
+				failing = 0
 				confirmed = sent
 				lapse.Reset(time.Until(confirmed.Add(ttl - margin)))
 			}

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
 // DuplicateAccountFindingType is the finding a duplicate declaration opens.
@@ -97,9 +98,9 @@ func markDuplicate(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.U
 	if err != nil {
 		return err
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchantID, FindingType: DuplicateAccountFindingType, SubjectKey: pspID.String(),
-		Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	return err
 }
@@ -130,6 +131,9 @@ func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID
 		}
 		first[key] = d.PSPID
 		if err := q.ClearPSPCredentialDuplicate(ctx, gen.ClearPSPCredentialDuplicateParams{MerchantID: merchantID, ID: d.PSPID}); err != nil {
+			return err
+		}
+		if _, err := findings.Clear(ctx, q, merchantID, DuplicateAccountFindingType, d.PSPID.String()); err != nil {
 			return err
 		}
 	}

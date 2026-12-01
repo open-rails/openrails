@@ -81,7 +81,7 @@ type Descriptor struct {
 	// never processes Stripe (OpenRailsDrivenDunning=false).
 	AutoBilled func(sub *models.Subscription) bool
 
-	// CancelMode classifies how cancelling a subscription on this rail
+	// CancelMode classifies how canceling a subscription on this rail
 	// behaves. It takes the subscription (never nil) because NMI is reversible
 	// only while its deferred delete is pending. Never nil.
 	CancelMode func(sub *models.Subscription, now time.Time) CancelMode
@@ -164,6 +164,16 @@ func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
 	return CancelModeReversible
 }
 
+// stripeCancelMode: a paid-up (active) subscription's cancel sets
+// cancel_at_period_end, which a resume undoes; any other's ends it at Stripe
+// now, stopping the retries of its open invoice, and nothing undoes that.
+func stripeCancelMode(sub *models.Subscription, _ time.Time) CancelMode {
+	if sub.Status != models.StatusActive && sub.Status != models.StatusCanceled {
+		return CancelModeDestructive
+	}
+	return CancelModeReversible
+}
+
 // nmiAutoBilled: NMI never retries a decline, so OpenRails dunning retries
 // every NMI schedule. Engine subscriptions are excluded from this worker.
 func nmiAutoBilled(sub *models.Subscription) bool {
@@ -232,7 +242,7 @@ var descriptors = []Descriptor{
 		false,    // OpenRailsDrivenDunning (Stripe dunning + webhooks)
 		false,    // RemoteDeleteOnTerminalCancel (Stripe cancels its own schedule)
 		autoBilledNever,
-		cancelReversible, // cancel_at_period_end
+		stripeCancelMode, // cancel_at_period_end while paid up, else ended now
 		"",               // CancelPortalURL
 		// webhook_signing_secret_previous keeps events queued on the rotated-out
 		// endpoint verifying, never past webhook_overlap_expires_at.
@@ -426,10 +436,11 @@ func RemoteDeleteOnTerminalCancel(rail models.Rail) bool {
 	return ok && d.RemoteDeleteOnTerminalCancel
 }
 
-// CancelModeFor returns the cancellation capability for a subscription. Nil
-// subscriptions and unknown rails yield the safe default: destructive.
+// CancelModeFor returns the cancellation capability for a subscription. A
+// final cancel (models.Subscription.CancelFinal), a nil subscription and an
+// unknown rail yield destructive.
 func CancelModeFor(sub *models.Subscription, now time.Time) CancelMode {
-	if sub == nil {
+	if sub == nil || sub.CancelFinal() {
 		return CancelModeDestructive
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {

@@ -22,6 +22,14 @@ const (
 	// (pay_<uuid>, optional); at least one of the two; amount (decimal string
 	// in the payment currency's native unit, optional, default the full amount).
 	ActionCancelAndRefund = "cancel_and_refund"
+	// ActionCancelDuplicate cancels a subscription that bills a customer a
+	// second time for a product or tier group (its cancel type merchant, its
+	// access ended now) and refunds its charges from when the one it
+	// duplicates began. Its provider stop and refunds go through the intents
+	// ledger, held while the merchant's writes are.
+	// Params: subscription_id (sub_<uuid>, the duplicate); kept_subscription_id
+	// (sub_<uuid>, the one the customer keeps).
+	ActionCancelDuplicate = "cancel_duplicate_and_refund"
 	// ActionRevokeProductAccess revokes one product-access window as of a time.
 	// Params: access_id (uuid, required); as_of (RFC3339, optional = now).
 	ActionRevokeProductAccess = "revoke_product_access"
@@ -31,14 +39,14 @@ const (
 	// required); reason (string, optional — recorded as the grant note).
 	ActionGrantProduct = "grant_product"
 	// ActionAckResume is a plain resolution with no side effects; machinery
-	// keyed off the finding status (e.g. the intents volume breaker) re-arms
-	// when the finding leaves the open states. Params: none.
+	// keyed off the finding status re-arms when the finding leaves the open
+	// states. Params: none.
 	ActionAckResume = "ack_resume"
 )
 
 // Actions are every action a recommendation may name.
 func Actions() []string {
-	return []string{ActionCancelAndRefund, ActionRevokeProductAccess, ActionGrantProduct, ActionAckResume}
+	return []string{ActionCancelAndRefund, ActionCancelDuplicate, ActionRevokeProductAccess, ActionGrantProduct, ActionAckResume}
 }
 
 // EvidenceKey is where a Recommendation lives inside finding evidence.
@@ -148,7 +156,7 @@ func GrantProductRec(customerID billing.CustomerID, productID billing.ProductID,
 	return Recommendation{Action: ActionGrantProduct, Params: params}
 }
 
-// CancelAndRefundRec recommends cancelling a subscription and/or refunding
+// CancelAndRefundRec recommends canceling a subscription and/or refunding
 // one payment. Either id may be empty (refund-only for one-off duplicates
 // without a subscription; cancel-only when no payment linkage exists) — the
 // executor treats both as optional but requires at least one.
@@ -161,6 +169,13 @@ func CancelAndRefundRec(subscriptionID billing.SubscriptionID, refundPaymentID b
 		params["refund_payment_id"] = refundPaymentID.String()
 	}
 	return Recommendation{Action: ActionCancelAndRefund, Params: params}
+}
+
+// CancelDuplicateRec recommends canceling duplicate, which bills a customer
+// a second time beside kept, and refunding what it charged since kept began.
+func CancelDuplicateRec(duplicate, kept billing.SubscriptionID) Recommendation {
+	return Recommendation{Action: ActionCancelDuplicate, Params: map[string]any{
+		"subscription_id": duplicate.String(), "kept_subscription_id": kept.String()}}
 }
 
 // ApplyOverrides overlays operator override_params onto the recommendation's
@@ -179,7 +194,7 @@ func ApplyOverrides(params, overrides map[string]any) (map[string]any, error) {
 			if _, set := params[k]; set {
 				return nil, fmt.Errorf("override_params cannot change %s", k)
 			}
-		case "access_id", "customer_id", "subscription_id", "refund_payment_id":
+		case "access_id", "customer_id", "subscription_id", "kept_subscription_id", "refund_payment_id":
 			if current, set := params[k]; !set || fmt.Sprint(current) != fmt.Sprint(v) {
 				return nil, fmt.Errorf("override_params cannot change %s", k)
 			}

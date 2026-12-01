@@ -30,6 +30,90 @@ func TestReporting(t *testing.T) {
 	t.Run("OR-J53-S03/money-never-sums-across-currencies", moneyPerCurrency)
 	t.Run("OR-J53-S04/a-sale-at-2330-in-the-accounting-timezone-counts-on-that-local-day", accountingDays)
 	t.Run("OR-J53-S05/a-day-chart-across-a-midnight-clock-change-has-one-row-per-local-day", midnightTransition)
+	t.Run("OR-J53-S08/a-sort-term-the-query-cannot-order-by-is-refused-on-its-order-param", orderRefusals)
+	t.Run("OR-J53-S09/nmis-own-history-is-no-measure-authorizations-are-measured-on-attempts", noNMIHistory)
+	t.Run("OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown", noImportOnlyMetrics)
+}
+
+// NMI's own transaction history is no measure: the schema names no
+// nmi_history measure or nmi_kind dimension, and a query naming one is
+// refused. Authorizations are measured on attempts.
+func noNMIHistory(t *testing.T) {
+	w := newWorld(t)
+	schema, err := w.alpha.GetMetricsSchema(t.Context())
+	require.NoError(t, err)
+	var measures, dimensions []string
+	for _, m := range schema.Measures {
+		measures = append(measures, m.Name)
+	}
+	for _, d := range schema.Dimensions {
+		dimensions = append(dimensions, d.Name)
+	}
+	require.Contains(t, measures, "authorization_rate")
+	require.NotContains(t, measures, "nmi_history_authorizations")
+	require.NotContains(t, dimensions, "nmi_kind")
+	for _, c := range schema.Caveats {
+		require.NotContains(t, c, "nmi_history")
+	}
+	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"nmi_history_authorizations"}, Range: &billing.MetricsRange{Last: "90d"}})
+	require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
+}
+
+// Metrics read what providers recorded: the schema names no measure,
+// dimension or value that stood for what an import did not know (undated
+// renewals, unpriced subscriptions and sales, a host's reported outcomes,
+// an opening, a renewal a host reported declined), and a query naming one is
+// refused.
+func noImportOnlyMetrics(t *testing.T) {
+	w := newWorld(t)
+	schema, err := w.alpha.GetMetricsSchema(t.Context())
+	require.NoError(t, err)
+	measures, values := []string{}, map[string][]string{}
+	for _, m := range schema.Measures {
+		measures = append(measures, m.Name)
+	}
+	for _, d := range schema.Dimensions {
+		values[d.Name] = d.Values
+	}
+	require.Contains(t, measures, "renewals_due")
+	for _, gone := range []string{"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "unpriced_subscriptions", "unpriced_purchases"} {
+		require.NotContains(t, measures, gone)
+		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{gone}, Range: &billing.MetricsRange{Last: "30d"}})
+		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"], gone)
+	}
+	require.NotContains(t, values, "evidence")
+	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"evidence"}, Range: &billing.MetricsRange{Last: "30d"}})
+	require.Equal(t, "unknown_dimension", metricRefusals(t, err)["by[0]"]["code"])
+	require.Contains(t, values["movement"], "new")
+	require.NotContains(t, values["movement"], "opening")
+	require.Contains(t, values["risk_reason"], "past_due")
+	require.NotContains(t, values["risk_reason"], "renewal_declined")
+	require.NotContains(t, billing.MRRRiskReasons(), billing.MRRRiskReason("renewal_declined"))
+	for dim, value := range map[string]string{"movement": "opening", "risk_reason": "renewal_declined"} {
+		measure := map[string]string{"movement": "mrr_movements", "risk_reason": "mrr_at_risk"}[dim]
+		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"},
+			Filters: map[string][]string{dim: {value}}})
+		require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters."+dim]["code"], dim)
+	}
+}
+
+// Each order term the query cannot sort by is refused on its own order[i]
+// param: one naming both a measure and a dimension, a direction other than
+// asc or desc, a measure the query does not ask for and a dimension it does
+// not group by.
+func orderRefusals(t *testing.T) {
+	w := newWorld(t)
+	_, err := w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"},
+		Range: &billing.MetricsRange{Last: "30d"}, Order: []billing.MetricsOrder{
+			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "purchases"}, {Dimension: "currency"},
+		}})
+	refusals := metricRefusals(t, err)
+	for _, param := range []string{"order[0]", "order[1].dir", "order[2].measure", "order[3].dimension"} {
+		require.Contains(t, refusals, param, "%v", refusals)
+		require.Equal(t, "invalid_order", refusals[param]["code"])
+	}
+	require.Len(t, refusals, 4, "%v", refusals)
+	require.Equal(t, `each order term needs exactly one of "measure" or "dimension"`, refusals["order[0]"]["message"])
 }
 
 // Santiago moved its clocks from midnight to 01:00 on 2026-09-06: that day
@@ -67,7 +151,6 @@ func midnightTransition(t *testing.T) {
 		utc[m.Name] = m.UTCDays
 	}
 	require.True(t, utc["webhook_rejects"])
-	require.True(t, utc["nmi_history_authorizations"])
 	require.False(t, utc["cash"])
 }
 
@@ -245,10 +328,10 @@ func healthOverview(t *testing.T) {
 			sections[w.Title] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"Revenue and cash": true, "Recurring": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
+	require.Equal(t, map[string]bool{"Members": true, "Revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
-	require.Equal(t, "kpi", board.Widgets[0].Viz)
-	require.Equal(t, []string{"mrr"}, board.Widgets[0].Query.Measures, "a subscription business leads with MRR")
+	require.Equal(t, dashboard.Forecast, board.Widgets[0].Viz)
+	require.Equal(t, "expected_renewal_revenue", board.Widgets[0].Query.Measures[0], "a subscription business leads with the renewals it expects")
 
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.
@@ -270,14 +353,14 @@ func healthOverview(t *testing.T) {
 		}
 	}
 
-	// An empty merchant's overview is the tiles and nothing else, and every
-	// one of them answers.
+	// An empty merchant's overview is its sections' tiles and nothing else,
+	// and every one of them answers.
 	empty, err := a.beta.GetDashboard(t.Context())
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &billing.DashboardProfile{}, empty.Profile)
 	for _, w := range empty.Widgets {
-		require.Equal(t, "kpi", w.Viz, w.ID)
+		require.Contains(t, []string{"kpi", dashboard.Forecast, "breakdown", dashboard.Heading}, w.Viz, w.ID)
 	}
 	overviewAnswers(t, a.beta, empty.Widgets, "")
 
@@ -285,14 +368,16 @@ func healthOverview(t *testing.T) {
 	all := billing.DashboardProfile{Subscriptions: true, CardPayments: true, Usage: true, Credits: true, Checkouts: true}
 	for bits := range 32 {
 		profile := billing.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
-		saved, err := a.beta.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile)})
-		require.NoError(t, err, "%+v", profile)
-		require.False(t, saved.IsDefault)
+		for _, basis := range []billing.AccountingBasis{billing.AccountingCash, billing.AccountingAccrual} {
+			saved, err := a.beta.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
+			require.NoError(t, err, "%+v %s", profile, basis)
+			require.False(t, saved.IsDefault)
+		}
 	}
 	saved, err := a.beta.GetDashboard(t.Context())
 	require.NoError(t, err)
 	require.Nil(t, saved.Profile)
-	require.Len(t, saved.Widgets, len(dashboard.DefaultWidgets(all)))
+	require.Len(t, saved.Widgets, len(dashboard.DefaultWidgets(all, billing.AccountingAccrual)))
 	overviewAnswers(t, a.beta, saved.Widgets, "")
 
 	// Nothing saves a removed measure.
@@ -342,6 +427,21 @@ func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.D
 			spark.By, spark.Grain, spark.Compare = append([]string{"time"}, q.By...), "auto", ""
 			metricTable(t, client, spark)
 		}
+		if w.Chart != nil {
+			chart := billing.QueryMetricsParams{Measures: w.Chart.Measures, By: append([]string{"time"}, w.Chart.By...), Grain: "auto",
+				Filters: maps.Clone(w.Chart.Filters), Range: q.Range}
+			takes := currency != ""
+			for _, measure := range chart.Measures {
+				takes = takes && slices.Contains(dims[measure], "currency")
+			}
+			if takes {
+				if chart.Filters == nil {
+					chart.Filters = map[string][]string{}
+				}
+				chart.Filters["currency"] = []string{currency}
+			}
+			out[w.ID+":chart"] = metricTable(t, client, chart)
+		}
 	}
 	return out
 }
@@ -351,7 +451,7 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: amount, Currency: currency})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
 	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -381,18 +481,23 @@ func moneyPerCurrency(t *testing.T) {
 	for _, m := range schema.Measures {
 		if m.Money {
 			money = append(money, m.Name)
-			result, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{m.Name}, Range: window})
+			var per []string
+			if m.Per != "" {
+				per = []string{m.Per}
+			}
+			result, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{m.Name}, By: per, Range: window})
 			require.NoError(t, err, m.Name)
 			require.Contains(t, result.Columns, billing.MetricsColumn{Name: "currency", Kind: "dimension"}, m.Name)
 		}
 	}
-	require.Subset(t, money, []string{"cash", "mrr", "credits_sold", "usage_charged", "outstanding_credit_liability", "outstanding_owed"})
+	require.Subset(t, money, []string{"cash", "mrr", "credits_sold", "usage_charged", "recognized_revenue", "balance"})
 	perCurrency := map[string]int64{"USD": 10_000_000, "EUR": 50_000_000}
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window}), "currency", "cash"))
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window,
 		Filters: map[string][]string{"currency": {"usd", "EUR"}}}), "currency", "cash"), "two currencies named stay apart")
 	require.Equal(t, map[string]int64{"USD": 2_000_000, "EUR": 3_000_000},
-		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"outstanding_credit_liability"}, Range: window}), "currency", "outstanding_credit_liability"))
+		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: window,
+			Filters: map[string][]string{"account": {"customer_units"}}}), "currency", "balance"))
 	mrr := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: window}), "currency", "mrr")
 	require.Equal(t, []string{"USD"}, slices.Collect(maps.Keys(mrr)))
 	// Grouped by PSP or time, each row is one currency's.

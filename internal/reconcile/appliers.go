@@ -14,12 +14,13 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // PGLocalWriter applies enforce writes via the sqlc layer on a merchant-pinned
@@ -58,11 +59,20 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if a.AmountMicros != nil {
 			return errors.New("historical amount-only import requires explicit accepted bill evidence")
 		}
-		count, err := backfillSubscriptionPayments(ctx, d, sub, []RemoteTransaction{txn}, w.now(), declaredImportLookback)
+		count, err := backfillSubscriptionPayments(ctx, d, sub, []RemoteTransaction{txn}, w.now(), historyLookback)
 		if err != nil {
 			return err
 		}
 		changed = count > 0
+		cancelType := ""
+		if sub.CancelType != nil {
+			cancelType = string(*sub.CancelType)
+		}
+		if chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, a.PurchasedAt) {
+			if err := ProposeRefundAfterCancel(ctx, d, sub, a.TransactionID, w.now()); err != nil {
+				return err
+			}
+		}
 		// The lifecycle convergence path applies the verified paid period.
 		// Replaying a money fact never grants today's catalog/current period.
 		return nil
@@ -164,9 +174,8 @@ func (w *PGLocalWriter) GrantAccess(ctx context.Context, a GrantAccessAction) (b
 	}
 	granted := false
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		gl := grants.New(gen.New(tx), tid.UUID())
-		gl.SetClock(w.now)
-		granted, err = gl.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, grants.Subscription, a.StartsAt, a.EndsAt, nil)
+		access := entitlements.NewAccess(gen.New(tx), tid.UUID(), w.now)
+		granted, err = access.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, models.AccessSourceSubscription, a.StartsAt, a.EndsAt, nil)
 		return err
 	})
 	return granted, err
@@ -179,14 +188,23 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 	if err != nil {
 		return 0, err
 	}
-	return w.DB.Gen(ctx).RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	q := w.DB.Gen(ctx)
+	ids, err := q.ListPSPSubscriptionsToRespell(ctx, gen.ListPSPSubscriptionsToRespellParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	rows, err := subscriptionlog.Write(ctx, q, mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Ids: ids})
+	})
+	return int64(len(rows)), err
 }
 
 // MaterializeSubscription creates the local subscription for a resolved
 // remote-only rail subscription. Idempotent: when a local subscription already
 // carries the rail subscription id, the insert returns no row and nothing else
 // runs. Its product is granted through the subscription-sourced path while the
-// remote period still runs.
+// remote period still runs, in the insert's transaction: no reader sees the
+// row without its access.
 func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a MaterializeSubscriptionAction) (MaterializeResult, error) {
 	if a.Rail == string(models.RailSolana) || a.Provider == ProviderSolana {
 		return MaterializeResult{}, errors.New("Solana materialization requires its accepted purchase and verified chain receipt")
@@ -195,58 +213,53 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	rows, err := w.DB.Gen(ctx).ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
-		MerchantID:         tid.UUID(),
-		Status:             string(a.Status),
-		Rail:               a.Rail,
-		RailSubscriptionID: a.RailSubscriptionID,
-		PeriodStartsAt:     a.PeriodStartsAt,
-		PeriodEndsAt:       a.PeriodEndsAt,
-		StartedAt:          a.StartedAt,
-		CustomerID:         a.CustomerID,
-		PriceID:            a.PriceID,
-		Rails:              localRailNames(a.Provider),
-		PspID:              a.PspID,
+	if a.StartedAt.IsZero() {
+		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
+	}
+	var res MaterializeResult
+	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		rows, err := subscriptionlog.Write(ctx, q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
+				MerchantID:         tid.UUID(),
+				Status:             string(a.Status),
+				Rail:               a.Rail,
+				RailSubscriptionID: a.RailSubscriptionID,
+				PeriodStartsAt:     a.PeriodStartsAt,
+				PeriodEndsAt:       a.PeriodEndsAt,
+				StartedAt:          a.StartedAt,
+				CustomerID:         a.CustomerID,
+				PriceID:            a.PriceID,
+				Rails:              localRailNames(a.Provider),
+				PspID:              a.PspID,
+				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+			})
+		})
+		if err != nil || len(rows) == 0 {
+			return err // none: already materialized (or price vanished)
+		}
+		res = MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
+		// Explicit access is independent of billing; a provider DEFAULT requires
+		// this observed service period's verified end and never means
+		// indefinite. A period of unknown start is held from now, its end the
+		// provider's; an evidence start opens no window.
+		var stated *time.Time
+		if a.StartStated {
+			stated = &a.StartedAt
+		}
+		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+		if !ok || accessEnd != nil && !accessEnd.After(w.now()) {
+			return nil
+		}
+		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), w.now).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
+		return err
 	})
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	if len(rows) == 0 {
-		return MaterializeResult{}, nil // already materialized (or price vanished): no-op
+	if !res.Created {
+		return res, nil
 	}
-	res := MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
-
-	// Explicit access is independent of billing; a provider DEFAULT requires
-	// this observed service period's verified end and never means indefinite.
-	now := w.now()
-	start := now
-	if a.StartedAt != nil {
-		start = *a.StartedAt
-	}
-	if a.PeriodStartsAt != nil {
-		start = *a.PeriodStartsAt
-	}
-	var accessEnd *time.Time
-	if rows[0].ProviderAccessDefaultSnapshot {
-		accessEnd = rows[0].CurrentPeriodEndsAt
-	} else if rows[0].AccessDurationHoursSnapshot != nil {
-		end := start.Add(time.Duration(*rows[0].AccessDurationHoursSnapshot) * time.Hour)
-		accessEnd = &end
-	}
-	if !rows[0].ProviderAccessDefaultSnapshot && accessEnd == nil || accessEnd != nil && accessEnd.After(now) {
-		granted, err := w.GrantAccess(ctx, GrantAccessAction{
-			SubscriptionID: res.SubscriptionID,
-			CustomerID:     a.CustomerID,
-			ProductID:      rows[0].ProductID,
-			StartsAt:       start,
-			EndsAt:         accessEnd,
-		})
-		if err != nil {
-			return res, err
-		}
-		res.AccessGranted = granted
-	}
-
 	if a.Backfill != nil {
 		b := *a.Backfill
 		subID := res.SubscriptionID

@@ -12,12 +12,6 @@ FROM (
         AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT ho.merchant_id AS mid
-       FROM billing.host_outbox ho
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ho.merchant_id > sqlc.narg(after)::uuid)
-        AND ho.recorded_at < sqlc.arg(outbox_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT pa.merchant_id AS mid
        FROM billing.payment_attempts pa
       WHERE (sqlc.narg(after)::uuid IS NULL OR pa.merchant_id > sqlc.narg(after)::uuid)
@@ -30,21 +24,10 @@ FROM (
         AND rc.due_at < sqlc.arg(attempt_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT nh.merchant_id AS mid
-       FROM billing.nmi_history_months nh
-      WHERE (sqlc.narg(after)::uuid IS NULL OR nh.merchant_id > sqlc.narg(after)::uuid)
-        AND nh.month_at < sqlc.arg(attempt_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT st.merchant_id AS mid
-       FROM billing.subscription_status_transitions st
-      WHERE (sqlc.narg(after)::uuid IS NULL OR st.merchant_id > sqlc.narg(after)::uuid)
-        AND st.occurred_at < sqlc.arg(transition_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT st.merchant_id AS mid FROM billing.subscription_billing_changes st
-      WHERE (sqlc.narg(after)::uuid IS NULL OR st.merchant_id > sqlc.narg(after)::uuid)
-        AND st.occurred_at < sqlc.arg(transition_cutoff)::timestamptz
+    (SELECT DISTINCT sc.merchant_id AS mid
+       FROM billing.subscription_changes sc
+      WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
+        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
@@ -83,7 +66,7 @@ FROM (
       WHERE (sqlc.narg(after)::uuid IS NULL OR pi.merchant_id > sqlc.narg(after)::uuid)
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
         AND pi.destructive_run_id IS NULL
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
         AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
@@ -150,14 +133,14 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- name: DeclareRetentionSweep :exec
 SELECT set_config('openrails.retention_table', sqlc.arg(table_name)::text, true);
 
--- name: DeleteSubscriptionTransitionsPastRetention :execrows
-DELETE FROM billing.subscription_status_transitions
+-- name: DeleteSubscriptionChangesPastRetention :execrows
+DELETE FROM billing.subscription_changes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT st.id FROM billing.subscription_status_transitions st
-    WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND st.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY st.occurred_at
+    SELECT sc.id FROM billing.subscription_changes sc
+    WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
+    ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -220,45 +203,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid
       AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
       AND pi.destructive_run_id IS NULL
-      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
       AND pi.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY pi.updated_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- name: DeleteOperationLogBefore :execrows
+-- Counted on the database clock, the one billing.guard_operation_log_delete reads.
+-- name: DeleteOperationLogPastRetention :execrows
 DELETE FROM billing.operation_log
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT ol.id FROM billing.operation_log ol
     WHERE ol.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ol.occurred_at < sqlc.arg(cutoff)::timestamptz
+      AND ol.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
     ORDER BY ol.occurred_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
-
-
--- name: DeleteSubscriptionBillingChangesPastRetention :execrows
-DELETE FROM billing.subscription_billing_changes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT st.id FROM billing.subscription_billing_changes st
-    WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND st.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY st.occurred_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
--- The host outbox is a dedupe journal with no delivery state: every event
--- goes at one cutoff.
--- name: DeleteHostOutboxBefore :execrows
-DELETE FROM billing.host_outbox
-WHERE ctid IN (
-    SELECT ho.ctid FROM billing.host_outbox ho
-    WHERE ho.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ho.recorded_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY ho.recorded_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -346,14 +305,14 @@ WHERE ctid IN (
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- The lease of a periodic kind no fleet has scheduled for the period: a kind
--- since removed. A lease that expired is free either way, so deleting one
+-- A lease nothing has claimed for the period: a periodic kind since removed,
+-- a merchant gone. A lease that expired is free either way, so deleting one
 -- never races a claim.
--- name: DeleteOrphanPeriodicLeases :execrows
-DELETE FROM billing.periodic_leases
-WHERE kind IN (
-    SELECT l.kind FROM billing.periodic_leases l
+-- name: DeleteOrphanRunLeases :execrows
+DELETE FROM billing.run_leases
+WHERE key IN (
+    SELECT l.key FROM billing.run_leases l
     WHERE l.expires_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY l.kind
+    ORDER BY l.key
     LIMIT sqlc.arg(row_limit)::int
 );

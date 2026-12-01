@@ -37,10 +37,10 @@ func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams
 	return &out, nil
 }
 
-// ApplyCatalog applies a catalog document; params.Force overwrites edits.
-func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Application, params billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error) {
+// ApplyCatalog applies a catalog document at its expected revisions.
+func (c *Client) ApplyCatalog(ctx context.Context, params *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
 	var out billing.CatalogApplicationReceipt
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/apply", body: application, query: params}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/apply", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

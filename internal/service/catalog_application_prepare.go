@@ -31,6 +31,7 @@ import (
 type catalogApplicationPreparation struct {
 	replay   *billing.CatalogApplicationReceipt
 	revision int64
+	plan     catalogPlan
 	// links are our prices' bindings: Solana plans, and those of superseded
 	// PSPs kept by id.
 	links     map[[2]string]map[string]map[string]string
@@ -120,6 +121,23 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, err
 		}
+		live, err := readCatalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
+		if err != nil {
+			return nil, err
+		}
+		out.plan, err = planCatalogApplication(params, live, revision)
+		if err != nil {
+			return nil, err
+		}
+		if err := scoped.refuseUsageCatalog(params); err != nil {
+			return nil, err
+		}
+		// Check the complete submission. The plan can skip a stale parent
+		// while admitting a new child price.
+		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
+			return nil, err
+		}
+		params = out.plan.document
 		if accounts, err = merchants.Of(scoped.catalogDatabase()).PSPScopes(ctx, mid); err != nil {
 			return nil, err
 		}
@@ -170,6 +188,9 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				}
 				if err := validateCatalogPriceTerms(request); err != nil {
 					return nil, err
+				}
+				if request.Metered != nil {
+					continue
 				}
 				if err := validateCreditPrice(product.CreditGrant, request); err != nil {
 					return nil, err
@@ -254,8 +275,8 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, fmt.Errorf("provider price %q of product %q: %w", check.key, check.product.Key, err)
 		}
-		if p.cached != "" {
-			prepared.warn(check.product.Key, check.key, false, "provider price %q of product %q keeps its cached terms: %s", check.key, check.product.Key, p.cached)
+		if p.notice != "" {
+			prepared.warn(check.product.Key, check.key, false, "provider price %q of product %q %s", check.key, check.product.Key, p.notice)
 		}
 		prepared.providers[[2]string{check.product.Key, check.key}] = p
 		prepared.accounts[p.account.ID] = p.account
@@ -280,6 +301,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 			prepared.accounts[account.ID] = *account
 		}
 	}
+	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
 	return prepared, nil
 }
 

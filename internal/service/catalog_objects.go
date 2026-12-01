@@ -9,14 +9,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
+	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -74,22 +76,24 @@ func compareCatalogObjects(a, b catalogObject) int {
 
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
-	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant", "rate_cards", "limits"},
-	billing.CatalogObjectPrice:   {"currency", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "archived", "sell_via", "provider"},
+	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
+	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "group_by"},
-	billing.CatalogObjectLimit:   {"unit", "reset", "overrun", "counts"},
+	billing.CatalogObjectLimit:   {"product", "meter", "capacity", "unit", "reset", "overrun"},
 }
 
 // catalogObjectState is one object as stored: each field as the document
 // writes it, and content that changes the object without being a field of
-// its own (a meter's rate card belongs to its product).
+// its own, such as provider links.
 type catalogObjectState struct {
 	revision  int64
 	fields    map[string]json.RawMessage
 	hidden    json.RawMessage
 	productID uuid.UUID
-	priceID   uuid.UUID       // a price key's current version
-	publicID  billing.PriceID // and its public id
+	priceID   uuid.UUID         // a price key's current version
+	publicID  billing.PriceID   // and its public id
+	versions  int               // a price key's versions
+	binding   map[string]string // a provider price's binding at its PSP
 }
 
 type catalogState map[catalogObject]*catalogObjectState
@@ -129,32 +133,13 @@ func catalogOptionalText(v *string) json.RawMessage {
 // transaction that holds its catalog lock.
 func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogState, error) {
 	state := catalogState{}
-	billingState, err := readCatalogBillingQueries(ctx, q, merchantID)
+	meters, err := readCatalogMeters(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
-	}
-	cards := map[string][]CatalogRateCardSpec{}
-	meterCards := map[string]json.RawMessage{}
-	for _, card := range billingState.RateCards {
-		cards[card.ProductKey] = append(cards[card.ProductKey], card)
-		if card.MeterKey != "" {
-			meterCards[card.MeterKey] = catalogJSON(card)
-		}
 	}
 	products, err := q.ListCatalogStateProducts(ctx, merchantID)
 	if err != nil {
 		return nil, err
-	}
-	productLimits, err := q.ListCatalogProductLimits(ctx, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	capacities := map[uuid.UUID]map[string]catalogwire.Capacity{}
-	for _, pl := range productLimits {
-		if capacities[pl.ProductID] == nil {
-			capacities[pl.ProductID] = map[string]catalogwire.Capacity{}
-		}
-		capacities[pl.ProductID][pl.LimitKey] = catalogwire.Capacity(pl.Capacity)
 	}
 	productKeys := make(map[uuid.UUID]string, len(products))
 	for _, p := range products {
@@ -176,10 +161,6 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			}
 			credit = catalogJSON(normalized)
 		}
-		rateCards, err := catalogRateCardsValue(cards[p.Key])
-		if err != nil {
-			return nil, err
-		}
 		state[productObject(p.Key)] = &catalogObjectState{revision: p.Revision, productID: p.ID, fields: map[string]json.RawMessage{
 			"display_name":          catalogJSON(p.DisplayName),
 			"description":           catalogJSON(p.Description),
@@ -189,9 +170,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			"ownership":             catalogOptionalText(p.Ownership),
 			"entitlements":          catalogJSON(append([]string{}, entitlements...)),
 			"credit_grant":          credit,
-			"rate_cards":            rateCards,
 			"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
-			"limits":                catalogProductLimitsValue(capacities[p.ID]),
 		}}
 	}
 	prices, err := q.ListCatalogStatePrices(ctx, merchantID)
@@ -202,7 +181,22 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		obj := priceObject(productKeys[p.ProductID], p.Key)
 		// Rows come oldest version first: the key's current version is its live
 		// one, or else its newest.
-		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" {
+		versions := 1
+		if prior := state[obj]; prior != nil {
+			versions = prior.versions + 1
+			if string(prior.fields["archived"]) == "false" {
+				prior.versions = versions
+				continue
+			}
+		}
+		if p.Kind == string(catalogwire.PriceMetered) {
+			var terms catalogwire.MeteredTerms
+			if err := json.Unmarshal(p.MeteredTerms, &terms); err != nil {
+				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
+			}
+			price := catalogwire.MeteredPrice{Meter: models.DerefStr(p.MeterKey), MeteredTerms: terms}
+			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions,
+				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "currency": catalogJSON(models.DerefStr(p.Currency)), "archived": catalogJSON(p.Archived), "metered": catalogJSON(price)}}
 			continue
 		}
 		customer := json.RawMessage("null")
@@ -233,9 +227,10 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			}
 			links = map[string]map[string]string{prior["psp_key"]: prior}
 		}
+		var binding map[string]string
 		for key, link := range links {
 			if p.ProviderOwned {
-				provider = catalogJSON(providerFieldValue(key, link))
+				provider, binding = catalogJSON(providerFieldValue(key, link)), link
 			} else {
 				plans[key] = link
 			}
@@ -244,9 +239,10 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		if p.SellVia != nil {
 			sellVia = catalogJSON(p.SellVia)
 		}
-		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
-			"currency":                catalogJSON(p.Currency),
-			"unit_amount":             catalogMoney(p.Amount),
+		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions, binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
+			"kind":                    catalogJSON(p.Kind),
+			"currency":                catalogJSON(models.DerefStr(p.Currency)),
+			"unit_amount":             catalogMoney(models.DerefInt64(p.Amount)),
 			"access_duration_hours":   catalogOptionalHours(p.AccessDurationHours),
 			"billing_interval_hours":  catalogOptionalHours(p.BillingIntervalHours),
 			"billing_interval_months": catalogOptionalHours(p.BillingIntervalMonths), "provider_access_default": catalogJSON(p.ProviderAccessDefault),
@@ -263,12 +259,13 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	if err != nil {
 		return nil, err
 	}
-	meterRevisions := make(map[string]int64, len(revisions))
+	meterRevisions := make(map[string]gen.ListCatalogMeterRevisionsRow, len(revisions))
 	for _, r := range revisions {
-		meterRevisions[r.Key] = r.Revision
+		meterRevisions[r.Key] = r
 	}
-	for _, m := range billingState.Meters {
-		state[meterObject(m.Key)] = &catalogObjectState{revision: meterRevisions[m.Key], hidden: meterCards[m.Key], fields: catalogMeterValues(m)}
+	for _, m := range meters {
+		record := meterRevisions[m.Key]
+		state[meterObject(m.Key)] = &catalogObjectState{revision: record.Revision, fields: catalogMeterValues(m)}
 	}
 	definitions, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
@@ -280,30 +277,15 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogProductLimitsValue is a product's limits field: its capacity per
-// limit key; {} for none.
-func catalogProductLimitsValue(capacities map[string]catalogwire.Capacity) json.RawMessage {
-	if capacities == nil {
-		capacities = map[string]catalogwire.Capacity{}
-	}
-	return catalogJSON(capacities)
-}
-
-// catalogLimitValues are a limit's fields as the document writes them.
+// catalogLimitValues are a product allowance's fields as the document writes them.
 func catalogLimitValues(d limits.Definition) map[string]json.RawMessage {
-	counts := d.Counts
-	if counts == nil {
-		counts = []catalogwire.LimitCount{}
-	}
 	return map[string]json.RawMessage{
-		"unit":    catalogJSON(d.Unit),
-		"reset":   catalogJSON(d.Reset),
-		"overrun": catalogJSON(string(d.Overrun)),
-		"counts":  catalogJSON(counts),
+		"product": catalogJSON(d.Product), "meter": catalogJSON(d.Meter), "capacity": catalogMoney(d.Capacity),
+		"unit": catalogJSON(d.Unit), "reset": catalogJSON(d.Reset), "overrun": catalogJSON(string(d.Overrun)),
 	}
 }
 
-func catalogMeterValues(m CatalogMeterSpec) map[string]json.RawMessage {
+func catalogMeterValues(m catalogrules.Meter) map[string]json.RawMessage {
 	groupBy := json.RawMessage("null")
 	if len(m.GroupBy) > 0 {
 		groupBy = catalogJSON(m.GroupBy)
@@ -315,56 +297,6 @@ func catalogMeterValues(m CatalogMeterSpec) map[string]json.RawMessage {
 		"unit":           catalogJSON(m.Unit),
 		"group_by":       groupBy,
 	}
-}
-
-// catalogRateCardsValue is a product's normalized cards as the document
-// declares them, by ordinal.
-func catalogRateCardsValue(specs []CatalogRateCardSpec) (json.RawMessage, error) {
-	specs = slices.Clone(specs)
-	slices.SortFunc(specs, func(a, b CatalogRateCardSpec) int { return a.Ordinal - b.Ordinal })
-	out := make([]catalogwire.RateCard, 0, len(specs))
-	for _, spec := range specs {
-		card := catalogwire.RateCard{Ordinal: spec.Ordinal, Meter: spec.MeterKey, PaymentTerm: catalogwire.PaymentTerm(spec.PaymentTerm), Filter: spec.Filter}
-		if err := json.Unmarshal(spec.Price, &card.Price); err != nil {
-			return nil, err
-		}
-		if len(spec.Allowance) > 0 {
-			card.Allowance = &catalogwire.Allowance{}
-			if err := json.Unmarshal(spec.Allowance, card.Allowance); err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, card)
-	}
-	return catalogJSON(out), nil
-}
-
-// documentRateCards are a product's declared cards as storage holds them.
-func documentRateCards(productKey string, cards []catalogwire.RateCard) ([]CatalogRateCardSpec, error) {
-	out := make([]CatalogRateCardSpec, 0, len(cards))
-	ordinals := map[int]bool{}
-	for i, rc := range cards {
-		ordinal := rc.Ordinal
-		if ordinal == 0 {
-			ordinal = i + 1
-		}
-		if ordinal < 1 || ordinals[ordinal] {
-			return nil, apperr.Invalidf("product %q has invalid or duplicate rate-card ordinal %d", productKey, ordinal)
-		}
-		ordinals[ordinal] = true
-		price, err := json.Marshal(rc.Price)
-		if err != nil {
-			return nil, err
-		}
-		var allowance json.RawMessage
-		if rc.Allowance != nil {
-			if allowance, err = json.Marshal(rc.Allowance); err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, CatalogRateCardSpec{ProductKey: productKey, Ordinal: ordinal, MeterKey: rc.Meter, PaymentTerm: string(rc.PaymentTerm), Filter: rc.Filter, Allowance: allowance, Price: price})
-	}
-	return out, nil
 }
 
 // documentProductFields are the product fields a declaration names, valued
@@ -416,27 +348,24 @@ func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]j
 			out["credit_grant"] = catalogJSON(normalized)
 		}
 	}
-	if d.Limits.Set {
-		out["limits"] = catalogProductLimitsValue(d.Limits.Value)
-	}
-	if d.RateCards.Set {
-		specs, err := documentRateCards(key, d.RateCards.Value)
-		if err != nil {
-			return nil, err
-		}
-		normalized := SyncCatalogSidecarsRequest{RateCards: specs}
-		if err := normalizeCatalogBilling(&normalized); err != nil {
-			return nil, apperr.Invalidf("product %q: %v", key, err)
-		}
-		if out["rate_cards"], err = catalogRateCardsValue(normalized.RateCards); err != nil {
-			return nil, err
-		}
-	}
 	return out, nil
 }
 
 // documentPriceFields are the fields a price declaration names.
 func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
+	if d.Kind == catalogwire.PriceMetered || d.ApplyFixedPrice == nil {
+		out := map[string]json.RawMessage{"kind": catalogJSON(d.Kind)}
+		if d.Currency.Set {
+			out["currency"] = catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
+		}
+		if d.Archived.Set {
+			out["archived"] = catalogJSON(d.Archived.Value)
+		}
+		if d.Metered != nil {
+			out["metered"] = catalogJSON(d.Metered)
+		}
+		return out
+	}
 	hours := func(f catalogwire.Field[int]) json.RawMessage {
 		if f.Null {
 			return json.RawMessage("null")
@@ -473,8 +402,7 @@ func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
 		"customer_amount": d.CustomerAmount.Set, "quantity": d.Quantity.Set, "archived": d.Archived.Set,
 		"sell_via": d.SellVia.Set,
 	}
-	// Changing cadence units also clears the old unit. Include that clearing
-	// in field ownership checks without changing old document hashes.
+	// Changing cadence units also clears the old unit. Include that clearing in comparisons.
 	if d.BillingIntervalHours.Set && !d.BillingIntervalMonths.Set {
 		values["billing_interval_months"], named["billing_interval_months"] = catalogJSON(nil), true
 	}
@@ -524,10 +452,9 @@ func providerFieldValue(psp string, link map[string]string) map[string]string {
 // documentMeterFields are the meter fields a declaration names, normalized as
 // the apply stores them.
 func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.RawMessage {
-	spec := CatalogMeterSpec{Key: key, EventType: d.EventType.Value, ValueProperty: d.ValueProperty.Value, Aggregation: d.Aggregation.Value, Unit: d.Unit.Value, GroupBy: d.GroupBy.Value}
-	normalized := SyncCatalogSidecarsRequest{Meters: []CatalogMeterSpec{spec}}
-	_ = normalizeCatalogBilling(&normalized)
-	values := catalogMeterValues(normalized.Meters[0])
+	spec := catalogrules.Meter{Key: key, EventType: d.EventType.Value, ValueProperty: d.ValueProperty.Value, Aggregation: d.Aggregation.Value, Unit: d.Unit.Value, GroupBy: d.GroupBy.Value}
+	_ = catalogrules.ValidateMeter("meter", &spec)
+	values := catalogMeterValues(spec)
 	out := map[string]json.RawMessage{}
 	for field, set := range map[string]bool{"event_type": d.EventType.Set, "value_property": d.ValueProperty.Set, "aggregation": d.Aggregation.Set, "unit": d.Unit.Set, "group_by": d.GroupBy.Set} {
 		if set {
@@ -540,15 +467,12 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 // documentLimitFields are the limit fields a declaration names, normalized
 // as the apply stores them.
 func documentLimitFields(key string, d catalogwire.ApplyLimit) (map[string]json.RawMessage, error) {
-	def := limits.Definition{Key: key, Unit: d.Unit.Value, Reset: d.Reset.Value, Overrun: d.Overrun.Value}
-	counts, err := normalizeLimitCounts(key, d.Counts.Value)
-	if err != nil {
-		return nil, err
-	}
-	def.Counts = counts
+	def := limits.Definition{Key: key, Product: d.Product.Value, Meter: d.Meter.Value, Unit: d.Unit.Value,
+		Capacity: int64(d.Capacity.Value), Reset: d.Reset.Value, Overrun: d.Overrun.Value}
 	values := catalogLimitValues(def)
 	out := map[string]json.RawMessage{}
-	for field, set := range map[string]bool{"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set, "counts": d.Counts.Set} {
+	for field, set := range map[string]bool{"product": d.Product.Set, "meter": d.Meter.Set, "capacity": d.Capacity.Set,
+		"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set} {
 		if set {
 			out[field] = values[field]
 		}
@@ -584,123 +508,8 @@ func changedFields(kind billing.CatalogObjectKind, before, after *catalogObjectS
 	return out
 }
 
-// catalogOwner is who set a field, and when.
-type catalogOwner struct {
-	actor string
-	setAt time.Time
-}
-
-const (
-	catalogManagerApply = "apply"
-	catalogManagerEdit  = "edit"
-)
-
-// catalogOwners is each object's fields' managers.
-type catalogOwners map[catalogObject]map[string]map[string]catalogOwner
-
-func readCatalogOwners(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogOwners, error) {
-	rows, err := q.ListCatalogFieldOwners(ctx, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	out := catalogOwners{}
-	for _, row := range rows {
-		obj := catalogObject{kind: billing.CatalogObjectKind(row.Object), key: row.Key, priceKey: row.PriceKey}
-		if out[obj] == nil {
-			out[obj] = map[string]map[string]catalogOwner{}
-		}
-		if out[obj][row.Field] == nil {
-			out[obj][row.Field] = map[string]catalogOwner{}
-		}
-		out[obj][row.Field][row.Manager] = catalogOwner{actor: row.Actor, setAt: row.SetAt}
-	}
-	return out, nil
-}
-
-// soleFileOwned is an object the document manager holds fields of and no
-// edit does.
-func (o catalogOwners) soleFileOwned(obj catalogObject) bool {
-	applied := false
-	for _, managers := range o[obj] {
-		if _, edited := managers[catalogManagerEdit]; edited {
-			return false
-		}
-		_, held := managers[catalogManagerApply]
-		applied = applied || held
-	}
-	return applied
-}
-
-type catalogFieldRef struct {
-	obj   catalogObject
-	field string
-}
-
-type catalogOwnerWrites struct {
-	take    []catalogFieldRef // the manager sets these
-	release []catalogFieldRef // the other manager loses these
-	drop    []catalogFieldRef // the manager relinquishes these
-	gone    []catalogObject
-}
-
-func fieldArrays(refs []catalogFieldRef) (objects, keys, priceKeys, fields []string) {
-	for _, r := range refs {
-		objects = append(objects, string(r.obj.kind))
-		keys = append(keys, r.obj.key)
-		priceKeys = append(priceKeys, r.obj.priceKey)
-		fields = append(fields, r.field)
-	}
-	return
-}
-
-func otherManager(manager string) string {
-	if manager == catalogManagerApply {
-		return catalogManagerEdit
-	}
-	return catalogManagerApply
-}
-
-func (w *catalogOwnerWrites) write(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, owners catalogOwners, manager, actor string, at time.Time) error {
-	w.release = slices.DeleteFunc(w.release, func(r catalogFieldRef) bool {
-		_, held := owners[r.obj][r.field][otherManager(manager)]
-		return !held
-	})
-	w.drop = slices.DeleteFunc(w.drop, func(r catalogFieldRef) bool {
-		_, held := owners[r.obj][r.field][manager]
-		return !held
-	})
-	w.gone = slices.DeleteFunc(w.gone, func(obj catalogObject) bool { return len(owners[obj]) == 0 })
-	if len(w.take) > 0 {
-		objects, keys, priceKeys, fields := fieldArrays(w.take)
-		if err := q.UpsertCatalogFieldOwners(ctx, gen.UpsertCatalogFieldOwnersParams{MerchantID: merchantID, Manager: manager, Actor: actor, SetAt: at, Objects: objects, Keys: keys, PriceKeys: priceKeys, Fields: fields}); err != nil {
-			return err
-		}
-	}
-	for _, set := range []struct {
-		manager string
-		refs    []catalogFieldRef
-	}{{otherManager(manager), w.release}, {manager, w.drop}} {
-		if len(set.refs) == 0 {
-			continue
-		}
-		objects, keys, priceKeys, fields := fieldArrays(set.refs)
-		if err := q.DeleteCatalogFieldOwners(ctx, gen.DeleteCatalogFieldOwnersParams{MerchantID: merchantID, Manager: set.manager, Objects: objects, Keys: keys, PriceKeys: priceKeys, Fields: fields}); err != nil {
-			return err
-		}
-	}
-	if len(w.gone) > 0 {
-		var objects, keys, priceKeys []string
-		for _, obj := range w.gone {
-			objects, keys, priceKeys = append(objects, string(obj.kind)), append(keys, obj.key), append(priceKeys, obj.priceKey)
-		}
-		return q.DeleteCatalogObjectOwners(ctx, gen.DeleteCatalogObjectOwnersParams{MerchantID: merchantID, Objects: objects, Keys: keys, PriceKeys: priceKeys})
-	}
-	return nil
-}
-
 // catalogDiff is what one catalog write changed: per object, its changed
-// fields; objects that changed without a field of their own (a meter whose
-// card moved) are listed with none.
+// fields. Changes to provider bindings can have no changed public field.
 type catalogDiff struct {
 	changed map[catalogObject][]string
 	gone    []catalogObject
@@ -711,7 +520,7 @@ func diffCatalogState(before, after catalogState) catalogDiff {
 	for obj, a := range after {
 		b := before[obj]
 		fields := changedFields(obj.kind, b, a)
-		if len(fields) > 0 || b == nil || !bytes.Equal(b.hidden, a.hidden) {
+		if len(fields) > 0 || b == nil || b.revision != a.revision || !bytes.Equal(b.hidden, a.hidden) {
 			d.changed[obj] = fields
 		}
 	}
@@ -725,8 +534,7 @@ func diffCatalogState(before, after catalogState) catalogDiff {
 }
 
 // stepUnmovedRevisions advances each changed object whose own row did not
-// already: a product whose cards changed, a meter whose card changed. It
-// returns each changed object's revision after.
+// already, and returns the revision of each changed object.
 func stepUnmovedRevisions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState, d catalogDiff) (map[catalogObject]int64, error) {
 	out := make(map[catalogObject]int64, len(d.changed))
 	var products []uuid.UUID
@@ -748,39 +556,20 @@ func stepUnmovedRevisions(ctx context.Context, q *gen.Queries, merchantID uuid.U
 		out[obj] = a.revision + 1
 	}
 	if len(products) > 0 {
-		if err := q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: merchantID, ProductIds: products}); err != nil {
+		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+			return q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: merchantID, ProductIds: products})
+		}); err != nil {
 			return nil, err
 		}
 	}
 	if len(meters) > 0 {
-		if err := q.StepMeterRevisions(ctx, gen.StepMeterRevisionsParams{MerchantID: merchantID, Keys: meters}); err != nil {
+		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+			return q.StepMeterRevisions(ctx, gen.StepMeterRevisionsParams{MerchantID: merchantID, Keys: meters})
+		}); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
-}
-
-// recordCatalogEdit makes the edit manager the owner of every field the
-// write changed: the document no longer holds them. It returns each changed
-// object's revision after.
-func (s *Service) recordCatalogEdit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState) (map[catalogObject]int64, error) {
-	d := diffCatalogState(before, after)
-	var w catalogOwnerWrites
-	for obj, fields := range d.changed {
-		for _, field := range fields {
-			w.take = append(w.take, catalogFieldRef{obj, field})
-		}
-	}
-	w.release, w.gone = slices.Clone(w.take), d.gone
-	owners, err := readCatalogOwners(ctx, q, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	revisions, err := stepUnmovedRevisions(ctx, q, merchantID, before, after, d)
-	if err != nil {
-		return nil, err
-	}
-	return revisions, w.write(ctx, q, merchantID, owners, catalogManagerEdit, editActor(ctx), s.now().UTC())
 }
 
 // errRevisionMismatch refuses an edit whose object moved past the revision

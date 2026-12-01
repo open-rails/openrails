@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,30 @@ var paymentLimitOnly = billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, 
 	Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}
 
 func TestCardGuard(t *testing.T) {
+	t.Run("OR-J12-S23/an-ipv6-client-is-limited-by-its-64-not-by-each-address", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+			w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{RequestsPerMinute: 3}, Payment: &billing.RateLimit{},
+				Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}
+		})
+		// Windows are minute-aligned: count them on the world's clock, which
+		// stands still.
+		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
+		buy := func(from string) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{},
+				map[string]string{"Idempotency-Key": uuid.NewString(), "X-Forwarded-For": from})
+		}
+		// One subscriber's /64 spends the limit, whichever address in it asks.
+		for i := 1; i <= 3; i++ {
+			status, raw := buy(fmt.Sprintf("2001:db8:7:1::%x", i))
+			require.NotEqual(t, http.StatusTooManyRequests, status, "request %d: %s", i, raw)
+		}
+		status, raw := buy("2001:db8:7:1:ffff:ee:dd:1")
+		require.Equal(t, http.StatusTooManyRequests, status, "a fresh address in the same /64 is the same client: %s", raw)
+		// Another /64 is another client.
+		status, raw = buy("2001:db8:7:2::1")
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+	})
 	t.Run("OR-J12-S12/mastercard-length-rule-keeps-real-cards-blocked", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, value string
@@ -66,17 +91,17 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		invoice := func(payment billing.InvoicePaymentParams, reusable *bool) billing.CreateMyInvoiceParams {
 			return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
 		}
 		const pan = "4111 1111 1111 1111"
-		holding := func(field string) *billing.BillingDetails {
+		holding := func(field, value string) *billing.BillingDetails {
 			details, address := &billing.BillingDetails{}, &billing.BillingAddress{}
 			*map[string]**string{"name": &details.Name, "email": &details.Email, "phone": &details.Phone,
 				"address.line1": &address.Line1, "address.line2": &address.Line2, "address.city": &address.City,
-				"address.state": &address.State, "address.postal_code": &address.PostalCode, "address.country": &address.Country}[field] = ptr(pan)
+				"address.state": &address.State, "address.postal_code": &address.PostalCode, "address.country": &address.Country}[field] = ptr(value)
 			if *address != (billing.BillingAddress{}) {
 				details.Address = address
 			}
@@ -96,14 +121,26 @@ func TestCardGuard(t *testing.T) {
 			require.Equal(t, billing.CodeInvalidParam, answer.Error.Code, param)
 			require.Equal(t, ptr(param), answer.Error.Param)
 			require.NotContains(t, string(raw), "4111", "the refusal never echoes the number")
+			require.NotContains(t, string(raw), "378282246310005", "the refusal never echoes the number")
 		}
 		calls := len(journal.core.Calls())
 		// A token save carries no card, and an invoice payment names a token:
 		// neither exempts any billing detail.
 		for _, field := range []string{"name", "email", "phone", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
-			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field)}, "billing_details."+field)
-			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
+			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, pan)}, "billing_details."+field)
+			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
+		}
+		for _, field := range []string{"name", "email", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
+			const plusPAN = "+378282246310005"
+			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
+			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field, plusPAN)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-invoice-" + field})
+		}
+		for _, table := range []string{"provider_intents", "idempotency_keys"} {
+			var count int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&count))
+			require.Zero(t, count, table)
 		}
 		refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: "4111111111111111"}, "token")
 		refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{ReturnURL: alphaSite + "/return?card=4111111111111111"}, nil), "payment.return_url", map[string]string{"Idempotency-Key": "firewall-return-url"})
@@ -129,10 +166,13 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewall-legit", DisplayName: "Firewall legit"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.
+
+			// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
+			// address and a long numeric order id hold no card either.
+			FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
-		// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
-		// address and a long numeric order id hold no card either.
+
 		const phone, solana, invoiceRef = "+4915112345678", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "1234567890123456789"
 		reference := uuid.NewString()
 		legit := &billing.BillingDetails{Name: ptr("Alice Buyer"), Phone: ptr(phone), Address: &billing.BillingAddress{Line1: ptr(solana), Line2: ptr(reference), Country: ptr("DE")}}
@@ -168,6 +208,9 @@ func TestCardGuard(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, "legitimate billing details are saved: %s", raw)
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
+			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+378282246310005"), Address: legit.Address}})
+		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved: %s", raw)
 		refused(http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), billing.UpdatePaymentMethodParams{BillingDetails: &billing.BillingDetails{Phone: ptr("4111 1111 1111 1111")}}, "billing_details.phone")
 		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{BillingDetails: legit})
 		passed(status, raw)
@@ -210,11 +253,13 @@ func TestCardGuard(t *testing.T) {
 		price, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
-		started, ended := iw.clock.Now().Add(-60*24*time.Hour), iw.clock.Now().Add(-30*24*time.Hour)
+		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)
 		book := billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}}
+		// CCBill's own ids pass the Luhn check: they are no card numbers.
 		references := []string{"510000000000000008", "520000000000000007"}
 		for i, ref := range references {
-			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: started, PaidThrough: &ended, Cancel: billing.CancelEvidence{Kind: "provider_terminated", At: ended}, Evidence: json.RawMessage(fmt.Sprintf(`{"ccbill_sub_id":%s,"provider_reference":"%s"}`, ref, ref))})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref,
+				End: &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeExpired}})
 		}
 		result, err := iw.alphaRemote.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
@@ -231,33 +276,21 @@ func TestCardGuard(t *testing.T) {
 		for _, sub := range subscriptions.Items {
 			require.NotNil(t, sub.RailSubscriptionID)
 			found = append(found, *sub.RailSubscriptionID)
-			var raw []byte
-			err := iw.pool.QueryRow(t.Context(), "SELECT gateway_response FROM "+pgx.Identifier{iw.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", iw.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&raw)
-			require.NoError(t, err)
-			var evidence struct {
-				CCBillSubID json.Number `json:"ccbill_sub_id"`
-				Reference   string      `json:"provider_reference"`
-			}
-			require.NoError(t, json.Unmarshal(raw, &evidence))
-			require.Equal(t, *sub.RailSubscriptionID, evidence.CCBillSubID.String())
-			require.Equal(t, *sub.RailSubscriptionID, evidence.Reference)
 		}
 		require.ElementsMatch(t, references, found)
 		require.NotEmpty(t, archiveBytes(t, iw.alphaRemote), "archive validation must accept the same provider references")
-		for _, field := range []string{"typed-reference", "evidence", "escaped-evidence"} {
+		for _, field := range []string{"typed-reference", "feedback"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book
 				refused.Subscriptions = []billing.DeclaredSubscription{book.Subscriptions[0]}
 				refused.Subscriptions[0].SourceID = "refused-" + field
 				refused.Subscriptions[0].RailSubscriptionID = "not-a-card"
-				refused.Subscriptions[0].Evidence = nil
+				refused.Subscriptions[0].End = &billing.DeclaredEnd{At: ended}
 				switch field {
 				case "typed-reference":
 					refused.Subscriptions[0].RailSubscriptionID = "5100000000000008"
-				case "evidence":
-					refused.Subscriptions[0].Evidence = json.RawMessage(`{"reference":"5200-0000-0000-0007"}`)
-				case "escaped-evidence":
-					refused.Subscriptions[0].Evidence = json.RawMessage(`{"reference":"\u0035\u0033\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0036"}`)
+				case "feedback":
+					refused.Subscriptions[0].End.Feedback = "charge it to 5200-0000-0000-0007 instead"
 				}
 				_, err := iw.alphaRemote.ImportBilling(t.Context(), refused)
 				require.Error(t, err)

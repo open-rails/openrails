@@ -1,13 +1,15 @@
 // Package identity is who a merchant's customers are: their contacts, read
-// from the host's directory in process (Deps.UserInfo), else from the copy
-// OpenRails keeps (Kept): what the merchant's directory pushed over SCIM, and
-// what the access tokens of the customers it admits claimed (Kept.Record).
-// Which one is decided at construction.
+// live from the host's directory (Deps.UserInfo) and, for every customer it
+// does not name, from the copy OpenRails keeps for the merchant (Kept): what
+// its book declared, and where no live directory exists, what its directory
+// pushed over SCIM and what the access tokens of the customers it admits
+// claimed (Kept.Record).
 package identity
 
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -73,7 +75,9 @@ const (
 // Live asks the host's directory on every read. A customer is its issuer's
 // subject (OIDC Core §5.7), so each is asked of its issuer's directory: the
 // host's own users of Lookup, and a trusted issuer's of the lookup an
-// IssuerLookup gives for it. A customer no directory answers for is absent.
+// IssuerLookup gives for it. A standalone server's own accounts are shared
+// by its merchants, so they name only a customer who signed in at the
+// merchant (sources). A customer no directory answers for is absent.
 type Live struct {
 	Lookup userinfo.Lookup
 	// DB holds each customer's issuer.
@@ -87,6 +91,8 @@ type customerRow struct {
 	id        uuid.UUID
 	issuer    string
 	createdAt time.Time
+	// signedIn: the customer signed in here with its own credential.
+	signedIn bool
 }
 
 // customerRows is a live directory's read of the merchant's own customers.
@@ -128,43 +134,89 @@ func (d dbCustomers) byIDs(ctx context.Context, mid billing.MerchantID, ids []uu
 func customerRowsOf(rows []gen.BillingCustomer) []customerRow {
 	out := make([]customerRow, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, customerRow{id: row.ID, issuer: deref(row.Issuer), createdAt: row.CreatedAt})
+		out = append(out, customerRow{id: row.ID, issuer: deref(row.Issuer), createdAt: row.CreatedAt, signedIn: row.SignedInAt != nil})
 	}
 	return out
 }
 
-// IssuerLookup is a directory with a lookup per merchant and issuer: a
-// server's merchants each trust their own issuers.
+// IssuerLookup is a standalone server's directory: a lookup per merchant and
+// issuer, and the server's own accounts, which its merchants share.
 type IssuerLookup interface {
-	// ForIssuer is merchant mid's users of issuer; "" is the host's own.
+	// ForIssuer is merchant mid's users of issuer; "" is those its
+	// applications name in assertions (RFC 7523).
 	ForIssuer(mid billing.MerchantID, issuer string) userinfo.Lookup
 	// Issuers are the issuers merchant mid trusts besides the host.
 	Issuers(ctx context.Context, mid billing.MerchantID) ([]string, error)
+	// Accounts are the server's own accounts, every merchant's to sign in
+	// with: one names a merchant's customer only once that customer signed
+	// in there itself.
+	Accounts() userinfo.Lookup
 }
 
-// directory is mid's lookup for issuer, nil for none.
-func (l Live) directory(mid billing.MerchantID, issuer string) userinfo.Lookup {
+// source is a lookup and which of the merchant's customers it may name.
+type source struct {
+	lookup userinfo.Lookup
+	names  func(customerRow) bool
+}
+
+// sources are what is asked for issuer's customers at mid, in order; the
+// first to answer for a customer names it. The host's own directory is its
+// merchants' own. A server's accounts are not one merchant's: they name a
+// customer who signed in at mid, and its applications' assertions the rest.
+func (l Live) sources(mid billing.MerchantID, issuer string) []source {
+	of := func(row customerRow) bool { return row.issuer == issuer }
+	m, ok := l.Lookup.(IssuerLookup)
+	switch {
+	case !ok && issuer == "":
+		return []source{{l.Lookup, of}}
+	case !ok:
+		return nil
+	case issuer == "":
+		signedIn := func(row customerRow) bool { return row.issuer == "" && row.signedIn }
+		return []source{{m.Accounts(), signedIn}, {m.ForIssuer(mid, ""), of}}
+	}
+	return []source{{m.ForIssuer(mid, issuer), of}}
+}
+
+// searched are the issuers a search asks: the host's own, then those mid
+// trusts.
+func (l Live) searched(ctx context.Context, mid billing.MerchantID) ([]string, error) {
+	out := []string{""}
 	if m, ok := l.Lookup.(IssuerLookup); ok {
-		return m.ForIssuer(mid, issuer)
+		more, err := m.Issuers(ctx, mid)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, more...)
 	}
-	if issuer == "" {
-		return l.Lookup
-	}
-	return nil
+	return out, nil
 }
 
-// issuers is the issuer of each of mid's customers in ids: "" for the host's
-// own users and for ids that are no customer yet.
-func (l Live) issuers(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+// rowsOf is mid's customers among ids, by id.
+func (l Live) rowsOf(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]customerRow, error) {
 	rows, err := l.customers().byIDs(ctx, mid, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[uuid.UUID]string, len(rows))
+	out := make(map[uuid.UUID]customerRow, len(rows))
 	for _, row := range rows {
-		out[row.id] = row.issuer
+		out[row.id] = row
 	}
 	return out, nil
+}
+
+// answered is the contacts of a directory's users, and mid's customers
+// among them by id.
+func (l Live) answered(ctx context.Context, mid billing.MerchantID, users []userinfo.User) ([]Contact, map[uuid.UUID]customerRow, error) {
+	var contacts []Contact
+	var ids []uuid.UUID
+	for _, u := range users {
+		if contact, ok := liveContact(u); ok {
+			contacts, ids = append(contacts, contact), append(ids, contact.CustomerID)
+		}
+	}
+	rows, err := l.rowsOf(ctx, mid, ids)
+	return contacts, rows, err
 }
 
 // liveBatch bounds one lookup the host answers.
@@ -174,26 +226,39 @@ func (l Live) Contacts(ctx context.Context, mid billing.MerchantID, ids []uuid.U
 	out := make(map[uuid.UUID]Contact, len(ids))
 	for start := 0; start < len(ids); start += liveBatch {
 		chunk := ids[start:min(start+liveBatch, len(ids))]
-		issuers, err := l.issuers(ctx, mid, chunk)
+		rows, err := l.rowsOf(ctx, mid, chunk)
 		if err != nil {
 			return nil, err
 		}
-		asked := map[string][]string{}
+		members := map[string][]uuid.UUID{}
 		for _, id := range chunk {
-			asked[issuers[id]] = append(asked[issuers[id]], id.String())
+			if _, ok := rows[id]; !ok {
+				// No customer yet: asked as the host's own user.
+				rows[id] = customerRow{id: id}
+			}
+			members[rows[id].issuer] = append(members[rows[id].issuer], id)
 		}
-		for issuer, subjects := range asked {
-			directory := l.directory(mid, issuer)
-			if directory == nil {
-				continue
-			}
-			found, err := directory.Get(ctx, subjects)
-			if err != nil {
-				return nil, err
-			}
-			for _, u := range found {
-				if contact, ok := liveContact(u); ok && issuers[contact.CustomerID] == issuer {
-					out[contact.CustomerID] = contact
+		for issuer, group := range members {
+			for _, src := range l.sources(mid, issuer) {
+				var subjects []string
+				for _, id := range group {
+					if _, named := out[id]; !named && src.names(rows[id]) {
+						subjects = append(subjects, id.String())
+					}
+				}
+				if src.lookup == nil || len(subjects) == 0 {
+					continue
+				}
+				found, err := src.lookup.Get(ctx, subjects)
+				if err != nil {
+					return nil, err
+				}
+				for _, u := range found {
+					contact, ok := liveContact(u)
+					row, asked := rows[contact.CustomerID]
+					if _, named := out[contact.CustomerID]; ok && asked && !named && src.names(row) {
+						out[contact.CustomerID] = contact
+					}
 				}
 			}
 		}
@@ -206,38 +271,34 @@ func (l Live) Search(ctx context.Context, mid billing.MerchantID, query string, 
 	if query == "" || limit < 1 {
 		return nil, nil
 	}
-	searched := []string{""}
-	if m, ok := l.Lookup.(IssuerLookup); ok {
-		more, err := m.Issuers(ctx, mid)
-		if err != nil {
-			return nil, err
-		}
-		searched = append(searched, more...)
+	searched, err := l.searched(ctx, mid)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Contact, 0, limit)
+	seen := map[uuid.UUID]bool{}
 	for _, issuer := range searched {
-		directory := l.directory(mid, issuer)
-		if directory == nil || len(out) >= limit {
-			continue
-		}
-		found, err := directory.Search(ctx, query, limit-len(out))
-		if err != nil {
-			return nil, err
-		}
-		var contacts []Contact
-		var ids []uuid.UUID
-		for _, u := range found {
-			if contact, ok := liveContact(u); ok {
-				contacts, ids = append(contacts, contact), append(ids, contact.CustomerID)
+		for _, src := range l.sources(mid, issuer) {
+			if src.lookup == nil || len(out) >= limit {
+				continue
 			}
-		}
-		issuers, err := l.issuers(ctx, mid, ids)
-		if err != nil {
-			return nil, err
-		}
-		for _, contact := range contacts {
-			if issuers[contact.CustomerID] == issuer {
-				out = append(out, contact)
+			found, err := src.lookup.Search(ctx, query, limit-len(out))
+			if err != nil {
+				return nil, err
+			}
+			contacts, rows, err := l.answered(ctx, mid, found)
+			if err != nil {
+				return nil, err
+			}
+			for _, contact := range contacts {
+				row, ok := rows[contact.CustomerID]
+				if !ok {
+					row = customerRow{id: contact.CustomerID}
+				}
+				if !seen[contact.CustomerID] && src.names(row) {
+					seen[contact.CustomerID] = true
+					out = append(out, contact)
+				}
 			}
 		}
 	}
@@ -299,48 +360,36 @@ func (l Live) scanCustomers(ctx context.Context, mid billing.MerchantID, query s
 }
 
 // searchDirectories keeps each directory's matches that are the merchant's
-// customers of its issuer; a directory with more matches than it reads in
+// customers it may name; a directory with more matches than it reads in
 // full may hide one.
 func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
-	searched := []string{""}
-	if m, ok := l.Lookup.(IssuerLookup); ok {
-		more, err := m.Issuers(ctx, mid)
-		if err != nil {
-			return nil, err
-		}
-		searched = append(searched, more...)
+	searched, err := l.searched(ctx, mid)
+	if err != nil {
+		return nil, err
 	}
 	var found []Contact
 	created := map[uuid.UUID]time.Time{}
 	truncated := false
 	for _, issuer := range searched {
-		directory := l.directory(mid, issuer)
-		if directory == nil {
-			continue
-		}
-		matches, err := directory.Search(ctx, query, searchWindow+1)
-		if err != nil {
-			return nil, err
-		}
-		truncated = truncated || len(matches) > searchWindow
-		var contacts []Contact
-		var ids []uuid.UUID
-		for _, u := range matches {
-			if contact, ok := liveContact(u); ok {
-				contacts, ids = append(contacts, contact), append(ids, contact.CustomerID)
+		for _, src := range l.sources(mid, issuer) {
+			if src.lookup == nil {
+				continue
 			}
-		}
-		rows, err := l.customers().byIDs(ctx, mid, ids)
-		if err != nil {
-			return nil, err
-		}
-		of := make(map[uuid.UUID]string, len(rows))
-		for _, row := range rows {
-			of[row.id], created[row.id] = row.issuer, row.createdAt
-		}
-		for _, contact := range contacts {
-			if customerIssuer, ok := of[contact.CustomerID]; ok && customerIssuer == issuer {
-				found = append(found, contact)
+			matches, err := src.lookup.Search(ctx, query, searchWindow+1)
+			if err != nil {
+				return nil, err
+			}
+			truncated = truncated || len(matches) > searchWindow
+			contacts, rows, err := l.answered(ctx, mid, matches)
+			if err != nil {
+				return nil, err
+			}
+			for _, contact := range contacts {
+				row, ok := rows[contact.CustomerID]
+				if _, seen := created[contact.CustomerID]; ok && !seen && src.names(row) {
+					created[contact.CustomerID] = row.createdAt
+					found = append(found, contact)
+				}
 			}
 		}
 	}
@@ -389,6 +438,134 @@ func liveContact(u userinfo.User) (Contact, bool) {
 		return Contact{}, false
 	}
 	return Contact{CustomerID: id, Email: strings.TrimSpace(u.Email), Name: strings.TrimSpace(u.Name), Username: strings.TrimSpace(u.Username)}, true
+}
+
+// Layered is a live directory with the merchant's kept copy behind it. A
+// customer a live source names is read from that source alone; the copy names
+// only the rest. The copy holds only what was declared or recorded for this
+// merchant's own customers, so it never names a person for a merchant the
+// live sources would not.
+type Layered struct {
+	Live Live
+	Kept Directory
+}
+
+func (d Layered) Contacts(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]Contact, error) {
+	out, err := d.Live.Contacts(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	var rest []uuid.UUID
+	for _, id := range ids {
+		if _, named := out[id]; !named {
+			rest = append(rest, id)
+		}
+	}
+	if len(rest) == 0 {
+		return out, nil
+	}
+	kept, err := d.Kept.Contacts(ctx, mid, rest)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, kept)
+	return out, nil
+}
+
+// unnamed is the kept contacts no live source names.
+func (d Layered) unnamed(ctx context.Context, mid billing.MerchantID, kept []Contact) ([]Contact, error) {
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(kept))
+	for i, c := range kept {
+		ids[i] = c.CustomerID
+	}
+	live, err := d.Live.Contacts(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []Contact
+	for _, c := range kept {
+		if _, named := live[c.CustomerID]; !named {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// joined is live, then the kept contacts no live source names and live
+// lacks.
+func (d Layered) joined(ctx context.Context, mid billing.MerchantID, live, kept []Contact) ([]Contact, error) {
+	kept, err := d.unnamed(ctx, mid, kept)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]bool, len(live))
+	for _, c := range live {
+		seen[c.CustomerID] = true
+	}
+	out := live
+	for _, c := range kept {
+		if !seen[c.CustomerID] {
+			seen[c.CustomerID] = true
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (d Layered) Search(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	live, err := d.Live.Search(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := d.Kept.Search(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.joined(ctx, mid, live, kept)
+	if err != nil {
+		return nil, err
+	}
+	return out[:min(len(out), limit)], nil
+}
+
+// SearchCustomers ranks both answers together: an exact username or email
+// first, then the newest customers. A live search too broad to answer is
+// refused, whatever the copy holds.
+func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	live, err := d.Live.SearchCustomers(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := d.Kept.SearchCustomers(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	found, err := d.joined(ctx, mid, live, kept)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(found))
+	for i, c := range found {
+		ids[i] = c.CustomerID
+	}
+	rows, err := d.Live.rowsOf(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	created := make(map[uuid.UUID]time.Time, len(rows))
+	for id, row := range rows {
+		created[id] = row.createdAt
+	}
+	return ranked(found, created, strings.TrimSpace(query), limit), nil
 }
 
 // Kept reads billing.customer_contacts.

@@ -1,11 +1,11 @@
-import { useEffect, type ReactNode } from "react"
+import { useEffect, useMemo, type ReactNode } from "react"
 import {
   SignInPanel,
   StepUpProvider,
   useStepUpGuard,
   type StepUpProviderProps,
 } from "@openrails/auth-ui"
-import { useAuthClient, useSession } from "@openrails/auth-ui/react"
+import { useAuth, useAuthClient, useSession } from "@openrails/auth-ui/react"
 import {
   AuthAdmin,
   useGroupAdminAccess,
@@ -14,15 +14,24 @@ import {
   type AdminNavigation,
   type AuthAdminProps,
 } from "@openrails/auth-ui/admin"
-import { appearanceStyle } from "../appearance"
-import { BillingAdmin } from "./billing-admin"
+import {
+  BillingAdminPages,
+  BillingAdminProvider,
+  BillingNotifications,
+  BillingPageSkeleton,
+  useBillingNav,
+} from "./billing-admin"
+import {
+  AdminShell,
+  type AdminNavSection,
+  type AdminShellProps,
+} from "./shell/admin-shell"
 import {
   BillingCustomerSummary,
   loadBillingConfirmWarnings,
   useBillingAdminAccess,
 } from "./summary"
 import type { BillingAdminMerchant, BillingAdminProps } from "./types"
-import { useAdminTheme } from "./theme"
 
 export interface AdminConsoleProps {
   /** AuthKit's JSON API mount, e.g. `/auth/v1`. */
@@ -58,7 +67,6 @@ export function AdminConsole(props: AdminConsoleProps) {
   const session = useSession()
   const history = useHistoryNavigation()
   const navigation = props.navigation ?? history
-  const theme = useAdminTheme(props.appearance?.theme)
   let body: ReactNode
   if (session.status === "loading") body = <Status>Loading…</Status>
   else if (session.status !== "authenticated")
@@ -81,7 +89,7 @@ export function AdminConsole(props: AdminConsoleProps) {
         key={session.userId}
         acquireSolanaSigner={props.acquireSolanaSigner}
       >
-        <Console {...props} navigation={navigation} theme={theme} />
+        <Console {...props} navigation={navigation} />
       </StepUpProvider>
     )
   return (
@@ -117,9 +125,9 @@ function Console({
   appearance,
   language,
   users: host = {},
-  theme,
-}: AdminConsoleProps & { navigation: AdminNavigation; theme: string }) {
+}: AdminConsoleProps & { navigation: AdminNavigation }) {
   const auth = useAuthClient()
+  const { user, signOut } = useAuth()
   const guard = useStepUpGuard()
   const users = useUsersAdminAccess({
     auth,
@@ -137,6 +145,15 @@ function Console({
     merchant,
   })
   const base = `/${trimSlashes(basePath)}`
+  // Stable, so a render of this console changes nothing BillingAdmin reads.
+  const readsUsers = users.users.read
+  const userHref = useMemo(
+    () =>
+      readsUsers
+        ? (id: string) => `${base}/users/${encodeURIComponent(id)}`
+        : undefined,
+    [readsUsers, base]
+  )
   const inside = navigation.pathname.startsWith(`${base}/`)
     ? trimSlashes(navigation.pathname.slice(base.length))
     : ""
@@ -157,7 +174,17 @@ function Console({
     if (landing) navigation.navigate(`${base}/billing`, { replace: true })
   }, [landing, navigation, base])
 
-  if (checking) return <Status>Loading…</Status>
+  if (checking)
+    return (
+      <AdminShell
+        navigation={navigation}
+        sections={[]}
+        loading
+        appearance={appearance}
+      >
+        {onBilling && <BillingPageSkeleton appearance={appearance} />}
+      </AdminShell>
+    )
   if (!accounts && !billable) {
     const failed = users.error ?? root.error ?? billing.error
     return (
@@ -185,102 +212,112 @@ function Console({
     )
   }
   const connection = { baseUrl: billingBaseUrl, auth, merchant }
-  const tabs = [
-    accounts && { href: base, label: "Accounts", current: !onBilling },
-    billable && {
-      href: `${base}/billing`,
-      label: "Billing",
-      current: onBilling,
+  const content =
+    onBilling || !accounts ? (
+      billable && <BillingAdminPages />
+    ) : (
+      <AuthAdmin
+        auth={auth}
+        baseUrl={authBaseUrl}
+        basePath={base}
+        navigation={navigation}
+        guard={guard}
+        appearance={{ theme: appearance?.theme ?? "inherit" }}
+        language={language}
+        users={
+          customers
+            ? {
+                ...host,
+                userPanels: (user) => (
+                  <>
+                    <BillingCustomerSummary
+                      {...connection}
+                      key={user.id}
+                      customer={user.id}
+                      appearance={appearance}
+                      href={`${base}/billing/customers/${encodeURIComponent(user.id)}`}
+                    />
+                    {host.userPanels?.(user)}
+                  </>
+                ),
+                confirmWarnings: async (user, action) => {
+                  const [billed, own] = await Promise.all([
+                    loadBillingConfirmWarnings({
+                      ...connection,
+                      customer: user.id,
+                    }),
+                    host.confirmWarnings?.(user, action),
+                  ])
+                  return [...billed, ...(own == null ? [] : [own].flat())]
+                },
+              }
+            : host
+        }
+      />
+    )
+  const shell = {
+    navigation,
+    merchant: merchant === undefined ? undefined : merchantOf(merchant),
+    account: {
+      name: user?.username || user?.email || "Account",
+      detail: user?.username ? (user.email ?? undefined) : undefined,
+      onSignOut: () => void signOut(),
     },
-  ].filter((tab) => !!tab)
+    appearance,
+    accounts: accounts
+      ? { label: "Accounts", items: [{ title: "Accounts", href: base }] }
+      : null,
+  }
+  if (!billable)
+    return (
+      <AdminShell {...shell} sections={shell.accounts ? [shell.accounts] : []}>
+        {content}
+      </AdminShell>
+    )
   return (
-    <>
-      {tabs.length > 1 && (
-        <nav
-          aria-label="Administration"
-          className="orba mb-6 flex gap-1 border-b px-4"
-          data-orba-theme={theme}
-          style={appearanceStyle(appearance, "orba")}
-        >
-          {tabs.map((tab) => (
-            <a
-              key={tab.href}
-              href={tab.href}
-              aria-current={tab.current ? "page" : undefined}
-              onClick={(event) => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey) return
-                event.preventDefault()
-                navigation.navigate(tab.href)
-              }}
-              className={[
-                "-mb-px border-b-2 px-3 py-2 text-sm font-medium",
-                tab.current
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              ].join(" ")}
-            >
-              {tab.label}
-            </a>
-          ))}
-        </nav>
-      )}
-      {onBilling || !accounts ? (
-        billable && (
-          <BillingAdmin
-            {...connection}
-            basePath={`${base}/billing`}
-            navigation={navigation}
-            userHref={
-              users.users.read
-                ? (id) => `${base}/users/${encodeURIComponent(id)}`
-                : undefined
-            }
-            appearance={appearance}
-          />
-        )
-      ) : (
-        <div style={{ padding: "0 1.5rem 1.5rem" }}>
-          <AuthAdmin
-            auth={auth}
-            baseUrl={authBaseUrl}
-            basePath={base}
-            navigation={navigation}
-            guard={guard}
-            appearance={{ theme: appearance?.theme ?? "inherit" }}
-            language={language}
-            users={
-              customers
-                ? {
-                    ...host,
-                    userPanels: (user) => (
-                      <>
-                        <BillingCustomerSummary
-                          {...connection}
-                          key={user.id}
-                          customer={user.id}
-                          appearance={appearance}
-                          href={`${base}/billing/customers/${encodeURIComponent(user.id)}`}
-                        />
-                        {host.userPanels?.(user)}
-                      </>
-                    ),
-                    confirmWarnings: async (user, action) => {
-                      const [billed, own] = await Promise.all([
-                        loadBillingConfirmWarnings({
-                          ...connection,
-                          customer: user.id,
-                        }),
-                        host.confirmWarnings?.(user, action),
-                      ])
-                      return [...billed, ...(own == null ? [] : [own].flat())]
-                    },
-                  }
-                : host
-            }
-          />
-        </div>
-      )}
-    </>
+    <BillingAdminProvider
+      {...connection}
+      access={grant}
+      basePath={`${base}/billing`}
+      navigation={navigation}
+      userHref={userHref}
+      appearance={appearance}
+    >
+      <BillingShell {...shell}>{content}</BillingShell>
+    </BillingAdminProvider>
+  )
+}
+
+const merchantOf = (merchant: string | BillingAdminMerchant) =>
+  typeof merchant === "string" ? { id: merchant, slug: merchant } : merchant
+
+// BillingShell is the shell with billing's pages and bell.
+function BillingShell({
+  accounts,
+  children,
+  ...shell
+}: Omit<AdminShellProps, "sections"> & {
+  accounts: AdminNavSection | null
+}) {
+  const billing = useBillingNav()
+  const sections = [
+    ...(accounts ? [accounts] : []),
+    ...(billing
+      ? [
+          { label: "Billing", items: billing.items },
+          { label: "Settings", items: [billing.settings] },
+        ]
+      : []),
+  ]
+  return (
+    <AdminShell
+      {...shell}
+      sections={sections}
+      loading={!billing}
+      actions={<BillingNotifications />}
+    >
+      {children}
+    </AdminShell>
   )
 }
 

@@ -2,29 +2,33 @@ import {
   ApiKeysAdmin,
   MembersAdmin,
   RemoteApplicationsAdmin,
-  RolesAdmin,
   type GroupAdminAccess,
   type AdminNavigation,
 } from "@openrails/auth-ui/admin"
-import { useStepUpGuard } from "@openrails/auth-ui"
-import { billingPermissionHelp } from "@openrails/billing-ui/admin"
-import { Link, Route, Routes } from "react-router-dom"
+import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
+import { Route, Routes } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { Redirect } from "@/lib/redirect"
 
-export function AccessPage({
-  auth,
-  baseUrl,
-  navigation,
-  group,
-  access,
-}: {
+interface AccessPageProps {
   auth: AuthClient
   baseUrl: string
   navigation: AdminNavigation
   group: string
   access: GroupAdminAccess
-}) {
+}
+
+// The merchant's team: its people, each holding one preset role, and its
+// keys. AuthKit's group administration, loaded with this page.
+export function AccessPage(props: AccessPageProps) {
+  return (
+    <StepUpProvider>
+      <Access {...props} />
+    </StepUpProvider>
+  )
+}
+
+function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   const guard = useStepUpGuard()
   if (access.status === "loading")
     return <p role="status">Loading access permissions…</p>
@@ -41,7 +45,6 @@ export function AccessPage({
       label: "People",
       visible: access.members.read || access.invite,
     },
-    { key: "roles", label: "Roles", visible: access.roles.read },
     { key: "keys", label: "API keys", visible: access.credentials.read },
     {
       key: "applications",
@@ -52,20 +55,13 @@ export function AccessPage({
   if (!sections.length)
     return (
       <p>
-        You do not have access to this group's people, roles, or credentials.
+        You do not have access to this merchant's people or keys.
       </p>
     )
   const props = { auth, baseUrl, navigation, group, guard }
   return (
     <section className="console-section">
-      <h1>Access</h1>
-      <nav aria-label="Access sections" className="console-tabs">
-        {sections.map((section) => (
-          <Link key={section.key} to={`/access/${section.key}`}>
-            {section.label}
-          </Link>
-        ))}
-      </nav>
+      <h1>Team</h1>
       <Routes>
         <Route index element={<Redirect to={sections[0].key} />} />
         <Route
@@ -75,20 +71,6 @@ export function AccessPage({
               <MembersAdmin {...props} basePath="/admin/access/members" />
             ) : (
               <p>No access to people.</p>
-            )
-          }
-        />
-        <Route
-          path="roles/*"
-          element={
-            access.roles.read ? (
-              <RolesAdmin
-                {...props}
-                basePath="/admin/access/roles"
-                permissionHelp={billingPermissionHelp}
-              />
-            ) : (
-              <p>No access to roles.</p>
             )
           }
         />

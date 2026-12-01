@@ -67,6 +67,9 @@ type NMISalePayload struct {
 	// it; Fingerprint is a new Stripe card's.
 	Card        *models.Card `json:"card,omitempty"`
 	Fingerprint string       `json:"fingerprint,omitempty"`
+	// ClientNetwork is the keyed hash of the network the customer paid
+	// from, which its attempt records; empty when unknown.
+	ClientNetwork string `json:"client_network,omitempty"`
 	// Reuse: the customer keeps the invoice's new card for one-click buys.
 	// PurchaseScoped: a new card kept for this purchase only (one-time lines,
 	// no Reuse): no stored-credential agreement, and nothing is saved.

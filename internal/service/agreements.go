@@ -8,17 +8,17 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/billingfact"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -102,7 +102,7 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 	}
 	subs := map[uuid.UUID]billing.Subscription{}
 	if len(subIDs) > 0 {
-		page, err := s.rt.UserSubscriptionService.ListUserSubscriptions(ctx, customer.String(), subscriptions.GetSubscriptionsFilters{IDs: subIDs}, billing.PageRequest{Limit: len(subIDs)})
+		page, err := s.rt.CustomerSubscriptionService.ListCustomerSubscriptions(ctx, customer.String(), subscriptions.GetSubscriptionsFilters{IDs: subIDs}, billing.PageRequest{Limit: len(subIDs)})
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +113,11 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 	}
 	out := make([]billing.Agreement, 0, len(rows))
 	for _, m := range rows {
-		a := billing.Agreement{ID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status), AcceptedAt: m.AcceptedAt.UTC()}
+		a := billing.Agreement{ID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status)}
+		if m.AcceptedAt != nil {
+			at := m.AcceptedAt.UTC()
+			a.AcceptedAt = &at
+		}
 		if m.EndedAt != nil {
 			at := m.EndedAt.UTC()
 			a.EndedAt = &at
@@ -227,7 +231,7 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 			return nil, err
 		}
 	}
-	page, err := s.rt.UserSubscriptionService.ListUserSubscriptions(ctx, customer.String(), subscriptions.GetSubscriptionsFilters{IDs: []uuid.UUID{sub.ID}}, billing.PageRequest{Limit: 1})
+	page, err := s.rt.CustomerSubscriptionService.ListCustomerSubscriptions(ctx, customer.String(), subscriptions.GetSubscriptionsFilters{IDs: []uuid.UUID{sub.ID}}, billing.PageRequest{Limit: 1})
 	if err != nil || len(page.Items) == 0 {
 		return nil, errors.Join(err, errors.New("revoked agreement: subscription not found"))
 	}
@@ -277,7 +281,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			return err
 		}
 		// It now spends only its balance, which is watched as a prepaid one.
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, Now: now}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false); err != nil {
 			return err
 		}
 		open, err := q.ListOpenUsageInvoicesOfCurrency(ctx, gen.ListOpenUsageInvoicesOfCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, RowLimit: openUsageInvoiceLimit})
@@ -308,10 +312,11 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		if err != nil {
 			return err
 		}
-		return q.CreateNotificationIfAbsent(ctx, gen.CreateNotificationIfAbsentParams{
+		_, err = billingfact.Record(ctx, q, billingfact.Fact{
 			ID:         uuidutil.DerivedV7(uuidutil.TimeOf(m.ID), uuidutil.DeterministicNamespace, uuidutil.Name(string(models.NotificationAgreementRevoked), mid.String(), m.ID.String())),
 			MerchantID: mid.UUID(), CustomerID: customer.UUID(), EventType: string(models.NotificationAgreementRevoked), Data: raw, CreatedAt: now,
 		})
+		return err
 	})
 	if err != nil || billed == nil {
 		return nil, err
@@ -345,7 +350,8 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if err != nil {
 			return err
 		}
-		if err := q.EnqueueMandateRevoked(ctx, gen.EnqueueMandateRevokedParams{MerchantID: m.MerchantID, MandateID: m.ID, OccurredAt: now, Data: raw}); err != nil {
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
+			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()}); err != nil {
 			return err
 		}
 		if also != nil {
@@ -387,24 +393,13 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	return s.cancelForCustomer(ctx, customer, sub, reason)
 }
 
-// cancelForCustomer records the cancel at once. A provider-billed schedule is
-// stopped by a durable provider intent committed with it, scheduled before
-// expiry when the rail supports a cancellation undo window.
+// cancelForCustomer records the cancel at once, admitted against the
+// destructive-action breaker. A provider-billed schedule is stopped by a
+// durable provider intent committed with it, scheduled before expiry when the
+// rail supports a cancellation undo window.
 func (s *Service) cancelForCustomer(ctx context.Context, customer billing.CustomerID, sub *models.Subscription, reason string) error {
-	if sub.CollectionPolicy != models.CollectionPolicyEngine {
-		if s.rt.UserSubscriptionService == nil {
-			return fmt.Errorf("user subscription service unavailable")
-		}
-		return s.rt.UserSubscriptionService.CancelUserSubscription(ctx, customer.String(), sub.ID, reason)
+	if s.rt.CustomerSubscriptionService == nil {
+		return fmt.Errorf("user subscription service unavailable")
 	}
-	if s.rt.SubscriptionLifecycleService == nil {
-		return fmt.Errorf("subscription lifecycle service unavailable")
-	}
-	return s.rt.SubscriptionLifecycleService.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
-		SubscriptionID:     &sub.ID,
-		CancelType:         models.CancelTypeUser,
-		CancelFeedback:     &reason,
-		RefuseOwnedRenewal: true,
-		Requested:          true,
-	})
+	return s.rt.CustomerSubscriptionService.CancelCustomerSubscription(ctx, customer.String(), sub.ID, reason)
 }

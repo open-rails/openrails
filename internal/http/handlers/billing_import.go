@@ -13,9 +13,8 @@ import (
 
 // ImportDeclaredBilling handles POST /v1/merchant/billing-import: the HTTP door to
 // billingimport.Import (Client.ImportBilling's body and result). The merchant
-// is the credential's. Re-posting the same book at the same as_of is a no-op;
-// the body cap forces large books into batches, which must not set
-// subscriptions_exhaustive (absence is only provable over a whole book).
+// is the credential's. A book is a batch keyed by source ids; the body cap
+// bounds a batch.
 func ImportDeclaredBilling(r *httprequest.Request) {
 	var book billingimport.DeclaredBilling
 	if !r.BindJSON(&book) {
@@ -44,7 +43,6 @@ func ImportDeclaredBilling(r *httprequest.Request) {
 		MerchantID: mid,
 		Book:       book,
 		Clock:      r.Clock,
-		Admissions: r.State.DestructiveAdmissions,
 	})
 	if err != nil {
 		writeRefusal(r, err, "billing import failed")

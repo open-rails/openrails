@@ -198,9 +198,11 @@ function Sidebar({
     )
   }
 
+  // On desktop the sidebar is the viewport's height whatever the page, held
+  // at the top as the page scrolls; its nav scrolls on its own.
   return (
     <div
-      className="group peer text-sidebar-foreground relative hidden md:block"
+      className="group peer text-sidebar-foreground sticky top-0 hidden h-dvh self-start md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
       data-variant={variant}

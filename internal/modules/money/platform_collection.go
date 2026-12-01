@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
@@ -17,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/rails/nmiproxy"
+	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // ResolveBasisTheoryNMICharge arms a saved vendor card on its accepted account.
@@ -53,7 +53,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 	if custody.Custodian != method.Custodian || b.BasisTheoryTransport != nil && custody.Environment != config.ClassTest {
 		return nil, charge.ErrInstrumentChanged
 	}
-	bt, err := basistheory.New(basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
+	bt, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, mid, basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
 	if err != nil {
 		return nil, err
 	}
@@ -75,16 +75,12 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 // an accepted operation. Recurring reference eligibility belongs to the rail.
 func platformRenewalAccount(ctx context.Context, configuration *merchants.Service, method gen.BillingPaymentMethod, agreement gen.BillingMandate) (uuid.UUID, error) {
 	mid := billing.MerchantID(method.MerchantID)
-	_, settings, err := configuration.MerchantSettings(ctx, mid)
-	if err != nil {
-		return uuid.Nil, err
-	}
 	accounts, err := configuration.ActivePSPScopesForRail(ctx, mid, method.Rail)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	for _, account := range accounts {
-		if !account.Declared || account.DuplicateAccount || len(settings.ChargePSPs) > 0 && !slices.Contains(settings.ChargePSPs, account.Key) {
+		if !account.Declared || account.DuplicateAccount {
 			continue
 		}
 		switch account.Rail {

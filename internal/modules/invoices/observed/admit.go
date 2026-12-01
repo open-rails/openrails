@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, now time.Time) (gen.BillingInvoice, bool, error) {
@@ -68,7 +69,9 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		// A subscription a checkout bought names it, whichever path
 		// recorded its first bill.
 		if b.Kind == "initial" && b.SubscriptionID != nil {
-			if _, err := q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: merchantID, ID: *b.SubscriptionID, InvoiceID: invoice.ID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{*b.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: merchantID, ID: *b.SubscriptionID, InvoiceID: invoice.ID})
+			}); err != nil {
 				return invoice, false, err
 			}
 		}
@@ -83,16 +86,15 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		due = b.PeriodStart
 	}
 	params.DueAt = &due
+	if b.Kind == KindUnknown {
+		params.SubscriptionBillKind = nil
+	}
 	if b.Kind == "purchase" {
 		params.Origin = "merchant"
 		params.SubscriptionBillKind = nil
 		params.PeriodStartsAt = nil
 		params.PeriodEndsAt = nil
 		params.DueAt = nil
-		if b.Owner == OwnerEngine {
-			expiry := now.Add(24 * time.Hour)
-			params.ExpiresAt = &expiry
-		}
 	}
 	invoice, err := q.CreateObservedInvoice(ctx, params)
 	if err != nil {
@@ -137,7 +139,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 }
 
 func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *uuid.UUID, position int, l Line, now time.Time) error {
-	if l.Source == "" {
+	if l.Source == "" && l.PriceID != nil {
 		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: o.MerchantID, ID: *l.PriceID})
 		if err != nil {
 			return err
@@ -179,8 +181,8 @@ func freezeLineOwnership(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if l.Source != "" {
 		return nil
 	}
-	if l.PriceID == nil || l.ProductID == nil {
-		return errors.New("accepted catalog line requires price and product")
+	if l.ProductID == nil {
+		return errors.New("accepted catalog line requires its product")
 	}
 	if l.Source == "" && l.Ownership == "" {
 		p, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID})

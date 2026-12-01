@@ -12,10 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindPrune is this run kind's key in billing.maintenance_runs.
@@ -42,7 +46,7 @@ type PruneResult struct {
 	// `openrails undo-run --run <id>` reverses.
 	RunID                  uuid.UUID
 	Subscriptions          int // soft-deleted (Apply) or would-delete (dry-run)
-	SubscriptionsSkipped   int // excess but entangled with the grant ledger
+	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
 	PaymentsSkipped        int // excess but with protected dependents
 	InvoiceAttempts        int // dependents soft-deleted with their subscription
@@ -98,10 +102,9 @@ func (e *ErrPruneCountMismatch) Error() string {
 //     everything.
 //   - Pending payments and chargebacks the snapshot cannot list are excluded.
 //   - Applying requires a typed expected row count that must match.
-//   - A subscription that fed the grant ledger is skipped (removing it would
-//     orphan an append-only grant; convergence revokes instead), as is a
-//     payment with protected dependents (grant, refund, entitlement grant,
-//     invoice attempt).
+//   - A subscription that granted access is skipped (removing it would
+//     orphan its access; convergence revokes instead), as is a payment with
+//     protected dependents (access, credit lot, refund, invoice attempt).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {
@@ -282,14 +285,19 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e != nil {
 				return e
 			}
-			if _, e := tq.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID}); e != nil {
+			if e := accesslog.Changed(ctx, tq, mid, ent); e != nil {
+				return e
+			}
+			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID})
+			}); e != nil {
 				return e
 			}
 			if e := prunedRecognisingSubscription(ctx, tq, mid, subID, runID); e != nil {
 				return e
 			}
 			res.InvoiceAttempts += int(cs)
-			res.ProductAccess += int(ent)
+			res.ProductAccess += len(ent)
 			return nil
 		}); err != nil {
 			return res, finishRunFailed(ctx, q, mid, runID, res, fmt.Errorf("prune excess subscription %s: %w", subID, err))
@@ -299,6 +307,9 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		payment, e := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: payID})
 		if e == nil {
 			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now, RunID: runID})
+		}
+		if e == nil {
+			e = paymentlog.ChangedFrom(ctx, q, mid, payID, func(p *gen.BillingPayment) { *p = payment })
 		}
 		if e == nil {
 			e = prunedBookedPayment(ctx, q, payment, runID)
@@ -329,8 +340,8 @@ func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayme
 		return err
 	}
 	action := "The pruned payment's cash and its application remain in the general ledger; reverse them if the prune stands, or undo the prune."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
-		SubjectKey: "payment:" + p.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
+		CauseKey: runID.String(), SubjectKey: "payment:" + p.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -346,8 +357,8 @@ func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, sub
 		return err
 	}
 	action := "The pruned subscription's revenue schedules keep recognising; end its service if the prune stands, or undo the prune."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid, FindingType: "books.subscription.pruned",
-		SubjectKey: "subscription:" + subID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: "books.subscription.pruned",
+		CauseKey: runID.String(), SubjectKey: "subscription:" + subID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -424,22 +435,46 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 		tq := gen.New(tx)
 		now := time.Now().UTC()
 		var e error
-		if res.Subscriptions, e = tq.RestoreSubscriptionsByDestructiveRun(ctx, gen.RestoreSubscriptionsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
+		ids, e := tq.ListSubscriptionIDsOfDestructiveRun(ctx, gen.ListSubscriptionIDsOfDestructiveRunParams{MerchantID: mid, RunID: runID})
+		if e != nil {
+			return fmt.Errorf("list subscriptions to restore: %w", e)
+		}
+		undo := subscriptionlog.By(ctx, "")
+		undo.Undo = true
+		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RestoreSubscriptionsByDestructiveRun(ctx, gen.RestoreSubscriptionsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
+		})
+		if e != nil {
 			return fmt.Errorf("restore subscriptions: %w", e)
 		}
-		if res.Payments, e = tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID}); e != nil {
+		res.Subscriptions = int64(len(restored))
+		payments, e := tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID})
+		if e != nil {
 			return fmt.Errorf("restore payments: %w", e)
+		}
+		res.Payments = int64(len(payments))
+		for _, r := range payments {
+			if e := paymentlog.ChangedFrom(ctx, tq, mid, r.ID, func(p *gen.BillingPayment) { p.DeletedAt, p.DestructiveRunID = r.OldDeletedAt, &runID }); e != nil {
+				return fmt.Errorf("restore payment %s: %w", r.ID, e)
+			}
 		}
 		if res.InvoiceAttempts, e = tq.RestoreInvoiceAttemptsByDestructiveRun(ctx, gen.RestoreInvoiceAttemptsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
 			return fmt.Errorf("restore invoice attempts: %w", e)
 		}
-		if res.ProductAccess, e = tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
+		access, e := tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now})
+		if e != nil {
 			return fmt.Errorf("restore entitlements: %w", e)
+		}
+		res.ProductAccess = int64(len(access))
+		if e := accesslog.Changed(ctx, tq, mid, access); e != nil {
+			return e
 		}
 		if _, e = tq.MarkDestructiveRunReversed(ctx, gen.MarkDestructiveRunReversedParams{MerchantID: mid, ID: runID, Now: now, ReversedBy: actor}); e != nil {
 			return fmt.Errorf("mark run reversed: %w", e)
 		}
-		if _, e = tq.ResolvePrunedBooksFindings(ctx, gen.ResolvePrunedBooksFindingsParams{MerchantID: mid, RunID: runID.String()}); e != nil {
+		if _, e = findings.CloseWith(ctx, tq, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.ResolvePrunedBooksFindings(ctx, gen.ResolvePrunedBooksFindingsParams{MerchantID: mid, RunID: runID.String()})
+		}); e != nil {
 			return fmt.Errorf("resolve the books' prune findings: %w", e)
 		}
 		return nil

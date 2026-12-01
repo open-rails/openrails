@@ -35,11 +35,17 @@ func (c *Charger) VerifyRecurring(ctx context.Context, order string) (string, er
 	if err := c.Gateway.Posture.RequireArmedFor(ctx, c.Gateway.directPostURL(), c.Gateway.SecurityKey); err != nil {
 		return "", err
 	}
-	res, err := c.BT.ProxyForm(ctx, c.Gateway.directPostURL(), form)
+	done, err := c.Gateway.Posture.PaceForward(ctx)
 	if err != nil {
 		return "", err
 	}
+	res, err := c.BT.ProxyForm(ctx, c.Gateway.directPostURL(), form)
+	if err != nil {
+		done(err)
+		return "", err
+	}
 	verified, err := nmi.ParseSaleResponse(string(res.Body), req.AmountMinor, req.Currency)
+	done(err)
 	if err != nil {
 		return "", err
 	}

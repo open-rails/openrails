@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 const maxPeriodHours = 8760 // 1 year — the program's upper bound for period_hours
@@ -92,6 +93,12 @@ func (s *signerSubmitter) Submit(ctx context.Context, tenantID billing.MerchantI
 // SubmitWithPresubmit persists the signed tx signature and its blockhash's
 // chain terminal via presubmit before submission.
 func (s *signerSubmitter) SubmitWithPresubmit(ctx context.Context, tenantID billing.MerchantID, owner solanago.PublicKey, instructions []solanago.Instruction, presubmit func(solanago.Signature, solanaint.ChainTerminal) error) (solanago.Signature, error) {
+	// The cranker signs for the merchant whose work it submits.
+	if named, ok := merchant.FromContext(ctx); !ok {
+		ctx = merchant.WithID(ctx, tenantID)
+	} else if named != tenantID {
+		return solanago.Signature{}, fmt.Errorf("solana: work for merchant %s submitted in merchant %s's scope", tenantID, named)
+	}
 	signer, err := s.crankers.Owner(ctx, owner)
 	if err != nil {
 		return solanago.Signature{}, err

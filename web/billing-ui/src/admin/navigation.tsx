@@ -1,35 +1,42 @@
 import {
   CreditCardIcon,
   DashboardCircleIcon,
+  Database01Icon,
   PackageIcon,
   RepeatIcon,
   Settings01Icon,
   UserGroupIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
-import type { IconSvgElement } from "@hugeicons/react"
-import {
-  useAdminArea,
-  useCatalogArea,
-  useMerchantConfig,
-  useMeteringArea,
-  useMetrics,
-} from "./lib/capabilities"
-export interface AdminNavItem {
+import type { AdminAccess } from "#orck/client/generated/wire"
+import type { AdminNavItem } from "./shell/admin-shell"
+
+type Grant = (access: AdminAccess, usage: boolean) => boolean
+
+const metrics: Grant = (a) => a.metrics === true
+const support: Grant = (a) => a.admin === "read" || a.admin === "update"
+const catalog: Grant = (a) => a.catalog === "read" || a.catalog === "update"
+const metering: Grant = (a, usage) => usage && catalog(a, usage)
+const config: Grant = (a) =>
+  a.merchant_config === "read" || a.merchant_config === "update"
+const pending: Grant = (a) =>
+  a.pending_actions === "read" || a.pending_actions === "update"
+const ops: Grant = (a, usage) => config(a, usage) || pending(a, usage)
+
+interface Entry {
   title: string
   path: string
-  icon?: IconSvgElement
-  useVisible?: () => boolean
-  invoice?: number
-  items?: { title: string; path: string; useVisible?: () => boolean }[]
+  icon?: AdminNavItem["icon"]
+  grant?: Grant
+  items?: { title: string; path: string; grant?: Grant }[]
 }
-export const coreNav: AdminNavItem[] = [
+
+const billing: Entry[] = [
   {
     title: "Dashboard",
     path: "/",
     icon: DashboardCircleIcon,
-    invoice: 0,
-    useVisible: useMetrics,
+    grant: metrics,
     items: [
       { title: "Overview", path: "/" },
       { title: "Reports", path: "/reports" },
@@ -39,66 +46,100 @@ export const coreNav: AdminNavItem[] = [
     title: "Customers",
     path: "/customers",
     icon: UserGroupIcon,
-    invoice: 10,
-    useVisible: useAdminArea,
+    grant: support,
+    items: [
+      { title: "All customers", path: "/customers" },
+      { title: "Shared cards", path: "/customers/shared-cards" },
+    ],
   },
   {
     title: "Subscriptions",
     path: "/subscriptions",
     icon: RepeatIcon,
-    invoice: 20,
-    useVisible: useAdminArea,
+    grant: support,
+    items: [
+      { title: "All subscriptions", path: "/subscriptions" },
+      { title: "Dunning", path: "/subscriptions/dunning" },
+    ],
   },
   {
     title: "Payments",
     path: "/payments",
     icon: CreditCardIcon,
-    invoice: 30,
-    useVisible: useAdminArea,
+    grant: support,
     items: [
       { title: "Payments", path: "/payments" },
-      { title: "Health", path: "/payments/health", useVisible: useMetrics },
-      { title: "Attempts", path: "/payments/attempts" },
-      { title: "Renewals", path: "/payments/cycles" },
+      { title: "Health", path: "/payments/health", grant: metrics },
     ],
   },
   {
     title: "Invoices",
     path: "/invoices",
     icon: CreditCardIcon,
-    invoice: 40,
-    useVisible: useAdminArea,
+    grant: support,
   },
   {
     title: "Catalog",
     path: "/catalog",
     icon: PackageIcon,
-    invoice: 50,
-    useVisible: useCatalogArea,
+    grant: catalog,
     items: [
-      { title: "Products", path: "/catalog" },
-      { title: "Prices", path: "/catalog/prices" },
-      {
-        title: "Metering",
-        path: "/catalog/metering",
-        useVisible: useMeteringArea,
-      },
+      { title: "Products and prices", path: "/catalog" },
+      { title: "Metering", path: "/catalog/metering", grant: metering },
     ],
   },
   {
     title: "Ops",
     path: "/ops",
     icon: Wrench01Icon,
-    invoice: 60,
-    useVisible: useMerchantConfig,
+    grant: ops,
     items: [
-      { title: "Findings", path: "/ops" },
-      { title: "Signals", path: "/ops/signals", useVisible: useMetrics },
-      { title: "Proposals", path: "/ops/proposals" },
-      { title: "PSP imports", path: "/ops/imports" },
-      { title: "Provider prices", path: "/ops/provider-prices" },
-      { title: "Parked", path: "/ops/parked" },
+      { title: "Findings", path: "/ops", grant: config },
+      {
+        title: "Pending actions",
+        path: "/ops/pending-actions",
+        grant: pending,
+      },
+      { title: "Connections", path: "/ops/connections", grant: config },
     ],
   },
-  { title: "Settings", path: "/settings", icon: Settings01Icon, invoice: 70 },
-].map((item) => ({ ...item }))
+  {
+    title: "Data",
+    path: "/data/provider-imports",
+    icon: Database01Icon,
+    grant: config,
+    items: [{ title: "Provider imports", path: "/data/provider-imports" }],
+  },
+]
+
+/**
+ * BillingAdmin's pages the caller may open at basePath, for the host's
+ * shell: the Billing section's items and the merchant's Settings. usage:
+ * the deployment serves usage (GET /v1/config).
+ */
+export function billingNav(
+  access: AdminAccess,
+  basePath: string,
+  usage = true
+): { items: AdminNavItem[]; settings: AdminNavItem } {
+  const base = basePath.replace(/\/$/, "")
+  const href = (path: string) => (path === "/" ? base || "/" : base + path)
+  const allowed = (grant?: Grant) => !grant || grant(access, usage)
+  return {
+    items: billing
+      .filter((entry) => allowed(entry.grant))
+      .map((entry) => ({
+        title: entry.title,
+        href: href(entry.path),
+        icon: entry.icon,
+        items: entry.items
+          ?.filter((item) => allowed(item.grant))
+          .map((item) => ({ title: item.title, href: href(item.path) })),
+      })),
+    settings: {
+      title: "Settings",
+      href: href("/settings"),
+      icon: Settings01Icon,
+    },
+  }
+}

@@ -3,13 +3,11 @@
 // reports; once it committed it inserts the usage into the event store and
 // answers views of the customers they serve.
 //
-// A sync takes no customer's lock. Its transaction locks its own lease row
-// and shares the merchant's catalog fence; its intake is append-only (the
-// lease's numbering and receipts and running totals, the posting queue row
-// held by key share), and its in-flight report writes only its own rows. Only
-// a window that must open or a failed item's charge takes that customer's
-// lock (money.PrepareUsageTx). The events follow the commit, then views are
-// read in batches, in one snapshot (views.go).
+// A sync locks its lease, shares the merchant's catalog fence, and locks
+// customers in ID order before settling new usage. Lease progress, balance
+// alerts, and the usage delivery envelope commit in the same transaction.
+// Delivery runs after commit, and views are read in batches from a snapshot
+// (views.go).
 package leases
 
 import (
@@ -47,6 +45,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Bookkeeping constants. None is a setting: only speed depends on them.
@@ -66,7 +65,7 @@ const (
 	// one it has no time for is answered null and asked again.
 	workBudget = 2500 * time.Millisecond
 	// lockBudget is how long a sync's statement may wait for a lock: a
-	// posting holding a customer's queue row, or a customer whose window opens.
+	// posting holding a customer's queue row or an operation locking the customer.
 	lockBudget = workBudget - 500*time.Millisecond
 	// probeBudget bounds the event store's ping before the commit.
 	probeBudget = time.Second
@@ -109,8 +108,18 @@ type Syncer struct {
 type receipt struct {
 	FromN    int64          `json:"from_n"`
 	ThroughN int64          `json:"through_n"`
-	Digest   string         `json:"digest"`
+	Digests  []string       `json:"digests"`
 	Refused  []refusedEntry `json:"refused"`
+}
+
+// digest is the digest the receipt keeps for item n; false when it keeps
+// none, as a receipt written before per-item digests.
+func (rc receipt) digest(n int64) (string, bool) {
+	i := n - rc.FromN
+	if int64(len(rc.Digests)) != rc.ThroughN-rc.FromN+1 || i < 0 || i >= int64(len(rc.Digests)) {
+		return "", false
+	}
+	return rc.Digests[i], true
 }
 
 type refusedEntry struct {
@@ -232,6 +241,9 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		if out, err = run.sync(); err != nil {
 			return err
 		}
+		if err := run.settled.Enqueue(ctx, q, mid.UUID(), run.lease.ID); err != nil {
+			return err
+		}
 		if err := run.probe(); err != nil {
 			return err
 		}
@@ -247,11 +259,6 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		return nil, err
 	}
 	run.insert(ctx)
-	// The balances its usage moved are watched, outside the transaction: a
-	// watch it misses (a crash between) looks at its own next instant.
-	if err := s.Money.WatchUsage(ctx, s.DB, run.settled.Changed()); err != nil && s.DB.Log != nil {
-		s.DB.Log.WarnContext(ctx, "lease sync: watching the balances its usage moved failed; each looks at its next instant", logx.Err(err))
-	}
 	// A failure here leaves the sync committed: its answer is lost, and the
 	// gate's resend answers the receipts and fresh views.
 	if err := run.views(ctx); err != nil {
@@ -277,29 +284,36 @@ func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error 
 	return err
 }
 
-// probe refuses to commit usage the event store cannot take now: while it is
-// out of reach a sync settles nothing, so the store loses only what fails
-// between a commit and its insert.
+// probe refuses settlement when the event store is out of reach.
 func (r *syncRun) probe() error {
 	ctx, cancel := context.WithTimeout(r.ctx, probeBudget)
 	defer cancel()
 	return r.settled.Ping(ctx)
 }
 
-// insert takes the committed usage into the event store, retried within the
-// request on a context of its own: the gate may stop waiting, the usage is
-// settled either way. What the store never takes is charged and missing from
-// its history and limit usage for good; a resend inserts nothing again.
+// insert tries pending deliveries for this lease after commit, including
+// receipts a client resent. The worker takes anything the request leaves.
 func (r *syncRun) insert(ctx context.Context) {
+	if len(r.p.Usage) == 0 {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertBudget)
 	defer cancel()
-	err := r.settled.Insert(ctx)
-	for attempt, wait := 1, insertRetry; err != nil && attempt < insertAttempts && pause(ctx, wait); attempt, wait = attempt+1, 2*wait {
-		err = r.settled.Insert(ctx)
+	ids, err := r.DB.Gen(ctx).ListLeaseUsageDeliveries(ctx, gen.ListLeaseUsageDeliveriesParams{
+		MerchantID: r.merchant, LeaseID: r.lease.ID, RowLimit: insertAttempts,
+	})
+	for _, id := range ids {
+		args := usagedelivery.Args{MerchantID: r.merchant, DeliveryID: id}
+		err = usagedelivery.Deliver(ctx, r.DB, args)
+		for attempt, wait := 1, insertRetry; err != nil && attempt < insertAttempts && pause(ctx, wait); attempt, wait = attempt+1, 2*wait {
+			err = usagedelivery.Deliver(ctx, r.DB, args)
+		}
+		if err != nil {
+			break
+		}
 	}
 	if err != nil && r.DB.Log != nil {
-		r.DB.Log.ErrorContext(ctx, "lease sync: the event store did not take settled usage; it is charged and missing from history and limit usage",
-			"lease_id", r.lease.ID, "from_n", r.lease.SettledThroughN+1, "through_n", r.result.Usage.ThroughN, "events", r.settled.Events(), logx.Err(err))
+		r.DB.Log.WarnContext(ctx, "lease sync: committed usage is awaiting delivery", "lease_id", r.lease.ID, logx.Err(err))
 	}
 }
 
@@ -391,12 +405,29 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 		return nil, err
 	}
 	r.prefix = r.usagePrefix()
+	if r.prefix.first < r.prefix.end {
+		customers := make([]uuid.UUID, 0, r.prefix.end-r.prefix.first)
+		for _, item := range r.p.Usage[r.prefix.first:r.prefix.end] {
+			if item.CustomerID.IsZero() || r.Allows != nil && !r.Allows(item.CustomerID) {
+				continue
+			}
+			customers = append(customers, item.CustomerID.UUID())
+		}
+		if err := r.q.LockBalanceCustomers(r.ctx, gen.LockBalanceCustomersParams{
+			MerchantID: r.merchant, CustomerIds: customers,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	r.spend = map[string]*admission.SpendPolicy{}
 	r.result = &billing.SyncLeasesResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.LeaseUsageResult{Refused: []billing.LeaseUsageRefusal{}}}
 	// Usage settles first, always.
 	through, receipts, err := r.settle()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.money.FinishUsageActions(r.ctx, r.q, r.settled.Changed()); err != nil {
 		return nil, err
 	}
 	closedAt := r.lease.ClosedAt
@@ -545,30 +576,28 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 	// Resent items answer their settlements' receipts.
 	digests := make([]string, len(r.p.Usage))
 	for i, u := range r.p.Usage {
-		digests[i] = itemDigest(u)
+		digests[i] = itemDigest(u)[:16]
 	}
 	first := r.prefix.first
 	for _, rc := range receipts {
-		var covered []int
 		for i := 0; i < first; i++ {
-			if n := r.p.Usage[i].N; n >= rc.FromN && n <= rc.ThroughN {
-				covered = append(covered, i)
+			n := r.p.Usage[i].N
+			if n < rc.FromN || n > rc.ThroughN {
+				continue
 			}
-		}
-		if len(covered) == 0 {
-			continue
-		}
-		whole := int64(len(covered)) == rc.ThroughN-rc.FromN+1 && r.p.Usage[covered[0]].N == rc.FromN
-		if whole && settlementDigest(digests[covered[0]:covered[len(covered)-1]+1]) != rc.Digest {
-			for _, i := range covered {
-				refuse(r.p.Usage[i].N, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
-					fmt.Sprintf("usage item %d was settled with other terms", r.p.Usage[i].N)).WithParam(fmt.Sprintf("usage[%d]", i)))
+			want, ok := rc.digest(n)
+			if !ok {
+				refuse(n, apperr.New(http.StatusConflict, billing.CodeResourceConflict,
+					fmt.Sprintf("usage item %d was settled under a receipt that cannot check it", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
+				continue
 			}
-			continue
-		}
-		for _, ref := range rc.Refused {
-			for _, i := range covered {
-				if r.p.Usage[i].N == ref.N {
+			if digests[i] != want {
+				refuse(n, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
+					fmt.Sprintf("usage item %d was settled with other terms", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
+				continue
+			}
+			for _, ref := range rc.Refused {
+				if n == ref.N {
 					r.result.Usage.Refused = append(r.result.Usage.Refused, ref.answer())
 				}
 			}
@@ -646,7 +675,7 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 	slices.SortFunc(refusals, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
 	r.result.Usage.Refused = append(r.result.Usage.Refused, refusals...)
 	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
-	rc := receipt{FromN: through + 1, ThroughN: last, Refused: make([]refusedEntry, 0, len(refusals))}
+	rc := receipt{FromN: through + 1, ThroughN: last, Digests: digests[first:end], Refused: make([]refusedEntry, 0, len(refusals))}
 	for _, ref := range refusals {
 		code := billing.CodeInternalError
 		if ref.Error != nil {
@@ -654,7 +683,6 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 		}
 		rc.Refused = append(rc.Refused, refusedEntry{N: ref.N, Code: code})
 	}
-	rc.Digest = settlementDigest(digests[first:end])
 	receipts = append(receipts, rc)
 	return last, receipts, nil
 }
@@ -882,14 +910,6 @@ func itemDigest(u billing.LeaseUsage) string {
 	raw, _ := json.Marshal(u)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-func settlementDigest(digests []string) string {
-	h := sha256.New()
-	for _, d := range digests {
-		h.Write([]byte(d))
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }

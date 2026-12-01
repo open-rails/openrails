@@ -65,14 +65,15 @@ ALTER TABLE {database}.usage_events MODIFY TTL toDateTime(occurred_at) + INTERVA
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_mv TO {database}.usage_events AS
 SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, lease_id, n,
        occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
+       toUInt8(empty(invoker) AND empty(metadata)) AS redacted,
        charges.meter, charges.cell, charges.print, charges.quantity, charges.stated
 FROM {database}.usage_intake;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_mv TO {database}.limit_usage AS
 SELECT merchant_id, customer_id, limits.key AS limit_key, limits.window_starts_at AS window_starts_at,
-       limits.window_ends_at AS window_ends_at, limits.units AS units
+       limits.window_ends_at AS window_ends_at, limits.units AS units, event_id, toInt64(item) AS contribution
 FROM {database}.usage_intake
-ARRAY JOIN limits;
+ARRAY JOIN limits, arrayEnumerate(limits.key) AS item;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_quantities_mv TO {database}.usage_quantities AS
 SELECT merchant_id, customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,

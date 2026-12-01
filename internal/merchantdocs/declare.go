@@ -46,7 +46,7 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 		rail := strings.ToLower(strings.TrimSpace(string(p.Rail)))
 		doc := PSP{
 			Rail: rail, Environment: DefaultEnvironment(rail, string(p.Environment)), AccountID: account,
-			Archived: p.Archived, Custodian: strings.ToLower(strings.TrimSpace(p.Custodian)),
+			Archived: p.Archived, TakesNewPayments: p.NewPayments(), Custodian: strings.ToLower(strings.TrimSpace(p.Custodian)),
 			Settings: maps.Clone(p.Settings), Secrets: normalizedSecrets(p.Secrets),
 		}
 		set.PSPs[key] = Doc[PSP]{Value: doc, UpdatedAt: loaded}

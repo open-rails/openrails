@@ -143,10 +143,10 @@ export function createAdminClient(options: AdminClientOptions) {
     options.isCurrent && !options.isCurrent()
       ? undefined
       : options.merchant?.slug
-  async function send<T>(
+  async function respond(
     path: string,
     opts: RequestOptions
-  ): Promise<ApiResponse<T>> {
+  ): Promise<Response> {
     const headers: Record<string, string> = { ...opts.headers }
     if (opts.body !== undefined) headers["Content-Type"] = "application/json"
     const init: RequestInit = {
@@ -197,10 +197,39 @@ export function createAdminClient(options: AdminClientOptions) {
       }
     }
     if (!res.ok) throw await parseError(res)
+    return res
+  }
+  async function send<T>(
+    path: string,
+    opts: RequestOptions
+  ): Promise<ApiResponse<T>> {
+    const res = await respond(path, opts)
     return {
       status: res.status,
       body: (res.status === 204 ? undefined : await res.json()) as T,
     }
+  }
+  // lines reads an application/x-ndjson answer, each line as it arrives.
+  async function lines<T>(
+    path: string,
+    opts: RequestOptions,
+    line: (value: T) => void
+  ): Promise<void> {
+    const res = await respond(path, opts)
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let rest = ""
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (value) rest += value
+      let end: number
+      while ((end = rest.indexOf("\n")) >= 0) {
+        const text = rest.slice(0, end).trim()
+        rest = rest.slice(end + 1)
+        if (text) line(JSON.parse(text) as T)
+      }
+      if (done) break
+    }
+    if (rest.trim()) line(JSON.parse(rest) as T)
   }
   async function apiResponse<T>(
     path: string,
@@ -227,6 +256,7 @@ export function createAdminClient(options: AdminClientOptions) {
     namespace: options.namespace,
     api,
     apiResponse,
+    lines,
     selectedMerchant,
     queryRoot,
   }

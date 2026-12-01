@@ -6,10 +6,6 @@ SELECT * FROM billing.leases
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
 
--- name: GetLease :one
-SELECT * FROM billing.leases
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
-
 -- name: InsertLease :one
 -- The first sync under a lease id creates it; a concurrent first sync
 -- inserts nothing and locks the row the other made.
@@ -68,17 +64,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND lease_id = sqlc.arg(lease_id
 DELETE FROM billing.lease_in_flight
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND lease_id = sqlc.arg(lease_id)::uuid;
 
--- name: ListCustomerInFlight :many
--- What live leases other than except_lease report in flight for one
--- customer, by limit and unit.
-SELECT f.limit_key, f.unit, SUM(f.amount)::bigint AS amount
-FROM billing.lease_in_flight f
-JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.customer_id = sqlc.arg(customer_id)::uuid
-  AND l.closed_at IS NULL AND l.last_sync_at > sqlc.arg(lease_live_since)::timestamptz
-  AND (sqlc.narg(except_lease)::uuid IS NULL OR f.lease_id <> sqlc.narg(except_lease)::uuid)
-GROUP BY f.limit_key, f.unit;
-
 -- name: ListRunningRatesOf :many
 -- What many customers' running charges accrue per hour, by currency.
 SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.running_charges
@@ -87,8 +72,9 @@ GROUP BY customer_id, currency;
 
 -- name: SumWindowHeld :one
 -- What live gates other than except_lease report in flight of a limit; only
--- a read of its current window counts it (in_flight).
-SELECT (CASE WHEN sqlc.arg(in_flight)::boolean THEN COALESCE((SELECT SUM(f.amount)
+-- a read of its current window counts it (in_flight). The total saturates:
+-- reports of several leases may add up past bigint.
+SELECT (CASE WHEN sqlc.arg(in_flight)::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
     FROM billing.lease_in_flight f
     JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.customer_id = sqlc.arg(customer_id)::uuid

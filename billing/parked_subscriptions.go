@@ -37,8 +37,6 @@ const (
 	ParkPriceUnmapped ParkReason = "price_unmapped"
 	// ParkCustomerUnlinked: its provider customer is linked to no customer.
 	ParkCustomerUnlinked ParkReason = "customer_unlinked"
-	// ParkProductHeld: its customer already holds the product.
-	ParkProductHeld ParkReason = "product_held"
 )
 
 // ParkRelease is how a park closed.
@@ -77,10 +75,13 @@ type ParkedSubscription struct {
 }
 
 // ParkedSubscriptionListParams filters parks, newest first. PSP is a PSP's key
-// or id; Released lists closed parks instead of open ones.
+// or id; PriceRef, with PSP, is the provider plan they bill (an unmapped
+// plan's affected subscriptions); Released lists closed parks instead of open
+// ones.
 type ParkedSubscriptionListParams struct {
 	PageRequest
 	PSP      string     `form:"psp"`
 	Reason   ParkReason `form:"reason"`
+	PriceRef string     `form:"price_ref"`
 	Released bool       `form:"released"`
 }

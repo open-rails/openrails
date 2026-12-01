@@ -11,11 +11,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindApproval is an approval run's key in
@@ -154,11 +156,10 @@ type ConvergeRollbackResult struct {
 	SubscriptionsChanged int64 `json:"subscriptions_changed"`
 	// AccessCaptured is how many product-access windows the run closed.
 	AccessCaptured int64 `json:"access_captured"`
-	// AccessInvalidated is how many of those the reverse soft-deleted so
-	// Converge REBUILDS them from the grant log. Class D is invalidated and
-	// re-derived, never restored — a restored effect can silently disagree with
-	// its grant, a re-derived one cannot.
-	AccessInvalidated int64 `json:"access_invalidated"`
+	// AccessRestored is how many of those the reverse gave their end back:
+	// windows of restored subscriptions the run only bounded. A revoked or
+	// removed window is a recorded termination and stays.
+	AccessRestored int64 `json:"access_restored"`
 	// IntentsSuperseded is the unfired provider writes this reverse neutralised.
 	IntentsSuperseded int `json:"intents_superseded"`
 	// IntentsIrreversible already reached the provider. Operator work.
@@ -166,25 +167,21 @@ type ConvergeRollbackResult struct {
 	// IntentsAmbiguous were in flight or awaiting verification: they MAY have
 	// reached the provider. Treated as irreversible until the verifier resolves.
 	IntentsAmbiguous []IntentDivergence `json:"intents_ambiguous,omitempty"`
-	// ProvenDomainsReset is how many reconciliation_state rows lost their
-	// fully_reconciled flag (the confirmed-absence gate is now closed again).
-	ProvenDomainsReset int64 `json:"proven_domains_reset"`
 	// EnforcementDisarmed records that the merchant's destructive actions were
 	// disarmed, so the next pull runs advisory.
 	EnforcementDisarmed bool `json:"enforcement_disarmed"`
-	// Recomputed records that the derive plane re-ran and rebuilt the
-	// invalidated grant effects. False means access for the restored
-	// subscriptions is still DOWN and `Converge` must be run now.
+	// Recomputed records that Converge ran over the restored rows. False
+	// means `Converge` must be run now.
 	Recomputed bool `json:"recomputed"`
 }
 
-// Recomputer re-derives grant effects after a reversal. It exists as a callback
-// because `converge` imports `reconcile`, not the other way round — and because
-// the ordering is load-bearing: invalidation happens inside the reversal's
-// transaction, recomputation strictly after it commits.
+// Recomputer converges after a reversal. It exists as a callback because
+// `converge` imports `reconcile`, not the other way round — and because the
+// ordering is load-bearing: the restore happens inside the reversal's
+// transaction, convergence strictly after it commits.
 //
-// Passing nil is allowed and leaves the restored subscriptions WITHOUT access
-// until a Converge runs. Callers that can wire it should.
+// Passing nil is allowed and leaves the restored rows unconverged until a
+// Converge runs. Callers that can wire it should.
 type Recomputer func(ctx context.Context) error
 
 // Complete reports whether the reversal restored everything it touched — i.e.
@@ -201,16 +198,13 @@ func (r ConvergeRollbackResult) Complete() bool {
 //  2. Supersede the unfired intents before any row is restored: the intent
 //     runner may claim a queued NMI vault delete at any moment, and winning
 //     that race is what makes recovery complete rather than partial.
-//  3. Restore the stamped rows from their before-images (Class A untouched,
-//     Class D not restored).
-//  4. Reset the confirmed-absence proof, so the incomplete post-rollback book
-//     cannot license a mass retraction.
-//  5. Report, including what could not be undone.
+//  3. Restore the stamped rows from their before-images (Class A untouched),
+//     and the ends of the access windows the run bounded.
+//  4. Report, including what could not be undone.
 //
-// Steps 2-4 share one transaction: superseding without restoring would leave
+// Steps 2-3 share one transaction: superseding without restoring would leave
 // the operator worse off. A rollback is not a complete operation (`rollback →
-// pull → converge` is); entitlements come back through Converge from the
-// append-only grant log, never restored here. Must run merchant-scoped.
+// pull → converge` is). Must run merchant-scoped.
 func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, actor string, recompute Recomputer) (ConvergeRollbackResult, error) {
 	res := ConvergeRollbackResult{RunID: runID}
 	mid, err := requireMerchantUUID(ctx)
@@ -261,31 +255,35 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		res.IntentsSuperseded = len(superseded)
 
 		// --- step 3: restore ---------------------------------------------------
-		// What the restore moves in MRR is a correction, not business.
-		if e = db.SetMRRCause(ctx, tq, db.MRRCauseUndo); e != nil {
-			return fmt.Errorf("name the restore's MRR cause: %w", e)
+		ids, e := tq.ListRestorableSubscriptionIDs(ctx, gen.ListRestorableSubscriptionIDsParams{MerchantID: mid, RunID: runID})
+		if e != nil {
+			return fmt.Errorf("list subscriptions to restore from before-images: %w", e)
 		}
-		if res.SubscriptionsRestored, e = tq.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{
-			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
+		undo := subscriptionlog.By(ctx, "")
+		undo.Undo = true
+		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
+		})
+		if e != nil {
 			return fmt.Errorf("restore subscriptions from before-images: %w", e)
 		}
+		res.SubscriptionsRestored = int64(len(restored))
 		counts, e := tq.CountBeforeImagesForRun(ctx, gen.CountBeforeImagesForRunParams{MerchantID: mid, RunID: runID})
 		if e != nil {
 			return fmt.Errorf("count before-images: %w", e)
 		}
 		res.SubscriptionsChanged, res.AccessCaptured = counts.SubscriptionsUnrestored, counts.ProductAccess
-		// Class D: invalidate, do not restore. The follow-up Converge rebuilds
-		// each window from the grant that justifies it.
-		if res.AccessInvalidated, e = tq.InvalidateAccessFromBeforeImages(ctx, gen.InvalidateAccessFromBeforeImagesParams{
+		// A window is its own grant: a bounded one gets its end back; a
+		// revoked or removed one is a recorded termination and stays.
+		restoredAccess, e := tq.RestoreAccessEndsFromBeforeImages(ctx, gen.RestoreAccessEndsFromBeforeImagesParams{
 			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
-			return fmt.Errorf("invalidate derived entitlements: %w", e)
+		})
+		if e != nil {
+			return fmt.Errorf("restore access ends: %w", e)
 		}
-
-		// --- step 4: close the confirmed-absence gate --------------------------
-		if res.ProvenDomainsReset, e = tq.ResetReconciliationStateUnproven(ctx, mid); e != nil {
-			return fmt.Errorf("reset proven source domains: %w", e)
+		res.AccessRestored = int64(len(restoredAccess))
+		if e := accesslog.Changed(ctx, tq, mid, restoredAccess); e != nil {
+			return e
 		}
 
 		// The manifest is read INSIDE the transaction, after the supersede, so
@@ -303,20 +301,19 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		return ConvergeRollbackResult{RunID: runID, EnforcementDisarmed: res.EnforcementDisarmed}, err
 	}
 
-	// --- step 4b: re-derive ----------------------------------------------------
-	// Strictly after the commit: Converge reads the restored rows. Until it
-	// runs, the invalidated access windows are gone — which is why a nil
-	// Recomputer is reported loudly rather than passed over.
+	// --- step 3b: converge ----------------------------------------------------
+	// Strictly after the commit: Converge reads the restored rows, which is
+	// why a nil Recomputer is reported loudly rather than passed over.
 	if recompute != nil {
 		if rerr := recompute(ctx); rerr != nil {
-			return res, fmt.Errorf("rows restored and intents superseded, but re-derivation failed — access for the restored subscriptions stays down until Converge runs (`openrails converge` runs it): %w", rerr)
+			return res, fmt.Errorf("rows restored and intents superseded, but Converge failed over them (`openrails provider-refresh --merchant <name>` runs it): %w", rerr)
 		}
 		res.Recomputed = true
 	} else {
-		database.Log.WarnContext(ctx, "destructive-run reversal did not re-derive: the restored subscriptions have no access until Converge runs", "run_id", runID)
+		database.Log.WarnContext(ctx, "destructive-run reversal did not converge over the restored rows", "run_id", runID)
 	}
 
-	// --- step 5: report --------------------------------------------------------
+	// --- step 4: report --------------------------------------------------------
 	for i := range manifest {
 		m := &manifest[i]
 		d := IntentDivergence{

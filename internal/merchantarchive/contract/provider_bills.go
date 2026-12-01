@@ -88,7 +88,7 @@ func providerBillJSON(schedule bool) jsonRule {
 					return false
 				}
 			}
-			if line.Source == "" && (line.PriceID == nil || *line.PriceID == uuid.Nil || line.ProductID == nil || *line.ProductID == uuid.Nil) || line.Source != "" && (line.PriceID != nil || line.ProductID != nil || line.Ownership != "" || line.ClaimKey != "") {
+			if line.Source == "" && (line.PriceID != nil && *line.PriceID == uuid.Nil || line.ProductID == nil || *line.ProductID == uuid.Nil) || line.Source != "" && (line.PriceID != nil || line.ProductID != nil || line.Ownership != "" || line.ClaimKey != "") {
 				return false
 			}
 			if line.Amount > 0 && total > math.MaxInt64-line.Amount || line.Amount < 0 && total < math.MinInt64-line.Amount {

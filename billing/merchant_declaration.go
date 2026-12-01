@@ -69,7 +69,9 @@ type AlertWebhookConfig struct {
 // control like a PSP's.
 type MerchantSecrets struct {
 	// SCIMToken is a provisioning token (at least 32 characters) the
-	// merchant's directory presents at /scim/v2. OpenRails keeps its hash as
+	// merchant's directory presents at /v1/app/scim/v2, served only to an
+	// embedded host without Deps.UserInfo. A deployment that reads its host's
+	// directory refuses the declaration. OpenRails keeps its hash as
 	// the merchant's declared token, replaced when this changes and removed
 	// when it is removed. A token another merchant holds refuses this
 	// merchant's document.
@@ -93,17 +95,24 @@ type PSPConfig struct {
 	// its account is its signer's public key.
 	AccountID string `yaml:"account_id,omitempty"`
 	Archived  bool   `yaml:"archived,omitempty"`
-	// Custodian (nmi) references a declared custodian by key:
-	// merchants.<slug>.custodians.<key>. "" = this PSP holds its own
-	// instruments (Stripe pm_, NMI customer vault), which is the common case
-	// and needs no configuration. A key with no matching custodian entry is a
-	// hard error, never an unarmed default.
+	// TakesNewPayments false keeps new checkouts off the PSP; its
+	// subscriptions still renew, and refunds and webhooks still work. Absent
+	// is on; a PSP added with CreatePSP starts off.
+	TakesNewPayments *bool `yaml:"takes_new_payments,omitempty"`
+	// Custodian (nmi) is where the PSP stores the cards it takes: a declared
+	// custodian's key (merchants.<slug>.custodians.<key>) of its environment,
+	// or PlatformCustodian, the deployment's hosted vault. "" = its own vault
+	// (Stripe pm_, NMI customer vault), the common case. A key with no
+	// matching custodian entry is a hard error, never an unarmed default.
 	Custodian string            `yaml:"custodian,omitempty"`
 	Secrets   map[string]string `yaml:"secrets,omitempty"`
 	// Settings are the rail's other non-secret fields (nmi tokenization_key,
 	// stripe publishable_key, …), flat in a PSP document.
 	Settings map[string]any `yaml:"settings,omitempty"`
 }
+
+// NewPayments reports whether the PSP takes new payments: absent is on.
+func (p PSPConfig) NewPayments() bool { return p.TakesNewPayments == nil || *p.TakesNewPayments }
 
 // Custodians are a merchant's declared custodians by key.
 type Custodians map[string]CustodianConfig

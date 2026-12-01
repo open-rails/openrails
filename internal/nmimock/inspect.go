@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Sales is every sale NMI processed, approved or declined, in order.
@@ -216,4 +217,25 @@ func (m *Mock) RefusedSaves() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.refusedSaves
+}
+
+// Arrival is one request as it reached the gateway, stamped on the wall
+// clock (the clock request pacing keeps): its API ("v5", "direct", "query"),
+// method and path, how many requests the gateway then held, itself
+// included, and whether an injected fault answered it.
+type Arrival struct {
+	At       time.Time
+	API      string
+	Method   string
+	Path     string
+	InFlight int
+	Fault    bool
+}
+
+// Arrivals is every request that reached the gateway, faults included, in
+// order.
+func (m *Mock) Arrivals() []Arrival {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Arrival(nil), m.arrivals...)
 }

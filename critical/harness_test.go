@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,7 +41,9 @@ type world struct {
 	cfg    openrails.Config
 	deps   openrails.Deps
 	// posture is the declared merchants' write posture once the engine is
-	// up: readonly unless a scenario sets full (fullWrites) or limited.
+	// up, with rebills released and destructive actions disarmed: readonly
+	// unless a scenario sets full (fullWrites) or limited. Empty (asCreated)
+	// leaves them as OpenRails creates a merchant.
 	posture string
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
@@ -61,6 +64,21 @@ func (w *world) applyLimits() {
 	l := destructive.DefaultLimits
 	w.limits(&l)
 	embedded.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
+}
+
+// setLimits applies destructive-action limits now, after setup they must not
+// refuse.
+func (w *world) setLimits(limits func(*destructive.Limits)) {
+	w.limits = limits
+	w.applyLimits()
+}
+
+// flat is a quota of n whatever the scope's active customers.
+func flat(n int64) destructive.Quota { return destructive.Quota{Floor: n, Per: 1 << 30} }
+
+// merchantHourly limits each merchant to n destructive actions an hour.
+func merchantHourly(n int64) func(*world) {
+	return func(w *world) { w.limits = func(l *destructive.Limits) { l.Merchant.Hour = flat(n) } }
 }
 
 func newWorld(t *testing.T, configure ...func(*world)) *world {
@@ -96,6 +114,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	for _, change := range configure {
 		change(w)
 	}
+	w.deps.Logger = census.logger(w.deps.Logger)
 	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.applyLimits()
@@ -106,8 +125,17 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
 	require.NoError(t, err)
-	if w.posture != "full" {
+	if w.posture != "" {
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
+	}
+	// A mailbox reading what was sent first sends the alerts due, as the
+	// sweep does after its digest window.
+	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mailbox.sweepWith(func() {
+			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
+		})
 	}
 	return w
 }
@@ -127,6 +155,10 @@ func declaredMerchants(w *world) []billing.MerchantID {
 // fullWrites leaves the declared merchants' write posture full.
 func fullWrites(w *world) { w.posture = "full" }
 
+// asCreated leaves the declared merchants' controls as OpenRails creates a
+// merchant's: no fixture sets them.
+func asCreated(w *world) { w.posture = "" }
+
 // setWritePosture stores the merchants' writes as an operator's
 // `openrails merchant writes` would.
 func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.MerchantID) {
@@ -136,7 +168,8 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 
 // setControl stores one of the merchants' controls (writes, rebills_held or
 // destructive_armed) as fixture setup, outside the history an operator's
-// change records.
+// change records. A merchant without controls starts from writes readonly,
+// rebills held and destructive actions disarmed.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
 	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)

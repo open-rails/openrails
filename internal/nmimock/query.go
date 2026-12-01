@@ -64,8 +64,11 @@ type xmlTransaction struct {
 	CustomerVaultID       string   `xml:"customer_vault_id"`
 	// CustomerID is the vault as live reports name it.
 	CustomerID string `xml:"customerid"`
-	Email      string `xml:"email"`
-	Currency   string `xml:"currency"`
+	// SubscriptionID names the schedule a sale was made on, when the
+	// gateway names schedules (NameSchedules).
+	SubscriptionID string `xml:"subscription_id,omitempty"`
+	Email          string `xml:"email"`
+	Currency       string `xml:"currency"`
 	// MDF is merchant-defined field 20, present when the transaction carries one.
 	MDF     []xmlMDF    `xml:"merchant_defined_field"`
 	Actions []xmlAction `xml:"action"`
@@ -157,7 +160,7 @@ func (m *Mock) search(form url.Values) string {
 		}
 		success, code, text, condition := "1", "100", "SUCCESS", "pendingsettlement"
 		if !s.Approved() {
-			success, code, text, condition = "0", s.Declined, "DECLINE", "failed"
+			success, code, text, condition = "0", s.Declined, s.declineText(), "failed"
 		}
 		if s.Voided {
 			condition = "canceled"
@@ -186,6 +189,9 @@ func (m *Mock) search(form url.Values) string {
 		}
 		if v := m.vaults[s.Vault]; v != nil {
 			txn.Email = v.Email
+		}
+		if m.namesSchedules {
+			txn.SubscriptionID = s.ScheduleID
 		}
 		add(txn, s.changed(), s.ScheduleID)
 	}

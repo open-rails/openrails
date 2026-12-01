@@ -54,13 +54,17 @@ func (g *Gate) Check(ctx context.Context, merchantID uuid.UUID) Verdict {
 	return verdict(merchantID, c.DestructiveArmed, c.FirstPullCompletedAt)
 }
 
+// NotArmedPrefix begins the reason a disarmed merchant's destructive action
+// is refused with: arming it lifts that hold.
+const NotArmedPrefix = "destructive actions are not armed for merchant "
+
 // verdict is the gate's answer for one merchant's arming: one control gates
 // destructive convergence and enforcing pulls alike.
 func verdict(merchantID uuid.UUID, armed bool, firstPull *time.Time) Verdict {
 	if !armed {
 		return Verdict{
-			Reason: fmt.Sprintf("destructive actions are not armed for merchant %s: its pulls run ADVISORY (findings are persisted, nothing is mutated) and no cancellation, revocation or provider delete executes. "+
-				"Review its findings, then `openrails merchant destructive arm`", merchantID),
+			Reason: fmt.Sprintf(NotArmedPrefix+"%s: its pulls run ADVISORY (findings are persisted, nothing is mutated) and no cancellation, revocation or provider delete executes. "+
+				"Review its findings, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`", merchantID),
 			FirstPullCompletedAt: firstPull,
 		}
 	}

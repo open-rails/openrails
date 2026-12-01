@@ -19,7 +19,12 @@ type stmt struct {
 	leaves   []*Measure // measure columns, in select order
 	hasTime  bool
 	snapshot bool // snapshot/depletion: bucket column is the edge; balance: cumulative
-	balance  bool
+	// atEnd: a snapshot series read at each bucket's end (snapshotEdges),
+	// its rows labelled back to the bucket's start.
+	atEnd   bool
+	balance bool
+	// unknownNull: a NULL leaf is unknown, not zero.
+	unknownNull bool
 }
 
 // Statement is one SQL statement Execute runs for a plan, in the billing
@@ -33,7 +38,7 @@ type Statement struct {
 // Statements are the plan's statements for merchantID, the depletion
 // family's prior read aside: what a plan reads, for EXPLAIN.
 func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
-	stmts, err := compile(plan, merchantID, nil)
+	stmts, err := compile(plan, merchantID, nil, delinquentSet{})
 	if err != nil {
 		return nil, err
 	}
@@ -47,14 +52,15 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 // compile builds one parameterized statement per source family involved.
 // Every SQL fragment comes from the registry; client values ride in args.
 // Usage families are the event store's (usage.go) and compile to none;
-// burns are the usage the depletion measure reads.
-func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
+// burns are the usage the depletion measure reads, del the customers
+// delinquent at the plan's instant that at-risk MRR and members read.
+func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
-	// denominator) get their own statement in the non-time case.
+	// denominator) get their own statement.
 	type famKey struct {
-		fam         Family
-		periodStart bool
+		fam                Family
+		periodStart, prior bool
 	}
 	famOrder := []famKey{}
 	famLeaves := map[famKey][]*Measure{}
@@ -65,7 +71,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 				continue
 			}
 			seen[leaf.Name] = true
-			k := famKey{fam: leaf.Family, periodStart: !plan.HasTime && leaf.SnapshotAtPeriodStart}
+			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
 			if _, ok := famLeaves[k]; !ok {
 				famOrder = append(famOrder, k)
 			}
@@ -77,7 +83,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 	for _, k := range famOrder {
 		fam := k.fam
 		leaves := famLeaves[k]
-		if storeFamily(fam) {
+		if storeFamily(fam) || fam == FamRunoff || fam == FamForecast {
 			continue
 		}
 		spec := families[fam]
@@ -85,45 +91,67 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		var err error
 		switch spec.Kind {
 		case "flow":
-			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+			if k.prior {
+				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
+			} else if fam == FamMRRFlows && byProducts(plan) {
+				st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+			} else {
+				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+			}
 		case "snapshot":
 			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
 		case "risk":
-			st, err = compileSnapshot(plan, merchantID, fam, riskSpec(plan, spec), leaves)
+			st, err = compileRisk(plan, merchantID, leaves, del)
+		case "risk_moves":
+			// A case's episode of reason any counts its subscription once; by
+			// reason, each status reason's episodes (they exclude each other).
+			spec.BaseWhere = "x.reason = 'any'"
+			if slices.Contains(plan.Dims, "risk_reason") || plan.Filters["risk_reason"] != nil {
+				spec.BaseWhere = "x.reason <> 'any'"
+			}
+			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
-			if byProduct(plan) {
-				st, err = compileSnapshot(plan, merchantID, FamMRRProduct, families[FamMRRProduct], retarget(leaves, FamMRRProduct))
-				break
+			mrr, merr := compileMRR(plan, merchantID, leaves)
+			if merr != nil {
+				return nil, merr
 			}
-			// Without a currency, a count of customers counts each once.
-			perCurrency, distinct := leaves, []*Measure(nil)
-			if !byCurrency(plan) {
-				perCurrency = nil
-				for _, m := range leaves {
-					if m.ByCustomer != "" {
-						distinct = append(distinct, m)
-					} else {
-						perCurrency = append(perCurrency, m)
-					}
-				}
+			for i := range mrr {
+				mrr[i].atEnd = plan.HasTime && !k.periodStart
 			}
-			if len(distinct) > 0 {
-				d, derr := compileSnapshot(plan, merchantID, FamMRRCustomers, families[FamMRRCustomers], retarget(distinct, FamMRRCustomers))
-				if derr != nil {
-					return nil, derr
-				}
-				stmts = append(stmts, d)
-			}
-			if len(perCurrency) == 0 {
-				continue
-			}
-			st, err = compileSnapshot(plan, merchantID, fam, spec, perCurrency)
+			stmts = append(stmts, mrr...)
+			continue
+		case "mrr_base":
+			st, err = compileMRRBase(plan, merchantID, leaves)
+		case "expansion":
+			st, err = compileExpansion(plan, merchantID, leaves)
+		case "plan_moves":
+			st, err = compilePlanMoves(plan, merchantID, leaves)
+		case "entries":
+			st, err = compileEntries(plan, merchantID, leaves)
+		case "first_upgrade":
+			st, err = compileFirstUpgrade(plan, merchantID, leaves)
+		case "scheduled":
+			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
 			st, err = compileCohort(plan, merchantID, leaves)
 		case "trailing":
-			st, err = compileTrailing(plan, merchantID, fam, spec, leaves)
-		case "balance":
-			st, err = compileBalance(plan, merchantID, fam, spec, leaves)
+			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
+		case "committed":
+			st, err = compileCommitted(plan, merchantID, leaves)
+		case "unconfirmed":
+			st, err = compileUnconfirmed(plan, merchantID, leaves)
+		case "first_payments":
+			st, err = compileFirstPayments(plan, merchantID, leaves)
+		case "buyers":
+			st, err = compileBuyers(plan, merchantID, leaves)
+		case "card_testing":
+			st, err = compileCardTesting(plan, merchantID, leaves)
+		case "members":
+			st, err = compileMembers(plan, merchantID, leaves, del)
+		case "member_moves":
+			st, err = compileMemberMoves(plan, merchantID, leaves, del)
+		case "ledger_balance":
+			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
 			st, err = compileDepletion(plan, merchantID, leaves, burns)
 		default:
@@ -132,10 +160,15 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
 		stmts = append(stmts, st)
 	}
 	return stmts, nil
 }
+
+// edgeKinds are the family kinds read at snapshotEdges, their rows dated by
+// the edge.
+var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true, "committed": true, "unconfirmed": true, "risk": true, "members": true}
 
 // merchantCols: explicit merchant predicate per family (the merchant scope,
 // and it anchors the (merchant_id, time) indexes).
@@ -145,13 +178,17 @@ var merchantCols = map[Family]string{
 	FamLimitsReached:  "lw.merchant_id",
 	FamSubsSnapshot:   "s.merchant_id",
 	FamEntitlSnapshot: "e.merchant_id",
-	FamBalance:        "lt.merchant_id",
+	FamRevenue:        "ld.merchant_id",
+	FamCreditsSold:    "ld.merchant_id",
+	FamBalances:       "x.merchant_id",
 	FamWebhookHealth:  "wh.merchant_id",
 	FamWebhookDaily:   "whd.merchant_id",
 	FamAttempts:       "a.merchant_id",
 	FamPurchases:      "ck.merchant_id",
+	FamFirstPayments:  "a.merchant_id",
+	FamBuyers:         "a.merchant_id",
+	FamCardTesting:    "a.merchant_id",
 	FamRebillCycles:   "cy.merchant_id",
-	FamNMIHistory:     "h.merchant_id",
 	FamFindings:       "f.merchant_id",
 	FamCheckouts:      "o.merchant_id",
 	FamSales:          "o.merchant_id",
@@ -159,18 +196,26 @@ var merchantCols = map[Family]string{
 	FamFraudReports:   "fr.merchant_id",
 	FamNetwork:        "na.merchant_id",
 	FamNetworkPrior:   "nap.merchant_id",
-	FamRiskTotals:     "t.merchant_id",
-	FamRiskFlows:      "rf.merchant_id",
-	FamMRR:            "t.merchant_id",
-	FamMRRProduct:     "pt.merchant_id",
-	FamMRRCustomers:   "ct.merchant_id",
-	FamMRRTrailing:    "t.merchant_id",
-	FamMRRFlows:       "f.merchant_id",
-	FamMRRChurn:       "sf.merchant_id",
-	FamMRRStreak:      "sf.merchant_id",
-	FamScheduled:      "ms.merchant_id",
-	FamCohort:         "c.merchant_id",
+	FamRisk:           "e.merchant_id",
+	FamRiskFlows:      "c.merchant_id",
+	FamRiskMoves:      "x.merchant_id",
+	FamMRR:            "m.merchant_id",
+	FamMRRTrailing:    "m.merchant_id",
+	FamMRRFlows:       "m.merchant_id",
+	FamMRRBase:        "m.merchant_id",
+	FamExpansion:      "m.merchant_id",
+	FamPlanMoves:      "l.merchant_id",
+	FamEntries:        "m.merchant_id",
+	FamFirstUpgrade:   "l.merchant_id",
+	FamScheduled:      "m.merchant_id",
+	FamCommitted:      "l.merchant_id",
+	FamUnconfirmed:    "t.merchant_id",
+	FamMembers:        "pa.merchant_id",
+	FamMemberMoves:    "mm.merchant_id",
+	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
+	FamRenewalsDue:    "s.merchant_id",
+	FamForecast:       "s.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
@@ -207,9 +252,16 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 	if spec.Calendar {
 		from, to = calendarBound(from, plan.zone(), false), calendarBound(to, plan.zone(), true)
 	}
+
 	where = append(where,
 		fmt.Sprintf("%s >= %s", spec.TimeExpr, arg(from)),
 		fmt.Sprintf("%s < %s", spec.TimeExpr, arg(to)))
+	if spec.AsOf {
+		where = append(where, fmt.Sprintf("%s <= %s", spec.TimeExpr, arg(plan.AsOf)))
+	}
+	if spec.Ahead {
+		where = append(where, fmt.Sprintf("%s > %s", spec.TimeExpr, arg(plan.AsOf)))
+	}
 	for _, d := range sortedFilterDims(plan.Filters) {
 		expr, ok := spec.DimExprs[d]
 		if !ok {
@@ -227,9 +279,16 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 	if len(group) > 0 {
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
-	// @to is the range end, for states settled as of the query.
+	// @to is the range end, for states settled as of the query; @as_of the
+	// query's instant; @from the range start.
 	if strings.Contains(sql, "@to") {
 		sql = strings.ReplaceAll(sql, "@to", arg(plan.To)+"::timestamptz")
+	}
+	if strings.Contains(sql, "@as_of") {
+		sql = strings.ReplaceAll(sql, "@as_of", arg(plan.AsOf)+"::timestamptz")
+	}
+	if strings.Contains(sql, "@from") {
+		sql = strings.ReplaceAll(sql, "@from", arg(plan.From)+"::timestamptz")
 	}
 	// @period_start is the start of the row's bucket, or of the range.
 	if strings.Contains(sql, "@period_start") {
@@ -244,14 +303,32 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: plan.HasTime}, nil
 }
 
+// compilePriorFlow is a flow over the three months before the range, the
+// same figures in every bucket.
+func compilePriorFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
+	prior := *plan
+	prior.From, prior.To = priorWindow(plan)
+	prior.HasTime, prior.Buckets, prior.Compare = false, nil, ""
+	st, err := compileFlow(&prior, merchantID, fam, spec, leaves)
+	if err != nil || !plan.HasTime {
+		return st, err
+	}
+	st.args = append(st.args, plan.Buckets)
+	st.sql = fmt.Sprintf("SELECT e.edge AS bucket, f.*\nFROM unnest($%d::timestamptz[]) AS e(edge)\nCROSS JOIN (%s) f", len(st.args), st.sql)
+	st.hasTime = true
+	return st, nil
+}
+
 func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
 	var args []any
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
 
 	edges := snapshotEdges(plan, leaves)
 
-	sel := []string{"edge.bucket AS bucket"}
-	group := []string{"1"}
+	// Each edge is read no later than the query's instant (an age, what is
+	// overdue); the row keeps the edge it names.
+	sel := []string{"edge.at AS bucket"}
+	group := []string{"1", "edge.bucket"}
 	joins := map[string]bool{}
 	on := []string{merchantCols[fam] + " = " + arg(merchantID)}
 	if spec.BaseWhere != "" {
@@ -289,7 +366,7 @@ func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySp
 		joined = "(" + joined + ")"
 	}
 	sql := "SELECT " + strings.Join(sel, ",\n       ") +
-		"\nFROM unnest(" + arg(edges) + "::timestamptz[]) AS edge(bucket)" +
+		"\nFROM (SELECT u.at, least(u.at, " + arg(plan.AsOf) + "::timestamptz) AS bucket FROM unnest(" + arg(edges) + "::timestamptz[]) AS u(at)) AS edge" +
 		"\nLEFT JOIN " + joined + " ON " + strings.Join(on, "\n  AND ") +
 		"\nGROUP BY " + strings.Join(group, ", ")
 	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
@@ -315,71 +392,15 @@ func calendarBound(t time.Time, zone *time.Location, up bool) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// byProduct reports a query that groups or filters MRR by product: the
-// product flows answer it.
-func byProduct(plan *Plan) bool {
-	return slices.Contains(plan.Dims, "product_id") || plan.Filters["product_id"] != nil
+// byPSP reports a query that groups or filters by PSP.
+func byPSP(plan *Plan) bool { return byDim(plan, "psp") }
+
+func byDim(plan *Plan, dim string) bool {
+	return slices.Contains(plan.Dims, dim) || plan.Filters[dim] != nil
 }
 
 func byCurrency(plan *Plan) bool {
 	return slices.Contains(plan.Dims, "currency") || plan.Filters["currency"] != nil
-}
-
-// retarget is FamMRR leaves as fam reads them: FamMRRProduct by ByProduct,
-// FamMRRCustomers by ByCustomer.
-func retarget(leaves []*Measure, fam Family) []*Measure {
-	out := make([]*Measure, len(leaves))
-	for i, m := range leaves {
-		c := *m
-		c.Family, c.Expr = fam, m.ByProduct
-		if fam == FamMRRCustomers {
-			c.Expr = m.ByCustomer
-		}
-		out[i] = &c
-	}
-	return out
-}
-
-// compileTrailing evaluates its leaves over each bucket's window: the three
-// months ending at the bucket's end (the range's end without time), read
-// from w.starts_at and w.ends_at, labelled by the bucket.
-func compileTrailing(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
-	var args []any
-	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	labels := []time.Time{plan.To}
-	if plan.HasTime {
-		labels = plan.Buckets
-	}
-	starts, ends := make([]time.Time, len(labels)), make([]time.Time, len(labels))
-	for i, b := range labels {
-		starts[i], ends[i] = trailingWindow(plan, b)
-	}
-	sel := []string{"w.bucket AS bucket"}
-	group := []string{"1"}
-	on := []string{merchantCols[fam] + " = " + arg(merchantID)}
-	for _, d := range plan.Dims {
-		expr, ok := spec.DimExprs[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: family %s lacks dimension %s (registry bug)", fam, d)
-		}
-		sel = append(sel, expr+" AS dim_"+d)
-		group = append(group, fmt.Sprintf("%d", len(sel)))
-	}
-	for _, m := range leaves {
-		sel = append(sel, m.Expr+" AS m_"+m.Name)
-	}
-	for _, d := range sortedFilterDims(plan.Filters) {
-		expr, ok := spec.DimExprs[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: family %s lacks filter dimension %s (registry bug)", fam, d)
-		}
-		on = append(on, fmt.Sprintf("%s = ANY(%s)", expr, arg(plan.Filters[d])))
-	}
-	sql := "SELECT " + strings.Join(sel, ",\n       ") +
-		"\nFROM unnest(" + arg(labels) + "::timestamptz[], " + arg(starts) + "::timestamptz[], " + arg(ends) + "::timestamptz[]) AS w(bucket, starts_at, ends_at)" +
-		"\nLEFT JOIN " + spec.From + " ON " + strings.Join(on, "\n  AND ") +
-		"\nGROUP BY " + strings.Join(group, ", ")
-	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
 // trailingWindow is the three months ending at the end of the bucket
@@ -392,148 +413,22 @@ func trailingWindow(plan *Plan, b time.Time) (time.Time, time.Time) {
 			end = plan.Buckets[i+1]
 		}
 	}
-	local := end.In(plan.zone())
-	y, m, d := local.Date()
-	day := calendarutil.DayStart(y, m, d, plan.zone())
+	return threeMonthsBefore(end, plan.zone()), end
+}
+
+// priorWindow is the three months before the range: what a forecast over it
+// assumes.
+func priorWindow(plan *Plan) (time.Time, time.Time) {
+	return threeMonthsBefore(plan.From, plan.zone()), plan.From
+}
+
+// threeMonthsBefore is end's date three months earlier on zone's calendar,
+// at the same offset into its day.
+func threeMonthsBefore(end time.Time, zone *time.Location) time.Time {
+	y, m, d := end.In(zone).Date()
+	day := calendarutil.DayStart(y, m, d, zone)
 	sy, sm, sd := time.Date(y, m-3, d, 0, 0, 0, 0, time.UTC).Date()
-	return calendarutil.DayStart(sy, sm, sd, plan.zone()).Add(end.Sub(day)), end
-}
-
-// compileCohort reads mrr_cohort_flows by the cohort month and the months
-// since it, in the merchant's zone: a cohort's value at the end of month k
-// is its flows through that month. Its size is its members (customer_mrr by
-// first_active_at) for basis subscribers, its MRR at the end of its own
-// month for basis mrr. The cohorts are the months the range starts.
-func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
-	var args []any
-	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	zone := arg(plan.zone().String())
-	merchant, from, to := arg(merchantID), arg(plan.From), arg(plan.To)
-	where := []string{"c.merchant_id = " + merchant, "c.cohort_at >= " + from, "c.cohort_at < " + to, "c.bucket_at < " + to}
-	basis := `'subscribers'`
-	bases := `(VALUES ('subscribers'))`
-	if slices.Contains(plan.Dims, "basis") || plan.Filters["basis"] != nil {
-		bases = `(VALUES ('subscribers'), ('mrr'))`
-		basis = "b.basis"
-	}
-	var filters []string
-	for _, d := range sortedFilterDims(plan.Filters) {
-		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": "b.basis"}[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: cohort lacks filter dimension %s (registry bug)", d)
-		}
-		filters = append(filters, fmt.Sprintf("%s = ANY(%s)", col, arg(plan.Filters[d])))
-	}
-	sel := []string{}
-	for _, d := range plan.Dims {
-		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": basis}[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: cohort lacks dimension %s (registry bug)", d)
-		}
-		sel = append(sel, col+" AS dim_"+d)
-	}
-	value := func(through string) string {
-		return `(SELECT COALESCE(SUM(CASE WHEN ` + basis + ` = 'mrr' THEN f.amount ELSE f.logos END), 0)::bigint FROM f
-			WHERE f.currency = g.currency AND f.cohort = g.cohort AND f.month <= ` + through + `)`
-	}
-	for _, m := range leaves {
-		switch m.Name {
-		case "cohort_value":
-			sel = append(sel, value("g.month")+" AS m_cohort_value")
-		case "cohort_size":
-			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN "+value("g.cohort")+
-				" ELSE COALESCE((SELECT a.members FROM a WHERE a.currency = g.currency AND a.cohort = g.cohort), 0) END AS m_cohort_size")
-		default:
-			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
-		}
-	}
-	sql := `WITH f AS (
-	SELECT c.currency, date_trunc('month', c.cohort_at, ` + zone + `) AS cohort, date_trunc('month', c.bucket_at, ` + zone + `) AS month,
-	       SUM(c.logos)::bigint AS logos, SUM(c.amount)::bigint AS amount
-	FROM ` + families[FamCohort].From + `
-	WHERE ` + strings.Join(where, " AND ") + `
-	GROUP BY 1, 2, 3
-), a AS (
-	SELECT cm.currency, date_trunc('month', cm.first_active_at, ` + zone + `) AS cohort, count(*)::bigint AS members
-	FROM billing.customer_mrr cm
-	WHERE cm.merchant_id = ` + merchant + ` AND cm.first_active_at >= ` + from + ` AND cm.first_active_at < ` + to + `
-	GROUP BY 1, 2
-), g AS (
-	SELECT k.currency, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, m.n,
-	       ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => m.n)) AT TIME ZONE ` + zone + ` AS month
-	FROM (SELECT currency, cohort FROM f UNION SELECT currency, cohort FROM a) k
-	CROSS JOIN LATERAL generate_series(0, 1200) m(n)
-	WHERE ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => m.n)) AT TIME ZONE ` + zone + ` < ` + arg(plan.To) + `
-)
-SELECT ` + strings.Join(sel, ",\n       ") + `
-FROM g CROSS JOIN ` + bases + ` b(basis)`
-	if len(filters) > 0 {
-		sql += "\nWHERE " + strings.Join(filters, " AND ")
-	}
-	return stmt{family: FamCohort, sql: sql, args: args, leaves: leaves}, nil
-}
-
-// riskSpec reads the per-reason at-risk rows when the query groups or
-// filters by risk_reason, else the rows that count a subscription once.
-func riskSpec(plan *Plan, spec familySpec) familySpec {
-	spec.BaseWhere = `t.reason = 'any'`
-	if slices.Contains(plan.Dims, "risk_reason") || plan.Filters["risk_reason"] != nil {
-		spec.BaseWhere = `t.reason <> 'any'`
-	}
-	return spec
-}
-
-func compileBalance(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
-	var args []any
-	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-
-	sel := []string{}
-	group := []string{}
-	// Read only under plan.HasTime — the non-time path uses plan.To directly
-	// in the WHERE below, so there is no meaningful zero value to seed here.
-	var firstEdge, lastEdge time.Time
-	if plan.HasTime {
-		firstEdge, lastEdge = plan.Buckets[0], plan.Buckets[len(plan.Buckets)-1]
-		sel = append(sel, fmt.Sprintf("CASE WHEN %s < %s THEN NULL ELSE %s END AS bucket",
-			spec.TimeExpr, arg(firstEdge), bucketExpr(spec, arg(plan.Grain), arg(plan.zone().String()))))
-		group = append(group, "1")
-	}
-	for _, d := range plan.Dims {
-		expr, ok := spec.DimExprs[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: family %s lacks dimension %s (registry bug)", fam, d)
-		}
-		sel = append(sel, expr+" AS dim_"+d)
-		group = append(group, fmt.Sprintf("%d", len(sel)))
-	}
-	for _, m := range leaves {
-		sel = append(sel, m.Expr+" AS m_"+m.Name)
-	}
-
-	where := []string{merchantCols[fam] + " = " + arg(merchantID)}
-	if spec.BaseWhere != "" {
-		where = append(where, spec.BaseWhere)
-	}
-	if plan.HasTime {
-		where = append(where, fmt.Sprintf("%s < %s", spec.TimeExpr, arg(lastEdge)))
-	} else {
-		where = append(where, fmt.Sprintf("%s < %s", spec.TimeExpr, arg(plan.To)))
-	}
-	for _, d := range sortedFilterDims(plan.Filters) {
-		expr, ok := spec.DimExprs[d]
-		if !ok {
-			return stmt{}, fmt.Errorf("metrics: family %s lacks filter dimension %s (registry bug)", fam, d)
-		}
-		where = append(where, fmt.Sprintf("%s = ANY(%s)", expr, arg(plan.Filters[d])))
-	}
-
-	sql := "SELECT " + strings.Join(sel, ",\n       ") +
-		"\nFROM " + spec.From +
-		"\nWHERE " + strings.Join(where, "\n  AND ")
-	if len(group) > 0 {
-		sql += "\nGROUP BY " + strings.Join(group, ", ")
-	}
-	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: plan.HasTime, balance: true}, nil
+	return calendarutil.DayStart(sy, sm, sd, zone).Add(end.Sub(day))
 }
 
 // compileDepletion: customers whose prepaid balance at the edge covers <= N days
@@ -571,23 +466,31 @@ GROUP BY edge.bucket`, depletionRiskDays)
 	}, nil
 }
 
-// snapshotEdges: with a time grouping, snapshots evaluate at every bucket START
-// label; without one, at the range end (or range start for period-start
-// components like churn's denominator).
+// snapshotEdges are the instants a snapshot is read at, each no later than
+// the query's instant. A level's series point is its bucket's end (the
+// range's end for the last), so the last point is the figure; a
+// period-start component (churn's base) reads each bucket's start. Without
+// a time grouping, the range's end (its start for a period-start component).
 func snapshotEdges(plan *Plan, leaves []*Measure) []time.Time {
-	if plan.HasTime {
+	atStart := slices.ContainsFunc(leaves, func(m *Measure) bool { return m.SnapshotAtPeriodStart })
+	switch {
+	case plan.HasTime && atStart:
 		return plan.Buckets
-	}
-	atStart := false
-	for _, m := range leaves {
-		if m.SnapshotAtPeriodStart {
-			atStart = true
-		}
-	}
-	if atStart {
+	case plan.HasTime:
+		return bucketEnds(plan)
+	case atStart:
 		return []time.Time{plan.From}
 	}
 	return []time.Time{plan.To}
+}
+
+// bucketEnds is where each bucket ends: the next one's start, the range's
+// end for the last.
+func bucketEnds(plan *Plan) []time.Time {
+	if len(plan.Buckets) == 0 {
+		return nil
+	}
+	return append(slices.Clone(plan.Buckets[1:]), plan.To)
 }
 
 func joinClauses(spec familySpec, joins map[string]bool) string {

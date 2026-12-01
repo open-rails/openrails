@@ -305,15 +305,16 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	return errors.Join(err, s.Admissions.Finish(finish, command.MerchantID, action.ID, destructive.OutcomeNoEffect, ""))
 }
 
-// raiseWaiting records that the merchant's responses wait, alerting once.
+// raiseWaiting records that the merchant's responses wait; its episode
+// alerts once.
 func (s *Service) raiseWaiting(ctx context.Context, reason string) error {
-	rec, err := (&reconcile.PGStore{DB: s.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingResponseWaiting, SubjectKey: "responses",
-		Severity: reconcile.SeverityHigh, RecommendedAction: "Dispute responses wait: " + reason + ". They run when it changes.",
-		Evidence: map[string]any{"reason": reason}})
+	_, err := (&reconcile.PGStore{DB: s.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingResponseWaiting, SubjectKey: "responses",
+		RecommendedAction: "Dispute responses wait: " + reason + ". They run when it changes.",
+		Evidence:          map[string]any{"reason": reason}})
 	if err != nil {
 		return fmt.Errorf("raise waiting dispute responses: %w", err)
 	}
-	return s.notify(ctx, rec)
+	return nil
 }
 
 // resolveWaiting resolves the waiting finding once no response waits.

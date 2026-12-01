@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -33,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -44,7 +46,7 @@ const createPaymentMethodTimeout = 28 * time.Second
 // ListPaymentMethods (GET /me/payment-methods) is one page of the caller's
 // saved cards, newest first.
 func ListPaymentMethods(r *httprequest.Request) {
-	customer, ok := selfAccountPayer(r)
+	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
@@ -121,7 +123,7 @@ func CreatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	defer req.Card.Zero()
-	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID) {
+	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID, false) {
 		return
 	}
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
@@ -153,7 +155,7 @@ type savedCardReplay struct {
 
 // savedOnce saves the card under its customer's key: a saved card is
 // answered again; a refusal, or a card still awaiting the bank, runs again.
-func savedOnce(r *httprequest.Request, user *payment.UserIdentity, req billing.CreatePaymentMethodParams, key string) {
+func savedOnce(r *httprequest.Request, user *payment.CustomerIdentity, req billing.CreatePaymentMethodParams, key string) {
 	terms, err := json.Marshal(struct {
 		PSPID          billing.PSPID           `json:"psp_id"`
 		Token          string                  `json:"token"`
@@ -210,7 +212,7 @@ func savedOnce(r *httprequest.Request, user *payment.UserIdentity, req billing.C
 	}
 }
 
-func savePaymentMethod(r *httprequest.Request, user *payment.UserIdentity, req billing.CreatePaymentMethodParams) {
+func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, req billing.CreatePaymentMethodParams) {
 	if req.PSPID.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "psp_id must name a PSP").WithParam("psp_id"))
 		return
@@ -223,26 +225,22 @@ func savePaymentMethod(r *httprequest.Request, user *payment.UserIdentity, req b
 			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 			return
 		}
-		platform, platformErr := registry.PlatformCardCustodian(r.Request.Context(), mid)
-		if platformErr != nil {
-			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
-			return
-		}
-		// The same verified token-intent flow supports a merchant-owned BT
-		// tenant. Preserve its actual custody kind; it is not a platform vault.
-		if platform == nil && found && psp.CustodianID != nil {
+		// A PSP storing its cards in Basis Theory, the merchant's tenant or the
+		// hosted vault, saves them through one verified token-intent flow.
+		var tokenVault *merchants.CustodianScope
+		if found && psp.CustodianID != nil {
 			custodian, ok, err := registry.CustodianScopeByID(r.Request.Context(), mid, *psp.CustodianID)
 			if err != nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 				return
 			}
-			if ok && !custodian.Archived && custodian.Kind == models.CustodianBasisTheory {
-				platform = &custodian
+			if ok && !custodian.Archived && (custodian.Kind == models.CustodianBasisTheory || custodian.Kind == models.CustodianPlatform) {
+				tokenVault = &custodian
 			}
 		}
-		if platform != nil {
+		if tokenVault != nil {
 			if !found || psp.Archived || psp.Rail != string(models.RailNMI) {
-				r.APIError(api.Coded(billing.CodeInvalidParam, "platform card setup requires an available NMI PSP").WithParam("psp_id"))
+				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
 				return
 			}
 			if r.State.PurchaseService == nil {
@@ -254,7 +252,7 @@ func savePaymentMethod(r *httprequest.Request, user *payment.UserIdentity, req b
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, platform.ID), req, user)
+			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, tokenVault.ID), req, user)
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
@@ -323,6 +321,9 @@ func savePaymentMethod(r *httprequest.Request, user *payment.UserIdentity, req b
 		Email:        details.Email,
 		Metadata:     details.metadata(),
 	}
+	if ledger, merchantID, ok := cardAttemptLedger(r); ok {
+		create.ClientNetwork = ledger.Network(ctx, merchantID, r.ClientIP())
+	}
 
 	pm, err := r.State.RailPaymentMethodService.CreatePaymentMethod(ctx, user.ID, create)
 	if err != nil {
@@ -370,7 +371,7 @@ func pspRail(r *httprequest.Request, merchantID, pspID uuid.UUID) string {
 }
 
 // saveStripeCard saves a card the page's Stripe fields tokenized.
-func saveStripeCard(r *httprequest.Request, user *payment.UserIdentity, psp uuid.UUID, token string) {
+func saveStripeCard(r *httprequest.Request, user *payment.CustomerIdentity, psp uuid.UUID, token string) {
 	resolver := r.State.StripeEngines()
 	if resolver == nil || r.State.PurchaseService == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
@@ -428,7 +429,7 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 	writeSavedCard(r, user, http.StatusOK, saved, err)
 }
 
-func writeSavedCard(r *httprequest.Request, user *payment.UserIdentity, status int, saved payment.SavedCard, err error) {
+func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, status int, saved payment.SavedCard, err error) {
 	var refused *paymentmethods.PaymentMethodError
 	switch {
 	case errors.As(err, &refused):
@@ -534,21 +535,32 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 	fields := []any{"payment_method_id", pm.ID, "user_id", userID, "rail", pm.Rail}
 	switch {
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
-		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed; explicit retry required", logx.Err(err))
-		r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed", logx.Err(err))
+		var processing *paymentmethods.PaymentMethodDeleteProcessingError
+		if !errors.As(err, &processing) {
+			r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+			return
+		}
+		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
+		message := "Card removal is pending. You can retry this removal."
+		if processing.NeedsSupport {
+			removal.Status = billing.PaymentMethodRemovalNeedsSupport
+			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
+		}
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{"removal": removal}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
 		r.ErrorCode(billing.CodeResourceConflict, "Payment method cannot be deleted safely; contact support")
+	case errors.Is(err, paymentmethods.ErrPaymentMethodVaultUnqualified):
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion refused for an unqualified vault", logx.Err(err))
+		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it."))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodCustodianUnsupported):
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail}))
-	case errors.Is(err, intents.ErrRateCeilingTripped):
-		// #732: the operator alert is raised by the destructive-operation
-		// ceiling; this surface returns a stable refusal and never deletes locally.
-		r.Log.With(fields...).WarnContext(r.Request.Context(), "Payment method delete refused by destructive-operation rate ceiling", logx.Err(err))
-		r.ErrorCode(billing.CodeRateLimitExceeded, "Destructive operation rate limit reached; try again later or contact support")
+	case errors.Is(err, destructive.ErrHeld):
+		writeRefusal(r, err, "payment method delete refused")
 	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, paymentmethods.ErrPaymentMethodProviderUnavailable):
 		r.Log.With(fields...).WarnContext(r.Request.Context(), "Payment method delete unavailable because provider credentials could not be loaded", logx.Err(err))
 		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")
@@ -568,7 +580,7 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 // invoices there and pays every card subscription in it without a card of its
 // own, which move onto it.
 func SetDefaultPaymentMethod(r *httprequest.Request) {
-	payer, ok := selfAccountPayer(r)
+	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
@@ -596,7 +608,7 @@ func SetDefaultPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	change := subscriptions.DefaultPaymentMethodChange{
-		Customer: payer.UUID(), Currency: currency, PaymentMethodID: req.PaymentMethodID.UUID(),
+		Customer: customer.UUID(), Currency: currency, PaymentMethodID: req.PaymentMethodID.UUID(),
 		Verify: r.State.RecurringVerifier(mid.UUID(), intents.OriginUser), Swaps: r.State.PaymentSourceUpdateIntents,
 	}
 	if err := r.State.SubscriptionLifecycleService.SetDefaultPaymentMethod(ctx, change); err != nil {
@@ -646,15 +658,24 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	}
 	now := time.Now().UTC()
 	for _, pm := range methods {
-		var charge *models.PaymentMethodCharge
+		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
-			charge = &c
+			latest = &c
 		}
-		view := PaymentMethodToAPI(pm, charge, defaults[pm.ID], now)
+		view := PaymentMethodToAPI(pm, latest, defaults[pm.ID], now)
 		view.Mandates = []billing.Mandate{}
 		for _, m := range agreements[pm.ID] {
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
+		}
+		if pm.Custodian == models.CustodianPSP {
+			view.DefaultEligible = pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
+		} else {
+			method, err := r.State.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pm.ID})
+			if err == nil {
+				psp, err := charge.RoutePSP(ctx, charge.CustodyOf(r.State.DB), method)
+				view.DefaultEligible = err == nil && mandates.DefaultCitable(string(pm.Rail), psp, agreements[pm.ID])
+			}
 		}
 		out = append(out, view)
 	}

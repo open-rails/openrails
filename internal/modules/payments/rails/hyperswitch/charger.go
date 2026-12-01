@@ -91,9 +91,14 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 	if err := c.Posture.RequireArmedFor(ctx, c.Destination, string(c.SecurityKey)); err != nil {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 	}
-	response, err := c.Client.ProxyNMI(ctx, c.Destination, req.Instrument.MethodRef, form)
+	done, err := c.Posture.PaceForward(ctx)
 	if err != nil {
-		if errors.Is(err, provider.ErrNotDispatched) {
+		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
+	}
+	response, err := c.Client.ProxyNMI(ctx, c.Destination, req.Instrument.MethodRef, form)
+	done(err)
+	if err != nil {
+		if errors.Is(err, provider.ErrNotDispatched) || errors.Is(err, nmi.ErrNotDispatched) {
 			return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 		}
 		if errors.Is(err, nmi.ErrSaleRefused) {

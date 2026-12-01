@@ -54,16 +54,16 @@ FROM charges c
 FULL JOIN disputes d ON d.r = c.r
 ORDER BY 1;
 
--- Fleet MRR per currency: billing.price_mrr, as subscriptions count it.
+-- Fleet MRR per currency, as the MRR facts count it.
 -- name: FleetMRRByCurrency :many
-SELECT pr.currency::text AS currency, count(*)::bigint AS subscriptions,
-       COALESCE(sum(billing.price_mrr(pr, s.quantity)), 0)::bigint AS monthly_amount
-FROM billing.subscriptions s
+SELECT m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
+FROM billing.subscription_mrr m
+JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
-GROUP BY pr.currency
-ORDER BY pr.currency;
+GROUP BY 1
+ORDER BY 1;
 
 -- Canonical week list so bucket alignment matches the aggregates' date_trunc.
 -- name: FleetWeeks :many

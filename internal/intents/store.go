@@ -31,25 +31,13 @@ import (
 // the Runner's claims and transitions run on the worker pool.
 type Store struct {
 	db *db.DB
-	// ceiling, when set, gates every destructive enqueue before the write-ahead
-	// row is created. nil = ungated (unit tests). It carries its own root pool
-	// DB, so it survives tx-rebind (withTxDB).
-	ceiling *RateCeiling
 }
 
 func NewStore(d *db.DB) *Store { return &Store{db: d} }
 
-// NewStoreGated builds a Store whose destructive enqueues pass the rate
-// ceiling, preserved across tx-rebinds (withTxDB).
-func NewStoreGated(d *db.DB, ceiling *RateCeiling) *Store {
-	return &Store{db: d, ceiling: ceiling}
-}
-
-// withTxDB rebinds this Store onto a tx-scoped DB, keeping the rate ceiling
-// (whose pool-backed DB is independent of the tx), so an enqueue committed
-// with the caller's write stays gated.
+// withTxDB rebinds this Store onto a tx-scoped DB.
 func (s *Store) withTxDB(txdb *db.DB) *Store {
-	return &Store{db: txdb, ceiling: s.ceiling}
+	return &Store{db: txdb}
 }
 
 // EnqueueParams describes one logical intent. MerchantID is stamped explicitly;
@@ -81,9 +69,9 @@ type EnqueueParams struct {
 	Origin         Origin
 	OriginReason   string
 	// Actor is the authenticated principal id (admin user id / self-service
-	// customer id) that produced this intent, stamped on the row and keying the
-	// per-actor ceiling. Empty = resolved from the admitted principal on the
-	// context; system/background paths carry none.
+	// customer id) that produced this intent, stamped on the row. Empty =
+	// resolved from the admitted principal on the context; system/background
+	// paths carry none.
 	Actor     string
 	ExpiresAt *time.Time
 	// Inline is set by a producer that runs the operation itself once its
@@ -340,8 +328,8 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		originReason = &p.OriginReason
 	}
 	// Resolve the actor (explicit override, else the admitted invoker) up
-	// front: it is stamped on the row and keys the per-invoker ceiling. The
-	// subject and credential it acted with are audit only.
+	// front: it is stamped on the row. The subject and credential it acted
+	// with are audit only.
 	actor := ResolveActor(ctx, p.Actor)
 	var subject, credential *string
 	if who, ok := admitted(ctx); ok {
@@ -362,20 +350,6 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	}
 	if p.Origin == OriginAdmin && staffDestructiveIntent(p.IntentType) && p.DestructiveActionID == nil {
 		return gen.BillingProviderIntent{}, errors.New("staff destructive intent requires command admission")
-	}
-
-	// The rate ceiling gates destructive ops before the write-ahead intent is
-	// created: a trip or an evaluation error refuses, and with no row the op
-	// does not happen.
-	if s.ceiling != nil && p.DestructiveActionID == nil {
-		if err := s.ceiling.Check(ctx, CheckParams{
-			Actor:      actor,
-			MerchantID: p.MerchantID,
-			IntentType: p.IntentType,
-			Origin:     p.Origin,
-		}, time.Now().UTC()); err != nil {
-			return gen.BillingProviderIntent{}, err
-		}
 	}
 
 	var actorPtr *string

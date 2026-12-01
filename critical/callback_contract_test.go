@@ -154,6 +154,12 @@ func nmiSignedDelivery(t *testing.T, a *authorityWorld, event map[string]any, no
 	t.Helper()
 	body, err := json.Marshal(event)
 	require.NoError(t, err)
+	return nmiSignedBody(t, a, body, nonce)
+}
+
+// nmiSignedBody posts body signed under nonce.
+func nmiSignedBody(t *testing.T, a *authorityWorld, body []byte, nonce string) (int, string) {
+	t.Helper()
 	h := hmac.New(sha256.New, []byte("critical-nmi-webhook"))
 	_, _ = h.Write([]byte(nonce + "."))
 	_, _ = h.Write(body)

@@ -22,6 +22,15 @@ const (
 // immutable terms. The caller retains the observation for reconciliation.
 var ErrConflict = errors.New("provider bill identity conflicts with accepted terms")
 
+// ErrPriceUnknown is a receipt of a subscription whose price its source did
+// not record: no bill holds it until the price is known.
+var ErrPriceUnknown = errors.New("the subscription's price is unknown: no bill holds its receipt until it is known")
+
+// KindUnknown is a subscription bill no evidence says is the initial or a
+// renewal: a receipt of a subscription whose start no source recorded, on or
+// before its earliest evidence. Its invoice and payment record no kind.
+const KindUnknown = "unknown"
+
 // Bill is a verified, finalized obligation. SourceKind/SourceKey identify the
 // bill within PSPID; a transaction or webhook ID alone does not identify it.
 // Record requires a transaction-bound DB. Repeated calls may append distinct
@@ -51,6 +60,9 @@ type Bill struct {
 	SettlementSource string
 	// NonCashAmount is the verified amount settled without gateway money.
 	NonCashAmount int64
+	// Restores: the caller restores the canceled subscription with this
+	// charge, so it is no charge after cancellation. Never snapshotted.
+	Restores bool `json:"-"`
 }
 
 // Line retains the accepted terms. ProviderReference is the provider line

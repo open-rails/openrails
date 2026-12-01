@@ -26,8 +26,8 @@ func (s *solanaWorld) planTier(t *testing.T, sub *billing.Subscription, key stri
 	product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-" + key, DisplayName: "Chain " + key, Ownership: catalog.OwnershipUnique,
 		TierGroup: ptr("chain-plans"), TierRank: rank, Entitlements: []string{"chain:" + key}})
 	require.NoError(t, err)
-	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: amount, Currency: "USD", SellVia: []catalog.SellVia{catalog.SellViaSolana},
-		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)})
+	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, SellVia: []catalog.SellVia{catalog.SellViaSolana},
+		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
 	return price
 }
@@ -94,7 +94,7 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 	var active *billing.Subscription
 	require.Eventually(t, func() bool {
 		subs, err := s.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
-		if err != nil || len(subs.Items) != 1 || subs.Items[0].PriceID != price.ID {
+		if err != nil || len(subs.Items) != 1 || *subs.Items[0].PriceID != price.ID {
 			return false
 		}
 		active, err = s.alpha.GetSubscription(t.Context(), subs.Items[0].ID)

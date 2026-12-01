@@ -32,6 +32,10 @@ func RegisterUnboundMerchant(ctx context.Context, qx gen.DBTX, opts RegisterUnbo
 	if err != nil {
 		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q: %w", slug, err)
 	}
+	// Its event stream exists from registration, so a reader has its epoch.
+	if err := gen.New(qx).EnsureEventLogStream(ctx, id); err != nil {
+		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q: event stream: %w", slug, err)
+	}
 	return billing.MerchantID(id), nil
 }
 

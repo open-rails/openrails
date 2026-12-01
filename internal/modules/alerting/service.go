@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -23,7 +25,7 @@ import (
 type Deps struct {
 	DB *db.DB
 	// Email is the outbound alert-email sender seam (may be nil: email
-	// deliveries then stay retryable).
+	// deliveries then raise an undeliverable finding and wait for one).
 	Email *MailSender
 	// Outbound is the SSRF policy for merchant-supplied webhook sinks (#SEC-21).
 	// The zero value is the strict production policy: publicly routable
@@ -74,7 +76,7 @@ func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 // --- webhook CRUD ------------------------------------------------------------
 
 // CreateWebhook validates and adds an alert webhook to the merchant document.
-func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebhookParams) (billing.AlertWebhook, error) {
+func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebhookParams, idempotencyKey string) (billing.AlertWebhook, error) {
 	ve := &ValidationError{}
 	rawURL := strings.TrimSpace(in.URL)
 	if rawURL == "" {
@@ -102,19 +104,33 @@ func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebho
 	if err != nil {
 		return billing.AlertWebhook{}, err
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return billing.AlertWebhook{}, err
+	var id uuid.UUID
+	if idempotencyKey != "" {
+		id = uuid.NewSHA1(mid.UUID(), []byte(idempotencyKey))
+	} else {
+		id, err = uuid.NewV7()
+		if err != nil {
+			return billing.AlertWebhook{}, err
+		}
 	}
 	now := s.now()
 	hook := merchantdocs.AlertWebhook{
 		ID: billing.AlertWebhookID(id), Name: strings.TrimSpace(in.Name), URL: rawURL,
 		Format: billing.AlertWebhookFormat(format), Enabled: enabled, CreatedAt: now, UpdatedAt: now,
 	}
-	err = s.store.editWebhooks(ctx, struct {
-		Operation string
-		Request   billing.CreateAlertWebhookParams
-	}{"create", in}, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
+	err = s.store.editWebhooks(ctx, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
+		if idempotencyKey != "" {
+			for _, held := range hooks {
+				if held.ID != hook.ID {
+					continue
+				}
+				if held.Name != hook.Name || held.URL != hook.URL || held.Format != hook.Format || held.Enabled != hook.Enabled {
+					return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "idempotency key was already used for a different alert webhook")
+				}
+				hook = held
+				return hooks, nil
+			}
+		}
 		return append(hooks, hook), nil
 	})
 	if err != nil {
@@ -136,10 +152,7 @@ func (s *Service) ListWebhooks(ctx context.Context, params billing.AlertWebhookL
 // DeleteWebhook removes a webhook sink; returns false when nothing matched.
 func (s *Service) DeleteWebhook(ctx context.Context, webhookID billing.AlertWebhookID) (bool, error) {
 	deleted := false
-	err := s.store.editWebhooks(ctx, struct {
-		Operation string
-		ID        billing.AlertWebhookID
-	}{"delete", webhookID}, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
+	err := s.store.editWebhooks(ctx, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
 		before := len(hooks)
 		hooks = slices.DeleteFunc(hooks, func(h merchantdocs.AlertWebhook) bool { return h.ID == webhookID })
 		deleted = len(hooks) != before
@@ -177,11 +190,7 @@ func (s *Service) UpdateWebhook(ctx context.Context, webhookID billing.AlertWebh
 		return billing.AlertWebhook{}, err
 	}
 	var updated merchantdocs.AlertWebhook
-	err = s.store.editWebhooks(ctx, struct {
-		Operation string
-		ID        billing.AlertWebhookID
-		Request   billing.UpdateAlertWebhookParams
-	}{"update", webhookID, in}, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
+	err = s.store.editWebhooks(ctx, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
 		i := slices.IndexFunc(hooks, func(h merchantdocs.AlertWebhook) bool { return h.ID == webhookID })
 		if i < 0 {
 			return nil, ErrWebhookNotFound

@@ -94,6 +94,20 @@ func (t *table) put(key string, value []byte, expires, now time.Time) {
 	t.entries[key].blob = append([]byte(nil), value...)
 }
 
+// keep holds value under key until expires unless key holds one; it returns
+// the value key holds.
+func (t *table) keep(key string, value []byte, expires, now time.Time) []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	if e, ok := t.entries[key]; ok {
+		return e.blob
+	}
+	t.insert(key, "", 0, expires)
+	t.entries[key].blob = append([]byte(nil), value...)
+	return t.entries[key].blob
+}
+
 // take removes key and returns its value.
 func (t *table) take(key string, now time.Time) ([]byte, bool) {
 	t.mu.Lock()
@@ -135,6 +149,47 @@ func (t *table) claim(key string, at, next int64, expires, now time.Time) (int64
 	}
 	t.insert(key, "", next, expires)
 	return 0, false
+}
+
+// reserve is Store.Reserve in memory, at the caller's instant at: the slot
+// opens at the later of the stored instant and from; within ahead of at it
+// is taken and stored spacing later.
+func (t *table) reserve(key string, at, from, spacing, ahead int64, now time.Time) (int64, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	e, ok := t.entries[key]
+	if ok && e.value > from {
+		from = e.value
+	}
+	if from-at > ahead {
+		return from, false
+	}
+	next := from + spacing
+	expires := now.Add(max(2*time.Duration(next-at)*time.Millisecond, time.Second))
+	if ok {
+		e.value, e.expires = next, expires
+		heap.Fix(&t.expiry, e.index)
+	} else {
+		t.insert(key, "", next, expires)
+	}
+	return from, true
+}
+
+// extend keeps key's slot shut until at least until.
+func (t *table) extend(key string, until int64, expires, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	if e, ok := t.entries[key]; ok {
+		if e.value >= until {
+			return
+		}
+		e.value, e.expires = until, expires
+		heap.Fix(&t.expiry, e.index)
+		return
+	}
+	t.insert(key, "", until, expires)
 }
 
 // members is how many live members set holds.

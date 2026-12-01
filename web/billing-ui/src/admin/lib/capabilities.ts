@@ -22,6 +22,8 @@ export function hasAnyArea(access: AdminAccess): boolean {
     access.catalog === "update" ||
     access.merchant_config === "read" ||
     access.merchant_config === "update" ||
+    access.pending_actions === "read" ||
+    access.pending_actions === "update" ||
     access.metrics === true
   )
 }
@@ -71,7 +73,7 @@ export function useCatalogSells():
     return { credit: true, usage: served }
   if (!products.data || !meters.data) return undefined
   const usage =
-    served && meters.data.data.some((meter) => meter.rate_card !== null)
+    served && meters.data.data.some((meter) => meter.price_id !== null)
   return {
     credit: products.data.data.some((product) => product.credit_grant) || usage,
     usage,
@@ -110,6 +112,26 @@ export function useMerchantConfigUpdates(): boolean {
   return useAccess()?.merchant_config === "update"
 }
 
+// usePendingActions reports the forecast and the provider operations waiting
+// to run.
+export function usePendingActions(): boolean {
+  const level = useAccess()?.pending_actions
+  return level === "read" || level === "update"
+}
+
+// usePendingActionsUpdates reports authority to approve and deny them.
+export function usePendingActionsUpdates(): boolean {
+  return useAccess()?.pending_actions === "update"
+}
+
+// useOpsArea reports the Ops area: the merchant's configuration or its
+// pending actions.
+export function useOpsArea(): boolean {
+  const config = useMerchantConfig()
+  const pending = usePendingActions()
+  return config || pending
+}
+
 // useMetrics reports business metrics: the dashboard, its widgets, the Ops
 // gauges.
 export function useMetrics(): boolean {
@@ -141,24 +163,16 @@ export function useDashboardLayout(): boolean {
 // configTabs are the settings tabs that are the merchant's configuration.
 const configTabs = ["merchant", "notifications", "psps"]
 
-// adminTabs are the settings tabs that are customer support's.
-const adminTabs = ["customer-controls"]
-
 // settingsTab is the settings tab shown for the requested one: the first tab
 // when none is requested, the requested one is not shown, or the tabs are not
-// the caller's: the configuration tabs need MerchantConfig, customer controls
-// customer support. others are the host's additional settings tabs.
+// the caller's: the configuration tabs need MerchantConfig. others are the
+// host's additional settings tabs.
 export function settingsTab(
   requested: string | null,
   config: boolean,
-  admin: boolean,
   others: string[] = []
 ) {
-  const shown = [
-    ...(config ? configTabs : []),
-    ...(admin ? adminTabs : []),
-    ...others,
-  ]
+  const shown = [...(config ? configTabs : []), ...others]
   const first = shown[0] ?? "merchant"
   if (!requested || !shown.includes(requested)) return first
   return requested

@@ -97,8 +97,8 @@ func (s *Service) GetCustomer(ctx context.Context, id identity.CustomerID) (*bil
 	return &out[0], nil
 }
 
-// ListCustomers lists the merchant's customers, newest first, or those its
-// directory finds for a search.
+// ListCustomers lists the merchant's customers, newest first, or those a
+// search finds; Members keeps those holding access now.
 func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerListParams) (billing.ListPage[billing.Customer], error) {
 	var page billing.ListPage[billing.Customer]
 	ctx, release, err := s.pin(ctx)
@@ -128,6 +128,11 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 		if err != nil {
 			return page, err
 		}
+		if params.Members && len(ids) > 0 {
+			if ids, err = q.ListMemberCustomerIDs(ctx, gen.ListMemberCustomerIDsParams{MerchantID: mid.UUID(), Ids: ids, At: s.now()}); err != nil {
+				return page, err
+			}
+		}
 		rows, err := q.ListCustomersByIDs(ctx, gen.ListCustomersByIDsParams{MerchantID: mid.UUID(), Ids: ids})
 		if err != nil {
 			return page, err
@@ -147,7 +152,12 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	if err != nil {
 		return page, err
 	}
-	rows, err := q.ListCustomers(ctx, gen.ListCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
+	var rows []gen.BillingCustomer
+	if params.Members {
+		rows, err = q.ListMemberCustomers(ctx, gen.ListMemberCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, At: s.now(), RowLimit: pagination.Fetch(limit)})
+	} else {
+		rows, err = q.ListCustomers(ctx, gen.ListCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
+	}
 	if err != nil {
 		return page, err
 	}
@@ -160,11 +170,20 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 }
 
 // searchCustomers is the ids a search names, in its order: the customer
-// whose id it is, then those whose contact the directory finds.
+// whose id it is, else the newest whose id begins with it, then those whose
+// contact the directory finds.
 func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, search string, limit int) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	if id, err := uuid.Parse(search); err == nil {
 		ids = append(ids, id)
+	} else if lo, hi, ok := idPrefix(search); ok {
+		rows, err := s.rt.DB.Gen(ctx).ListCustomersByIDRange(ctx, gen.ListCustomersByIDRangeParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi, RowLimit: int32(limit)}) // #nosec G115 -- a page's limit
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
 	}
 	if s.rt.Contacts == nil {
 		return ids, nil
@@ -181,6 +200,21 @@ func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, s
 		ids = append(ids, c.CustomerID)
 	}
 	return ids, nil
+}
+
+// minIDPrefix is the fewest hex digits an id search reads as an id's start.
+const minIDPrefix = 4
+
+// idPrefix is the range of ids that begin with search: minIDPrefix to 31 hex
+// digits, dashes ignored.
+func idPrefix(search string) (lo, hi uuid.UUID, ok bool) {
+	digits := strings.ToLower(strings.ReplaceAll(search, "-", ""))
+	if len(digits) < minIDPrefix || len(digits) >= 32 || strings.Trim(digits, "0123456789abcdef") != "" {
+		return uuid.UUID{}, uuid.UUID{}, false
+	}
+	lo, errLo := uuid.Parse(digits + strings.Repeat("0", 32-len(digits)))
+	hi, errHi := uuid.Parse(digits + strings.Repeat("f", 32-len(digits)))
+	return lo, hi, errLo == nil && errHi == nil
 }
 
 // GetCustomerAccount is the customer's own summary. A customer never billed

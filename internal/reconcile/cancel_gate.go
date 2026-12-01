@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -10,19 +12,21 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // Every convergence cancel ends access, so every one passes this brake inside
-// ApplyDecision, whatever the rail or caller. A pull-plane pass (verification,
-// the unknown cohort) decides its rows first and declares its planned cancels
+// ApplyDecision, whatever the rail or caller. A pull-plane pass (the
+// Verifier's) decides its rows first and declares its planned cancels
 // once: the destructive switch and enforce arming, then the cancel budget
 // against the PSP's live book, all or nothing; a cancel it did not plan (a
 // re-decision after a concurrent write) is held. Any other caller is a pass of
 // one, held by the destructive switch; one cancel is always within budget. The
 // switch is read again for every cancel, so turning it off stops a running
-// pass. An approved proposal carries its own admission, and a declared book
-// admits its cancels itself (DeclaredBook). A held cancel parks a live row
-// `unverified`, access kept, for the next read once the gate allows it.
+// pass. An approved proposal carries its own admission. A held cancel parks
+// a live row `unverified`, access kept, for the next read once the gate
+// allows it.
 
 type cancelPassKey struct{}
 
@@ -72,15 +76,43 @@ func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.Mercha
 }
 
 // cancelHeld is ApplyDecision's brake on one cancel.
-func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision) bool {
+func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
 	pass, _ := ctx.Value(cancelPassKey{}).(cancelPass)
 	if !pass.held && !pass.admitted {
 		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
 			pass = cancelPass{held: true, reason: v.Reason}
 		}
 	}
-	if pass.held {
-		database.Log.WarnContext(ctx, "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+	if !pass.held {
+		// A cancel its PSP's record does not reach is read first.
+		hold, err := subscriptions.StaleRecord(ctx, database.Gen(ctx), sub, now)
+		if err != nil {
+			return false, err
+		}
+		if hold.Reason != "" {
+			pass = cancelPass{held: true, reason: hold.Reason}
+		}
 	}
-	return pass.held
+	if pass.held {
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "convergence", pass.reason), "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+	} else {
+		heldNoted.Clear(heldNote{sub.MerchantID, "convergence"})
+	}
+	return pass.held, nil
+}
+
+// heldNoted is the hold each merchant's cancels last warned of: cancels held
+// alike warn once, then are debug until one is not held.
+var heldNoted logx.States
+
+type heldNote struct {
+	merchant uuid.UUID
+	gate     string
+}
+
+func heldLevel(merchant uuid.UUID, gate, by string) slog.Level {
+	if heldNoted.Changed(heldNote{merchant, gate}, by) {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }

@@ -103,7 +103,7 @@ func TestUsageSeries(t *testing.T) {
 		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
 		late.OccurredAt, early.OccurredAt = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
 		settleUsage(t, w.alpha, newLease(), numbered(1, late, early)...)
-		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"), "two quarter hours")
+		require.EqualValues(t, 2, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "two quarter hours")
 
 		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
 			From: late.OccurredAt.Add(-time.Hour), To: early.OccurredAt.Add(time.Hour)}
@@ -281,7 +281,7 @@ func TestUsageSeries(t *testing.T) {
 		failed := usageInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
 		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "ok", 2), failed)...)
-		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"), "one row for the bucket's events")
+		require.EqualValues(t, 1, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "one row for the bucket's events")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"))
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT toUInt64(sum(failed_requests)) FROM {db}.usage_history WHERE merchant_id = {m}"))
 		require.Zero(t, storeCount(t, w, "SELECT toUInt64(sum(failed_amount)) FROM {db}.usage_history WHERE merchant_id = {m}"), "no grace window: nothing charged")

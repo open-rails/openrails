@@ -104,14 +104,38 @@ func (m *Mock) EditSchedule(id string, edit func(*Schedule)) {
 	edit(m.mustSchedule(id))
 }
 
+// NameSchedules makes the transaction report name each sale's schedule, as
+// NMI does on some accounts.
+func (m *Mock) NameSchedules() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.namesSchedules = true
+}
+
 // DeleteSchedule cancels a schedule outside OpenRails.
 func (m *Mock) DeleteSchedule(id string) {
 	m.EditSchedule(id, func(s *Schedule) { s.Deleted = true })
 }
 
-// AddSale records an approved sale made outside OpenRails (history, or a
-// dashboard charge). Empty fields default to: a new transaction id, USD, the
-// vault's primary card and billing id, and now.
+// ForgetSchedule makes the key hold no schedule id: its v5 read answers
+// E_NOT_FOUND, and no report lists it or its sales (another gateway's id).
+func (m *Mock) ForgetSchedule(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.schedules, id)
+	kept := m.sales[:0]
+	for _, s := range m.sales {
+		if s.ScheduleID != id {
+			kept = append(kept, s)
+		}
+	}
+	m.sales = kept
+}
+
+// AddSale records a sale made outside OpenRails (history, or a dashboard
+// charge): approved, or declined with its Declined code, DeclineText and
+// IssuerCode. Empty fields default to: a new transaction id, USD, the vault's
+// primary card and billing id, and now.
 func (m *Mock) AddSale(s Sale) Sale {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -215,7 +239,8 @@ func (m *Mock) Void(txID string) {
 
 // RenewSchedule is NMI's recurring engine billing a schedule, dated its next
 // billing time whatever the clock: approve false declines it with the vault
-// card's decline code (202 when the card has none). Either way the schedule
+// card's decline code (202 when the card has none), and the text and issuer
+// code SetDeclineText and SetIssuerCode set. Either way the schedule
 // advances to its next regular date; NMI never retries a failed period.
 func (m *Mock) RenewSchedule(id string, approve bool) Sale {
 	m.mu.Lock()
@@ -232,6 +257,7 @@ func (m *Mock) renew(s *Schedule, approve bool) Sale {
 			code = "202"
 		}
 		sale.TransactionID, sale.BillingID, sale.Card, sale.Currency, sale.Declined = m.txnID(), v.BillingID, v.Card, "USD", code
+		sale.IssuerCode, sale.DeclineText = m.issuers[v.Card.Last4], m.texts[v.Card.Last4]
 		m.sales = append(m.sales, &sale)
 		s.NextBilling = s.advance(s.NextBilling)
 		return sale.clone()

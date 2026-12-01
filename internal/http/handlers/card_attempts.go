@@ -30,10 +30,14 @@ func cardAttemptLedger(r *httprequest.Request) (*abuse.FailureLedger, uuid.UUID,
 }
 
 // refuseBlockedCardAttempt answers 429 when the customer, the client address,
-// or (in attack mode) any recently failing subject is blocked.
-func refuseBlockedCardAttempt(r *httprequest.Request, customerID string) bool {
+// or (in attack mode) any recently failing subject is blocked. Saved cards
+// bypass it when the customer has no declines in either window.
+func refuseBlockedCardAttempt(r *httprequest.Request, customerID string, saved bool) bool {
 	ledger, merchantID, ok := cardAttemptLedger(r)
 	if !ok {
+		return false
+	}
+	if saved && !ledger.HasFailures(r.Request.Context(), merchantID, abuse.CustomerSubject(customerID)) {
 		return false
 	}
 	wait, blocked := ledger.Blocked(r.Request.Context(), merchantID, abuse.CustomerSubject(customerID), abuse.AddressSubject(r.ClientIP()))

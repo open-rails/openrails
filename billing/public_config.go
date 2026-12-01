@@ -110,9 +110,10 @@ type PSPPaymentConfig struct {
 	// elements: the page saves the card with the PSP's own fields and purchase
 	// charges the saved card, with authentication in the page.
 	Flow string `json:"flow"`
-	// Routed is true when new purchases and newly entered cards use this PSP
-	// under the merchant's PSP routing. Other armed PSPs stay listed so
-	// their existing cards and agreements keep working.
+	// Routed is true when new purchases and newly entered cards use this PSP:
+	// it takes new payments and the merchant's PSP routing can pick it. Other
+	// armed PSPs stay listed so their existing cards and agreements keep
+	// working.
 	Routed bool `json:"routed"`
 	// Config holds whitelisted public values, such as a tokenization key.
 	Config map[string]string `json:"config,omitempty"`

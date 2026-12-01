@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,13 +16,13 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // The two-level default (#1168): a card subscription charges its own card,
@@ -134,12 +133,18 @@ var ErrDefaultPaymentMethodInvalid = apperr.New(http.StatusBadRequest, billing.C
 // provider account (another rail, or another account's vault).
 var ErrCardNotForSubscription = apperr.New(http.StatusConflict, billing.CodePaymentMethodPSPMismatch, "the card belongs to another provider account than the subscription; add the card on the subscription's provider")
 
+// ErrSubscriptionNotMoved: the default changes, but a subscription keeps its card.
+var ErrSubscriptionNotMoved = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it.")
+
+// ErrSubscriptionMoveFailed: the default changes, but a subscription cannot move.
+var ErrSubscriptionMoveFailed = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription could not be moved to it.")
+
 // PaymentSourceSwapper repoints an NMI schedule's payment source through the
 // durable swap intent: EnqueueSwap in the caller's transaction, ExecuteSwap
 // once it commits.
 type PaymentSourceSwapper interface {
 	EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap PaymentSourceSwap) (uuid.UUID, error)
-	ExecuteSwap(ctx context.Context, intentID uuid.UUID) error
+	ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused, failed bool, err error)
 }
 
 // PaymentSourceSwap is one schedule's move onto a card.
@@ -197,11 +202,21 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 			return err
 		}
 		if needs == nil {
+			refused, failed := false, false
 			for _, id := range swaps {
 				// Durable: the executor finishes what does not settle inline.
-				if err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
+				if refusal, failure, err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
 					s.Log.WarnContext(ctx, "default payment method: schedule swap left to the executor", logx.Err(err), "intent_id", id)
+				} else {
+					refused = refused || refusal
+					failed = failed || failure
 				}
+			}
+			if refused {
+				return ErrSubscriptionNotMoved
+			}
+			if failed {
+				return ErrSubscriptionMoveFailed
 			}
 			return nil
 		}
@@ -248,7 +263,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		return nil, nil, err
 	}
 	if unscheduled == nil {
-		return nil, nil, fmt.Errorf("%w: automatic collection: %w", ErrDefaultPaymentMethodInvalid, charge.ErrAgreementRequired)
+		return nil, nil, apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "Pay once with this card before making it your default.")
 	}
 	var previous *uuid.UUID
 	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency})
@@ -311,21 +326,26 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if _, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, BillingMode: "prepaid", Now: now}); err != nil {
 		return nil, nil, err
 	}
-	if n, err := q.SetMoneyAccountDefaultPaymentMethod(ctx, gen.SetMoneyAccountDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, PaymentMethodID: &method.ID, Now: now, HistoryAttribution: history.Bind(ctx, merchantID, c.Customer, "default:"+c.Currency, 0, "")}); err != nil {
+	prior, err := q.SetMoneyAccountDefaultPaymentMethod(ctx, gen.SetMoneyAccountDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, PaymentMethodID: &method.ID, Now: now})
+	if err != nil {
 		return nil, nil, err
-	} else if n != 1 {
+	}
+	if len(prior) != 1 {
 		return nil, nil, errors.New("default payment method: settings row not found")
+	}
+	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, c.Customer, c.Currency, prior[0], &method.ID, subscriptionlog.By(ctx, "")); err != nil {
+		return nil, nil, err
 	}
 	if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: c.Customer, PaymentMethodID: method.ID, PSPID: psp, Rail: method.Rail,
 		Kind: charge.AgreementUnscheduled, Currency: c.Currency, Lineage: unscheduled, AcceptedAt: now}, now); err != nil {
 		return nil, nil, err
 	}
 	// A new collection agreement: the merchant's billing mode applies again,
-	// and the balance watch follows it.
+	// so the balance thresholds can change.
 	if restored, err := q.RestoreMoneyCollection(ctx, gen.RestoreMoneyCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
 		return nil, nil, err
 	} else if restored > 0 {
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, c.Currency, false, false); err != nil {
 			return nil, nil, err
 		}
 	}

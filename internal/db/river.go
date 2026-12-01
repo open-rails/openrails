@@ -18,10 +18,12 @@ import (
 )
 
 // RiverJobInserter is the host's enqueue capability, without lifecycle ownership.
-// InsertTx makes the financial admission and its wakeup one PostgreSQL commit.
+// InsertTx makes the financial admission and its wakeup one PostgreSQL commit;
+// JobListTx and JobRetryTx wake jobs already queued in a caller's transaction.
 type RiverJobInserter interface {
 	InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error)
 	JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
+	JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error)
 }
 
 // runtimeBinding is what the runtime composer binds after the handle exists,
@@ -230,17 +232,87 @@ func (d *DB) InsertRiverJob(ctx context.Context, args river.JobArgs, opts *river
 // ErrNoRiverProducer where q holds no transaction of a DB with a producer
 // bound.
 func InsertRiverJobWith(ctx context.Context, q *gen.Queries, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.InsertTx(ctx, tx, args, opts)
+}
+
+// ListRiverJobsWith lists River's jobs in the transaction q runs in; it is
+// ErrNoRiverProducer as InsertRiverJobWith is.
+func ListRiverJobsWith(ctx context.Context, q *gen.Queries, params *river.JobListParams) (*river.JobListResult, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.JobListTx(ctx, tx, params)
+}
+
+// RetryRiverJobWith makes a job that is not running available now in the
+// transaction q runs in, holding it until q commits, and returns it as it
+// then stands.
+func RetryRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertype.JobRow, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.JobRetryTx(ctx, tx, id)
+}
+
+// wakePage is how many jobs WakeRiverJobsWith lists at a time.
+const wakePage = 500
+
+// WakeRiverJobsWith makes the jobs params lists available now, in the
+// transaction q runs in, holding each until q commits. One running, or taken
+// by a producer since the listing, is passed to again to be queued again
+// beside it: its run may have read what changed. It is ErrNoRiverProducer as
+// InsertRiverJobWith is.
+func WakeRiverJobsWith(ctx context.Context, q *gen.Queries, params *river.JobListParams, again func(*rivertype.JobRow) error) error {
+	params = params.First(wakePage)
+	for {
+		page, err := ListRiverJobsWith(ctx, q, params)
+		if err != nil {
+			return err
+		}
+		for _, job := range page.Jobs {
+			if job.State != rivertype.JobStateRunning {
+				retried, err := RetryRiverJobWith(ctx, q, job.ID)
+				if errors.Is(err, rivertype.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if retried.State != rivertype.JobStateRunning {
+					continue
+				}
+			}
+			if err := again(job); err != nil {
+				return fmt.Errorf("wake %d: %w", job.ID, err)
+			}
+		}
+		if len(page.Jobs) < wakePage {
+			return nil
+		}
+		params = params.After(page.LastCursor)
+	}
+}
+
+// riverWith is the producer bound to the DB whose transaction q runs in, and
+// that transaction as River takes it.
+func riverWith(q *gen.Queries) (RiverJobInserter, pgx.Tx, error) {
 	tx, ok := q.DBTX().(schemaTx)
 	if !ok || tx.river == nil {
-		return nil, ErrNoRiverProducer
+		return nil, nil, ErrNoRiverProducer
 	}
 	tx.river.mu.RLock()
 	inserter := tx.river.inserter
 	tx.river.mu.RUnlock()
 	if inserter == nil {
-		return nil, ErrNoRiverProducer
+		return nil, nil, ErrNoRiverProducer
 	}
-	return inserter.InsertTx(ctx, RiverTx(tx), args, opts)
+	return inserter, RiverTx(tx), nil
 }
 
 // RetryRiverJob is RetryRiverJobTx in d's own transaction.

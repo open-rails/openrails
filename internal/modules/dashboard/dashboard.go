@@ -16,13 +16,21 @@ import (
 )
 
 // VizTypes are the supported widget visualizations. A kpi is a tile's value,
-// its change and a sparkline of the same query by time; a cohort is a heatmap
-// of cohort_retention by cohort and months_since_start; a funnel is a count by
-// one dimension whose values are ordered steps, each drawn with the rows that
-// reached it or went further; a heading is a section title and programs each
-// card PSP's dispute program standing in the range's last month, both with an
-// empty query.
-var VizTypes = []string{"kpi", "stat", "line", "area", "bar", "donut", "table", "cohort", "funnel", "heading", "programs"}
+// its change and a sparkline of the same query by time; a forecast is its
+// first measure's figure over its range ahead and the figures it is reached
+// from, the query's other measures in order (expected_renewal_revenue from
+// renewals_due);
+// a breakdown is a count's total and its count at each value of one
+// dimension of closed values (members by member_state);
+// a cohort is a heatmap of cohort_retention by cohort and months_since_start;
+// a matrix is its first measure by two dimensions, a row per value of the
+// first and a column per value of the second (plan_move_rate by from_plan and
+// to_plan), its other measures in each cell's title;
+// a funnel is a count by one dimension whose values are ordered steps, each
+// drawn with the rows that reached it or went further; a heading is a section
+// title and programs each card PSP's dispute program standing in the range's
+// last month, both with an empty query.
+var VizTypes = []string{"kpi", "forecast", "breakdown", "stat", "line", "area", "bar", "donut", "table", "cohort", "matrix", "funnel", "heading", "programs"}
 
 const (
 	// Heading is the viz of a section title.
@@ -34,6 +42,12 @@ const (
 	Programs = "programs"
 	// Cohort is the viz of a cohort heatmap.
 	Cohort = "cohort"
+	// Matrix is the viz of a measure by two dimensions.
+	Matrix = "matrix"
+	// Forecast is the viz of a figure and the chain that reaches it.
+	Forecast = "forecast"
+	// Breakdown is the viz of a count's total and its parts.
+	Breakdown = "breakdown"
 )
 
 // Queryless reports whether a viz draws something other than a metrics
@@ -51,7 +65,7 @@ type Widget = billing.DashboardWidget
 type Dashboard = billing.Dashboard
 
 // MaxWidgets caps a layout; a dashboard is a page, not a database.
-const MaxWidgets = 60
+const MaxWidgets = 80
 
 // DecodePut strictly decodes the PUT /v1/merchant/dashboard body
 // {"widgets":[...]}: unknown keys anywhere (incl. inside widget queries) fail
@@ -85,7 +99,7 @@ func decodeFieldError(err error) metrics.FieldError {
 		return metrics.FieldError{
 			Code:    "unknown_body_key",
 			Param:   field,
-			Message: fmt.Sprintf("unknown key %q in dashboard body; valid widget keys: id, title, viz, query, grid, fixed_range — query keys follow the metrics schema", field),
+			Message: fmt.Sprintf("unknown key %q in dashboard body; valid widget keys: id, title, viz, query, chart, grid, fixed_range — query keys follow the metrics schema", field),
 		}
 	}
 	return metrics.FieldError{Code: "invalid_body", Param: "body", Message: fmt.Sprintf("malformed JSON body: %v", err)}
@@ -128,6 +142,9 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 			errs = append(errs, metrics.FieldError{Code: "invalid_grid", Param: at("grid"),
 				Message: "grid needs x>=0, y>=0, w>=1, h>=1"})
 		}
+		if w.Chart != nil {
+			errs = append(errs, validateChart(w, now, at)...)
+		}
 		if Queryless(w.Viz) {
 			if !emptyQuery(w.Query) {
 				errs = append(errs, metrics.FieldError{Code: "widget_has_query", Param: at("query"),
@@ -147,6 +164,18 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 			errs = append(errs, metrics.FieldError{Code: "funnel_shape", Param: at("query"),
 				Message: "a funnel draws one count measure by one dimension of ordered values (checkouts by step), with no time grouping"})
 		}
+		if w.Viz == Breakdown && !funnelShaped(plan) {
+			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query"),
+				Message: "a breakdown draws one count measure by one dimension of closed values (members by member_state), with no time grouping"})
+		}
+		if w.Viz == Forecast && plan.HasTime {
+			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
+				Message: "a forecast draws its figures over its range, with no time grouping"})
+		}
+		if w.Viz == Matrix && (plan.HasTime || len(w.Query.By) != 2) {
+			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
+				Message: "a matrix draws its measures by two dimensions, rows then columns, with no time grouping"})
+		}
 		if w.Viz == Cohort && !(slices.Contains(w.Query.By, "cohort") && slices.Contains(w.Query.By, "months_since_start")) {
 			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
 				Message: "a cohort widget groups by cohort and months_since_start", Valid: []string{"cohort", "months_since_start"}})
@@ -158,8 +187,30 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 	return nil
 }
 
-// funnelShaped is a query a funnel draws: one measure that is not money, by
-// one dimension with a closed vocabulary, its invoice the funnel's.
+// validateChart checks a kpi's chart: a label and measures the metrics
+// compiler takes by day over the widget's range.
+func validateChart(w Widget, now time.Time, at func(string) string) []metrics.FieldError {
+	var errs []metrics.FieldError
+	if w.Viz != "kpi" {
+		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart"),
+			Message: fmt.Sprintf("only a kpi draws a chart of its own; a %s draws its query", w.Viz)})
+	}
+	if strings.TrimSpace(w.Chart.Label) == "" {
+		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart.label"),
+			Message: "a chart says what it draws: its label is required"})
+	}
+	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: append([]string{"time"}, w.Chart.By...), Grain: "day", Range: w.Query.Range}
+	if _, verr := metrics.ValidateAt(&q, now); verr != nil {
+		for _, fe := range verr.Errors {
+			fe.Param = at("chart." + fe.Param)
+			errs = append(errs, fe)
+		}
+	}
+	return errs
+}
+
+// funnelShaped is a query a funnel or a breakdown draws: one measure that is
+// not money, by one dimension with a closed vocabulary, its order theirs.
 func funnelShaped(plan *metrics.Plan) bool {
 	return !plan.HasTime && len(plan.Measures) == 1 && !plan.Measures[0].Money &&
 		len(plan.Dims) == 1 && len(plan.Measures[0].Values(plan.Dims[0])) > 1

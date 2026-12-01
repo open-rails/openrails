@@ -3,6 +3,7 @@ package merchantarchive
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
@@ -109,9 +110,28 @@ func (u *usageRestore) flush(ctx context.Context) error {
 	return err
 }
 
-// discard deletes what a failed restore inserted.
-func (u *usageRestore) discard(ctx context.Context) {
-	if u != nil && u.inserted {
-		_ = u.store.DeleteMerchant(ctx)
+// discard runs even after the request has been canceled. The merchant row
+// lock serializes cleanup against another restore, and a completed receipt
+// means the usage belongs to a committed restore, possibly this one after a
+// lost commit reply.
+func (u *usageRestore) discard(ctx context.Context, database *db.DB, id billing.MerchantID) error {
+	if !u.inserted {
+		return nil
 	}
+	ctx, cancel := db.DetachedWriteContext(ctx, 30*time.Second)
+	defer cancel()
+	tx, err := database.DataPool().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := gen.New(tx)
+	if _, err := q.LockBillingRestoreTarget(ctx, id.UUID()); err != nil {
+		return err
+	}
+	completed, err := q.HasCompletedBillingRestore(ctx, id.UUID())
+	if err != nil || completed {
+		return err
+	}
+	return u.store.DeleteMerchant(ctx)
 }

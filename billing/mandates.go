@@ -78,6 +78,8 @@ type Mandate struct {
 	// StoringAttemptID is the storing transaction's payment attempt while it
 	// is retained.
 	StoringAttemptID *PaymentAttemptID `json:"storing_attempt_id"`
-	AcceptedAt       time.Time         `json:"accepted_at"`
-	CreatedAt        time.Time         `json:"created_at"`
+	// AcceptedAt is when the customer gave the consent; null when no source
+	// recorded it (an imported agreement).
+	AcceptedAt *time.Time `json:"accepted_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 }

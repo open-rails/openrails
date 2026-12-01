@@ -5,7 +5,6 @@ package critical_test
 import (
 	"bytes"
 	"context"
-	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -27,69 +25,56 @@ import (
 )
 
 // The credit books' edges: restores, recoveries, repayment of owed from
-// before the books, refunds in pieces, merchant units and revocation keys.
+// before the books, refunds in pieces, and merchant units.
 func TestCreditBooksEdges(t *testing.T) {
-	t.Run("OR-J40-S14/an-archive-with-a-reinstated-pack-and-a-pack-from-before-the-books-restores", restoresCreditBooks)
+	t.Run("OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-pack-from-before-the-books-restores", restoresCreditBooks)
 	t.Run("OR-J40-S15/a-won-dispute-repays-again-only-owed-still-outstanding", wonDisputeAfterOwedRepaidAgain)
 	t.Run("OR-J40-S16/partial-recoveries-follow-the-units-and-end-exact", partialRecoveriesEndExact)
 	t.Run("OR-J40-S17/owed-from-before-the-books-is-repaid-as-revenue-beside-the-receivable", repaymentSplitsAtTheReceivable)
 	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency", piecedAndUnitRefunds)
-	t.Run("OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated", revocationKeysAndLapsedReinstatement)
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
-	t.Run("OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
-		for _, state := range []string{"revoked", "spent"} {
-			t.Run(state, func(t *testing.T) {
-				s := newCreditShop(t)
-				a, w := s.a, s.a.world
-				payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-				if state == "revoked" {
-					_, err := a.alpha.RevokeCreditGrant(t.Context(), "revoke", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-					require.NoError(t, err)
-				} else {
-					s.spend(t, 55_000_000, "all-of-it")
-				}
-				database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
-				require.NoError(t, err)
-				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-				effects := s.p.effects(t)
-				var before int
-				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&before))
-				for _, full := range []bool{false, true} {
-					name := "partial"
-					params := billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"}
-					amount := int64(25_000_000)
-					if full {
-						name = "full"
-						params.Amount, params.Full = 0, true
-						amount = 50_000_000
-					}
-					t.Run(name, func(t *testing.T) {
-						err := purchasedcredits.New(database, w.clock).ValidateRefund(ctx, payment.UUID(), amount)
-						require.ErrorIs(t, err, billing.ErrConflict)
-						_, err = a.alphaRemote.RefundPayment(t.Context(), name, payment, params)
-						var refusal *billing.StatusError
-						require.ErrorAs(t, err, &refusal)
-						require.Equal(t, http.StatusConflict, refusal.Status)
-						require.Equal(t, billing.CodeResourceConflict, refusal.Code)
-						message := "refund requires unused purchased credit"
-						if state == "revoked" {
-							message = "credit grant is no longer refundable"
-						}
-						require.Equal(t, message, refusal.Message)
-						require.ErrorIs(t, err, billing.ErrConflict)
-					})
-				}
-				read, err := a.alpha.GetPayment(t.Context(), payment)
-				require.NoError(t, err)
-				require.Empty(t, read.Refunds)
-				require.Equal(t, effects, s.p.effects(t))
-				var after int
-				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&after))
-				require.Equal(t, before, after)
-				balance(t, a.alpha, s.customer, 0, 0, 0)
+	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column", retiredPaymentSnapshot)
+	t.Run("OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
+		s := newCreditShop(t)
+		a, w := s.a, s.a.world
+		payment, _ := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+		s.spend(t, 55_000_000, "all-of-it")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		effects := s.p.effects(t)
+		var before int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&before))
+		for _, full := range []bool{false, true} {
+			name := "partial"
+			params := billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"}
+			amount := int64(25_000_000)
+			if full {
+				name = "full"
+				params.Amount, params.Full = 0, true
+				amount = 50_000_000
+			}
+			t.Run(name, func(t *testing.T) {
+				err := purchasedcredits.New(database, w.clock).ValidateRefund(ctx, payment.UUID(), amount)
+				require.ErrorIs(t, err, billing.ErrConflict)
+				_, err = a.alphaRemote.RefundPayment(t.Context(), name, payment, params)
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusConflict, refusal.Status)
+				require.Equal(t, billing.CodeResourceConflict, refusal.Code)
+				require.Equal(t, "refund requires unused purchased credit", refusal.Message)
+				require.ErrorIs(t, err, billing.ErrConflict)
 			})
 		}
+		read, err := a.alpha.GetPayment(t.Context(), payment)
+		require.NoError(t, err)
+		require.Empty(t, read.Refunds)
+		require.Equal(t, effects, s.p.effects(t))
+		var after int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&after))
+		require.Equal(t, before, after)
+		balance(t, a.alpha, s.customer, 0, 0, 0)
 	})
 }
 
@@ -142,7 +127,7 @@ func (s *creditShop) chargeback(t *testing.T, payment billing.PaymentID, id stri
 func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback uuid.UUID, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	service := payments.NewPaymentService(database, w.clock)
@@ -174,23 +159,16 @@ func lotUnits(t *testing.T, w *world, lot uuid.UUID) int64 {
 	return units
 }
 
-// A restore checks paid lots while it is still restoring: a pack reinstated
-// after its revocation deferred more than its price, and a pack from before
-// the credit books deferred none, and both restore as they were.
+// A restore preserves the ledger amounts of a partly spent pack and a
+// pack whose price was never deferred.
 func restoresCreditBooks(t *testing.T) {
-	// The revocation is a destructive action: a merchant's books move only a
-	// day after one. It happened two days ago.
 	s := newCreditShop(t, func(w *world) { w.clock.Advance(-48 * time.Hour) })
 	a, w := s.a, s.a.world
-	_, reinstated := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	s.spend(t, 11_000_000, "before-the-revocation")
-	_, err := a.alpha.RevokeCreditGrant(t.Context(), "", reinstated, billing.RevokeCreditGrantParams{Reason: "abuse"})
-	require.NoError(t, err)
-	_, err = a.alpha.ReinstateCreditGrant(t.Context(), "", reinstated, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-	require.NoError(t, err)
-	deferred, released := lotMoney(t, w, reinstated)
-	require.EqualValues(t, 90_000_000, deferred, "the forfeit's reversal deferred again")
-	require.EqualValues(t, 50_000_000, released)
+	_, booked := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	s.spend(t, 11_000_000, "before-the-archive")
+	deferred, released := lotMoney(t, w, booked)
+	require.EqualValues(t, 50_000_000, deferred)
+	require.EqualValues(t, 10_000_000, released)
 
 	// A pack bought before the credit books: its units posted, its price
 	// never deferred.
@@ -199,13 +177,9 @@ func restoresCreditBooks(t *testing.T) {
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+lots+" DISABLE TRIGGER credit_grants_require_books")
-	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), "INSERT INTO "+lots+" (merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, starts_at)"+
 		" SELECT merchant_id, $3, customer_id, account_id, unit, 2000000, 'purchase', 2000000, 'USD', 'pack_purchase', 'before-the-books', invoker, starts_at FROM "+lots+" WHERE merchant_id = $1 AND id = $2",
-		w.alpha.MerchantID().UUID(), reinstated.UUID(), before)
-	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+lots+" ENABLE TRIGGER credit_grants_require_books")
+		w.alpha.MerchantID().UUID(), booked.UUID(), before)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
@@ -221,7 +195,7 @@ func restoresCreditBooks(t *testing.T) {
 	_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 	require.NoError(t, err, "the restore's commit accepts both lots")
 	balance(t, client, s.customer, 46_000_000, 0, 46_000_000)
-	for _, lot := range []billing.CreditGrantID{reinstated, billing.CreditGrantID(before)} {
+	for _, lot := range []billing.CreditGrantID{booked, billing.CreditGrantID(before)} {
 		sd, sr := lotMoney(t, w, lot)
 		var td, tr int64
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(target, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
@@ -309,6 +283,17 @@ func partialRecoveriesEndExact(t *testing.T) {
 		require.EqualValues(t, -1_000_000, glBalance(t, w, "promotional_credit"), "as the repayment left it")
 		require.Zero(t, glBalance(t, w, "chargebacks"))
 		balance(t, s.a.alpha, s.customer, 44_000_000, 0, 44_000_000)
+		transactions, err := s.a.alpha.ListBalanceTransactions(t.Context(), s.customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		require.NoError(t, err)
+		amounts := map[billing.BalanceTransactionType][]int64{}
+		for _, entry := range transactions.Items {
+			require.NotEqual(t, billing.BalanceTransactionType("credit_refund_funding"), entry.Type)
+			if entry.CreditGrantID != nil && *entry.CreditGrantID == lot {
+				amounts[entry.Type] = append(amounts[entry.Type], entry.Amount)
+			}
+		}
+		require.Equal(t, []int64{11_000_000}, amounts[billing.BalanceTransactionOwedReopened])
+		require.Equal(t, []int64{-11_000_000, -11_000_000}, amounts[billing.BalanceTransactionOwedRepayment])
 		booksAudited(t, w)
 	})
 }
@@ -431,7 +416,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, movement models.Mon
 	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+
 		" VALUES ($1, $2, $3, $4, 0, 'Credit pack', 1, $5, $5, '{\"from_payment\": true}', 'provider_line')", mid, uuid.New(), invoice, s.customer.UUID(), amount)
 	require.NoError(t, err)
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	id := uuid.New()
@@ -464,7 +449,7 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 func (s *creditShop) reverse(t *testing.T, payment uuid.UUID, amount int64, kind, key string) {
 	t.Helper()
 	w := s.a.world
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	service := payments.NewPaymentService(database, w.clock)
@@ -499,71 +484,32 @@ func unfundedLotRaisesAFinding(t *testing.T) {
 	booksAudited(t, w)
 }
 
-func revocationKeysAndLapsedReinstatement(t *testing.T) {
-	t.Run("idempotency-key", func(t *testing.T) {
-		s := newCreditShop(t)
-		a := s.a
-		_, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-		revoked, err := a.alpha.RevokeCreditGrant(t.Context(), "first", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
+// payments.credit_grant_snapshot is gone: a pack sells, its payment reads,
+// and the merchant's archive exports and restores without it.
+func retiredPaymentSnapshot(t *testing.T) {
+	s := newCreditShop(t)
+	a, w := s.a, s.a.world
+	var columns int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name='payments' AND column_name='credit_grant_snapshot'",
+		w.schema).Scan(&columns))
+	require.Zero(t, columns)
+	price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
+	var bought []billing.PaymentID
+	for _, key := range []string{"first-pack", "second-pack"} {
+		payment, _ := s.buy(t, price, 50_000_000, key)
+		read, err := a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
-		require.Equal(t, billing.CreditGrantRevoked, revoked.State)
-		_, err = a.alpha.ReinstateCreditGrant(t.Context(), "", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-		require.NoError(t, err)
+		require.EqualValues(t, 50_000_000, read.Amount)
+		bought = append(bought, payment)
+	}
+	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
-		// The first revocation retried under its key replays; the lot stays
-		// reinstated.
-		retried, err := a.alpha.RevokeCreditGrant(t.Context(), "first", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
+	_, client := archiveTarget(t, w)
+	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, a.alpha)))
+	require.NoError(t, err)
+	for _, payment := range bought {
+		_, err := client.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
-		require.True(t, retried.Replayed)
-		require.Equal(t, billing.CreditGrantActive, retried.State)
-		balance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
-
-		// A new key revokes it again.
-		again, err := a.alpha.RevokeCreditGrant(t.Context(), "second", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-		require.NoError(t, err)
-		require.False(t, again.Replayed)
-		require.Equal(t, billing.CreditGrantRevoked, again.State)
-		require.Len(t, lotLegs(t, a.world, lot, "credit_forfeited"), 2)
-
-		// The first reinstatement retried under its key after that revocation
-		// replays; it does not undo it.
-		_, err = a.alpha.ReinstateCreditGrant(t.Context(), "first-reinstate", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-		require.NoError(t, err)
-		_, err = a.alpha.RevokeCreditGrant(t.Context(), "third", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-		require.NoError(t, err)
-		stale, err := a.alpha.ReinstateCreditGrant(t.Context(), "first-reinstate", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-		require.NoError(t, err)
-		require.True(t, stale.Replayed)
-		require.Equal(t, billing.CreditGrantRevoked, stale.State)
-		balance(t, a.alpha, s.customer, 0, 0, 0)
-	})
-	t.Run("idempotency-key-after-the-lot-is-spent", func(t *testing.T) {
-		s := newCreditShop(t)
-		a := s.a
-		_, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-		_, err := a.alpha.RevokeCreditGrant(t.Context(), "spent-later", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-		require.NoError(t, err)
-		_, err = a.alpha.ReinstateCreditGrant(t.Context(), "", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-		require.NoError(t, err)
-		s.spend(t, 55_000_000, "all-of-it")
-		retried, err := a.alpha.RevokeCreditGrant(t.Context(), "spent-later", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-		require.NoError(t, err, "a retry under its key replays before the lot's remainder is read")
-		require.True(t, retried.Replayed)
-	})
-	t.Run("lapsed", func(t *testing.T) {
-		s := newCreditShop(t)
-		a := s.a
-		_, lot := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
-		_, err := a.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
-		require.NoError(t, err)
-		a.clock.Advance(49 * time.Hour)
-		_, err = a.alpha.ReinstateCreditGrant(t.Context(), "", lot, billing.ReinstateCreditGrantParams{Reason: "too late"})
-		var refusal *billing.StatusError
-		require.ErrorAs(t, err, &refusal)
-		require.Equal(t, billing.CodeCreditGrantUnavailable, refusal.Code)
-		require.Empty(t, lotLegs(t, a.world, lot, "credit_forfeit_reversed"))
-		read, err := a.alpha.GetCreditGrant(t.Context(), lot)
-		require.NoError(t, err)
-		require.Equal(t, billing.CreditGrantRevoked, read.State)
-	})
+	}
+	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)
 }

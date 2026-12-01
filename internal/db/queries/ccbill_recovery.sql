@@ -1,0 +1,74 @@
+-- name: ListCCBillProductPrices :many
+-- The provider prices of a product on a CCBill PSP, archived ones too: a
+-- retired billing option still rebills the members who bought it.
+SELECT sqlc.embed(price), binding.recurring_billing_option_id, binding.flex_id
+FROM billing.prices price
+JOIN billing.price_psp_bindings binding ON binding.merchant_id = price.merchant_id AND binding.price_id = price.id
+JOIN billing.psps psp ON psp.merchant_id = binding.merchant_id AND psp.id = binding.psp_id
+WHERE binding.merchant_id = sqlc.arg(merchant_id)::uuid AND binding.psp_id = sqlc.arg(psp_id)::uuid AND psp.rail = 'ccbill'
+  AND price.provider_owned AND price.product_id = sqlc.arg(product_id)::uuid
+ORDER BY price.created_at, price.id;
+
+-- name: RecoverCCBillEndReason :many
+-- An end whose reason was unknown takes the one CCBill's record states, and
+-- the cancel's decision when it dates it; note names the record.
+UPDATE billing.subscriptions
+SET cancel_type = sqlc.arg(cancel_type)::text,
+    canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
+    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || sqlc.arg(note)::text,
+    lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown'
+RETURNING *;
+
+-- name: ListCCBillUnknownsByKey :many
+-- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
+-- with a fact their source did not record, or, among signed, a start a
+-- signup may date earlier than the evidence did.
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, ended_at
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
+  AND rail = 'ccbill' AND deleted_at IS NULL
+  AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'canceled' AND cancel_type = 'unknown');
+
+-- name: ListCCBillBookAccessHolders :many
+-- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
+-- holding live access a book supplied that no read has settled.
+SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.rail = 'ccbill'
+  AND s.rail_subscription_key = ANY(sqlc.arg(keys)::text[]) AND s.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.product_access pa
+      WHERE pa.merchant_id = s.merchant_id AND pa.source_type = 'grace' AND pa.source_id = s.id::text
+        AND pa.provisional AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL);
+
+-- name: CCBillHistoryFloor :one
+-- The earliest known start among the PSP's subscriptions still waiting for
+-- their price; no row when none waits with a known start.
+SELECT started_at
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND deleted_at IS NULL AND price_id IS NULL AND started_at IS NOT NULL
+ORDER BY started_at
+LIMIT 1;
+
+-- name: CCBillHistoryWaitsForStart :one
+-- Whether a subscription of the PSP waits for its start: one no read has
+-- dated bounds no history read.
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+      AND deleted_at IS NULL AND started_at IS NULL
+) AS waits;
+
+-- name: GetPSPHistoryMark :one
+-- One of the PSP's history marks: history (read back to) or history_rows
+-- (the earliest window answered with a row).
+SELECT watermark_at FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = sqlc.arg(event_domain)::text
+  AND event_domain IN ('history', 'history_rows');
+
+-- name: UpsertPSPHistoryMark :exec
+INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(event_domain)::text, sqlc.arg(watermark_at)::timestamptz
+WHERE sqlc.arg(event_domain)::text IN ('history', 'history_rows')
+ON CONFLICT (merchant_id, psp_id, event_domain)
+DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();

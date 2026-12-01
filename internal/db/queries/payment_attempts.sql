@@ -6,7 +6,7 @@ INSERT INTO billing.payment_attempts (
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
     subscription_id, payment_method_id, payment_id, provider_intent_id, step, cycle_id,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
-    advice_code, network_advice_code
+    advice_code, network_advice_code, client_network
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(psp_id)::uuid,
     sqlc.arg(rail)::text, sqlc.arg(kind)::text, sqlc.arg(owner)::text, sqlc.arg(card_entry)::text,
@@ -20,7 +20,8 @@ INSERT INTO billing.payment_attempts (
     sqlc.arg(step)::text, sqlc.narg(cycle_id)::uuid,
     sqlc.narg(card_bin)::text, sqlc.narg(issuer_code)::text, sqlc.narg(issuer_text)::text,
     sqlc.narg(mandate_id)::uuid, sqlc.narg(sent_initial_transaction_id)::text,
-    sqlc.narg(invoice_id)::uuid, sqlc.narg(advice_code)::text, sqlc.narg(network_advice_code)::text
+    sqlc.narg(invoice_id)::uuid, sqlc.narg(advice_code)::text, sqlc.narg(network_advice_code)::text,
+    sqlc.narg(client_network)::text
 )
 ON CONFLICT DO NOTHING;
 
@@ -70,6 +71,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR a.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR a.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(cycle_id)::uuid IS NULL OR a.cycle_id = sqlc.narg(cycle_id)::uuid)
+  AND (sqlc.narg(transaction_ids)::text[] IS NULL OR a.transaction_id = ANY(sqlc.narg(transaction_ids)::text[]))
   AND (sqlc.narg(since)::timestamptz IS NULL OR a.attempted_at >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR a.attempted_at < sqlc.narg(until)::timestamptz)
   AND (sqlc.narg(after_at)::timestamptz IS NULL

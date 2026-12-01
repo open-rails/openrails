@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
 // The operations of the receivable's movements.
@@ -293,9 +294,9 @@ func (b *Books) RaiseCustomerCredit(ctx context.Context, recovery gen.BillingPay
 		return err
 	}
 	action := "A won dispute returned more of a usage invoice payment than the customer still owed. The rest is credit on their balance; refund it to the customer if they should have the money back instead."
-	if _, err := b.q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, b.q, findings.Observation{
 		MerchantID: b.merchant, FindingType: CustomerCreditFindingType, SubjectKey: "payment:" + recovery.ID.String(),
-		Severity: "low", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	}); err != nil {
 		return fmt.Errorf("books: raise %s: %w", CustomerCreditFindingType, err)
 	}

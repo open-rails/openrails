@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -18,14 +19,26 @@ import (
 // Usage arrives in lease syncs: a test is its own batch job, with its own
 // lease and numbering.
 
-func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.Product, billing.SetMeterParams) {
+func setMeterAndPrice(ctx context.Context, client *openrails.Client, key string, meter billing.SetMeterParams, req billing.CreatePriceParams) (*billing.Meter, error) {
+	if _, err := client.SetMeter(ctx, key, meter); err != nil {
+		return nil, err
+	}
+	req.Key, req.Metered.Meter = key, key
+	if _, err := client.CreatePrice(ctx, req); err != nil {
+		return nil, err
+	}
+	return client.GetMeter(ctx, key)
+}
+
+func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.Product, billing.CreatePriceParams) {
 	t.Helper()
 	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
-	params := billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum, RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD", PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}})}
-	_, err = client.SetMeter(t.Context(), "compute", params)
+	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
+	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
-	return product, params
+	return product, price
 }
 
 // usageInput is one compute report of units for a customer; its number is
@@ -128,6 +141,19 @@ func nextDay(w *world) {
 func postDays(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
+}
+
+// periodless are a receipt's lines without their pricing period, once each
+// line's period is checked to hold at, when its usage occurred.
+func periodless(t *testing.T, at time.Time, lines []billing.UsageReceiptLine) []billing.UsageReceiptLine {
+	t.Helper()
+	out := make([]billing.UsageReceiptLine, len(lines))
+	for i, l := range lines {
+		require.True(t, !at.Before(l.PeriodStartsAt) && at.Before(l.PeriodEndsAt), "line %d's period %s to %s holds %s", i, l.PeriodStartsAt, l.PeriodEndsAt, at)
+		l.PeriodStartsAt, l.PeriodEndsAt = time.Time{}, time.Time{}
+		out[i] = l
+	}
+	return out
 }
 
 // usageDeductions are the customer's balance transactions that posted usage,

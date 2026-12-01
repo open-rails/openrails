@@ -387,6 +387,39 @@ func (q *Queries) ListPSPSubscriptionCandidates(ctx context.Context, arg ListPSP
 	return items, nil
 }
 
+const listSubscriptionIDsOfDestructiveRun = `-- name: ListSubscriptionIDsOfDestructiveRun :many
+
+SELECT id FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND destructive_run_id = $2::uuid
+`
+
+type ListSubscriptionIDsOfDestructiveRunParams struct {
+	MerchantID uuid.UUID
+	RunID      uuid.UUID
+}
+
+// Rollback is keyed on the run stamp: a whole prune reverses as a unit, and an
+// unrelated soft delete is never resurrected.
+func (q *Queries) ListSubscriptionIDsOfDestructiveRun(ctx context.Context, arg ListSubscriptionIDsOfDestructiveRunParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionIDsOfDestructiveRun, arg.MerchantID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markDestructiveRunReversed = `-- name: MarkDestructiveRunReversed :one
 UPDATE billing.maintenance_runs
 SET status = 'reversed',
@@ -439,7 +472,7 @@ func (q *Queries) MarkDestructiveRunReversed(ctx context.Context, arg MarkDestru
 
 const paymentHasProtectedDependents = `-- name: PaymentHasProtectedDependents :one
 SELECT
-  EXISTS(SELECT 1 FROM billing.grants WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
@@ -453,8 +486,8 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds a grant or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
-// retracted through convergence (grant revoke), never pruned.
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+// retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
 	var protected *bool
@@ -462,7 +495,7 @@ func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg Payment
 	return protected, err
 }
 
-const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :execrows
+const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = $1::timestamptz,
     destructive_run_id = $2::uuid,
@@ -471,6 +504,7 @@ WHERE merchant_id = $3::uuid
   AND source_type IN ('subscription', 'grace')
   AND source_id = $4::uuid::text
   AND deleted_at IS NULL
+RETURNING id
 `
 
 type PruneSoftDeleteAccessBySubscriptionParams struct {
@@ -480,17 +514,29 @@ type PruneSoftDeleteAccessBySubscriptionParams struct {
 	SubscriptionID uuid.UUID
 }
 
-func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg PruneSoftDeleteAccessBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteAccessBySubscription,
+func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg PruneSoftDeleteAccessBySubscriptionParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, pruneSoftDeleteAccessBySubscription,
 		arg.Now,
 		arg.RunID,
 		arg.MerchantID,
 		arg.SubscriptionID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const pruneSoftDeleteInvoiceAttemptsBySubscription = `-- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
@@ -553,15 +599,17 @@ func (q *Queries) PruneSoftDeletePaymentByID(ctx context.Context, arg PruneSoftD
 	return result.RowsAffected(), nil
 }
 
-const pruneSoftDeleteSubscriptionByID = `-- name: PruneSoftDeleteSubscriptionByID :execrows
+const pruneSoftDeleteSubscriptionByID = `-- name: PruneSoftDeleteSubscriptionByID :many
 UPDATE billing.subscriptions
 SET deleted_at = $1::timestamptz,
     destructive_run_id = $2::uuid,
+    row_version = row_version + 1,
+    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
     updated_at = $1::timestamptz
 WHERE merchant_id = $3::uuid
-
   AND id = $4::uuid
   AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type PruneSoftDeleteSubscriptionByIDParams struct {
@@ -571,23 +619,81 @@ type PruneSoftDeleteSubscriptionByIDParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg PruneSoftDeleteSubscriptionByIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteSubscriptionByID,
+func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg PruneSoftDeleteSubscriptionByIDParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, pruneSoftDeleteSubscriptionByID,
 		arg.Now,
 		arg.RunID,
 		arg.MerchantID,
 		arg.ID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const restoreAccessByDestructiveRun = `-- name: RestoreAccessByDestructiveRun :execrows
+const restoreAccessByDestructiveRun = `-- name: RestoreAccessByDestructiveRun :many
 UPDATE billing.product_access
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND destructive_run_id = $3::uuid
+RETURNING id
 `
 
 type RestoreAccessByDestructiveRunParams struct {
@@ -596,12 +702,24 @@ type RestoreAccessByDestructiveRunParams struct {
 	RunID      uuid.UUID
 }
 
-func (q *Queries) RestoreAccessByDestructiveRun(ctx context.Context, arg RestoreAccessByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreAccessByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
+func (q *Queries) RestoreAccessByDestructiveRun(ctx context.Context, arg RestoreAccessByDestructiveRunParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, restoreAccessByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreInvoiceAttemptsByDestructiveRun = `-- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
@@ -624,10 +742,11 @@ func (q *Queries) RestoreInvoiceAttemptsByDestructiveRun(ctx context.Context, ar
 	return result.RowsAffected(), nil
 }
 
-const restorePaymentsByDestructiveRun = `-- name: RestorePaymentsByDestructiveRun :execrows
+const restorePaymentsByDestructiveRun = `-- name: RestorePaymentsByDestructiveRun :many
 UPDATE billing.payments
 SET deleted_at = NULL, destructive_run_id = NULL
 WHERE merchant_id = $1::uuid AND destructive_run_id = $2::uuid
+RETURNING id, old.deleted_at AS old_deleted_at
 `
 
 type RestorePaymentsByDestructiveRunParams struct {
@@ -635,40 +754,121 @@ type RestorePaymentsByDestructiveRunParams struct {
 	RunID      uuid.UUID
 }
 
-func (q *Queries) RestorePaymentsByDestructiveRun(ctx context.Context, arg RestorePaymentsByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restorePaymentsByDestructiveRun, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type RestorePaymentsByDestructiveRunRow struct {
+	ID           uuid.UUID
+	OldDeletedAt *time.Time
 }
 
-const restoreSubscriptionsByDestructiveRun = `-- name: RestoreSubscriptionsByDestructiveRun :execrows
+// Each payment restored, with when it had been deleted.
+func (q *Queries) RestorePaymentsByDestructiveRun(ctx context.Context, arg RestorePaymentsByDestructiveRunParams) ([]RestorePaymentsByDestructiveRunRow, error) {
+	rows, err := q.db.Query(ctx, restorePaymentsByDestructiveRun, arg.MerchantID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RestorePaymentsByDestructiveRunRow
+	for rows.Next() {
+		var i RestorePaymentsByDestructiveRunRow
+		if err := rows.Scan(&i.ID, &i.OldDeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
+const restoreSubscriptionsByDestructiveRun = `-- name: RestoreSubscriptionsByDestructiveRun :many
 UPDATE billing.subscriptions
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND destructive_run_id = $3::uuid
+SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
+    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND destructive_run_id = $4::uuid
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type RestoreSubscriptionsByDestructiveRunParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
+	Ids        []uuid.UUID
 	RunID      uuid.UUID
 }
 
-// Rollback is keyed on the run stamp: a whole prune reverses as a unit, and an
-// unrelated soft delete is never resurrected.
-func (q *Queries) RestoreSubscriptionsByDestructiveRun(ctx context.Context, arg RestoreSubscriptionsByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreSubscriptionsByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
+func (q *Queries) RestoreSubscriptionsByDestructiveRun(ctx context.Context, arg RestoreSubscriptionsByDestructiveRunParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, restoreSubscriptionsByDestructiveRun,
+		arg.Now,
+		arg.MerchantID,
+		arg.Ids,
+		arg.RunID,
+	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const subscriptionHasGrant = `-- name: SubscriptionHasGrant :one
 SELECT EXISTS(
-  SELECT 1 FROM billing.grants
+  SELECT 1 FROM billing.product_access
   WHERE merchant_id = $1::uuid
     AND source_type = 'subscription'
     AND source_id = $2::uuid::text
@@ -680,9 +880,8 @@ type SubscriptionHasGrantParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A subscription that fed the grant ledger is retracted through convergence
-// (grant revoke), never row-deleted, which would orphan the grant: prune only
-// surfaces it.
+// A subscription that granted access is retracted through convergence, never
+// row-deleted, which would orphan its access: prune only surfaces it.
 func (q *Queries) SubscriptionHasGrant(ctx context.Context, arg SubscriptionHasGrantParams) (bool, error) {
 	row := q.db.QueryRow(ctx, subscriptionHasGrant, arg.MerchantID, arg.SubscriptionID)
 	var has_grant bool

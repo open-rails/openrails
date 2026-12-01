@@ -78,7 +78,7 @@ func ListCustomerLimits(r *httprequest.Request) {
 
 // ListMyLimits is where the signed-in customer stands on every limit.
 func ListMyLimits(r *httprequest.Request) {
-	customer, ok := selfAccountPayer(r)
+	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
@@ -116,6 +116,28 @@ func AdjustCustomerLimit(r *httprequest.Request) {
 	out, err := svc.AdjustCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
 	if err != nil {
 		writeRefusal(r, err, "limit adjustment failed")
+		return
+	}
+	r.SuccessJSON(out)
+}
+
+// ResetCustomerLimit starts a new boundary in a customer's calendar window.
+func ResetCustomerLimit(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	var params billing.ResetCustomerLimitParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
+	if err != nil {
+		writeRefusal(r, err, "limit reset failed")
 		return
 	}
 	r.SuccessJSON(out)

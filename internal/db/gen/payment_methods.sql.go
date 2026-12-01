@@ -532,40 +532,6 @@ func (q *Queries) GetPaymentMethodByID(ctx context.Context, arg GetPaymentMethod
 	return i, err
 }
 
-const getPaymentMethodByPSPRailRefs = `-- name: GetPaymentMethodByPSPRailRefs :one
-SELECT id, customer_id FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL AND rail = $3::text
-  AND (rail_customer_ref = NULLIF($4::text, '') OR (rail_customer_ref IS NULL AND $4::text = ''))
-  AND (rail_method_ref = NULLIF($5::text, '') OR (rail_method_ref IS NULL AND $5::text = ''))
-`
-
-type GetPaymentMethodByPSPRailRefsParams struct {
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	Rail            string
-	RailCustomerRef string
-	RailMethodRef   string
-}
-
-type GetPaymentMethodByPSPRailRefsRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-}
-
-// GetPaymentMethodByPSPRefs on one rail.
-func (q *Queries) GetPaymentMethodByPSPRailRefs(ctx context.Context, arg GetPaymentMethodByPSPRailRefsParams) (GetPaymentMethodByPSPRailRefsRow, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodByPSPRailRefs,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Rail,
-		arg.RailCustomerRef,
-		arg.RailMethodRef,
-	)
-	var i GetPaymentMethodByPSPRailRefsRow
-	err := row.Scan(&i.ID, &i.CustomerID)
-	return i, err
-}
-
 const getPaymentMethodByPSPRefs = `-- name: GetPaymentMethodByPSPRefs :one
 SELECT id, customer_id, rail FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
@@ -598,74 +564,6 @@ func (q *Queries) GetPaymentMethodByPSPRefs(ctx context.Context, arg GetPaymentM
 	)
 	var i GetPaymentMethodByPSPRefsRow
 	err := row.Scan(&i.ID, &i.CustomerID, &i.Rail)
-	return i, err
-}
-
-const getPaymentMethodByRailInstrument = `-- name: GetPaymentMethodByRailInstrument :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, metadata, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, park_reason, parked_at, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture FROM billing.payment_methods pm
-WHERE pm.merchant_id = $1 AND pm.psp_id = $2::uuid
-  AND pm.rail = $3
-  AND pm.rail_customer_ref = $4::text
-  AND (pm.rail_method_ref = $5::text
-       OR $5::text = ''
-       OR pm.rail_method_ref IS NULL)
-ORDER BY pm.created_at
-LIMIT 1
-`
-
-type GetPaymentMethodByRailInstrumentParams struct {
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	Rail            string
-	RailCustomerRef string
-	RailMethodRef   string
-}
-
-// #297: resolve the stored instrument for a charge that only knows the rail
-// handles (purchase intents carry vault/billing ids, not the local row id).
-// One-vault-per-card minting (#682) makes rail_customer_ref alone decisive for
-// NMI; the method-ref predicate narrows within shared (imported) vaults and is
-// skipped when either side has no billing id.
-func (q *Queries) GetPaymentMethodByRailInstrument(ctx context.Context, arg GetPaymentMethodByRailInstrumentParams) (BillingPaymentMethod, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodByRailInstrument,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Rail,
-		arg.RailCustomerRef,
-		arg.RailMethodRef,
-	)
-	var i BillingPaymentMethod
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Rail,
-		&i.PspID,
-		&i.Custodian,
-		&i.CustodianID,
-		&i.RailCustomerRef,
-		&i.RailMethodRef,
-		&i.CardBrand,
-		&i.CardLast4,
-		&i.CardExpMonth,
-		&i.CardExpYear,
-		&i.Metadata,
-		&i.Fingerprint,
-		&i.NetworkTokenID,
-		&i.NetworkTokenStatus,
-		&i.NetworkTokenPar,
-		&i.ChargeVia,
-		&i.ParkReason,
-		&i.ParkedAt,
-		&i.AccountUpdaterCheckedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Status,
-		&i.ReplacedByID,
-		&i.ContactCardholderAt,
-		&i.SetupRef,
-		&i.Capture,
-	)
 	return i, err
 }
 
@@ -1334,6 +1232,44 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockStripePaymentState(ctx context.Context, lockKey string) error {
 	_, err := q.db.Exec(ctx, lockStripePaymentState, lockKey)
 	return err
+}
+
+const parkNMIVaultPaymentMethod = `-- name: ParkNMIVaultPaymentMethod :execrows
+UPDATE billing.payment_methods SET
+    park_reason = 'nmi_vault_missing',
+    parked_at = now(),
+    updated_at = now()
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+  AND rail = 'nmi'
+  AND custodian = 'psp'
+  AND psp_id = $3::uuid
+  AND rail_customer_ref = $4::text
+  AND park_reason IS NULL
+`
+
+type ParkNMIVaultPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	PspID           uuid.UUID
+	RailCustomerRef string
+}
+
+// A PSP-held NMI card whose vault NMI confirms is gone parks: charges on it
+// answer payment_method_stale until the customer adds a card. Keyed on the
+// card and the vault its sale named; an already-parked card keeps its first
+// park.
+func (q *Queries) ParkNMIVaultPaymentMethod(ctx context.Context, arg ParkNMIVaultPaymentMethodParams) (int64, error) {
+	result, err := q.db.Exec(ctx, parkNMIVaultPaymentMethod,
+		arg.MerchantID,
+		arg.ID,
+		arg.PspID,
+		arg.RailCustomerRef,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const parkPaymentMethodByMethodRef = `-- name: ParkPaymentMethodByMethodRef :many

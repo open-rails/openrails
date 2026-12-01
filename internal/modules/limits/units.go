@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -57,45 +56,18 @@ type Usage struct {
 	Metadata   map[string]any
 }
 
-// Counts reports whether def counts usage of eventType: a currency limit
-// counts every request in its currency (checked by the caller), a named unit
-// the event types its counts' meters read.
+// Counts reports whether the limit's meter reads this event type.
 func Counts(def Definition, meters map[string]Meter, eventType string) bool {
-	for _, c := range def.Counts {
-		if m, ok := meters[c.Meter]; ok && m.EventType == eventType {
-			return true
-		}
-	}
-	return false
+	m, ok := meters[def.Meter]
+	return ok && m.EventType == eventType
 }
 
-// Units is what u counts toward def, in its unit: each count whose meter
-// reads u's event type and whose filter admits it adds the meter's quantity
-// × weight ÷ per, rounded half up as a per-unit price rounds.
+// Units measures usage against the allowance's single meter.
 func Units(def Definition, meters map[string]Meter, u Usage) (int64, error) {
-	var total int64
-	for _, c := range def.Counts {
-		m, ok := meters[c.Meter]
-		if !ok || m.EventType != u.EventType || !admits(m, c.Filter, u) {
-			continue
-		}
-		quantity, err := quantity(m, u)
-		if err != nil {
-			return 0, err
-		}
-		if quantity == 0 {
-			continue
-		}
-		units, err := catalogrules.ChargeModel{Kind: catalog.ModelPerUnit, UnitAmount: max(c.Weight, 1), DivideBy: max(c.Per, 1), Round: catalog.RoundHalfUp}.Rate(quantity)
-		if err != nil {
-			return 0, fmt.Errorf("limit %q meter %q: %w", def.Key, c.Meter, err)
-		}
-		if total > maxInt64-units {
-			return 0, fmt.Errorf("limit %q: units overflow int64", def.Key)
-		}
-		total += units
+	if !Counts(def, meters, u.EventType) {
+		return 0, nil
 	}
-	return total, nil
+	return quantity(meters[def.Meter], u)
 }
 
 const maxInt64 = int64(^uint64(0) >> 1)

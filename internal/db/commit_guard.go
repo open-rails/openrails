@@ -31,6 +31,9 @@ func WithCommitGuard(ctx context.Context, guard CommitGuard) context.Context {
 }
 
 func commit(ctx context.Context, tx pgx.Tx) error {
+	if err := settleCommitWork(ctx, tx); err != nil {
+		return err
+	}
 	if guard, ok := ctx.Value(commitGuardKey{}).(CommitGuard); ok {
 		if err := guard(ctx, tx); err != nil {
 			return err

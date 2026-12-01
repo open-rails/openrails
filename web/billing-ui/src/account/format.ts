@@ -3,7 +3,7 @@ import type {
   CurrencyScales,
   Invoice,
   Payment,
-  Price,
+  FixedPrice,
   Subscription,
 } from "../client/types"
 import type { Translator } from "../i18n/messages"
@@ -40,23 +40,17 @@ export function formatMoney(
 
 /** "every 30 days", "30 days of access" or "one-time". */
 export function intervalLabel(
-  price:
-    | Pick<
-        Price,
-        | "access_duration_hours"
-        | "billing_interval_hours"
-        | "billing_interval_months"
-      >
-    | null
-    | undefined,
+  price: Pick<FixedPrice, "fixed"> | null | undefined,
   m: Translator
 ): string | null {
   if (!price) return null
-  if (price.billing_interval_months)
-    return m.plural("interval.every.month", price.billing_interval_months)
-  if (price.billing_interval_hours)
-    return everyLabel(price.billing_interval_hours, m)
-  return accessLabel(price.access_duration_hours, m) ?? m.t("interval.once")
+  if (price.fixed.billing_interval_months)
+    return m.plural("interval.every.month", price.fixed.billing_interval_months)
+  if (price.fixed.billing_interval_hours)
+    return everyLabel(price.fixed.billing_interval_hours, m)
+  return (
+    accessLabel(price.fixed.access_duration_hours, m) ?? m.t("interval.once")
+  )
 }
 
 export function subscriptionName(s: Subscription, { t }: Translator): string {

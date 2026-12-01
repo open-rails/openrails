@@ -159,3 +159,75 @@ func (q *Queries) ListDueStripeFeeReads(ctx context.Context, rowLimit int32) ([]
 	}
 	return items, nil
 }
+
+const queueStripeDisputeFeeRead = `-- name: QueueStripeDisputeFeeRead :exec
+INSERT INTO billing.stripe_fee_reads AS r (merchant_id, psp_id, ref, kind, due_at)
+VALUES ($1::uuid, $2::uuid, $3::text, 'dispute', now())
+ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET kind = 'dispute',
+    due_at = CASE WHEN $4::boolean THEN now() ELSE r.due_at END,
+    attempts = CASE WHEN $4::boolean THEN 0 ELSE r.attempts END,
+    last_error = CASE WHEN $4::boolean THEN NULL ELSE r.last_error END
+`
+
+type QueueStripeDisputeFeeReadParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ref        string
+	Fresh      bool
+}
+
+// A Stripe dispute is read for its fees when recorded and again, failures
+// forgotten, whenever its status changes (fresh).
+func (q *Queries) QueueStripeDisputeFeeRead(ctx context.Context, arg QueueStripeDisputeFeeReadParams) error {
+	_, err := q.db.Exec(ctx, queueStripeDisputeFeeRead,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Ref,
+		arg.Fresh,
+	)
+	return err
+}
+
+const queueStripeFeeRead = `-- name: QueueStripeFeeRead :exec
+INSERT INTO billing.stripe_fee_reads (merchant_id, psp_id, ref, kind, due_at)
+VALUES ($1::uuid, $2::uuid, $3::text, $4::text, now())
+ON CONFLICT DO NOTHING
+`
+
+type QueueStripeFeeReadParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ref        string
+	Kind       string
+}
+
+// A Stripe charge or refund that settled through the rail is read for its
+// fees now, once.
+func (q *Queries) QueueStripeFeeRead(ctx context.Context, arg QueueStripeFeeReadParams) error {
+	_, err := q.db.Exec(ctx, queueStripeFeeRead,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Ref,
+		arg.Kind,
+	)
+	return err
+}
+
+const requeueParkedStripeFeeReads = `-- name: RequeueParkedStripeFeeReads :exec
+UPDATE billing.stripe_fee_reads r SET due_at = now(), attempts = 0, last_error = NULL
+FROM unnest($2::uuid[], $3::text[]) AS k (psp_id, ref)
+WHERE r.merchant_id = $1::uuid AND r.psp_id = k.psp_id AND r.ref = k.ref AND r.due_at = 'infinity'
+`
+
+type RequeueParkedStripeFeeReadsParams struct {
+	MerchantID uuid.UUID
+	PspIds     []uuid.UUID
+	Refs       []string
+}
+
+// A parked read (due at infinity) whose unread finding a person cleared is
+// read again now, its failures forgotten.
+func (q *Queries) RequeueParkedStripeFeeReads(ctx context.Context, arg RequeueParkedStripeFeeReadsParams) error {
+	_, err := q.db.Exec(ctx, requeueParkedStripeFeeReads, arg.MerchantID, arg.PspIds, arg.Refs)
+	return err
+}

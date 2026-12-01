@@ -42,16 +42,17 @@ func (s *MoneyService) TrustLevelsIn(ctx context.Context, customers []uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	trust, err := s.trustParam(ctx)
+	settings, err := s.merchantSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: mid.UUID(), CustomerIds: customers, Currency: cur, Trust: trust, Now: s.now()})
+	rows, err := s.db.Gen(ctx).ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: mid.UUID(), CustomerIds: customers, Currency: cur})
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
 	for _, r := range rows {
-		out[r.CustomerID] = effectiveTrust(cur, r.ExplicitTier, r.TrustLevel, r.NetPaidAmount, r.FirstPaidAt)
+		out[r.CustomerID] = effectiveTrust(cur, r.ExplicitTier, settings.TrustTier(cur, r.ExplicitTier, r.NetPaidAmount, r.FirstPaidAt, now), r.NetPaidAmount, r.FirstPaidAt)
 	}
 	return out, nil
 }
@@ -75,13 +76,14 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: mid.UUID(), CustomerIds: customers, Trust: settings.TrustParam(), Now: s.now(),
+	rows, err := s.db.Gen(ctx).ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: mid.UUID(), CustomerIds: customers,
 		RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
 	for _, r := range rows {
-		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, r.TrustLevel, r.NetPaidAmount, r.FirstPaidAt))
+		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, settings.TrustTier(r.Currency, r.ExplicitTier, r.NetPaidAmount, r.FirstPaidAt, now), r.NetPaidAmount, r.FirstPaidAt))
 	}
 	for id, levels := range out {
 		for cur := range settings.TrustRules {
@@ -100,18 +102,11 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 // trustTier is a customer's effective trust tier in one currency, read on q
 // under settings: the tier its credit line and policy follow.
 func trustTier(ctx context.Context, q *gen.Queries, settings merchantconfig.Settings, merchantID, customer uuid.UUID, currency string, now time.Time) (string, error) {
-	rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customer}, Currency: currency, Trust: settings.TrustParam(), Now: now})
+	rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customer}, Currency: currency})
 	if err != nil || len(rows) == 0 {
 		return merchantconfig.DefaultTrustLevel, err
 	}
-	return rows[0].TrustLevel, nil
-}
-
-// trustParam is the merchant's trust tier rules as billing.trust_tier reads
-// them.
-func (s *MoneyService) trustParam(ctx context.Context) ([]byte, error) {
-	settings, err := s.merchantSettings(ctx)
-	return settings.TrustParam(), err
+	return settings.TrustTier(currency, rows[0].ExplicitTier, rows[0].NetPaidAmount, rows[0].FirstPaidAt, now), nil
 }
 
 // merchantSettings are the merchant's validated settings; none bound is the

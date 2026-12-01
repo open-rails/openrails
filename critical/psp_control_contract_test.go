@@ -26,9 +26,12 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -159,6 +162,18 @@ func newPSPWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *psp
 	return a, p
 }
 
+// takingPSP adds a PSP and turns on its new payments: a PSP starts off.
+func takingPSP(t *testing.T, client *openrails.Client, in billing.CreatePSPParams) *billing.PSP {
+	t.Helper()
+	psp, err := client.CreatePSP(t.Context(), in)
+	require.NoError(t, err)
+	require.False(t, psp.TakesNewPayments, "a new PSP starts off")
+	psp, err = client.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+	require.NoError(t, err)
+	require.True(t, psp.TakesNewPayments)
+	return psp
+}
+
 func pspInput() billing.CreatePSPParams {
 	return billing.CreatePSPParams{Key: "stripe", Rail: billing.RailStripe, Environment: "test",
 		PSPAccount: billing.PSPAccount{AccountID: "acct_e2e"}, PublishableKey: "pk_test_critical",
@@ -183,10 +198,39 @@ func pspRefusal(t *testing.T, err error, status int, code billing.ErrorCode) {
 }
 
 func TestPSPControls(t *testing.T) {
+	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding", func(t *testing.T) {
+		a, _ := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		finding := onlyFinding(t, a.world, merchants.DuplicateAccountFindingType)
+		require.Contains(t, findingRecords(t, a.alpha, finding.ID), finding.SubjectKey)
+		id, err := uuid.Parse(finding.SubjectKey)
+		require.NoError(t, err)
+		duplicate, err := a.alpha.GetPSP(t.Context(), billing.PSPID(id))
+		require.NoError(t, err)
+		require.NotEqual(t, billing.PSPStatusActive, duplicate.Status)
+
+		m := cfgMerchant(a.cfg, "alpha")
+		psp := m.PSPs[duplicate.Key]
+		psp.Secrets["security_key"] = "critical-distinct-nmi-key"
+		m.PSPs[duplicate.Key] = psp
+		setCfgMerchant(&a.cfg, "alpha", m)
+		a.restart(t)
+
+		rearmed, err := a.alpha.GetPSP(t.Context(), duplicate.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PSPStatusActive, rearmed.Status)
+		closed, err := a.alpha.GetFinding(t.Context(), finding.ID)
+		require.NoError(t, err)
+		require.NotNil(t, closed.ResolvedAt, "a re-armed PSP clears its duplicate finding")
+		require.Zero(t, closed.SubjectCount)
+		require.Empty(t, findingRecords(t, a.alpha, finding.ID))
+	})
 	t.Run("OR-J06-S01/routing-binds-the-verified-account-and-currency", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		psp := takingPSP(t, a.alphaRemote, pspInput())
 		require.Equal(t, "acct_e2e", psp.AccountID)
 		require.Equal(t, billing.EnvironmentTest, psp.Environment)
 		require.True(t, psp.Credentials["secret_key"].Configured)
@@ -261,8 +305,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 		require.Empty(t, p.provider.effects(t))
-		_, err = a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		takingPSP(t, a.alphaRemote, pspInput())
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "armed-processor"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.provider.effects(t), 1)
@@ -276,9 +319,11 @@ func TestPSPControls(t *testing.T) {
 		client := factory.Client(0)
 		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 		declared, own, foreign := "acct_declared"+suffix, "sk_live_acct_declared"+suffix, "rk_live_acct_other"+suffix
+		// Each key is registered as its PSP's configuration loads it.
+		mid := uuid.New()
 		write := func(key string) error {
 			t.Helper()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
+			req, err := http.NewRequestWithContext(merchant.WithID(t.Context(), billing.MerchantID(mid)), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", "Bearer "+key)
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -288,10 +333,8 @@ func TestPSPControls(t *testing.T) {
 			}
 			return err
 		}
-		// Each key is registered as its PSP's configuration loads it.
-		merchant := uuid.New()
-		factory.RegisterPosture("own", merchant, uuid.New(), declared, own)
-		factory.RegisterPosture("foreign", merchant, uuid.New(), declared, foreign)
+		factory.RegisterPosture("own", mid, uuid.New(), declared, own)
+		factory.RegisterPosture("foreign", mid, uuid.New(), declared, foreign)
 		require.NoError(t, write(own), "the declared account's live key goes through the gate")
 		require.Len(t, stripe.Submitted("/v1/customers"), 1)
 		err := write(foreign)
@@ -306,13 +349,17 @@ func TestPSPControls(t *testing.T) {
 		for _, mode := range []string{"readonly", "limited"} {
 			t.Run(mode, func(t *testing.T) {
 				a, p := newPSPWorld(t, func(w *world) { w.posture = mode })
-				_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-				require.NoError(t, err, "read-only credential probes are allowed in both postures")
+				takingPSP(t, a.alphaRemote, pspInput()) // read-only credential probes are allowed in both postures
 				if mode == "readonly" {
+					const reason = "processor maintenance window"
+					operator(t, a.world, "writes", "full", "alpha", "prepare payment refusal")
+					operator(t, a.world, "writes", "readonly", "alpha", reason)
 					input := saleInput(t, a, p.provider)
 					status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "readonly-purchase"})
 					require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 					require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
+					require.NotContains(t, string(raw), reason)
+					require.NotContains(t, string(raw), "openrails merchant writes")
 					require.Empty(t, p.provider.effects(t))
 					// Writes are one merchant's: alpha's are full while beta's stay readonly.
 					operator(t, a.world, "writes", "full", "alpha", "reviewed")
@@ -324,7 +371,7 @@ func TestPSPControls(t *testing.T) {
 				}
 				product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "limited-membership", DisplayName: "Limited membership"})
 				require.NoError(t, err)
-				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 				require.NoError(t, err)
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")
@@ -340,16 +387,16 @@ func TestPSPControls(t *testing.T) {
 		}
 		t.Run("copied-book", func(t *testing.T) {
 			a, p := newPSPWorld(t)
-			_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-			require.NoError(t, err)
+			takingPSP(t, a.alphaRemote, pspInput())
 			// The book was armed in another schema: this one is a copy.
-			_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
 			require.NoError(t, err)
 			input := saleInput(t, a, p.provider)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "copied-book-purchase"})
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
-			require.Contains(t, string(raw), "copy of the billing book", "a full merchant posture does not lift the copy's fence")
+			require.NotContains(t, string(raw), "copy of the billing book")
+			require.NotContains(t, string(raw), "openrails book arm")
 			require.Empty(t, p.provider.effects(t))
 			hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
 			input.Payment.Token = p.provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
@@ -360,8 +407,7 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S04/rotation-and-archive-preserve-identity-without-exposing-secrets", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		initial, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		initial := takingPSP(t, a.alphaRemote, pspInput())
 		replica, err := openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
@@ -419,14 +465,14 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S05/merchant-urls-and-provider-redirects-cannot-reach-private-peers", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		valid, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "public-control", URL: "https://alerts.invalid/private-hook-token"})
+		valid, err := a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "public-control", URL: "https://alerts.invalid/private-hook-token"})
 		require.NoError(t, err)
 		require.Equal(t, "alerts.invalid", valid.DestinationHost)
 		encoded, err := json.Marshal(valid)
 		require.NoError(t, err)
 		require.NotContains(t, string(encoded), "private-hook-token")
 		for _, destination := range []string{"http://127.0.0.1/private", "http://169.254.169.254/latest/meta-data", "http://[::1]/private", "file:///etc/passwd"} {
-			_, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "blocked", URL: destination})
+			_, err := a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "blocked", URL: destination})
 			pspRefusal(t, err, 400, billing.CodeWebhookInvalid)
 		}
 		hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
@@ -532,10 +578,12 @@ func TestPSPControls(t *testing.T) {
 	})
 }
 
-// stripeWebhookPasses are the River jobs of one Stripe PSP's endpoint pass.
+// stripeWebhookPasses are the River jobs of pspInput's endpoint pass.
 func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.JobState) []*rivertype.JobRow {
 	t.Helper()
-	params := river.NewJobListParams().Kinds("openrails.stripe_webhook_reconcile")
+	in := pspInput()
+	psp := merchants.PspID(string(in.Rail), string(in.Environment), in.AccountID)
+	params := river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile)
 	if len(states) > 0 {
 		params = params.States(states...)
 	}
@@ -543,7 +591,8 @@ func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...ri
 	require.NoError(t, err)
 	var out []*rivertype.JobRow
 	for _, job := range jobs.Jobs {
-		if strings.Contains(string(job.EncodedArgs), `"acct_e2e"`) {
+		var args riverjobs.StripeWebhookReconcileArgs
+		if json.Unmarshal(job.EncodedArgs, &args) == nil && args.PSPID == psp {
 			out = append(out, job)
 		}
 	}
@@ -674,7 +723,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 			"the pass that ran on the old key queues the next at once, not at the daily backstop")
 		require.Len(t, p.provider.core.WebhookEndpoints("acct_e2e"), 1)
 	})
-	t.Run("OR-J06-S62/an-unresolved-undeclared-account-alerts-again-once-a-day", func(t *testing.T) {
+	t.Run("OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open", func(t *testing.T) {
 		mail := &alertMailbox{}
 		w := undeclaredAccountWorld(t, mail)
 		fleet := hostFleet(t, w)
@@ -683,13 +732,16 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool { return mail.count("undeclared_account") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the configuration load that finds the account alerts its operator")
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("undeclared_account"), "not again within a day")
-		w.clock.Advance(24*time.Hour + time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		alertsSettled(t, fleet)
-		require.Equal(t, 2, mail.count("undeclared_account"), "a day later it alerts again, once however many passes run")
+		for range 3 {
+			w.clock.Advance(24*time.Hour + time.Minute)
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			alertsSettled(t, fleet)
+		}
+		require.Equal(t, 1, mail.count("undeclared_account"), "days of passes alert it no more")
+		var open int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "reconciliation_findings"}.Sanitize()+
+			" WHERE finding_type = 'consistency.merchant_config.undeclared_account' AND status = 'requires_review' AND resolved_at IS NULL").Scan(&open))
+		require.Equal(t, 1, open, "the finding stays open in the review queue")
 	})
 	t.Run("OR-J06-S64/a-finding-alert-whose-delivery-fails-is-delivered-on-retry-once", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
@@ -747,11 +799,19 @@ func alertsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 }
 
 // alertMailbox records the email OpenRails sends, refusing the first refuse.
+// Reading it first runs sweep, the finding alert sweep with no digest window.
 type alertMailbox struct {
 	mu      sync.Mutex
 	sent    []openrails.Email
 	refuse  int
 	refused int
+	sweep   func()
+}
+
+func (m *alertMailbox) sweepWith(sweep func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweep = sweep
 }
 
 func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
@@ -767,8 +827,19 @@ func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
 
 func (m *alertMailbox) CheckHealth(context.Context) error { return nil }
 
+// swept runs the alert sweep, when the world wired one.
+func (m *alertMailbox) swept() {
+	m.mu.Lock()
+	sweep := m.sweep
+	m.mu.Unlock()
+	if sweep != nil {
+		sweep()
+	}
+}
+
 // count is how many messages mention text.
 func (m *alertMailbox) count(text string) int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
@@ -782,6 +853,7 @@ func (m *alertMailbox) count(text string) int {
 
 // refusals is how many sends it refused.
 func (m *alertMailbox) refusals() int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.refused

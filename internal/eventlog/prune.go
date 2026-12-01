@@ -25,11 +25,7 @@ func Prune(ctx context.Context, database *db.DB, now time.Time, limit int) (int,
 		return 0, err
 	}
 	removed := 0
-	for _, scopedID := range merchants {
-		if scopedID == nil {
-			return removed, fmt.Errorf("event log has a missing merchant scope")
-		}
-		mid := *scopedID
+	for _, mid := range merchants {
 		if removed >= limit {
 			break
 		}

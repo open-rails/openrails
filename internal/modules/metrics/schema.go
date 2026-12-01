@@ -37,7 +37,7 @@ func Schema() SchemaDoc {
 			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"}, "filters":{dim:[values]}, ` +
 			`"order":[{"measure"|"dimension":name,"dir":"asc|desc"}], "limit":N, "compare":"previous_period|previous_year"}. ` +
 			`Dates are inclusive days in the merchant's accounting timezone (RFC3339 accepted, [from,to)); "last" is a relative trailing window ending today ` +
-			`(Nd|Nw|Nm|Ny, e.g. "7d" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
+			`(Nh|Nd|Nw|Nm|Ny, e.g. "24h" = the 24 hours ending now, "7d" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
 			`grain "auto" is day up to 45 days, week up to 26 weeks, then month. ` +
 			`A funnel measure (attempts, purchases, rebills, payments) splits by its outcome or kind dimension; its rates are ratio measures over it. ` +
 			`Unknown keys/names are 400s with corrective errors. ` +
@@ -65,7 +65,7 @@ func Schema() SchemaDoc {
 			Name: m.Name, Class: m.Class, Unit: m.Unit,
 			Group: m.Group, Direction: m.Direction, Thresholds: thresholds,
 			Description: m.Description, Formula: m.Formula,
-			Dims: m.Dims, DimValues: dimValues, Money: m.Money, UTCDays: m.utcDays(), Program: m.Program,
+			Dims: m.Dims, DimValues: dimValues, Money: m.Money, UTCDays: m.utcDays(), Program: m.Program, Per: m.Per, PerProduct: m.PerProduct,
 		})
 	}
 	for i := range Dimensions {
@@ -97,6 +97,25 @@ func Schema() SchemaDoc {
 				By:       []string{"time", "cash_kind"},
 				Grain:    "auto",
 				Range:    &QueryRange{Last: "90d"},
+			},
+		},
+		{
+			Intent: "revenue on both bases by month: recognised revenue (accrual) against cash collected, each by the revenue account it funds",
+			Query: Query{
+				Measures: []string{"recognized_revenue", "cash"},
+				By:       []string{"time", "account"},
+				Grain:    "month",
+				Range:    &QueryRange{Last: "12m"},
+			},
+		},
+		{
+			Intent: "deferred revenue and prepaid credit liability as each month ends",
+			Query: Query{
+				Measures: []string{"balance"},
+				By:       []string{"time", "account"},
+				Grain:    "month",
+				Range:    &QueryRange{Last: "6m"},
+				Filters:  map[string][]string{"account": {"deferred_revenue", "deferred_revenue_credit"}},
 			},
 		},
 		{
@@ -188,15 +207,6 @@ func Schema() SchemaDoc {
 				By:       []string{"miss_reason", "psp"},
 				Range:    &QueryRange{Last: "30d"},
 				Filters:  map[string][]string{"first_outcome": {"missed"}},
-			},
-		},
-		{
-			Intent: "NMI's own approvals and declines by month and kind, per PSP, over its history",
-			Query: Query{
-				Measures: []string{"nmi_history_authorizations"},
-				By:       []string{"time", "nmi_kind", "outcome", "psp"},
-				Grain:    "month",
-				Range:    &QueryRange{Last: "25m"},
 			},
 		},
 		{

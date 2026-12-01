@@ -30,13 +30,23 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // burstSession counts work units toward a twenty-second session.
@@ -45,12 +55,22 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   burst:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: session, window_seconds: 20}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {burst: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // minuteQuota counts work units toward one-minute windows on the epoch's
@@ -60,11 +80,21 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   minute:
+    product: metered
+    capacity: '0'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 60, anchor: subscription}
-    counts: [{meter: work}]
 products:
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // lapsePlan counts work units toward a limit of each reset kind a window
@@ -75,28 +105,46 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: work}]
   weekly:
+    product: plan
+    capacity: '500'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 604800, anchor: subscription}
-    counts: [{meter: work}]
   recent:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
-    counts: [{meter: work}]
   visit:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: session, window_seconds: 3600}
-    counts: [{meter: work}]
   ever:
+    product: plan
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: lifetime}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "100", weekly: "500", recent: "100", visit: "100", ever: "1000"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // sameWindowTrust caps one spend window apart by trust level.
@@ -209,8 +257,8 @@ func TestLeaseVersions(t *testing.T) {
 
 		// A price change reaches the gate with its next view; usage admitted
 		// before it and settled after is priced by the cards in force.
-		params.RateCard.Value.Price.PerUnit.UnitAmount = 300
-		_, err := w.alpha.SetMeter(t.Context(), "compute", params)
+		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		_, err := w.alpha.CreatePrice(t.Context(), params)
 		require.NoError(t, err)
 		admitted := usageInput(customer, "before-the-edit", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))
@@ -445,64 +493,56 @@ func TestLeaseVersions(t *testing.T) {
 			require.EqualValues(t, 20, customerLimit(t, w.alpha, c, "quota").Used, "every report settled once")
 		}
 	})
-	t.Run("OR-J24-S31/a-sync-takes-no-customer-lock-and-one-that-cannot-take-its-locks-in-time-fails-fast", func(t *testing.T) {
+	t.Run("OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		lease := newLease()
 		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease})
-		lastSync := func() time.Time {
-			var at time.Time
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT last_sync_at FROM "+pgx.Identifier{w.schema, "leases"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-				w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&at))
-			return at
+
+		type leaseProgress struct {
+			lastSync time.Time
+			through  int64
 		}
-		hold := func(query string) func() {
+		progress := func() leaseProgress {
+			var p leaseProgress
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT last_sync_at, settled_through_n FROM "+pgx.Identifier{w.schema, "leases"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&p.lastSync, &p.through))
+			return p
+		}
+		failWhileHeld := func(query string, usage []billing.LeaseUsage) {
+			t.Helper()
+			before := progress()
+			w.clock.Advance(time.Second)
 			tx, err := w.pool.Begin(t.Context())
 			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			tag, err := tx.Exec(t.Context(), query, w.alpha.MerchantID().UUID(), customer.UUID())
 			require.NoError(t, err)
 			require.EqualValues(t, 1, tag.RowsAffected(), "the row is held")
-			var once sync.Once
-			release := func() { once.Do(func() { _ = tx.Rollback(context.Background()) }) }
-			t.Cleanup(release)
-			return release
+
+			started := time.Now()
+			_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: usage})
+			require.Less(t, time.Since(started), limits.SyncTimeout-time.Second, "the sync failed fast, before the commit guard")
+			var failure *billing.StatusError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, http.StatusServiceUnavailable, failure.Status)
+			require.Equal(t, billing.CodeServiceUnavailable, failure.Code)
+			require.Equal(t, before, progress(), "the lease was not renewed or advanced")
 		}
-		// Another transaction holds the customer's spend lock, as an admission
-		// or a posting does, past the sync's timeout: the sync settles at once.
-		release := hold("SELECT id FROM " + pgx.Identifier{w.schema, "customers"}.Sanitize() + " WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE")
-		first := numbered(1, usageInput(customer, "beside-a-spend", 1))
-		started := time.Now()
+
+		first := numbered(1, usageInput(customer, "behind-a-spend-lock", 1))
+		failWhileHeld("SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", first)
+		balance(t, w.alpha, customer, 1000, 0, 1000)
 		out := settleUsage(t, w.alpha, lease, first...)
-		require.Less(t, time.Since(started), limits.SyncTimeout, "the sync never waited for the customer's lock")
 		require.EqualValues(t, 1, out.Usage.ThroughN)
-		release()
 		balance(t, w.alpha, customer, 900, 100, 1000)
 
-		// A posting holds the customer's queue row past the sync's
-		// timeout: the sync gives up waiting well inside its work budget,
-		// before the commit guard, and is answered a retryable 503.
-		before := lastSync()
-		w.clock.Advance(time.Second)
-		release = hold("SELECT customer_id FROM " + pgx.Identifier{w.schema, "usage_pending"}.Sanitize() + " WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE")
-		unlocked := make(chan struct{})
-		unlock := time.AfterFunc(limits.SyncTimeout+time.Second, func() {
-			release()
-			close(unlocked)
-		})
-		defer unlock.Stop()
 		second := numbered(2, usageInput(customer, "behind-a-posting", 1))
-		started = time.Now()
-		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: second})
-		require.Less(t, time.Since(started), limits.SyncTimeout-time.Second, "the sync failed fast, before the commit guard")
-		var failure *billing.StatusError
-		require.ErrorAs(t, err, &failure, "the sync never commits")
-		require.Equal(t, http.StatusServiceUnavailable, failure.Status, "a gate takes the answer as OpenRails unreachable and sends the usage again")
-		require.Equal(t, billing.CodeServiceUnavailable, failure.Code)
-		<-unlocked
-		require.Equal(t, before, lastSync(), "the lease was not renewed")
+		failWhileHeld("SELECT customer_id FROM "+pgx.Identifier{w.schema, "usage_pending"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE", second)
+		balance(t, w.alpha, customer, 900, 100, 1000)
 		out = settleUsage(t, w.alpha, lease, second...)
-		require.EqualValues(t, 2, out.Usage.ThroughN, "the retry settles what the refused sync rolled back")
+		require.EqualValues(t, 2, out.Usage.ThroughN)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
@@ -659,11 +699,23 @@ func TestLimitArchive(t *testing.T) {
 	t.Run("OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
 		applyLimits(t, source.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  ever: {unit: requests, reset: {kind: lifetime}}
-  monthly: {unit: requests, reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}}
+  ever:
+    product: plan
+    capacity: '1000'
+    meter: work
+    unit: requests
+    reset: {kind: lifetime}
+  monthly:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: requests
+    reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}
 products:
-  plan: {display_name: Plan, limits: {ever: "1000", monthly: "100"}}
+  plan: {display_name: Plan}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, source.alpha, customer, "plan", 24*30)

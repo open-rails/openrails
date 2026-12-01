@@ -2,7 +2,7 @@
 // Money is native units at the currency registry scale; exact wires send int64
 // decimal strings (docs/client.md#without-the-go-client).
 
-import type { SubscriptionDunning } from "#orck/client/generated/wire"
+import type { Subscription } from "#orck/client/generated/wire"
 
 export type SubscriptionStatus =
   | "pending"
@@ -14,46 +14,6 @@ export type SubscriptionStatus =
 export type Rail = "nmi" | "ccbill" | "solana" | "stripe" | string
 
 // --- Shared Client DTOs (subscription and profile endpoints) ---
-
-// RawSubscription mirrors openrails.Subscription: ids of prefixed kinds are
-// typed (sub_, prod_, price_, pm_, pay_); customer_id and psp_id are plain UUIDs.
-export interface RawSubscription {
-  id: string // sub_...
-  customer_id: string
-  // The customer's directory contact, on a list.
-  customer_contact?: import("#orck/client/generated/wire").CustomerContact
-  psp_id?: string
-  product_id: string // prod_...
-  price_id: string // price_...
-  // The change waiting for the next renewal (a migration's move or a
-  // scheduled downgrade), or null.
-  scheduled_change?:
-    import("#orck/client/generated/wire").ScheduledChange | null
-  quantity: number | null // seats; null for a price without them
-  collection_policy?: string
-  status: SubscriptionStatus
-  started_at: string
-  ended_at: string | null
-  current_period_starts_at: string | null
-  current_period_ends_at: string | null
-  rail: Rail
-  rail_subscription_id: string | null
-  // The subscription's own card; null follows the customer's default card.
-  payment_method_id: string | null // pm_...
-  // The declined renewal being collected; null unless past_due or
-  // awaiting_method.
-  dunning: SubscriptionDunning | null
-  cancel_type: string | null
-  cancel_feedback: string | null
-  canceled_at: string | null
-  // The server's resume gate (cancel_mode.go Resumable): false for a
-  // merchant's cancel, which is final.
-  resumable?: boolean
-  price?: import("#orck/client/generated/wire").Price
-  product?: import("#orck/client/generated/wire").ProductSummary
-  created_at: string
-  updated_at: string
-}
 
 // A customer's keys are the keys of the products they hold; quantity is the
 // most seats a held per-seat product grants (null: none per seat).
@@ -89,7 +49,8 @@ export interface Page<T> {
 
 // --- Subscription admin response (list/detail) ---
 
-export type AdminSubscription = RawSubscription
+// AdminSubscription is a subscription as the merchant routes serve it.
+export type AdminSubscription = Subscription
 
 export type {
   ChangeSubscriptionParams,

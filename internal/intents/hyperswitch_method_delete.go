@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 const TypeHyperSwitchMethodDelete = "hyperswitch_method_delete"
@@ -142,7 +143,7 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	if err != nil || binding != p.Binding {
 		return parkedBeforeEffect("accepted custodian binding changed")
 	}
-	client, err := railresolve.HyperSwitchClient(h.Rails.Config, billing.MerchantID(current.MerchantID), row, controls.View{DB: h.DB}.Posture(ctx, current.MerchantID).ReadOnly())
+	client, err := railresolve.HyperSwitchClient(ctx, h.Rails.Config, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return parkedBeforeEffect("accepted custodian credentials are unavailable")
 	}
@@ -199,6 +200,9 @@ func (h *HyperSwitchMethodDeleteHandler) complete(ctx context.Context, in gen.Bi
 		}
 		if n != 1 {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+		}
+		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, in.MerchantID, p.PaymentMethodID); err != nil {
+			return err
 		}
 		evidence, _ := json.Marshal(deletionEvidence(p))
 		n, err = q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now().UTC()})

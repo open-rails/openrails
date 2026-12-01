@@ -117,42 +117,40 @@ type ProductListParams struct {
 // the billing, without synchronizing provider catalog objects. A provider
 // price is owned and run by its provider (a legacy NMI plan, a Stripe price,
 // a CCBill FlexForm); its terms are read from the provider, or declared for
-// CCBill, and OpenRails never writes it.
+// CCBill and for an NMI plan NMI has not answered for, and OpenRails never
+// writes it.
 type Price struct {
-	CustomerAmount *catalog.CustomerAmount `json:"customer_amount,omitempty"`
-	// Quantity makes a recurring price per seat: UnitAmount is one seat's, and
-	// a subscription holds Quantity.Min to Quantity.Max seats. Null: the price
-	// has no quantity.
-	Quantity *catalog.Quantity `json:"quantity"`
-	// Revision is the price key's: it advances on every change to any version
-	// of the key or its provider objects. An edit may send it back as
-	// expected_revision.
+	ID        PriceID           `json:"id"`
+	Key       string            `json:"key"`
+	ProductID ProductID         `json:"product_id"`
+	Kind      catalog.PriceKind `json:"kind"`
+	// Revision is the price key's, and Version names the immutable terms.
 	Revision int64 `json:"revision"`
-	// Version numbers this price's immutable terms within its key, from one.
-	// It is the v1 suffix in ID; restoring archived terms keeps that version.
-	Version               int64            `json:"version"`
-	ID                    PriceID          `json:"id"`
-	Key                   string           `json:"key"`
-	ProductID             ProductID        `json:"product_id"`
-	Archived              bool             `json:"archived"`
-	UnitAmount            int64            `json:"unit_amount,string"`
-	Currency              catalog.Currency `json:"currency"`
-	AccessDurationHours   *int             `json:"access_duration_hours"`
-	BillingIntervalHours  *int             `json:"billing_interval_hours"`
-	BillingIntervalMonths *int             `json:"billing_interval_months"`
-	TrialUnitAmount       *int64           `json:"trial_unit_amount,string"`
-	TrialDurationHours    *int             `json:"trial_duration_hours"`
-	// SellVia are the methods one of ours sells through. Null: every method
-	// the merchant has. A provider price sells through its provider.
+	Version  int64 `json:"version"`
+	Archived bool  `json:"archived"`
+	// Currency is empty on a metered price using each cash event's currency.
+	Currency         catalog.Currency `json:"currency,omitempty"`
+	*FixedPriceTerms `json:"fixed,omitempty"`
+	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
+	// Provider and SolanaPlan apply only to fixed prices.
+	Provider   *PriceProvider `json:"provider"`
+	SolanaPlan *string        `json:"solana_plan"`
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+}
+
+// FixedPriceTerms are the terms used for checkout and fixed renewals.
+type FixedPriceTerms struct {
+	UnitAmount            int64                   `json:"unit_amount,string"`
+	CustomerAmount        *catalog.CustomerAmount `json:"customer_amount,omitempty"`
+	Quantity              *catalog.Quantity       `json:"quantity"`
+	AccessDurationHours   *int                    `json:"access_duration_hours"`
+	BillingIntervalHours  *int                    `json:"billing_interval_hours"`
+	BillingIntervalMonths *int                    `json:"billing_interval_months"`
+	TrialUnitAmount       *int64                  `json:"trial_unit_amount,string"`
+	TrialDurationHours    *int                    `json:"trial_duration_hours"`
+	// SellVia restricts a merchant-owned fixed price to these sale methods.
 	SellVia []catalog.SellVia `json:"sell_via"`
-	// Provider is the provider that owns and runs a provider price; null on
-	// ours.
-	Provider *PriceProvider `json:"provider"`
-	// SolanaPlan is the on-chain plan OpenRails published for a recurring
-	// price of ours; null when it sells on no Solana plan.
-	SolanaPlan *string   `json:"solana_plan"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // PriceProvider is the PSP that owns and runs a provider price and its
@@ -180,6 +178,9 @@ type PriceProvider struct {
 func BuyerPrices(prices []Price) []Price {
 	out := make([]Price, 0, len(prices))
 	for _, p := range prices {
+		if p.Kind != catalog.PriceFixed || p.FixedPriceTerms == nil {
+			continue
+		}
 		if p.Provider != nil {
 			if p.Provider.Rail != "ccbill" || p.BillingIntervalHours == nil {
 				continue
@@ -225,38 +226,19 @@ var ErrPriceKeyCadenceConflict error = newCodedError(CodePriceKeyCadenceConflict
 // price on another cadence is refused with ErrPriceKeyCadenceConflict.
 // Creating a price under the key of a live price with other terms makes it
 // the key's current version and archives the previous one. The price is ours:
-// OpenRails sells it by card through the merchant's card_vault and
-// charge_psps, and on Solana; it does not synchronize provider catalogs.
+// OpenRails sells it by card through the merchant's charge PSPs, and on
+// Solana; it does not synchronize provider catalogs.
 type CreatePriceParams struct {
-	CustomerAmount *catalog.CustomerAmount `json:"customer_amount,omitempty"`
-	// Quantity sells a recurring price per seat within its bounds.
-	Quantity    *catalog.Quantity   `json:"quantity,omitempty"`
-	ProductID   ProductID           `json:"product_id,omitzero"`
-	ProductKey  string              `json:"product_key,omitempty"`
-	ProductData *CreatePriceProduct `json:"product_data,omitempty"`
-	Key         string              `json:"key,omitempty"`
-	UnitAmount  int64               `json:"unit_amount,string"`
-	// Currency is fiat or SOL; a stablecoin is refused.
-	Currency catalog.Currency `json:"currency"`
-	// AccessDurationHours is the access window (nil: no scheduled expiry),
-	// independently of billing cadence. Credit lot expiry belongs to the product.
-	AccessDurationHours *int `json:"access_duration_hours,omitempty"`
-	// BillingIntervalHours is nil for one-time charges, or positive for recurring billing.
-	BillingIntervalHours *int `json:"billing_interval_hours,omitempty"`
-	// BillingIntervalMonths is a calendar cadence (1 to 1200), mutually exclusive with hours.
-	BillingIntervalMonths *int `json:"billing_interval_months,omitempty"`
-	// TrialUnitAmount and TrialDurationHours are a first period on other
-	// terms (0 is a free trial); set both or neither, with a recurring billing interval.
-	TrialUnitAmount    *int64 `json:"trial_unit_amount,omitempty,string"`
-	TrialDurationHours *int   `json:"trial_duration_hours,omitempty"`
-	// SellVia restricts the methods the price sells through; empty is every
-	// method the merchant has.
-	SellVia []catalog.SellVia `json:"sell_via,omitempty"`
-	// Archived creates the price retired: subscribers keep paying it, nobody
-	// new can buy it.
-	Archived bool `json:"archived,omitempty"`
-	// ExpectedRevision, for a new version of an existing key, refuses it with
-	// revision_mismatch unless the key is still at this revision.
+	ProductID        ProductID           `json:"product_id,omitzero"`
+	ProductKey       string              `json:"product_key,omitempty"`
+	ProductData      *CreatePriceProduct `json:"product_data,omitempty"`
+	Key              string              `json:"key,omitempty"`
+	Kind             catalog.PriceKind   `json:"kind"`
+	Currency         catalog.Currency    `json:"currency,omitempty"`
+	*FixedPriceTerms `json:"fixed,omitempty"`
+	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
+	Archived         bool                  `json:"archived,omitempty"`
+	// ExpectedRevision refuses the write unless the price key is at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 }
 
@@ -273,7 +255,9 @@ type CreatePriceProduct struct {
 // PSP key and names the provider's object: PlanID (an NMI recurring plan),
 // PriceID (a Stripe price), or FlexID and RecurringBillingOptionID (a CCBill
 // FlexForm). NMI and Stripe terms are read from the provider; CCBill, which
-// has no read API, declares UnitAmount, Currency and BillingIntervalHours.
+// has no read API, declares UnitAmount, Currency and BillingIntervalHours. An
+// NMI plan may declare them too, standing in, unconfirmed, while NMI does not
+// answer; NMI's own terms win once it does.
 // AccessDurationHours defaults to the verified provider service-period end;
 // explicit hours override it, and explicit null grants indefinite access. OneOff is a price
 // that does not renew. Nothing is created or edited at the provider.
@@ -317,13 +301,14 @@ type UpdatePriceParams struct {
 // are absent.
 type PriceListParams struct {
 	PageRequest
-	IDs        []PriceID        `form:"ids,comma"`
-	ProductID  ProductID        `form:"product_id"`
-	ProductKey string           `form:"product_key"`
-	Key        string           `form:"key"`
-	Currency   catalog.Currency `form:"currency"`
-	Recurring  *bool            `form:"recurring"`
-	Archived   *bool            `form:"archived"`
+	Kind       catalog.PriceKind `form:"kind"`
+	IDs        []PriceID         `form:"ids,comma"`
+	ProductID  ProductID         `form:"product_id"`
+	ProductKey string            `form:"product_key"`
+	Key        string            `form:"key"`
+	Currency   catalog.Currency  `form:"currency"`
+	Recurring  *bool             `form:"recurring"`
+	Archived   *bool             `form:"archived"`
 }
 
 // PriceKeyMovement is one point in a price key's history: from EffectiveAt

@@ -57,11 +57,11 @@ func worldDB(t *testing.T, w *world) *db.DB {
 	return database
 }
 
-// liveLeases counts the unexpired leases of kind in table.
-func liveLeases(t *testing.T, w *world, table, kind string) int {
+// liveLeases counts the unexpired run leases on key.
+func liveLeases(t *testing.T, w *world, key string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+" WHERE kind = $1 AND expires_at > now()", kind).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "run_leases"}.Sanitize()+" WHERE key = $1 AND expires_at > now()", key).Scan(&n))
 	return n
 }
 
@@ -104,7 +104,7 @@ func TestMerchantPullLease(t *testing.T) {
 		require.Len(t, held, 1, "one pull of a merchant runs at a time")
 		pull := held[0]
 		defer pull.Release()
-		require.Equal(t, 1, liveLeases(t, w, "merchant_leases", string(db.LeasePull)))
+		require.Equal(t, 1, liveLeases(t, w, db.PullLeaseKey(merchant)))
 		require.Zero(t, heldSessions(t, w), "the running pull holds a lease row, not a session")
 		other, err := reconcile.LockMerchantPull(t.Context(), worldDB(t, w), w.beta.MerchantID().UUID())
 		require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestMerchantPullLease(t *testing.T) {
 		awaitJobEvent(t, events, job.Job.ID, river.EventKindJobSnoozed)
 		pull.Release()
 		awaitJobEvent(t, events, job.Job.ID, river.EventKindJobCompleted)
-		require.Zero(t, liveLeases(t, w, "merchant_leases", string(db.LeasePull)), "the refresh released its lease")
+		require.Zero(t, liveLeases(t, w, db.PullLeaseKey(merchant)), "the refresh released its lease")
 	})
 	t.Run("OR-J38-S84/a-pull-outlives-its-lease-period-and-a-dead-holders-lease-lapses", func(t *testing.T) {
 		w := newWorld(t)
@@ -128,7 +128,7 @@ func TestMerchantPullLease(t *testing.T) {
 		const ttl = 3 * time.Second
 
 		// A long pull renews its lease.
-		long, err := database.TryMerchantLease(t.Context(), merchant, db.LeasePull, ttl)
+		long, err := database.TryPullLease(t.Context(), merchant, ttl)
 		require.NoError(t, err)
 		require.NotNil(t, long)
 		time.Sleep(3 * ttl)
@@ -141,7 +141,7 @@ func TestMerchantPullLease(t *testing.T) {
 
 		// A holder that dies stops renewing; its lease lapses on its own.
 		alive, die := context.WithCancel(t.Context())
-		dead, err := database.TryMerchantLease(alive, merchant, db.LeasePull, ttl)
+		dead, err := database.TryPullLease(alive, merchant, ttl)
 		require.NoError(t, err)
 		require.NotNil(t, dead)
 		die()

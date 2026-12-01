@@ -43,7 +43,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	require.NoError(t, err)
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sdk-compute", DisplayName: "SDK compute"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "sdk-units", billing.SetMeterParams{EventType: "sdk-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum, RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: compute.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD", PerUnit: &catalog.PerUnitPrice{UnitAmount: 10, DivideBy: 1}}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "sdk-units", billing.SetMeterParams{EventType: "sdk-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 10, DivideBy: 1}}}}, Currency: "USD"})
 	require.NoError(t, err)
 	oneUsage(t, a.alpha, billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "sdk-compute",
 		Dimensions: map[string]int64{"units": 2}, Source: "critical-sdk", SourceID: "worked-usage"})
@@ -57,7 +57,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	for i, key := range []string{"sdk-basic", "sdk-premium"} {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("sdk-plans"), TierRank: i + 1, Entitlements: []string{"subscription:read"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: []int64{10_000_000, 20_000_000}[i], Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: []int64{10_000_000, 20_000_000}[i], BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		recurring = append(recurring, price.ID)
 	}
@@ -79,7 +79,6 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: vault.URL()}
 			merchant := cfgMerchant(w.cfg, "alpha")
 			merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
-			merchant.CardVault = "nmi"
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := cards.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -144,7 +143,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 		}
 		w.WriteHeader(204)
 	})
-	mux.HandleFunc("GET /__critical/app.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, app) })
+	mux.Handle("GET /__critical/", http.StripPrefix("/__critical/", http.FileServer(http.Dir(filepath.Dir(app)))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html")

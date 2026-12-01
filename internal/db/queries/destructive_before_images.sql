@@ -18,9 +18,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ON CONFLICT (merchant_id, destructive_run_id, table_name, row_id) DO NOTHING;
 
 -- name: CaptureSubscriptionAccessBeforeImages :execrows
--- Every live access window the transition is about to revoke or bound. Evidence
--- only: the reverse never replays these, Converge re-derives access from the
--- grant log. They show which windows a bad pass closed.
+-- Every live access window the transition is about to revoke or bound. The
+-- reverse gives a bounded window its end back; a revoked or removed one is a
+-- recorded termination and stays. They show which windows a bad pass closed.
 INSERT INTO billing.destructive_run_before_images (
     merchant_id, destructive_run_id, table_name, row_id, before, captured_at
 )
@@ -85,7 +85,19 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = b.row_id
   AND s.deleted_at IS NULL;
 
--- name: RestoreSubscriptionsFromBeforeImages :execrows
+-- name: ListRestorableSubscriptionIDs :many
+-- The subscriptions RestoreSubscriptionsFromBeforeImages would restore.
+SELECT b.row_id AS id
+FROM billing.destructive_run_before_images b
+JOIN billing.subscriptions s ON s.merchant_id = b.merchant_id AND s.id = b.row_id
+WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND b.destructive_run_id = sqlc.arg(run_id)::uuid
+  AND b.table_name = 'subscriptions'
+  AND b.restored_at IS NULL
+  AND s.lifecycle_rev = b.after_lifecycle_rev
+  AND s.deleted_at IS NULL;
+
+-- name: RestoreSubscriptionsFromBeforeImages :many
 -- Re-asserts the columns an approval can move, only on rows
 -- unchanged since the run's own write: a row a renewal, cancel or payment moved
 -- later keeps its state (restoring could make a paid period due again) and its
@@ -102,7 +114,8 @@ WITH restorable AS (
       AND s.lifecycle_rev = b.after_lifecycle_rev
       -- A row prune has since tombstoned is prune's to reverse.
       AND s.deleted_at IS NULL
-    FOR UPDATE OF s
+      AND s.id = ANY(sqlc.arg(ids)::uuid[])
+    FOR NO KEY UPDATE OF s
 ), marked AS (
     UPDATE billing.destructive_run_before_images i
     SET restored_at = sqlc.arg(now)::timestamptz
@@ -120,38 +133,60 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     retry_attempts           = (b.before->>'retry_attempts')::integer,
     next_retry_at            = (b.before->>'next_retry_at')::timestamptz,
     retry_advised_at         = (b.before->>'retry_advised_at')::timestamptz,
+    resumed_at               = (b.before->>'resumed_at')::timestamptz,
     canceled_at             = (b.before->>'canceled_at')::timestamptz,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',
     deletion_scheduled_at    = (b.before->>'deletion_scheduled_at')::timestamptz,
+    provider_ended_at        = (b.before->>'provider_ended_at')::timestamptz,
     -- A correction's price and start.
     price_id                 = (b.before->>'price_id')::uuid,
     product_id               = (b.before->>'product_id')::uuid,
     access_duration_hours_snapshot   = (b.before->>'access_duration_hours_snapshot')::integer,
     provider_access_default_snapshot = (b.before->>'provider_access_default_snapshot')::boolean,
-    started_at               = (b.before->>'started_at')::timestamptz,
+    -- A start a read has settled stays: a read row always has one.
+    started_at               = COALESCE((b.before->>'started_at')::timestamptz, CASE WHEN s.provider_read_at IS NOT NULL THEN s.started_at END),
+    unverified_reason        = CASE WHEN b.before->>'status' = 'unverified'
+        THEN COALESCE(CASE WHEN s.status = 'unverified' THEN s.unverified_reason END, 'awaiting_provider') END,
+    tier_group               = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = (b.before->>'product_id')::uuid FOR SHARE),
+    row_version              = s.row_version + 1,
     updated_at               = sqlc.arg(now)::timestamptz
 FROM restorable b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND s.id = b.row_id;
+  AND s.id = b.row_id
+RETURNING s.*;
 
--- name: InvalidateAccessFromBeforeImages :execrows
--- Soft-deletes and stamps the access windows this run captured; Converge then
--- rebuilds them from the grant log (a re-derived window cannot disagree with its
--- grant, a restored one can). Left in place, a bounded but unrevoked window
--- would read as already present and block the rebuild. Uniques ignore
--- soft-deleted rows, so the rebuilt window does not collide.
+-- name: RestoreAccessEndsFromBeforeImages :many
+-- Gives the windows this run captured their end back, for the subscriptions
+-- the reverse restored: only a window still live whose end the run shortened.
+-- A revoked or removed window stays as it is.
+WITH restorable AS (
+    SELECT b.id, b.row_id, (b.before->>'ends_at')::timestamptz AS ends_at
+    FROM billing.destructive_run_before_images b
+    JOIN billing.destructive_run_before_images sub ON sub.merchant_id = b.merchant_id
+      AND sub.destructive_run_id = b.destructive_run_id AND sub.table_name = 'subscriptions'
+      AND sub.row_id::text = b.before->>'source_id' AND sub.restored_at IS NOT NULL
+    JOIN billing.product_access e ON e.merchant_id = b.merchant_id AND e.id = b.row_id
+    WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND b.destructive_run_id = sqlc.arg(run_id)::uuid
+      AND b.table_name = 'product_access'
+      AND b.restored_at IS NULL
+      AND e.revoked_at IS NULL AND e.deleted_at IS NULL
+      AND e.ends_at IS NOT NULL
+      AND (b.before->>'ends_at' IS NULL OR e.ends_at < (b.before->>'ends_at')::timestamptz)
+    FOR UPDATE OF e
+), marked AS (
+    UPDATE billing.destructive_run_before_images i
+    SET restored_at = sqlc.arg(now)::timestamptz
+    FROM restorable r
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = r.id
+)
 UPDATE billing.product_access e
-SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid,
+SET ends_at = r.ends_at,
     updated_at = sqlc.arg(now)::timestamptz
-FROM billing.destructive_run_before_images b
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND b.destructive_run_id = sqlc.arg(run_id)::uuid
-  AND b.table_name = 'product_access'
-  AND e.merchant_id = b.merchant_id
-  AND e.id = b.row_id
-  AND e.deleted_at IS NULL;
+FROM restorable r
+WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = r.row_id
+RETURNING e.id;
 
 -- name: CountBeforeImagesForRun :one
 SELECT
@@ -161,11 +196,3 @@ SELECT
 FROM billing.destructive_run_before_images
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND destructive_run_id = sqlc.arg(run_id)::uuid;
-
--- name: ResetReconciliationStateUnproven :execrows
--- After a rollback the book is incomplete: a stale fully_reconciled = true would
--- license mass retraction against it.
-UPDATE billing.reconciliation_state
-SET fully_reconciled = false, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND fully_reconciled = true;

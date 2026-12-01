@@ -11,12 +11,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
@@ -25,8 +25,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// ChargeAfterCancelFindingType is the standing finding a charge collected on
-// an already canceled subscription raises. Nothing resolves it automatically.
+// ChargeAfterCancelFindingType is the issue the engine's own charge collected
+// on an already canceled subscription raises: one finding per PSP, a record
+// per payment, cleared when its refund completes. A provider's charge is a
+// refund proposal instead (pull.charge.after_cancel).
 const ChargeAfterCancelFindingType = "life.charge_after_cancel"
 
 const chargeAfterCancelRefundKey = "charge_after_cancel"
@@ -37,9 +39,9 @@ const ChargeAfterCancelRefundWindow = 30 * 24 * time.Hour
 
 // RefundChargeAfterCancel records, in d's transaction, that payment was
 // collected on a subscription canceled before it, and queues the payment's
-// full refund. It acts once per payment: a recorded finding, whatever its
-// status, means the charge was already handled. CCBill refunds cannot target
-// a charge, so a CCBill charge raises the finding only.
+// full refund. It acts once per payment: a record of it, open or not, means
+// the charge was already handled. A charge no refund is queued
+// for (CCBill, or too old) is critical: a person refunds it.
 func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) error {
 	if d == nil || d.Pool() != nil || payment == nil {
 		return errors.New("charge-after-cancel refund requires the recording transaction")
@@ -48,9 +50,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	if _, err := d.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: payment.ID.String()}); err == nil {
-		return nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
@@ -68,8 +68,10 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if payment.SubscriptionID != nil {
 		evidence["subscription_id"] = payment.SubscriptionID.String()
 	}
-	action := "A charge landed on a subscription that was already canceled; its full refund is queued. Confirm the refund completes."
+	action := "A charge landed on a subscription that was already canceled; its full refund is queued, and this record clears when it completes."
+	severity := ""
 	if refund == "" {
+		severity = findings.SeverityCritical
 		action = "A charge landed on a subscription that was already canceled and was not refunded automatically (its rail cannot, or it is too old); refund it at the provider."
 	} else {
 		evidence["refund_intent_idempotency_key"] = refund
@@ -78,12 +80,15 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	_, err = d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
-		MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: payment.ID.String(),
-		Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
+		MerchantID: mid.UUID(), PspID: payment.PspID, FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID), Severity: severity,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	return err
 }
+
+// chargeAfterCancelSubject is a payment's record on ChargeAfterCancelFindingType.
+func chargeAfterCancelSubject(payment uuid.UUID) string { return "payment:" + payment.String() }
 
 // QueueChargeAfterCancelRefund queues, in d's transaction, the full refund of a
 // charge collected after its subscription was canceled, under key: an approved

@@ -104,30 +104,6 @@ func (q *Queries) EndPaymentMethodMandates(ctx context.Context, arg EndPaymentMe
 	return items, nil
 }
 
-const enqueueMandateRevoked = `-- name: EnqueueMandateRevoked :exec
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, occurred_at, data, dedupe_key)
-VALUES ($1::uuid, 'mandate.revoked', 'mandate', $2::uuid,
-    $3::timestamptz, $4::jsonb, 'mandate.revoked:' || $2::uuid::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueueMandateRevokedParams struct {
-	MerchantID uuid.UUID
-	MandateID  uuid.UUID
-	OccurredAt time.Time
-	Data       []byte
-}
-
-func (q *Queries) EnqueueMandateRevoked(ctx context.Context, arg EnqueueMandateRevokedParams) error {
-	_, err := q.db.Exec(ctx, enqueueMandateRevoked,
-		arg.MerchantID,
-		arg.MandateID,
-		arg.OccurredAt,
-		arg.Data,
-	)
-	return err
-}
-
 const getCitableMandateForShare = `-- name: GetCitableMandateForShare :one
 SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
@@ -528,7 +504,7 @@ type InsertMandateParams struct {
 	InitialTransactionID *string
 	NetworkTransactionID *string
 	TransactionLinkID    *string
-	AcceptedAt           time.Time
+	AcceptedAt           *time.Time
 }
 
 // billing.mandates: stored-credential agreements and their network lineage.

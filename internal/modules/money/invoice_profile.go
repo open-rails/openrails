@@ -26,7 +26,7 @@ const (
 	CollectionSendInvoice         = "send_invoice"
 )
 
-// CustomerInvoiceProfile is a payer's enterprise invoicing profile: net-N
+// CustomerInvoiceProfile is a customer's enterprise invoicing profile: net-N
 // terms, collection method and the document fields snapshotted onto every
 // invoice at finalize. Absent = zero value (due immediately,
 // charge_automatically, no document fields).
@@ -54,9 +54,9 @@ func normalizeCollectionMethod(s string) (string, error) {
 // PutInvoiceProfileTx replaces a customer's invoice profile, or with nil
 // removes it, inside the caller's merchant transaction. The caller validated
 // p and holds the customer's lock.
-func PutInvoiceProfileTx(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, p *CustomerInvoiceProfile, now time.Time) error {
+func PutInvoiceProfileTx(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, p *CustomerInvoiceProfile) error {
 	if p == nil {
-		return q.DeleteCustomerInvoiceProfile(ctx, gen.DeleteCustomerInvoiceProfileParams{MerchantID: merchantID, CustomerID: customerID})
+		return q.SetCustomerInvoiceProfile(ctx, gen.SetCustomerInvoiceProfileParams{MerchantID: merchantID, CustomerID: customerID})
 	}
 	netTerms, err := safecast.Convert[int32](p.NetTermsDays)
 	if err != nil || netTerms < 0 || int64(netTerms) > MaxInvoiceNetTermsDays {
@@ -70,22 +70,22 @@ func PutInvoiceProfileTx(ctx context.Context, q *gen.Queries, merchantID, custom
 	if err != nil {
 		return fmt.Errorf("encode invoice profile tax: %w", err)
 	}
-	contactsJSON := []byte("[]")
-	if p.BillingContacts != nil {
+	var contactsJSON []byte
+	if len(p.BillingContacts) > 0 {
 		if contactsJSON, err = json.Marshal(p.BillingContacts); err != nil {
 			return fmt.Errorf("encode invoice profile billing_contacts: %w", err)
 		}
 	}
-	return q.UpsertCustomerInvoiceProfile(ctx, gen.UpsertCustomerInvoiceProfileParams{
-		MerchantID: merchantID, CustomerID: customerID, NetTermsDays: netTerms, CollectionMethod: method,
-		PoNumber: nilIfEmpty(p.PONumber), Tax: taxJSON, BillingContacts: contactsJSON, Memo: nilIfEmpty(p.Memo), Now: now,
+	return q.SetCustomerInvoiceProfile(ctx, gen.SetCustomerInvoiceProfileParams{
+		MerchantID: merchantID, CustomerID: customerID, NetTermsDays: &netTerms, CollectionMethod: &method,
+		PoNumber: nilIfEmpty(p.PONumber), Tax: taxJSON, BillingContacts: contactsJSON, Memo: nilIfEmpty(p.Memo),
 	})
 }
 
 // InvoiceProfilesTx reads the customers' invoice profiles; one with none is
 // absent.
 func InvoiceProfilesTx(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID) (map[uuid.UUID]*CustomerInvoiceProfile, error) {
-	rows, err := q.ListInvoiceProfiles(ctx, gen.ListInvoiceProfilesParams{MerchantID: merchantID, CustomerIds: customers})
+	rows, err := q.ListCustomerInvoiceProfiles(ctx, gen.ListCustomerInvoiceProfilesParams{MerchantID: merchantID, CustomerIds: customers})
 	if err != nil {
 		return nil, err
 	}
@@ -100,19 +100,19 @@ func InvoiceProfilesTx(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	return out, nil
 }
 
-func invoiceProfileFromGen(row gen.BillingCustomerInvoiceProfile) (*CustomerInvoiceProfile, error) {
+func invoiceProfileFromGen(row gen.ListCustomerInvoiceProfilesRow) (*CustomerInvoiceProfile, error) {
 	p := &CustomerInvoiceProfile{
 		NetTermsDays:     int(row.NetTermsDays),
 		CollectionMethod: row.CollectionMethod,
 		PONumber:         derefStr(row.PoNumber),
 		Memo:             derefStr(row.Memo),
 	}
-	if err := fromJSONBC(row.Tax, &p.Tax, "customer_invoice_profiles.tax"); err != nil {
+	if err := fromJSONBC(row.Tax, &p.Tax, "customers.invoice_tax"); err != nil {
 		return nil, err
 	}
 	if len(row.BillingContacts) > 0 {
 		if err := json.Unmarshal(row.BillingContacts, &p.BillingContacts); err != nil {
-			return nil, fmt.Errorf("money: decode customer_invoice_profiles.billing_contacts: %w", err)
+			return nil, fmt.Errorf("money: decode customers.invoice_billing_contacts: %w", err)
 		}
 	}
 	return p, nil

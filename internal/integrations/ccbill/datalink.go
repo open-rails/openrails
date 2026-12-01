@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -38,16 +39,15 @@ const defaultDataLinkBaseURL = "https://datalink.ccbill.com"
 const maxDataLinkResponseBytes = 25 << 20
 
 type CCBillRecord struct {
-	TransactionType string
-	ClientAccNum    string
-	Field2          string
-	SubscriptionID  string
-	Date            string
-	Username        string
-	Email           string
-	Status          string
-	RebillDate      string
-	ExpiryDate      string
+	SubscriptionID string     `json:"subscription_id"`
+	Subaccount     string     `json:"subaccount"`
+	StartedAt      time.Time  `json:"started_at,omitzero"`
+	NextBillingAt  *time.Time `json:"next_billing_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Status         string     `json:"status"`
+	// Identity fields are used for matching and stay out of roster evidence.
+	Username string `json:"-"`
+	Email    string `json:"-"`
 }
 
 func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkClient {
@@ -127,7 +127,12 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 	}
 
 	for tries := 1; tries <= maxRetries; tries++ {
-		c.Log.InfoContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
+		c.Log.DebugContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
+		// A request's first failure warns; its retries are debug.
+		retryLevel := slog.LevelDebug
+		if tries == 1 {
+			retryLevel = slog.LevelWarn
+		}
 
 		var req *http.Request
 		req, err = http.NewRequestWithContext(ctx, "POST", apiURL, strings.NewReader(formData.Encode()))
@@ -140,7 +145,7 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 
 		resp, err = c.HTTPClient.Do(req)
 		if err != nil {
-			c.Log.WarnContext(ctx, "Request failed", "try", tries, "error", err.Error())
+			c.Log.Log(ctx, retryLevel, "Request failed", "try", tries, logx.Err(err))
 
 			if tries == maxRetries {
 				return "", fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
@@ -160,7 +165,7 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 			return "", fmt.Errorf("%w: status %d", ErrDataLinkAuth, resp.StatusCode)
 		}
 
-		c.Log.WarnContext(ctx, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
+		c.Log.Log(ctx, retryLevel, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
 
 		if tries == maxRetries {
 			resp.Body.Close()
@@ -212,6 +217,14 @@ func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]
 	var records []CCBillRecord
 	recordNumber := 0
 	skippedRecords := 0
+	// The response's first skipped record, logged once with the count.
+	firstSkipped, skipReason := 0, ""
+	skip := func(reason string) {
+		skippedRecords++
+		if firstSkipped == 0 {
+			firstSkipped, skipReason = recordNumber, reason
+		}
+	}
 
 	for {
 		record, err := reader.Read()
@@ -224,48 +237,78 @@ func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]
 
 		recordNumber++
 
-		if len(record) < 10 {
-			skippedRecords++
-			c.Log.WarnContext(ctx, "Incomplete CSV record, skipping", "record_number", recordNumber, "fields", len(record))
-			continue
-		}
-
-		ccbillRecord, err := c.parseRecord(record)
+		ccbillRecord, err := parseActiveMember(record)
 		if err != nil {
-			skippedRecords++
-			c.Log.WarnContext(ctx, "Failed to parse record, skipping", "record_number", recordNumber, "error", err.Error())
+			skip(err.Error())
 			continue
 		}
 
-		records = append(records, *ccbillRecord)
+		records = append(records, ccbillRecord)
 	}
 
-	c.Log.InfoContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
+	c.Log.DebugContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
 	if skippedRecords > 0 {
+		c.Log.WarnContext(ctx, "CSV records skipped", "skipped_records", skippedRecords, "total_records", recordNumber, "first_record_number", firstSkipped, "first_reason", skipReason)
 		return nil, fmt.Errorf("ccbill datalink response contained %d skipped records", skippedRecords)
 	}
 
 	return records, nil
 }
 
-func (c *DataLinkClient) parseRecord(record []string) (*CCBillRecord, error) {
-	subID := strings.TrimSpace(record[3])
-	if subID == "" {
-		return nil, fmt.Errorf("subscription ID is required")
+// parseActiveMember reads an ACTIVEMEMBERS row after its type and account:
+// DataLink's 26 default fields, or the 8 an account may select instead
+// (sub-account, subscription ID, timestamp, username, email, status, next
+// rebill and expire date). Any other layout is refused, never guessed.
+func parseActiveMember(row []string) (CCBillRecord, error) {
+	var username, email, status, rebill, expires int
+	switch len(row) {
+	case 28:
+		username, email, status, rebill, expires = 7, 14, 16, 22, 26
+	case 10:
+		username, email, status, rebill, expires = 5, 6, 7, 8, 9
+	default:
+		return CCBillRecord{}, fmt.Errorf("unsupported ACTIVEMEMBERS projection: %d fields", len(row))
 	}
+	if row[0] != "ACTIVEMEMBERS" || strings.TrimSpace(row[3]) == "" {
+		return CCBillRecord{}, fmt.Errorf("expected ACTIVEMEMBERS with a subscription ID")
+	}
+	record := CCBillRecord{
+		SubscriptionID: strings.TrimSpace(row[3]),
+		Subaccount:     strings.TrimSpace(row[2]),
+		Username:       strings.TrimSpace(row[username]),
+		Email:          strings.TrimSpace(row[email]),
+		Status:         strings.ToUpper(strings.TrimSpace(row[status])),
+	}
+	switch record.Status {
+	case "1", "Y", "YES", "ACTIVE", "A", "0", "N", "NO", "INACTIVE":
+	default:
+		return CCBillRecord{}, fmt.Errorf("unrecognized ACTIVEMEMBERS subscription status")
+	}
+	if record.Email != "" && !strings.Contains(record.Email, "@") {
+		return CCBillRecord{}, fmt.Errorf("invalid ACTIVEMEMBERS email")
+	}
+	start, err := activeMemberDate(row[4])
+	if err != nil {
+		return CCBillRecord{}, fmt.Errorf("invalid ACTIVEMEMBERS start date")
+	}
+	if start != nil {
+		record.StartedAt = *start
+	}
+	if record.NextBillingAt, err = activeMemberDate(row[rebill]); err != nil {
+		return CCBillRecord{}, fmt.Errorf("invalid ACTIVEMEMBERS rebill date")
+	}
+	if record.ExpiresAt, err = activeMemberDate(row[expires]); err != nil {
+		return CCBillRecord{}, fmt.Errorf("invalid ACTIVEMEMBERS expiry date")
+	}
+	return record, nil
+}
 
-	return &CCBillRecord{
-		TransactionType: record[0],
-		ClientAccNum:    record[1],
-		Field2:          record[2],
-		SubscriptionID:  subID,
-		Date:            record[4],
-		Username:        record[5],
-		Email:           record[6],
-		Status:          record[7],
-		RebillDate:      record[8],
-		ExpiryDate:      record[9],
-	}, nil
+func activeMemberDate(raw string) (*time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	at, err := ParseTime(raw)
+	return &at, err
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

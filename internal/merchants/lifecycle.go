@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -198,6 +199,9 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 	}
 	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, GroupID: groupID}); err != nil {
 		return nil, fmt.Errorf("merchants: provision %q: %w", slug, nameClaimError(err))
+	}
+	if err := eventlog.EnsureStream(ctx, gen.New(tx), id); err != nil {
+		return nil, fmt.Errorf("merchants: provision %q: %w", slug, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

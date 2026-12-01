@@ -28,6 +28,12 @@
 //     amount_authorized differs, or with a partial_payment_balance, is not a
 //     payment and stays unknown for the operator.
 //
+// Pacing (pacing.go): NMI rate-limits without publishing its limits, so every
+// request is paced per account in the process, and across instances through
+// SharePacing. A rate-limit answer (code 301, HTTP 429) processed nothing: a
+// write is ErrNotDispatched with ErrRateLimited, a read is sent again after
+// the account's backoff.
+//
 // Exactly once: every attempt to pay one period shares one order id, read
 // before any send. An engine renewal with no receipt is never re-sent: it
 // stays pending until a read or operator resolution settles it (only Stripe
@@ -48,11 +54,9 @@
 // A chargeback batch is not dated (its entries carry their sales' dates); each
 // chargeback is booked once, by its id. Subscription events only wake
 // convergence, which re-reads NMI. An unknown live schedule is adopted
-// through the billing import or parked (price_unmapped, customer_unlinked,
-// product_held, import_owned). Unverified schedules are read in batches of 50;
-// an operator refresh reads in bulk above 200. nmi_history_months holds a
-// daily read of 25 months of transaction reports, the source of `openrails nmi
-// decline-report`.
+// through the billing import, beside any subscription of its product its
+// customer holds, or parked (price_unmapped, customer_unlinked, import_owned). Unverified schedules are read in batches of 50;
+// an operator refresh reads in bulk above 200.
 //
 // The Query API's start_date and end_date select a transaction by its last
 // change, which a settlement, refund or void moves, not by when it was made.

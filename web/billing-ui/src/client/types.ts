@@ -87,26 +87,23 @@ export const priceProviderSchema = z.object({
   sync_status: z.string().nullish(),
 })
 
-/**
- * A catalog price, embedded in a product (`GET /products`): `unit_amount` of
- * `currency` for the specified access duration. A recurring price charges
- * every `billing_interval_hours` or `billing_interval_months`.
- */
-export const priceSchema = z.object({
+/** The shared identity of a catalog price, embedded in a product. */
+const priceIdentitySchema = z.object({
   id: z.string(),
   key: z.string(),
-  /** The price key's revision: every change to any of its versions. */
   revision: z.number().int().nonnegative(),
-  /** This price's terms within its key, from one. */
   version: z.number().int().nonnegative(),
   product_id: z.string(),
   archived: z.boolean(),
+  created_at: time,
+  updated_at: time,
+})
+
+const fixedPriceTermsSchema = z.object({
   unit_amount: amount,
-  /** Optional bounds for a deposit whose amount is selected before purchase. */
   customer_amount: z
     .object({ min_amount: amount, max_amount: amount })
     .nullish(),
-  currency: z.string(),
   access_duration_hours: z.number().nullable(),
   billing_interval_hours: z.number().nullable(),
   billing_interval_months: z.number().int().positive().nullish(),
@@ -116,17 +113,83 @@ export const priceSchema = z.object({
       max: z.number().int().positive(),
     })
     .nullish(),
-  solana_plan: z.string().nullish(),
   trial_unit_amount: amount.nullable(),
   trial_duration_hours: z.number().nullable(),
-  /** The methods one of ours sells through (`card`, `solana`); null: every method. */
   sell_via: z.array(z.string()).nullish(),
-  /** Set on a provider price: the PSP that owns and runs it. Null: ours. */
-  provider: priceProviderSchema.nullish(),
-  created_at: time,
-  updated_at: time,
 })
+
+const fixedPriceSchema = priceIdentitySchema.extend({
+  kind: z.literal("fixed"),
+  currency: z.string(),
+  fixed: fixedPriceTermsSchema,
+  provider: priceProviderSchema.nullish(),
+  solana_plan: z.string().nullish(),
+})
+
+const meteredPriceSchema = priceIdentitySchema.extend({
+  kind: z.literal("metered"),
+  currency: z.string().optional(),
+  provider: z.null().optional(),
+  solana_plan: z.null().optional(),
+  metered: z.object({
+    meter: z.string(),
+    filter: z.record(z.string(), z.array(z.string())).optional(),
+    allowance: z.object({ included: z.number().optional() }).optional(),
+    pricing: z.object({
+      model: z.enum(["per_unit", "tiered", "package", "dynamic"]),
+      per_unit: z
+        .object({
+          unit_amount: amount.optional(),
+          divide_by: z.number().optional(),
+          round: z.enum(["down", "half_up", "up"]).optional(),
+          maximum_amount: amount.optional(),
+          matrix: z
+            .object({
+              dimension: z.string(),
+              cells: z
+                .record(
+                  z.string(),
+                  z.object({
+                    unit_amount: amount,
+                    maximum_amount: amount.optional(),
+                  })
+                )
+                .nullable(),
+            })
+            .optional(),
+        })
+        .optional(),
+      tiered: z
+        .object({
+          mode: z.enum(["graduated", "volume"]).optional(),
+          tiers: z
+            .array(
+              z.object({
+                up_to: z.number().nullable(),
+                unit_amount: amount.optional(),
+                flat_amount: amount.optional(),
+              })
+            )
+            .optional(),
+        })
+        .optional(),
+      package: z
+        .object({
+          amount: amount.optional(),
+          package_size: z.number().optional(),
+          free_units: z.number().optional(),
+        })
+        .optional(),
+    }),
+  }),
+})
+
+export const priceSchema = z.discriminatedUnion("kind", [
+  fixedPriceSchema,
+  meteredPriceSchema,
+])
 export type Price = z.infer<typeof priceSchema>
+export type FixedPrice = z.infer<typeof fixedPriceSchema>
 
 export const subscriptionProductSchema = z.object({
   id: z.string(),
@@ -221,7 +284,7 @@ export const subscriptionSchema = z.object({
   access: z.object({ starts_at: time, ends_at: time.nullish() }).nullish(),
   /** Null unless the subscription is `past_due` or `awaiting_method`. */
   dunning: subscriptionDunningSchema.nullish(),
-  price: priceSchema.nullish(),
+  price: fixedPriceSchema.nullish(),
   product: subscriptionProductSchema.nullish(),
   /** The change waiting for the next renewal, with its price and product. */
   scheduled_change: z
@@ -231,7 +294,7 @@ export const subscriptionSchema = z.object({
       effective_at: time,
       /** `change | migration` */
       source: z.string(),
-      price: priceSchema.nullish(),
+      price: fixedPriceSchema.nullish(),
       product: subscriptionProductSchema.nullish(),
     })
     .nullish(),
@@ -282,6 +345,8 @@ export const paymentMethodSchema = z.object({
   billing_details: billingDetailsSchema.nullish(),
   /** Kept for one-click buys; a card stored only for a subscription is not. */
   reusable: z.boolean().nullish(),
+  /** Carries an agreement a new default can cite; absent from older servers. */
+  default_eligible: z.boolean().nullish(),
   health: z
     .object({
       /** `valid | expiring_soon | expired` */
@@ -636,15 +701,14 @@ export const balanceSchema = z.object({
 export type Balance = z.infer<typeof balanceSchema>
 
 /**
- * The low-balance line a balance is judged at: the customer is told when what
- * it may spend is under the larger of `amount` and its burn rate times
- * `runway_hours`. `source` is `customer`, `merchant` or `default`.
+ * The low-balance line a balance is judged at: the customer is told once what
+ * it may spend is at or under `amount` ("0" is none). `source` is `customer`,
+ * `merchant` or `none`.
  */
 export const lowBalanceLineSchema = z.object({
   currency: z.string(),
   amount: amount,
-  runway_hours: z.number().int(),
-  source: z.enum(["customer", "merchant", "default"]),
+  source: z.enum(["customer", "merchant", "none"]),
 })
 export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 
@@ -766,7 +830,7 @@ export type SubscriptionChangePreview = z.infer<
 /** A price the subscription can change to now, with the change's preview. */
 export const subscriptionChangeOptionSchema = z.object({
   product: subscriptionProductSchema,
-  price: priceSchema,
+  price: fixedPriceSchema,
   preview: subscriptionChangePreviewSchema,
 })
 export type SubscriptionChangeOption = z.infer<
@@ -891,7 +955,10 @@ export const publicConfigSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
   captcha: captchaConfigSchema.nullish(),
-  usage: z.boolean().nullish().transform((v) => v ?? true),
+  usage: z
+    .boolean()
+    .nullish()
+    .transform((v) => v ?? true),
 })
 export type PublicConfig = z.infer<typeof publicConfigSchema>
 

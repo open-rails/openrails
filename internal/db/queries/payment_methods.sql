@@ -189,22 +189,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND NOT COALESCE(park_reason LIKE 'removed:%', false)
   AND id <> sqlc.arg(exclude_id);
 
--- name: GetPaymentMethodByRailInstrument :one
--- #297: resolve the stored instrument for a charge that only knows the rail
--- handles (purchase intents carry vault/billing ids, not the local row id).
--- One-vault-per-card minting (#682) makes rail_customer_ref alone decisive for
--- NMI; the method-ref predicate narrows within shared (imported) vaults and is
--- skipped when either side has no billing id.
-SELECT * FROM billing.payment_methods pm
-WHERE pm.merchant_id = sqlc.arg(merchant_id) AND pm.psp_id = sqlc.arg(psp_id)::uuid
-  AND pm.rail = sqlc.arg(rail)
-  AND pm.rail_customer_ref = sqlc.arg(rail_customer_ref)::text
-  AND (pm.rail_method_ref = sqlc.arg(rail_method_ref)::text
-       OR sqlc.arg(rail_method_ref)::text = ''
-       OR pm.rail_method_ref IS NULL)
-ORDER BY pm.created_at
-LIMIT 1;
-
 -- name: GetPaymentMethodByFingerprint :one
 -- #795: dedup lookup — an intent whose fingerprint matches a stored instrument
 -- reuses that instrument instead of minting a duplicate. Scoped by the
@@ -242,6 +226,23 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND park_reason IS NULL
 RETURNING id, customer_id, psp_id;
 
+-- name: ParkNMIVaultPaymentMethod :execrows
+-- A PSP-held NMI card whose vault NMI confirms is gone parks: charges on it
+-- answer payment_method_stale until the customer adds a card. Keyed on the
+-- card and the vault its sale named; an already-parked card keeps its first
+-- park.
+UPDATE billing.payment_methods SET
+    park_reason = 'nmi_vault_missing',
+    parked_at = now(),
+    updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND rail = 'nmi'
+  AND custodian = 'psp'
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text
+  AND park_reason IS NULL;
+
 -- name: ListVaultPaymentMethods :many
 -- #1115: the stored cards on one NMI vault of one PSP.
 SELECT * FROM billing.payment_methods
@@ -260,13 +261,6 @@ FOR UPDATE;
 -- keeps each ref an index condition.
 SELECT id, customer_id, rail FROM billing.payment_methods
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL
-  AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
-  AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
-
--- name: GetPaymentMethodByPSPRailRefs :one
--- GetPaymentMethodByPSPRefs on one rail.
-SELECT id, customer_id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL AND rail = sqlc.arg(rail)::text
   AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
   AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
 

@@ -28,13 +28,14 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     period_starts_at DateTime64(6, 'UTC'),
     dimensions Map(LowCardinality(String), Int64),
     metadata String CODEC(ZSTD(3)),
+    redacted UInt8,
     amount Int64,
     stated Nullable(Int64),
     charged Int64,
     forgiven Int64,
     charges Nested(meter LowCardinality(String), cell String, print LowCardinality(String), quantity Int64, stated Int64),
     limits Nested(key String, window_starts_at DateTime64(6, 'UTC'), window_ends_at Nullable(DateTime64(6, 'UTC')), units Int64)
-) ENGINE = ReplacingMergeTree
+) ENGINE = ReplacingMergeTree(redacted)
 PARTITION BY toYYYYMM(occurred_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(occurred_at) + INTERVAL 100 DAY;
@@ -48,17 +49,19 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     limit_key String,
     window_starts_at DateTime64(6, 'UTC'),
     window_ends_at Nullable(DateTime64(6, 'UTC')),
-    units Int64
-) ENGINE = SummingMergeTree(units)
-ORDER BY (merchant_id, customer_id, limit_key, window_starts_at)
+    units Int64,
+    event_id UUID,
+    contribution Int64
+) ENGINE = ReplacingMergeTree
+ORDER BY (merchant_id, customer_id, limit_key, window_starts_at, event_id, contribution)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 61 DAY DELETE WHERE window_ends_at IS NOT NULL
 SETTINGS index_granularity = 1024;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_mv TO {database}.limit_usage AS
 SELECT merchant_id, customer_id, limits.key AS limit_key, limits.window_starts_at AS window_starts_at,
-       limits.window_ends_at AS window_ends_at, limits.units AS units
+       limits.window_ends_at AS window_ends_at, limits.units AS units, event_id, toInt64(item) AS contribution
 FROM {database}.usage_events
-ARRAY JOIN limits;
+ARRAY JOIN limits, arrayEnumerate(limits.key) AS item;
 
 -- Quantities per pricing period and meter cell, by card print: what a
 -- period's price is taken from.

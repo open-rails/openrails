@@ -13,9 +13,13 @@ import type {
   QueryMetricsParams,
 } from "#orck/admin/lib/api/metrics"
 
+import { plainName } from "./names"
+
 export type Direction = "up_is_good" | "down_is_good" | "neutral"
 
 export interface Registry {
+  // loaded: the schema has been read; until then nothing is known of any measure.
+  loaded: boolean
   measures: MetricsMeasure[]
   measure: (name: string) => MetricsMeasure | undefined
   // direction is which way a change of the measure is good news.
@@ -28,6 +32,9 @@ export interface Registry {
   values: (measures: string[], dim: string) => string[] | null
   // takesCurrency: every measure of the query may be filtered by currency.
   takesCurrency: (query: QueryMetricsParams) => boolean
+  // perProduct: every named measure counts each product's customers apart,
+  // so products' figures are never summed.
+  perProduct: (measures: string[]) => boolean
 }
 
 export function registry(schema?: MetricsSchema): Registry {
@@ -40,6 +47,7 @@ export function registry(schema?: MetricsSchema): Registry {
     return (first ?? []).filter((d) => rest.every((r) => r.includes(d)))
   }
   return {
+    loaded: schema !== undefined,
     measures: schema?.measures ?? [],
     measure: (name) => byName.get(name),
     direction: (name) =>
@@ -57,6 +65,9 @@ export function registry(schema?: MetricsSchema): Registry {
     },
     takesCurrency: (query) =>
       query.measures.length > 0 && dims(query.measures).includes("currency"),
+    perProduct: (measures) =>
+      measures.length > 0 &&
+      measures.every((m) => byName.get(m)?.per_product === true),
   }
 }
 
@@ -70,6 +81,7 @@ export function useRegistry(): Registry {
 const ACRONYMS: Record<string, string> = {
   psp: "PSP",
   mrr: "MRR",
+  cmrr: "CMRR",
   nrr: "NRR",
   grr: "GRR",
   arpa: "ARPA",
@@ -77,11 +89,14 @@ const ACRONYMS: Record<string, string> = {
   vamp: "VAMP",
   ecm: "ECM",
   bin: "BIN",
+  nmi: "NMI",
 }
 
-// measureLabel names a measure or column for people: mrr_movements reads
-// "MRR movements".
+// measureLabel names a measure or column for people: its plain name
+// (names.ts), else its code in words (nmi_history reads "NMI history").
 export function measureLabel(name: string): string {
+  const plain = plainName(name)
+  if (plain) return plain
   const words = name
     .split("_")
     .filter(Boolean)

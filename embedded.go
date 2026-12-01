@@ -184,8 +184,7 @@ type Probe struct {
 // OpenRails job runs past its timeout, no fleet on the database has queued
 // the hourly billing pass within a day and its timeout, a pass this fleet
 // queued has not run to its end in that time, or its last one found
-// renewals, retries, balance watches, delinquency or usage billing a day
-// overdue.
+// renewals, retries, credit expiry or usage billing a day overdue.
 func (e *Engine) Probes() []Probe {
 	var out []Probe
 	for _, p := range e.engine.Probes() {
@@ -265,8 +264,7 @@ func (e *Engine) RiverJobs() riverhelpers.Contribution {
 }
 
 // QueueBilling and QueuePSPImport name the billing and PSP import queues.
-// RiverJobs also adds the provider_refresh queue for operator requests and the
-// nmi_history queue for NMI reporting reads.
+// RiverJobs also adds the provider_refresh queue for operator requests.
 // Hosts may set concurrency in the shared River config.
 const (
 	QueueBilling   = "billing"

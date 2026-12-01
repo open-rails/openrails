@@ -2,8 +2,6 @@ import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminContext } from "#orck/admin/context"
 import { useAdminServices } from "#orck/admin/context"
 import * as React from "react"
-import { HugeiconsIcon } from "@hugeicons/react"
-import { Cancel01Icon } from "@hugeicons/core-free-icons"
 import { useSearchParams } from "#orck/admin/router"
 
 import { useForm } from "@tanstack/react-form"
@@ -25,6 +23,7 @@ import {
 } from "#orck/admin/components/ui/dialog"
 import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
+import { Switch } from "#orck/admin/components/ui/switch"
 import {
   Select,
   SelectContent,
@@ -47,33 +46,35 @@ import {
   TabsTrigger,
 } from "#orck/admin/components/ui/tabs"
 import type {
-  Customer,
   MerchantConfigurationState,
   PSP,
   PSPCredential,
   RailDefinition,
+  UpdatePSPParams,
 } from "#orck/client/generated/wire"
-import {
-  amountFromInput,
-  currencyScale,
-  customerName,
-  formatDate,
-  formatNativeAmount,
-} from "#orck/admin/lib/format"
+import { formatDate } from "#orck/admin/lib/format"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import { CustomerSearch } from "#orck/admin/components/customer-search"
-import { OPENRAILS_CURRENCY_SCALES } from "#orck/client/generated/currencies"
 
 import { ApiError } from "#orck/admin/lib/api/client"
 
 import {
   settingsTab,
-  useAdminArea,
-  useAdminUpdates,
   useMerchantConfig,
   useMerchantConfigEdits,
 } from "#orck/admin/lib/capabilities"
 import { useConfigurationEdit } from "./configuration-edit"
+import {
+  RAIL_NAMES,
+  cardStorageLabel,
+  credentialLabel,
+  environmentLabel,
+  overlapSlot,
+  pspAccount,
+  pspStatus,
+  pspSubtitle,
+  railName,
+  toneClass,
+} from "#orck/admin/lib/psp-words"
 import {
   EditActions,
   ReadOnlyNotice,
@@ -82,6 +83,8 @@ import {
 } from "./setting-fields"
 import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
+import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
+import { ControlsCard } from "./controls"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.
@@ -93,11 +96,17 @@ export function SettingsPage() {
   // back button steps through tabs the way it looks like it should.
   const [params, setParams] = useSearchParams()
   const config = useMerchantConfig()
-  const admin = useAdminArea()
-  const hosted = useAdminContext().props.settingsTabs ?? []
-  const values = hosted.map((h) => h.value)
-  const first = settingsTab(null, config, admin, values)
-  const tab = settingsTab(params.get("tab"), config, admin, values)
+  const hosted = useAdminContext().host.settingsTabs ?? []
+  const usage = useUsageBillingShown()
+  const values = [...(usage ? ["usage"] : []), ...hosted.map((h) => h.value)]
+  const first = settingsTab(null, config, values)
+  const tab = settingsTab(params.get("tab"), config, values)
+  if (!config && !hosted.length)
+    return (
+      <p className="text-sm text-muted-foreground">
+        <AdminMessage id={"Settings are the merchant's configuration; your role does not include it."} />
+      </p>
+    )
 
   return (
     <Tabs
@@ -130,9 +139,9 @@ export function SettingsPage() {
               <AdminMessage id={"PSPs"} />
             </TabsTrigger>
           )}
-          {admin && (
-            <TabsTrigger value="customer-controls" className={LINE_TAB}>
-              <AdminMessage id={"Customer controls"} />
+          {usage && (
+            <TabsTrigger value="usage" className={LINE_TAB}>
+              <AdminMessage id={"Usage billing"} />
             </TabsTrigger>
           )}
           {hosted.map((h) => (
@@ -157,9 +166,9 @@ export function SettingsPage() {
           <PSPsTab />
         </TabsContent>
       )}
-      {admin && (
-        <TabsContent value="customer-controls">
-          <CustomerControlsTab />
+      {usage && (
+        <TabsContent value="usage">
+          <UsageBillingTab />
         </TabsContent>
       )}
       {hosted.map((h) => (
@@ -528,6 +537,7 @@ export function PSPsTab() {
 
   const psps = useQuery(adminQueries.psps())
   const rails = useQuery(adminQueries.rails())
+  const vaults = useQuery(adminQueries.custodians())
   const edits = useMerchantConfigEdits()
   if (psps.isPending || rails.isPending)
     return (
@@ -537,10 +547,14 @@ export function PSPsTab() {
     )
 
   const railDefinitions = rails.data ?? []
+  const vaultKinds: Record<string, string> = Object.fromEntries(
+    (vaults.data?.data ?? []).map((v) => [v.key, v.kind])
+  )
 
   return (
     <div className="grid gap-6">
       <ReadOnlyNotice />
+      <ControlsCard />
       <section className="grid gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="grid gap-1">
@@ -570,7 +584,9 @@ export function PSPsTab() {
           <Table className="min-w-[44rem]">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">PSP</TableHead>
+                <TableHead className="text-muted-foreground">
+                  <AdminMessage id={"Payment account"} />
+                </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Environment"} />
                 </TableHead>
@@ -578,7 +594,10 @@ export function PSPsTab() {
                   <AdminMessage id={"Credentials"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"State"} />
+                  <AdminMessage id={"Status"} />
+                </TableHead>
+                <TableHead className="text-muted-foreground">
+                  <AdminMessage id={"Takes new payments"} />
                 </TableHead>
                 {edits && (
                   <TableHead className="text-right text-muted-foreground">
@@ -593,6 +612,7 @@ export function PSPsTab() {
                   key={psp.id}
                   psp={psp}
                   railDefinitions={railDefinitions}
+                  vaultKinds={vaultKinds}
                   edits={edits}
                 />
               ))}
@@ -607,17 +627,20 @@ export function PSPsTab() {
 
 // Credentials are write-only: a PSP shows whether each is set, never a value.
 function credentialTitle(c: PSPCredential) {
-  if (c.validated_at) return `Validated ${formatDate(c.validated_at)}`
-  return c.configured ? "Configured" : "Not configured"
+  if (c.validated_at)
+    return `Set; the provider last accepted it ${formatDate(c.validated_at)}`
+  return c.configured ? "Set" : c.required ? "Not set: required" : "Not set"
 }
 
 function PSPRow({
   psp,
   railDefinitions,
+  vaultKinds,
   edits,
 }: {
   psp: PSP
   railDefinitions: RailDefinition[]
+  vaultKinds: Record<string, string>
   edits: boolean
 }) {
   const {
@@ -634,9 +657,46 @@ function PSPRow({
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const [confirmLastOpen, setConfirmLastOpen] = React.useState(false)
   const confirm = useConfirm()
+  const [now] = React.useState(() => Date.now())
   const definition = railDefinitions.find((d) => d.rail === psp.rail)
-  const railName = definition?.display_name ?? psp.rail
-  const credentials = psp.credentials ?? {}
+  const credentials = Object.entries(psp.credentials ?? {}).filter(
+    ([name]) => !overlapSlot(name)
+  )
+  const overlap =
+    psp.webhook_overlap_expires_at &&
+    new Date(psp.webhook_overlap_expires_at).getTime() > now
+  const status = pspStatus(psp)
+  const account = pspAccount(psp)
+  // New payments on or off: off, its subscriptions still renew, and refunds
+  // and webhooks still work. Turning one off asks first.
+  const setNewPayments = async (on: boolean) => {
+    if (
+      !on &&
+      !(await confirm({
+        title: `Stop new payments through ${psp.key}?`,
+        description: adminText(NEW_PAYMENTS_OFF),
+        confirmLabel: adminText("Stop new payments"),
+      }))
+    )
+      return
+    try {
+      await updatePSP.mutateAsync({
+        id: psp.id,
+        psp: { takes_new_payments: on, expected_revision: psp.revision },
+      })
+      toast.success(
+        on
+          ? `${psp.key} takes new payments`
+          : `${psp.key} takes no new payments`
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${psp.key}`)
+        return
+      }
+      toastApiError(err, "Change new payments")
+    }
+  }
   // Archive exactly this PSP (#655). It never contacts the provider, so a
   // terminated account archives too. The rail's last active PSP needs an
   // explicit confirmation.
@@ -646,7 +706,7 @@ function PSPRow({
       !(await confirm({
         title: `Archive ${psp.key}?`,
         description:
-          "New purchase stops routing to it. Existing subscriptions, refunds and webhooks keep using it.",
+          "New payments stop using it. Existing subscriptions, refunds and webhooks keep using it.",
         confirmLabel: "Archive PSP",
       }))
     )
@@ -675,29 +735,52 @@ function PSPRow({
     }
   }
   return (
-    <TableRow className={psp.archived ? "opacity-60" : undefined}>
+    <TableRow
+      className={psp.archived ? "opacity-60" : undefined}
+      data-psp={psp.key}
+    >
       <TableCell className="py-3">
         <div className="grid min-w-0 leading-tight">
           <span className="font-medium">{psp.key}</span>
-          <span className="truncate text-xs text-muted-foreground">
-            {railName} · {pspAccount(psp)}
+          <span
+            className="truncate text-xs text-muted-foreground"
+            title={account.full}
+            data-testid="psp-account"
+          >
+            {pspSubtitle(psp)}
           </span>
+          {(psp.card_storage_options?.length ?? 0) > 0 && (
+            <span
+              className="truncate text-xs text-muted-foreground"
+              data-testid="psp-card-storage"
+            >
+              <AdminMessage id={"Card storage: "} />
+              {adminText(cardStorageLabel(psp.rail, psp.custodian, vaultKinds))}
+            </span>
+          )}
         </div>
       </TableCell>
-      <TableCell className="py-3 capitalize">{psp.environment}</TableCell>
       <TableCell className="py-3">
-        {Object.keys(credentials).length > 0 ? (
+        {environmentLabel(psp.environment)}
+      </TableCell>
+      <TableCell className="py-3">
+        {credentials.length > 0 ? (
           <span className="flex flex-wrap gap-1">
-            {Object.entries(credentials).map(([name, credential]) => (
+            {credentials.map(([name, credential]) => (
               <Badge
                 key={name}
                 variant="secondary"
                 className={
-                  credential.configured ? "" : "bg-held-surface text-held"
+                  credential.configured
+                    ? ""
+                    : credential.required
+                      ? "bg-held-surface text-held"
+                      : "text-muted-foreground"
                 }
-                title={credentialTitle(credential)}
+                title={adminText(credentialTitle(credential))}
               >
-                {name}
+                {adminText(credentialLabel(name))}:{" "}
+                {adminText(credential.configured ? "Set" : "Not set")}
               </Badge>
             ))}
           </span>
@@ -706,36 +789,62 @@ function PSPRow({
             <AdminMessage id={"None required"} />
           </span>
         )}
+        {overlap && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            <AdminMessage id={"The previous webhook secret is still accepted until "} />
+            {formatDate(psp.webhook_overlap_expires_at)}
+          </p>
+        )}
       </TableCell>
       <TableCell className="py-3">
-        {psp.archived && psp.open_obligations === 0 ? (
-          <Badge variant="secondary">
-            <AdminMessage id={"archived"} />
-          </Badge>
-        ) : psp.archived ? (
-          <Badge variant="secondary" className="bg-held-surface text-held">
-            <AdminMessage id={"draining ("} />
-            {psp.open_obligations})
-          </Badge>
+        <Badge
+          variant="secondary"
+          className={toneClass[status.tone]}
+          data-testid="psp-status"
+        >
+          {adminText(status.label)}
+        </Badge>
+        {status.reason && (
+          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+            {adminText(status.reason)}
+          </p>
+        )}
+      </TableCell>
+      <TableCell className="py-3" data-testid="psp-new-payments">
+        {psp.archived ? (
+          <span className="text-sm text-muted-foreground">
+            <AdminMessage id={"Off"} />
+          </span>
         ) : (
-          <Badge
-            variant="secondary"
-            className="bg-settled-surface text-settled"
-          >
-            <AdminMessage id={"active"} />
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Switch
+              aria-label={`${psp.key} ${adminText("takes new payments")}`}
+              checked={psp.takes_new_payments}
+              disabled={!edits || updatePSP.isPending}
+              onCheckedChange={(on) => void setNewPayments(on)}
+            />
+            <span className="text-sm">
+              {adminText(psp.takes_new_payments ? "On" : "Off")}
+            </span>
+          </div>
+        )}
+        {!psp.archived && !psp.takes_new_payments && (
+          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+            {adminText(NEW_PAYMENTS_OFF)}
+          </p>
         )}
       </TableCell>
       {edits && (
         <TableCell className="py-3 text-right">
           {!psp.archived && (
             <div className="flex justify-end gap-2">
-              <RotateCredentialsDialog
+              <EditPSPDialog
                 key={`${selectedMerchant() ?? ""}:${psp.id}`}
                 psp={psp}
-                credentialKeys={
-                  definition?.credential_keys ?? Object.keys(credentials)
-                }
+                vaultKinds={vaultKinds}
+                credentialKeys={(
+                  definition?.credential_keys ?? Object.keys(psp.credentials ?? {})
+                ).filter((name) => !overlapSlot(name))}
               />
               <Button
                 variant="outline"
@@ -748,9 +857,9 @@ function PSPRow({
               <TypedConfirmDialog
                 open={confirmLastOpen}
                 onOpenChange={setConfirmLastOpen}
-                title={`Archive the last active ${railName} PSP?`}
+                title={`Archive the last active ${railName(psp.rail)} PSP?`}
                 description={adminText(
-                  "New purchase on this rail is refused until another PSP is armed. Existing subscriptions, refunds and webhooks keep using this one."
+                  "New payments on this provider are refused until another of its accounts is active. Existing subscriptions, refunds and webhooks keep using this one."
                 )}
                 confirmationWord="ARCHIVE"
                 actionLabel="Archive PSP"
@@ -764,15 +873,38 @@ function PSPRow({
   )
 }
 
-// RotateCredentialsDialog writes new credentials; the current ones are never
-// shown. The provider checks the new ones before anything is stored, so a
-// rejected credential changes nothing. The edit names the revision read when
-// the dialog opened, and secret fields clear whenever it closes.
-export function RotateCredentialsDialog({
+const NEW_PAYMENTS_OFF =
+  "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
+
+// Public settings a PSP's rail takes, readable and editable.
+const PUBLIC_SETTINGS: Record<
+  string,
+  { key: "tokenization_key" | "publishable_key"; label: string; hint: string }
+> = {
+  nmi: {
+    key: "tokenization_key",
+    label: "Tokenization key",
+    hint: "NMI's public Collect.js key, for the card form.",
+  },
+  stripe: {
+    key: "publishable_key",
+    label: "Publishable key",
+    hint: "Stripe's public key, for the card form. It starts with pk_.",
+  },
+}
+
+// EditPSPDialog edits one PSP: its account is fixed, its public settings are
+// shown and editable, its secrets are write-only. The provider checks new
+// credentials before anything is saved, so one it refuses changes nothing.
+// The edit names the revision read when the dialog opened, and secret fields
+// clear whenever it closes.
+export function EditPSPDialog({
   psp,
+  vaultKinds,
   credentialKeys,
 }: {
   psp: PSP
+  vaultKinds: Record<string, string>
   credentialKeys: string[]
 }) {
   const {
@@ -783,7 +915,7 @@ export function RotateCredentialsDialog({
     selectedMerchant,
   } = useAdminServices()
 
-  const { id: adminId } = useAdminUI()
+  const { id: adminId, text } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
@@ -791,20 +923,32 @@ export function RotateCredentialsDialog({
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const credentials = psp.credentials ?? {}
+  const setting = PUBLIC_SETTINGS[psp.rail]
+  const current = setting ? (psp[setting.key] ?? "") : ""
+  const storageOptions = psp.card_storage_options ?? []
+  const storage = psp.custodian ?? ""
   const form = useForm({
-    defaultValues: { credentials: {} as Record<string, string> },
+    defaultValues: {
+      setting: current,
+      storage,
+      credentials: {} as Record<string, string>,
+    },
     onSubmit: async ({ value }) => {
       const supplied = Object.fromEntries(
         Object.entries(value.credentials).filter(([, item]) => item.trim())
       )
+      const changed = setting && value.setting.trim() !== current
       try {
         if ((selectedMerchant() ?? "") !== merchant)
           throw new Error("Merchant changed; reopen this form")
-        await updatePSP.mutateAsync({
-          id: psp.id,
-          psp: { expected_revision: revision.current, credentials: supplied },
-        })
-        toast.success(`${psp.key} credentials validated and rotated`)
+        const params: UpdatePSPParams = {
+          expected_revision: revision.current,
+          credentials: supplied,
+        }
+        if (setting && changed) params[setting.key] = value.setting.trim()
+        if (value.storage !== storage) params.custodian = value.storage
+        await updatePSP.mutateAsync({ id: psp.id, psp: params })
+        toast.success(`${psp.key} saved`)
         close(false)
       } catch (err) {
         if (err instanceof ApiError && err.revisionMismatch) {
@@ -812,7 +956,7 @@ export function RotateCredentialsDialog({
           close(false)
           return
         }
-        toastApiError(err, "Rotate credentials")
+        toastApiError(err, "Edit PSP")
       } finally {
         updatePSP.reset()
       }
@@ -824,28 +968,36 @@ export function RotateCredentialsDialog({
     if (next) revision.current = psp.revision
     setOpen(next)
   }
+  const identity: [string, string][] = [
+    ["Provider", railName(psp.rail)],
+    ["Environment", environmentLabel(psp.environment)],
+    ...Object.entries(ACCOUNT_FIELDS)
+      .filter(([name]) => psp[name as keyof PSP])
+      .map(
+        ([name, field]) =>
+          [field.label, String(psp[name as keyof PSP])] as [string, string]
+      ),
+  ]
 
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <AdminMessage id={"Rotate"} />
+            <AdminMessage id={"Edit"} />
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
           <DialogTitle>
-            <AdminMessage id={"Rotate "} />
+            <AdminMessage id={"Edit "} />
             {psp.key}
-            <AdminMessage id={" credentials · "} />
-            {pspAccount(psp)}
           </DialogTitle>
           <DialogDescription>
             <AdminMessage
               id={
-                "Current credentials are never shown. A new one is validated against the live provider before it is stored; if that check fails, nothing is written. Leave a field blank to keep the credential it holds now."
+                "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
               }
             />
           </DialogDescription>
@@ -856,22 +1008,97 @@ export function RotateCredentialsDialog({
             event.stopPropagation()
             void form.handleSubmit()
           }}
-          className="grid gap-4"
+          className="grid gap-5"
         >
+          <section className="grid gap-2" data-testid="psp-identity">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              {identity.map(([label, value]) => (
+                <React.Fragment key={label}>
+                  <dt className="text-muted-foreground">{text(label)}</dt>
+                  <dd className="font-mono break-all">{value}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+            <p className="text-xs text-muted-foreground">
+              <AdminMessage
+                id={
+                  "To use a different account, add a new PSP and archive this one."
+                }
+              />
+            </p>
+          </section>
+          {setting && (
+            <form.Field name="setting">
+              {(field) => (
+                <Field
+                  label={setting.label}
+                  hint={setting.hint}
+                  id={`edit-${psp.id}-setting`}
+                >
+                  <Input
+                    id={adminId(`edit-${psp.id}-setting`)}
+                    autoComplete="off"
+                    value={field.state.value}
+                    onChange={(event) => field.handleChange(event.target.value)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+          )}
+          {storageOptions.length > 0 && (
+            <form.Field name="storage">
+              {(field) => (
+                <Field
+                  label={text("Card storage")}
+                  hint={text(
+                    "Changing this moves no saved card; existing cards and subscriptions keep where they are."
+                  )}
+                  id={`edit-${psp.id}-storage`}
+                >
+                  {storageOptions.length > 1 ? (
+                    <select
+                      id={adminId(`edit-${psp.id}-storage`)}
+                      className="rounded-md border bg-background p-2 text-sm"
+                      value={field.state.value}
+                      onChange={(event) => field.handleChange(event.target.value)}
+                    >
+                      {storageOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {text(cardStorageLabel(psp.rail, option, vaultKinds))}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-sm" id={adminId(`edit-${psp.id}-storage`)}>
+                      {text(cardStorageLabel(psp.rail, storage, vaultKinds))}
+                    </p>
+                  )}
+                </Field>
+              )}
+            </form.Field>
+          )}
           <form.Field name="credentials">
             {(field) => (
-              <div className="grid gap-3">
+              <div className="grid gap-3" data-testid="psp-secrets">
                 {credentialKeys.map((name) => {
-                  const current = credentials[name]
+                  const slot = credentials[name]
+                  const set = !!slot?.configured
                   return (
-                    <Field key={name} label={name} id={`rot-${psp.id}-${name}`}>
+                    <Field
+                      key={name}
+                      label={credentialLabel(name)}
+                      id={`edit-${psp.id}-${name}`}
+                    >
+                      <p className="text-xs text-muted-foreground">
+                        {text(set ? "Set" : slot?.required ? "Not set: required" : "Not set")}
+                        {slot?.validated_at &&
+                          `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
+                      </p>
                       <Input
-                        id={adminId(`rot-${psp.id}-${name}`)}
+                        id={adminId(`edit-${psp.id}-${name}`)}
                         type="password"
                         autoComplete="new-password"
-                        placeholder={
-                          current?.configured ? "unchanged" : "not configured"
-                        }
+                        placeholder={text(set ? "Leave blank to keep" : "")}
                         value={field.state.value[name] ?? ""}
                         onChange={(event) =>
                           field.handleChange({
@@ -880,21 +1107,11 @@ export function RotateCredentialsDialog({
                           })
                         }
                       />
-                      {current?.validated_at && (
-                        <p className="text-xs text-muted-foreground">
-                          <AdminMessage id={"Last validated "} />
-                          {formatDate(current.validated_at)}
-                        </p>
-                      )}
                     </Field>
                   )
                 })}
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage
-                    id={
-                      "Once this succeeds, the new credential is used for the next charge and every one after it. Previous webhook signing secrets remain accepted while their required overlap is active."
-                    }
-                  />
+                  <AdminMessage id={"Saved values are never shown."} />
                 </p>
               </div>
             )}
@@ -902,18 +1119,25 @@ export function RotateCredentialsDialog({
           <DialogFooter>
             <form.Subscribe
               selector={(state) =>
-                [state.values.credentials, state.isSubmitting] as const
+                [
+                  state.values.credentials,
+                  state.values.setting,
+                  state.values.storage,
+                  state.isSubmitting,
+                ] as const
               }
             >
-              {([values, isSubmitting]) => (
+              {([values, settingValue, storageValue, isSubmitting]) => (
                 <Button
                   type="submit"
                   disabled={
                     isSubmitting ||
-                    !Object.values(values).some((value) => value.trim())
+                    (!Object.values(values).some((value) => value.trim()) &&
+                      settingValue.trim() === current &&
+                      storageValue === storage)
                   }
                 >
-                  {isSubmitting ? "Validating…" : "Validate & rotate"}
+                  {isSubmitting ? text("Checking…") : text("Save")}
                 </Button>
               )}
             </form.Subscribe>
@@ -950,13 +1174,6 @@ const ACCOUNT_FIELDS: Record<string, { label: string; hint: string }> = {
   },
 }
 
-// The PSP's account as its rail names it; CCBill's two numbers read as one.
-function pspAccount(psp: PSP): string {
-  if (psp.client_accnum)
-    return `${psp.client_accnum}-${psp.client_subacc ?? ""}`
-  return psp.gateway_id ?? psp.account_id ?? psp.treasury ?? ""
-}
-
 // What each environment means for money, in the merchant's words.
 const ENVIRONMENT_LABELS: Record<string, string> = {
   live: "Live: real money",
@@ -967,13 +1184,6 @@ const ENVIRONMENT_LABELS: Record<string, string> = {
   testnet: "Testnet: Solana's test network",
 }
 
-const RAIL_NAMES: Record<string, string> = {
-  nmi: "NMI",
-  ccbill: "CCBill",
-  stripe: "Stripe",
-  solana: "Solana",
-}
-
 // Several rails carry the same display name ("Credit Card"), so the rail has to
 // stay visible or the list offers the same option twice.
 function railProviderLabel(rail: string, displayName: string): string {
@@ -982,26 +1192,6 @@ function railProviderLabel(rail: string, displayName: string): string {
     return railName
   }
   return `${displayName} (${railName})`
-}
-
-// Credential names arrive as storage keys. Read them as words, and keep the
-// acronyms the merchant sees on the provider's own dashboard.
-const CREDENTIAL_ACRONYMS: Record<string, string> = {
-  api: "API",
-  id: "ID",
-  url: "URL",
-}
-
-function credentialLabel(name: string): string {
-  const words = name.split(/[_-]+/).filter(Boolean)
-  return words
-    .map((word, index) => {
-      const acronym = CREDENTIAL_ACRONYMS[word.toLowerCase()]
-      if (acronym) return acronym
-      if (index > 0) return word.toLowerCase()
-      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
-    })
-    .join(" ")
 }
 
 function PSPDialog({ railDefinitions }: { railDefinitions: RailDefinition[] }) {
@@ -1349,311 +1539,6 @@ function PSPDialog({ railDefinitions }: { railDefinitions: RailDefinition[] }) {
         </form>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function CustomerControlsTab() {
-  const { toast, toastApiError, adminMutations, adminQueries } =
-    useAdminServices()
-
-  const { text: adminText, id: adminId } = useAdminUI()
-
-  const [result, setResult] = React.useState<{
-    customerID: string
-    currency: string
-    creditLimit: string
-    trustLevel: string
-    trustSource: "default" | "explicit" | "rule"
-    netPaid: string
-    firstPaidAt: string | null
-  }>()
-  const lookupControls = useMutation(adminMutations.lookupCustomerControls())
-  const updateCreditLimit = useMutation(adminMutations.setCreditLimit())
-  const canUpdate = useAdminUpdates()
-  const creditForm = useForm({
-    defaultValues: { newLimit: "" },
-    onSubmit: async ({ value }) => {
-      if (!result) return
-      const scale = currencyScale(result.currency)
-      const amount =
-        scale === undefined ? null : amountFromInput(value.newLimit, scale)
-      if (amount === null || amount.startsWith("-")) return
-      try {
-        await updateCreditLimit.mutateAsync({
-          customerId: result.customerID,
-          currency: result.currency,
-          amount,
-        })
-        setResult((current) =>
-          current ? { ...current, creditLimit: amount } : current
-        )
-        creditForm.reset()
-        toast.success("Credit limit updated")
-      } catch (err) {
-        toastApiError(err, "Set credit limit")
-      }
-    },
-  })
-  // A customer is found by name or email. Its credit limit and trust level
-  // are per currency: those the merchant bills usage in, and those the
-  // customer already holds money, settings or a trust tier in; with neither
-  // yet, any registered currency, so a first limit can be set.
-  const [customer, setCustomer] = React.useState<Customer>()
-  const { data: configuration } = useQuery(adminQueries.merchantConfiguration())
-  const known = [
-    ...new Set(
-      [
-        ...(configuration?.usage_billing?.currencies ?? []),
-        ...(customer?.balances ?? []),
-        ...(customer?.settings.credit_limits ?? []),
-        ...(customer?.settings.trust_levels ?? []),
-        ...(customer?.trust_levels ?? []),
-      ].map((c) => c.currency.toUpperCase())
-    ),
-  ].sort()
-  const currencies = known.length
-    ? known
-    : Object.keys(OPENRAILS_CURRENCY_SCALES).sort()
-  const lookupForm = useForm({
-    defaultValues: { currency: "" },
-    onSubmit: async ({ value }) => {
-      const currency = value.currency || currencies[0]
-      if (!customer || !currency) return
-      try {
-        const controls = await lookupControls.mutateAsync({
-          customerId: customer.id,
-          currency,
-        })
-        setResult({ customerID: customer.id, ...controls })
-        creditForm.reset()
-      } catch (err) {
-        toastApiError(err, "Lookup customer controls")
-        setResult(undefined)
-      }
-    },
-  })
-
-  // Another customer has other currencies: the choice starts over.
-  const pick = (next?: Customer) => {
-    setCustomer(next)
-    setResult(undefined)
-    lookupForm.reset()
-  }
-
-  return (
-    <div className="grid gap-10">
-      <section className="grid gap-5">
-        <div className="grid gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Customer lookup"} />
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={"Find a customer by name or email, then pick a currency."}
-            />
-          </p>
-        </div>
-        <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_10rem_auto] md:items-end">
-          <div className="grid gap-1.5">
-            <Label>
-              <AdminMessage id={"Customer"} />
-            </Label>
-            {customer ? (
-              <span className="inline-flex h-8 w-fit max-w-full items-center gap-1 rounded-md bg-muted pr-1 pl-2 text-sm font-medium">
-                <span className="truncate">{customerName(customer)}</span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-5"
-                  aria-label={adminText("Clear customer")}
-                  onClick={() => pick(undefined)}
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
-                </Button>
-              </span>
-            ) : (
-              <CustomerSearch onPick={pick} />
-            )}
-          </div>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              void lookupForm.handleSubmit()
-            }}
-            className="contents"
-          >
-            <lookupForm.Field name="currency">
-              {(field) => (
-                <Field
-                  label={adminText("Currency")}
-                  id={"customer-controls-currency"}
-                >
-                  <Select
-                    items={currencies.map((code) => ({
-                      value: code,
-                      label: code,
-                    }))}
-                    value={field.state.value || currencies[0] || null}
-                    onValueChange={(value) => field.handleChange(value ?? "")}
-                  >
-                    <SelectTrigger
-                      id={adminId("customer-controls-currency")}
-                      className="w-full"
-                      disabled={currencies.length === 0}
-                    >
-                      <SelectValue
-                        placeholder={adminText(
-                          customer ? "No currency yet" : "Pick a customer first"
-                        )}
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {currencies.map((code) => (
-                        <SelectItem key={code} value={code}>
-                          {code}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-            </lookupForm.Field>
-            <lookupForm.Subscribe selector={(state) => state.isSubmitting}>
-              {(isSubmitting) => (
-                <Button
-                  type="submit"
-                  variant="outline"
-                  disabled={!customer || !currencies.length || isSubmitting}
-                >
-                  {isSubmitting ? "Looking up…" : "Look up"}
-                </Button>
-              )}
-            </lookupForm.Subscribe>
-          </form>
-        </div>
-      </section>
-
-      {result && (
-        <section className="grid gap-5">
-          <div className="grid gap-1">
-            <h2 className="text-base font-semibold">
-              <AdminMessage id={"Credit and trust"} />
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              <span className="font-mono text-xs break-all text-foreground">
-                {result.customerID}
-              </span>{" "}
-              · {result.currency.toUpperCase()}
-            </p>
-          </div>
-          <dl className="grid gap-4">
-            <SettingDetail
-              label={adminText("Trust level")}
-              value={`${result.trustLevel || "Default"}${
-                result.trustSource === "rule"
-                  ? adminText(" (by the tier rules)")
-                  : result.trustSource === "explicit"
-                    ? adminText(" (set for this customer)")
-                    : ""
-              }`}
-            />
-            <SettingDetail
-              label={adminText("Net paid")}
-              value={formatNativeAmount(result.netPaid, result.currency)}
-            />
-            <SettingDetail
-              label={adminText("First payment")}
-              value={
-                result.firstPaidAt ? formatDate(result.firstPaidAt) : undefined
-              }
-            />
-            <SettingDetail
-              label={adminText("Credit limit")}
-              value={
-                result.creditLimit !== "0"
-                  ? formatNativeAmount(result.creditLimit, result.currency)
-                  : "Off"
-              }
-            />
-          </dl>
-          {canUpdate && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                void creditForm.handleSubmit()
-              }}
-            >
-              <SettingEditField
-                label={`New limit (${result.currency.toUpperCase()})`}
-                id={"customer-controls-limit"}
-              >
-                <creditForm.Field
-                  name="newLimit"
-                  validators={{
-                    onChange: ({ value }) => {
-                      const scale = currencyScale(result.currency)
-                      const amount =
-                        scale === undefined
-                          ? null
-                          : amountFromInput(value, scale)
-                      return value !== "" &&
-                        amount !== null &&
-                        !amount.startsWith("-")
-                        ? undefined
-                        : "Enter a valid amount"
-                    },
-                  }}
-                >
-                  {(field) => (
-                    <div className="grid gap-1.5">
-                      <div className="flex gap-2">
-                        <Input
-                          id={adminId("customer-controls-limit")}
-                          placeholder="0.00"
-                          type="number"
-                          step="any"
-                          min="0"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(event) =>
-                            field.handleChange(event.target.value)
-                          }
-                          aria-invalid={field.state.meta.errors.length > 0}
-                        />
-                        <creditForm.Subscribe
-                          selector={(state) =>
-                            [
-                              state.values.newLimit,
-                              state.canSubmit,
-                              state.isSubmitting,
-                            ] as const
-                          }
-                        >
-                          {([newLimit, canSubmit, isSubmitting]) => (
-                            <Button
-                              type="submit"
-                              disabled={!newLimit || !canSubmit || isSubmitting}
-                            >
-                              {isSubmitting ? "Updating…" : "Update"}
-                            </Button>
-                          )}
-                        </creditForm.Subscribe>
-                      </div>
-                      <FormFieldErrors errors={field.state.meta.errors} />
-                      <p className="text-xs text-muted-foreground">
-                        <AdminMessage id={"Enter 0 to turn credit off."} />
-                      </p>
-                    </div>
-                  )}
-                </creditForm.Field>
-              </SettingEditField>
-            </form>
-          )}
-        </section>
-      )}
-    </div>
   )
 }
 

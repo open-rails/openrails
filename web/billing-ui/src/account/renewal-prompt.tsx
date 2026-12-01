@@ -4,7 +4,8 @@ import type { BillingAppearance } from "#orck/appearance"
 import { buttonVariants } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
 import { useSubscriptions } from "#orck/react/hooks"
-import { useScopeProps, useUiSettings } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
+import { useUiSettings } from "#orck/scope-context"
 import { isLive, RESET } from "./format"
 
 export interface RenewalPromptProps {

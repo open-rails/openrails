@@ -11,6 +11,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
@@ -30,13 +31,13 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	if r == nil || r.DB == nil || r.Config == nil || r.SolanaRPCResolver == nil {
 		return
 	}
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.Config), transit, CrankerPins{DB: r.DB})
+	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.Config), transit, CrankerPins{DB: r.DB}, controls.View{DB: r.DB})
 	if err != nil {
 		r.Log.Error("solana: the crankers are not armed; Solana rebilling is off", logx.Err(err))
 		return
 	}
 	if crankers.Len() == 0 {
-		r.Log.Info("solana: no solana.crankers; Solana rebilling is off, one-time Solana payments work")
+		r.Log.Debug("solana: no solana.crankers; Solana rebilling is off, one-time Solana payments work")
 		return
 	}
 	r.SolanaCrankers = crankers

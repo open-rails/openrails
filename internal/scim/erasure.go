@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/usageerasure"
@@ -25,22 +26,33 @@ import (
 // (destructive.AdmitErasure): it names the token or application that asked.
 // The contact's values go at once either way: the directory can push them
 // again, so that part is reversible. What cannot be undone, the customer's
-// notification events and message log, runs at once within the scope's
+// notification facts and message log, runs at once within the scope's
 // budget, and otherwise waits for the queue (DrainErasures). SCIM answers 204
-// and then 404 for the User; a report older than the erasure loses to it.
+// and then 404 for the User, which the directory can provision again. An
+// erasure that finds the drains busy answers 503, to be retried.
 
 var errNoAdmissions = errorf(http.StatusServiceUnavailable, "", "erasure is not available")
 
 const erasurePrefix = "scim-erase:"
 
 // erasureCommand erases row's User as it was provisioned: a later
-// provisioning of the same User is another erasure.
+// provisioning of the same User is another erasure, and a contact never
+// provisioned is erased afresh by each call.
 func erasureCommand(ctx context.Context, row gen.BillingCustomerContact) (destructive.Command, error) {
-	if row.ProvisionedAt == nil {
-		return destructive.Command{}, errors.New("an unprovisioned User has nothing to erase")
+	var episode int64
+	if row.ProvisionedAt != nil {
+		episode = row.ProvisionedAt.UnixNano()
 	}
-	user, at := row.CustomerID.String(), strconv.FormatInt(row.ProvisionedAt.UnixNano(), 10)
-	return destructive.CommandFromContext(ctx, destructive.EraseContact, user, erasurePrefix+user+":"+at, struct{ User, Provisioned string }{user, at})
+	user, at := row.CustomerID.String(), strconv.FormatInt(episode, 10)
+	key := erasurePrefix + user + ":" + at
+	if row.ProvisionedAt == nil {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return destructive.Command{}, err
+		}
+		key += ":" + id.String()
+	}
+	return destructive.CommandFromContext(ctx, destructive.EraseContact, user, key, struct{ User, Provisioned string }{user, at})
 }
 
 // erasureTarget is the User and provisioning an erasure command names.
@@ -67,21 +79,41 @@ func (s *Server) deleteUser(ctx context.Context, mid billing.MerchantID, id stri
 	if e != nil {
 		return e
 	}
+	return s.erasureError(ctx, EraseCustomer(ctx, s.DB, s.Admissions, mid, row.CustomerID))
+}
+
+// EraseCustomer erases the customer's personal data and keeps its billing.
+// A customer the merchant has no record of has nothing to erase.
+func EraseCustomer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID, customer uuid.UUID) error {
+	ctx = merchant.WithID(ctx, mid)
+	q := d.Gen(ctx)
+	if _, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: customer})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		row = gen.BillingCustomerContact{MerchantID: mid.UUID(), CustomerID: customer}
+	case err != nil:
+		return err
+	}
 	command, err := erasureCommand(ctx, row)
 	if err != nil {
-		s.Log.ErrorContext(ctx, "scim: erasure has no admitted actor", logx.Err(err))
-		return errInternal
+		return err
 	}
-	action, err := s.Admissions.AdmitErasure(ctx, command)
+	action, err := a.AdmitErasure(ctx, command)
 	if err == nil {
 		switch action.State {
 		case destructive.StateStarted, destructive.StateUncertain:
-			err = RunErasure(ctx, s.DB, s.Admissions, action)
+			err = RunErasure(ctx, d, a, action)
 		case destructive.StateReserved:
-			err = withdraw(ctx, s.DB, action)
+			err = withdraw(ctx, d, action)
 		}
 	}
-	return s.erasureError(ctx, err)
+	return err
 }
 
 // withdraw does a waiting erasure's reversible part at once: the User leaves
@@ -118,9 +150,9 @@ func clearContact(ctx context.Context, q *gen.Queries, row gen.BillingCustomerCo
 }
 
 // RunErasure runs a started erasure and records its outcome with it: the
-// contact as withdraw clears it, and the customer's notification events,
-// message log and checkouts' attribution, which a later provisioning does not
-// take back.
+// contact as withdraw clears it, and the customer's notification facts in the
+// event log, message log and checkouts' attribution, which a later
+// provisioning does not take back.
 func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action destructive.Action) error {
 	user, episode, ok := erasureTarget(action)
 	if !ok {
@@ -139,9 +171,6 @@ func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action
 				return err
 			}
 		}
-		if err := q.EraseCustomerNotificationEvents(ctx, gen.EraseCustomerNotificationEventsParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {
-			return err
-		}
 		if err := q.EraseCustomerMessages(ctx, gen.EraseCustomerMessagesParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {
 			return err
 		}
@@ -151,7 +180,10 @@ func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action
 		if err := eraseUsage(ctx, q, action.MerchantID, user); err != nil {
 			return err
 		}
-		return a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, "")
+		if err := a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, ""); err != nil {
+			return err
+		}
+		return eventlog.EraseCustomer(ctx, q, action.MerchantID, user)
 	})
 }
 
@@ -183,6 +215,8 @@ func (s *Server) erasureError(ctx context.Context, err error) *Error {
 		return nil
 	case errors.As(err, &refused):
 		return refused
+	case errors.Is(err, destructive.ErrDrainsBusy):
+		return errorf(http.StatusServiceUnavailable, "", "the erasure drains are busy; retry later")
 	}
 	s.Log.ErrorContext(ctx, "scim: erasure failed", logx.Err(err))
 	return errInternal

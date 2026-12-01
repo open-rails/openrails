@@ -1,0 +1,618 @@
+package billingimport
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
+)
+
+// subFact is one declared subscription that passed its checks.
+type subFact struct {
+	d     DeclaredSubscription
+	psp   uuid.UUID
+	price *gen.BillingPrice
+	// product is what it grants: its price's, or the one named.
+	product uuid.UUID
+}
+
+// subscriptions lands the book's subscriptions. A new one lands unverified,
+// awaiting its provider's read, with no start or period, and its member keeps
+// its product until that read decides it (keepAccess); one with an end lands
+// canceled as its source ended it, keeping access until a future end. One
+// already held keeps every fact a read of its provider established: the book
+// fills in an end on a row no read has settled, and why it ended and the
+// customer's feedback where nothing recorded them. A book never ends a row a
+// read found live: that is a conflict for an operator.
+func (l *landing) subscriptions(ctx context.Context) error {
+	if len(l.book.Subscriptions) == 0 {
+		return nil
+	}
+	facts, err := l.checkSubscriptions(ctx)
+	if err != nil || len(facts) == 0 {
+		return err
+	}
+	sources := make([]string, 0, len(facts))
+	lookup := gen.ListSubscriptionsByPSPSubIDsParams{MerchantID: l.merchant}
+	for _, f := range facts {
+		sources = append(sources, f.d.SourceID)
+		if f.d.RailSubscriptionID != "" {
+			lookup.PspIds, lookup.Rails, lookup.Refs = append(lookup.PspIds, f.psp), append(lookup.Rails, string(f.d.Rail)), append(lookup.Refs, f.d.RailSubscriptionID)
+		}
+	}
+	records, err := l.recordsOf(ctx, recordSubscription, sources)
+	if err != nil {
+		return err
+	}
+	held := map[string]gen.BillingSubscription{}
+	var ids []uuid.UUID
+	if len(lookup.Refs) > 0 {
+		rows, err := l.q.ListSubscriptionsByPSPSubIDs(ctx, lookup)
+		if err != nil {
+			return fmt.Errorf("read the book's subscriptions: %w", err)
+		}
+		for _, r := range rows {
+			held[subscriptionKey(r.AskedPspID, r.AskedRail, r.AskedRef)] = r.BillingSubscription
+			ids = append(ids, r.BillingSubscription.ID)
+		}
+	}
+	// A row named by one of its charges is the subscription its record
+	// landed as, pending or resolved.
+	var charged []uuid.UUID
+	for _, f := range facts {
+		if rec, ok := records[f.d.SourceID]; ok && f.d.RailTransactionID != "" && rec.ObjectID != nil {
+			charged = append(charged, *rec.ObjectID)
+		}
+	}
+	if len(charged) > 0 {
+		rows, err := l.q.ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{MerchantID: l.merchant, Ids: charged})
+		if err != nil {
+			return fmt.Errorf("read the book's pending subscriptions: %w", err)
+		}
+		for _, r := range rows {
+			held[r.ID.String()] = r
+			ids = append(ids, r.ID)
+		}
+	}
+	// Each row is decided as it stands once locked: a provider read lands
+	// wholly before the book or after it.
+	if len(ids) > 0 {
+		locked, err := l.q.LockImportSubscriptions(ctx, gen.LockImportSubscriptionsParams{MerchantID: l.merchant, Ids: ids})
+		if err != nil {
+			return fmt.Errorf("lock the book's subscriptions: %w", err)
+		}
+		current := make(map[uuid.UUID]gen.LockImportSubscriptionsRow, len(locked))
+		for _, r := range locked {
+			current[r.ID] = r
+		}
+		for key, sub := range held {
+			c, ok := current[sub.ID]
+			if !ok {
+				delete(held, key) // pruned meanwhile
+				continue
+			}
+			sub.Status, sub.ProviderReadAt, sub.EndedAt = c.Status, c.ProviderReadAt, c.EndedAt
+			held[key] = sub
+		}
+	}
+
+	var fresh []landRow
+	freshFacts := map[uuid.UUID]subFact{}
+	byID := map[uuid.UUID]gen.BillingSubscription{}
+	var retry []uuid.UUID
+	var unread []member
+	var ends, fills []endRow
+	endFacts := map[uuid.UUID]subFact{}
+	for _, f := range facts {
+		key := f.key()
+		rec, recorded := records[f.d.SourceID]
+		if f.d.RailTransactionID != "" && recorded && rec.ObjectID != nil {
+			key = rec.ObjectID.String()
+		}
+		sub, exists := held[key]
+		if exists {
+			byID[sub.ID] = sub
+		}
+		if recorded && rec.State == stateUnresolved && rec.Reason != nil {
+			if l.unresolved == nil {
+				l.unresolved = map[string]string{}
+			}
+			l.unresolved[f.d.SourceID] = strings.TrimPrefix(*rec.Reason, string(billing.ImportReasonUnresolved)+": ")
+			// A row a read could not settle is read again with each book
+			// that names it: its catalog may have changed since.
+			if exists && sub.RailSubscriptionID != nil {
+				l.reads = append(l.reads, sub.ID)
+			} else if exists {
+				retry = append(retry, sub.ID)
+			}
+		}
+		switch {
+		case recorded && rec.ObjectID != nil && (!exists || *rec.ObjectID != sub.ID):
+			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonSourceMoved, fmt.Sprintf("it landed as subscription %s; it now names another provider subscription", billing.SubscriptionID(*rec.ObjectID)))
+		case exists && sub.CustomerID != f.d.Customer.UUID():
+			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonForeignCustomer, "another customer holds the provider subscription")
+		case !exists:
+			row := newLandRow(len(fresh), f)
+			fresh = append(fresh, row)
+			freshFacts[row.ID] = f
+		case f.d.End == nil:
+			if sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil {
+				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
+			}
+			l.skipped(l.heldOutcome(f, sub, ""))
+		case sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil:
+			ends = append(ends, newEndRow(sub.ID, f.d.End))
+			endFacts[sub.ID] = f
+		case sub.Status == string(models.StatusCanceled):
+			fills = append(fills, newEndRow(sub.ID, f.d.End))
+			endFacts[sub.ID] = f
+		default:
+			if err := l.liveAtProvider(ctx, f, sub); err != nil {
+				return err
+			}
+		}
+	}
+	if err := l.landFresh(ctx, fresh, freshFacts); err != nil {
+		return err
+	}
+	if err := l.keepAccess(ctx, unread); err != nil {
+		return err
+	}
+	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
+		return err
+	}
+	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
+		return err
+	}
+	return l.fillCancels(ctx, fills, endFacts, byID)
+}
+
+// key is where a held row of the fact is found: its provider subscription.
+func (f subFact) key() string {
+	return subscriptionKey(f.psp, string(f.d.Rail), f.d.RailSubscriptionID)
+}
+
+// checkSubscriptions refuses each row the book cannot land, with its reason,
+// and returns the rest. A row whose PSP does not resolve refuses the book.
+func (l *landing) checkSubscriptions(ctx context.Context) ([]subFact, error) {
+	reads, err := l.readNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []subFact
+	for _, s := range l.book.Subscriptions {
+		if reason := validSource(s.SourceID); reason != "" {
+			return nil, fmt.Errorf("%w: subscriptions: %s", ErrInvalidDeclaredInput, reason)
+		}
+		if seen[s.SourceID] {
+			l.blocked(recordSubscription, s.SourceID, billing.ImportReasonInvalid, "source_id is repeated in the book")
+			continue
+		}
+		seen[s.SourceID] = true
+		psp, err := l.psps.resolve(s.PSP, string(s.Rail), "subscription "+s.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		f := subFact{d: s, psp: psp}
+		code, why := billing.ImportReasonInvalid, ""
+		switch {
+		case s.Customer.IsZero():
+			why = "customer is required"
+		case !models.ProviderRunRail(models.Rail(strings.ToLower(string(s.Rail)))):
+			why = fmt.Sprintf("rail %q runs no provider subscription: a book lands NMI, Stripe and CCBill subscriptions", s.Rail)
+		case (strings.TrimSpace(s.RailSubscriptionID) == "") == (strings.TrimSpace(s.RailTransactionID) == ""):
+			why = "name its rail_subscription_id, or rail_transaction_id when the source kept only one of its charges: exactly one of the two"
+		case s.RailTransactionID != "" && (!strings.EqualFold(string(s.Rail), string(models.RailNMI)) || !providerTransactionID(string(s.Rail), s.RailTransactionID)):
+			why = "rail_transaction_id names an NMI transaction id"
+		case s.Price.IsZero() == s.Product.IsZero():
+			why = "name its price, or the product it grants when the source does not know its price: exactly one of the two"
+		case !s.Price.IsZero():
+			price, ok := reads.price(s.Price)
+			switch {
+			case !ok:
+				code, why = billing.ImportReasonUnknownPrice, "price not found"
+			case !price.ProviderOwned:
+				code, why = billing.ImportReasonPriceNotPSPs, "a provider subscription names a provider price; this price is OpenRails' own"
+			case !reads.bound(price.ID, psp):
+				code, why = billing.ImportReasonPriceNotPSPs, "the provider price is not bound to the subscription's PSP"
+			default:
+				f.price, f.product = price, price.ProductID
+			}
+		default:
+			if !reads.product(s.Product.UUID()) {
+				code, why = billing.ImportReasonUnknownProduct, "product not found"
+			}
+			f.product = s.Product.UUID()
+		}
+		if why == "" {
+			code, why = billing.ImportReasonInvalid, invalidEnd(s.End, l.book.AsOf)
+		}
+		if why != "" {
+			l.blocked(recordSubscription, s.SourceID, code, why)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// invalidEnd is why a declared end cannot land, "" when it can.
+func invalidEnd(e *billing.DeclaredEnd, asOf time.Time) string {
+	if e == nil {
+		return ""
+	}
+	switch e.CancelType {
+	case "", billing.CancelTypeUser, billing.CancelTypeMerchant, billing.CancelTypeExpired, billing.CancelTypeChargeback:
+	default:
+		return fmt.Sprintf("end.cancel_type %q is none of user, merchant, expired or chargeback", e.CancelType)
+	}
+	switch {
+	case e.CanceledAt == nil:
+	case e.CanceledAt.After(asOf):
+		return "end.canceled_at is after as_of: a cancel the book has not seen yet"
+	case !e.At.IsZero() && e.CanceledAt.After(e.At):
+		return "end.canceled_at is after end.at: a cancel recorded after the end did not cause it"
+	}
+	return ""
+}
+
+// heldOutcome is the record of a row OpenRails holds: read once a read of
+// its provider settled it, else awaiting that read.
+func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note string) outcome {
+	why, unresolved := l.unresolved[f.d.SourceID]
+	if unresolved && note == "" {
+		note = reason(billing.ImportReasonUnresolved, why)
+	}
+	state, ref := stateAwaitingRead, models.DerefStr(sub.RailSubscriptionID)
+	switch {
+	case sub.RailSubscriptionID == nil:
+		state, ref = stateAwaitingSchedule, f.d.RailTransactionID
+	case sub.ProviderReadAt != nil && !unresolved:
+		// A row a read could not settle stays unresolved until one does.
+		state = stateRead
+	}
+	return outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: ref,
+		customer: sub.CustomerID, object: sub.ID, state: state, reason: note}
+}
+
+// liveAtProvider is a book's end of a subscription OpenRails holds live: it
+// ends nothing. Why it ended and the feedback are kept on its record for when
+// a read ends it, its provider is read again, and an operator is told.
+func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.BillingSubscription) error {
+	pending, err := json.Marshal(newEndRow(sub.ID, f.d.End))
+	if err != nil {
+		return err
+	}
+	// One reason for every such row: they count on one finding.
+	o := l.heldOutcome(f, sub, reason(billing.ImportReasonLiveAtProvider, liveAtProviderDetail))
+	o.state, o.pendingEnd = stateConflict, string(pending)
+	l.skipped(o)
+	l.reads = append(l.reads, sub.ID)
+	l.conflicts = append(l.conflicts, importConflict{psp: f.psp, subscription: sub.ID})
+	return nil
+}
+
+const liveAtProviderDetail = "the book ends it, but a read of its provider holds it live; its provider is read again"
+
+// landRow is one new subscription, as LandImportedSubscriptions inserts it.
+type landRow struct {
+	Ord                           int        `json:"ord"`
+	ID                            uuid.UUID  `json:"id"`
+	CustomerID                    uuid.UUID  `json:"customer_id"`
+	ProductID                     uuid.UUID  `json:"product_id"`
+	PriceID                       *uuid.UUID `json:"price_id"`
+	AccessDurationHoursSnapshot   *int32     `json:"access_duration_hours_snapshot"`
+	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
+	Status                        string     `json:"status"`
+	EndedAt                       *time.Time `json:"ended_at"`
+	Rail                          string     `json:"rail"`
+	RailSubscriptionID            *string    `json:"rail_subscription_id"`
+	CancelFeedback                *string    `json:"cancel_feedback"`
+	CancelType                    *string    `json:"cancel_type"`
+	CanceledAt                    *time.Time `json:"canceled_at"`
+	PspID                         uuid.UUID  `json:"psp_id"`
+	CollectionPolicy              string     `json:"collection_policy"`
+}
+
+func newLandRow(ord int, f subFact) landRow {
+	rail := strings.ToLower(string(f.d.Rail))
+	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product, Status: string(models.StatusUnverified),
+		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail))}
+	if f.price != nil {
+		r.PriceID, r.AccessDurationHoursSnapshot, r.ProviderAccessDefaultSnapshot = &f.price.ID, f.price.AccessDurationHours, f.price.ProviderAccessDefault
+	} else {
+		// No price: access follows the paid period its provider states.
+		r.ProviderAccessDefaultSnapshot = true
+	}
+	if e := f.d.End; e != nil {
+		end := newEndRow(r.ID, e)
+		r.Status, r.EndedAt, r.CanceledAt, r.CancelType, r.CancelFeedback = string(models.StatusCanceled), end.EndedAt, end.CanceledAt, &end.CancelType, nilIfEmpty(end.CancelFeedback)
+	}
+	return r
+}
+
+// endRow is an end as the book records it, on one subscription.
+type endRow struct {
+	ID             uuid.UUID  `json:"id"`
+	EndedAt        *time.Time `json:"ended_at"`
+	CanceledAt     *time.Time `json:"canceled_at"`
+	CancelType     string     `json:"cancel_type"`
+	CancelFeedback string     `json:"cancel_feedback"`
+}
+
+// newEndRow: a reason the source did not record is unknown, never defaulted.
+func newEndRow(id uuid.UUID, e *billing.DeclaredEnd) endRow {
+	r := endRow{ID: id, CancelType: string(models.CancelTypeUnknown), CancelFeedback: e.Feedback}
+	if e.CancelType != "" {
+		r.CancelType = string(e.CancelType)
+	}
+	if !e.At.IsZero() {
+		at := e.At.UTC()
+		r.EndedAt = &at
+	}
+	if e.CanceledAt != nil {
+		at := e.CanceledAt.UTC()
+		r.CanceledAt = &at
+	}
+	return r
+}
+
+// landFresh inserts the new rows, each beside any subscription of its
+// product the customer holds: the provider bills it either way. One whose
+// schedule another landing took meanwhile is blocked alone.
+func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.UUID]subFact) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	inserted, err := subscriptionlog.Write(ctx, l.q, l.merchant, nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+	})
+	if err != nil {
+		return fmt.Errorf("land the book's subscriptions: %w", err)
+	}
+	landed := make(map[uuid.UUID]bool, len(inserted))
+	for _, s := range inserted {
+		landed[s.ID] = true
+	}
+	var dated, ccbill, pending []uuid.UUID
+	var kept []member
+	for _, r := range rows {
+		f := facts[r.ID]
+		if !landed[r.ID] {
+			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
+			continue
+		}
+		if r.Status == string(models.StatusCanceled) {
+			dated = append(dated, r.ID)
+			if f.d.End.At.After(l.now) {
+				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
+			}
+		} else {
+			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
+		}
+		if r.RailSubscriptionID == nil {
+			// Named by a charge: it holds its access while a read finds its
+			// schedule.
+			pending = append(pending, r.ID)
+			l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailTransactionID,
+				customer: r.CustomerID, object: r.ID, state: stateAwaitingSchedule})
+			continue
+		}
+		if r.Rail == string(models.RailCCBill) && !slices.Contains(ccbill, r.PspID) {
+			ccbill = append(ccbill, r.PspID)
+		}
+		l.reads = append(l.reads, r.ID)
+		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailSubscriptionID,
+			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead})
+	}
+	if err := l.keepAccess(ctx, kept); err != nil {
+		return err
+	}
+	// CCBill's reads state no start or price by id: its DataLink history does.
+	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
+		return err
+	}
+	// A charge's schedule is found by a read of its provider.
+	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, pending, l.now); err != nil {
+		return err
+	}
+	if len(dated) == 0 {
+		return nil
+	}
+	return l.q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: l.merchant, SubscriptionIds: dated})
+}
+
+// member is a subscription's customer and the product it grants.
+type member struct {
+	subscription, customer, product uuid.UUID
+	until                           *time.Time
+}
+
+// keepAccess opens each row's product to its member from now as renewal grace:
+// until its book's end, or open-ended until a read of its provider decides it
+// (its paid period supersedes the window from its start; its end revokes it).
+// The window is provisional: the read that dates the row's paid-through ends
+// it there (subscriptions.SettleBookAccess). A row whose window is open
+// keeps it.
+func (l *landing) keepAccess(ctx context.Context, rows []member) error {
+	for _, r := range rows {
+		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
+			NotBefore: &l.now, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String(),
+			Provisional: true}); err != nil {
+			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
+		}
+	}
+	return nil
+}
+
+// endAccess ends, from now, the access an unread row kept: its book ended it.
+// An end still ahead keeps its product until then.
+func (l *landing) endAccess(ctx context.Context, sub gen.BillingSubscription, end *billing.DeclaredEnd) error {
+	reason := models.AccessRevokeAdmin
+	if end.CancelType == billing.CancelTypeChargeback {
+		reason = models.AccessRevokeChargeback
+	}
+	if err := l.ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, l.now, reason, models.AccessSourceGrace); err != nil {
+		return err
+	}
+	if end.At.After(l.now) {
+		return l.keepAccess(ctx, []member{{sub.ID, sub.CustomerID, sub.ProductID, &end.At}})
+	}
+	return nil
+}
+
+// endUnread lands an end on rows no read of their provider has settled.
+func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	targets := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		targets = append(targets, r.ID)
+	}
+	endedRows, err := subscriptionlog.Write(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+	})
+	if err != nil {
+		return fmt.Errorf("land the book's ends: %w", err)
+	}
+	ended := make(map[uuid.UUID]bool, len(endedRows))
+	ids := make([]uuid.UUID, 0, len(endedRows))
+	for _, s := range endedRows {
+		ended[s.ID] = true
+		ids = append(ids, s.ID)
+	}
+	for _, r := range rows {
+		f := facts[r.ID]
+		o := l.heldOutcome(f, held[r.ID], "")
+		if ended[r.ID] {
+			if err := l.endAccess(ctx, held[r.ID], f.d.End); err != nil {
+				return err
+			}
+			l.updated(o)
+			l.reads = append(l.reads, r.ID)
+		} else {
+			o.reason = reason(billing.ImportReasonProviderRead, "a read of its provider settled it first; the book's end was not applied")
+			l.skipped(o)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return l.q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: l.merchant, SubscriptionIds: ids})
+}
+
+// fillCancels fills in what the book owns of ended rows: why they ended and
+// the customer's feedback, and on a row no read settled, its end.
+func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	targets := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		targets = append(targets, r.ID)
+	}
+	changed, err := subscriptionlog.WriteIDs(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
+	})
+	if err != nil {
+		return fmt.Errorf("fill in the book's cancels: %w", err)
+	}
+	types := map[uuid.UUID]string{}
+	var ids []uuid.UUID
+	for _, c := range changed {
+		ids = append(ids, c.ID)
+		types[c.ID] = models.DerefStr(c.CancelType)
+		sub := held[c.ID]
+		if sub.ProviderReadAt == nil && c.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*c.EndedAt)) {
+			if err := l.endAccess(ctx, sub, facts[c.ID].d.End); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range rows {
+		f := facts[r.ID]
+		sub := held[r.ID]
+		note := ""
+		if sub.ProviderReadAt != nil && r.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*r.EndedAt)) {
+			note = reason(billing.ImportReasonProviderRead, "a read of its provider dated its end; the book's end.at was not applied")
+		}
+		if _, ok := types[r.ID]; ok {
+			l.updated(l.heldOutcome(f, sub, note))
+			continue
+		}
+		if note != "" {
+			l.skipped(l.heldOutcome(f, sub, note))
+			continue
+		}
+		l.skipped(l.heldOutcome(f, sub, ""))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := l.q.SetCancellationTypes(ctx, gen.SetCancellationTypesParams{MerchantID: l.merchant, SubscriptionIds: ids}); err != nil {
+		return err
+	}
+	// Churn an unknown end wrote takes the reason now recorded.
+	for _, id := range ids {
+		if cause := mrrCancelCause(types[id]); cause != "unknown" {
+			if err := mrrhistory.RecoverCause(ctx, l.q, l.merchant, id, cause); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// mrrCancelCause is the MRR cause an import recovers from a cancel type.
+func mrrCancelCause(cancelType string) string {
+	switch models.CancelType(cancelType) {
+	case models.CancelTypeUser:
+		return "canceled"
+	case models.CancelTypeMerchant:
+		return "merchant_canceled"
+	case models.CancelTypeExpired:
+		return "expired"
+	case models.CancelTypeChargeback:
+		return "chargeback"
+	}
+	return "unknown"
+}
+
+func subscriptionKey(psp uuid.UUID, rail, ref string) string {
+	return psp.String() + "\x1f" + strings.ToLower(rail) + "\x1f" + rails.SubscriptionKey(strings.ToLower(rail), ref)
+}
+
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}

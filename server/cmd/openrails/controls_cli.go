@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 
 	"github.com/open-rails/openrails/billing"
@@ -17,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
 // newBookCmd arms the billing book in this database. A copy of the book (a
@@ -58,7 +61,14 @@ func newBookCmd() *cobra.Command {
 				return err
 			}
 			defer database.Close()
-			if err := controls.ArmBook(cmd.Context(), database.GenDirectory(), strings.TrimSpace(by), time.Now()); err != nil {
+			// Arming wakes, in the same commit, what the copy's writes held.
+			ctx := cmd.Context()
+			if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
+				return err
+			}
+			if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return controls.ArmBook(ctx, gen.New(tx), strings.TrimSpace(by), time.Now())
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "armed by %s\n", strings.TrimSpace(by))
@@ -73,19 +83,20 @@ func newBookCmd() *cobra.Command {
 // newMerchantCmd sets a merchant's controls, shows them, or purges the
 // merchant.
 func newMerchantCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, or purge the merchant"}
+	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, forecast what they hold, or purge the merchant"}
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
 	held, released, armed, disarmed := true, false, true, false
-	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(),
+	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
-			"full writes everything; limited holds what the system initiates (renewals, retries, proactive deletes) "+
-				"while what a person asks for runs; readonly sends nothing. An exported merchant is readonly at its source "+
+			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
+				"(renewals, retries, proactive deletes) while what a person asks for runs; readonly sends nothing, and is where "+
+				"every new merchant starts. An exported merchant is readonly at its source "+
 				"and a restored one at its destination: set writes full only on the copy that stays live, once the other is stopped.",
 			map[string]controls.Change{"full": {Writes: &full}, "limited": {Writes: &limited}, "readonly": {Writes: &readonly}}),
 		controlCmd("rebills hold|release", "Hold or release the charges OpenRails initiates for a merchant",
-			"Held, renewals and rebills OpenRails charges, dunning retries and scheduled usage collection wait, "+
-				"with access kept; released, they run at the next billing pass. A customer's own charges (a purchase, "+
-				"an immediate plan change, paying now) never wait.",
+			"Held, as for every new merchant, renewals and rebills OpenRails charges, dunning retries and scheduled usage "+
+				"collection wait, with access kept; released, they run at the next billing pass. A customer's own charges "+
+				"(a purchase, an immediate plan change, paying now) never wait.",
 			map[string]controls.Change{"hold": {RebillsHeld: &held}, "release": {RebillsHeld: &released}}),
 		controlCmd("destructive arm|disarm", "Arm or disarm a merchant's destructive actions",
 			"Disarmed (the default), the merchant's provider pulls run advisory, recording findings and changing nothing, "+
@@ -123,6 +134,16 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				return err
 			}
 			defer database.Close()
+			// Raised writes, armed destructive actions and released rebills
+			// wake what they held in the same commit; a brake never waits on
+			// River.
+			lifts := change.Writes != nil && *change.Writes > controls.ReadOnly ||
+				change.DestructiveArmed != nil && *change.DestructiveArmed || change.RebillsHeld != nil && !*change.RebillsHeld
+			if lifts {
+				if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
+					return err
+				}
+			}
 			rows, err := cliMerchantControls(cmd, database, slug, all)
 			if err != nil {
 				return err

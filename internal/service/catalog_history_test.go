@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/history"
 )
 
@@ -16,7 +17,7 @@ func moveState(productArchived, priceArchived bool, price billing.PriceID) catal
 	return catalogState{
 		productObject("solo"): {fields: map[string]json.RawMessage{"archived": catalogJSON(productArchived), "entitlements": catalogJSON([]string{})}},
 		priceObject("solo", "monthly"): {priceID: uuid.NewSHA1(uuid.Nil, []byte(price)), publicID: price,
-			fields: map[string]json.RawMessage{"archived": catalogJSON(priceArchived)}},
+			fields: map[string]json.RawMessage{"kind": catalogJSON(catalog.PriceFixed), "archived": catalogJSON(priceArchived)}},
 	}
 }
 
@@ -64,6 +65,17 @@ func TestAKeyThatStopsNamingAPriceNamesTheOneItNamed(t *testing.T) {
 	move, moved = movedTo(t, moveState(false, false, "solo:monthly:v2"), catalogState{productObject("solo"): moveState(false, false, "")[productObject("solo")]})
 	if !moved || move.PriceID != "solo:monthly:v2" || !move.Archived {
 		t.Fatalf("a deleted price leaves its key naming nothing: %+v", move)
+	}
+}
+
+func TestProductArchiveKeepsTheMeteredPriceCurrent(t *testing.T) {
+	before := moveState(false, false, "solo:monthly:v1")
+	after := moveState(true, false, "solo:monthly:v1")
+	key := priceObject("solo", "monthly")
+	before[key].fields["kind"] = catalogJSON(catalog.PriceMetered)
+	after[key].fields["kind"] = catalogJSON(catalog.PriceMetered)
+	if move, moved := movedTo(t, before, after); moved {
+		t.Fatalf("archiving the product moved the metered price: %+v", move)
 	}
 }
 

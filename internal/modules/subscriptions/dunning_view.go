@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -88,7 +89,13 @@ func dunningOf(ctx context.Context, d *db.DB, sub *models.Subscription, price *m
 	if sub.RetryAttempts != nil {
 		failures = *sub.RetryAttempts
 	}
-	out := &billing.SubscriptionDunning{Attempts: failures + sub.TransientRetries, WaitingForNewCard: sub.Status == models.StatusAwaitingMethod}
+	out := &billing.SubscriptionDunning{Attempts: failures + sub.TransientRetries, WaitingForNewCard: sub.Status == models.StatusAwaitingMethod, Resumed: sub.ResumedAt != nil}
+	if price != nil && price.ID == sub.PriceID {
+		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {
+			currency := catalogwire.Currency(price.Currency)
+			out.Amount, out.Currency = &amount, &currency
+		}
+	}
 	var next time.Time
 	if sub.Status == models.StatusPastDue && sub.NextRetryAt != nil {
 		next = sub.NextRetryAt.UTC()

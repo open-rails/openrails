@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 )
 
@@ -85,10 +86,15 @@ func (s *Service) DirectoryEntry(ctx context.Context, id billing.MerchantID) (*b
 }
 
 // SoftDelete tombstones a merchant; deleting a deleted one changes nothing.
+// Once deleted every route refuses it, so its customers could neither cancel,
+// pay nor use what they paid for: a merchant whose billing still runs (a live
+// or pending subscription, subscription access still paid for, an open
+// invoice, an unfinished provider operation) is refused with
+// billing.ErrConflict until it is wound down.
 func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
-	row, err := s.database.GenDirectory().SoftDeletePlatformMerchant(ctx, id.UUID())
+	row, err := s.softDeleteIdle(ctx, id)
 	if err != nil {
-		return nil, directoryError(id, err)
+		return nil, err
 	}
 	s.changed(id)
 	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status)
@@ -100,7 +106,15 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 // nothing. A retired merchant is billing.ErrConflict, and a name another
 // merchant took meanwhile billing.ErrMerchantNameTaken.
 func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
-	row, err := s.database.GenDirectory().RestorePlatformMerchant(ctx, id.UUID())
+	q := s.database.GenDirectory()
+	row, err := q.RestorePlatformMerchant(ctx, id.UUID())
+	if errors.Is(err, pgx.ErrNoRows) {
+		if exists, xerr := q.MerchantExists(ctx, id.UUID()); xerr != nil {
+			return nil, xerr
+		} else if exists {
+			return nil, fmt.Errorf("%w: a retired or purged merchant cannot be restored", billing.ErrConflict)
+		}
+	}
 	if err != nil {
 		return nil, directoryError(id, err)
 	}
@@ -149,10 +163,47 @@ func directoryError(id billing.MerchantID, err error) error {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return fmt.Errorf("%w: %s (%w)", billing.ErrMerchantNotFound, id, billing.ErrNotFound)
-	case errors.As(err, &pg) && pg.Code == "23514":
-		return fmt.Errorf("%w: a retired or purged merchant cannot be restored", billing.ErrConflict)
 	case errors.As(err, &pg) && pg.Code == "23505":
 		return fmt.Errorf("%w: %w", billing.ErrMerchantNameTaken, err)
 	}
 	return err
+}
+
+// softDeleteIdle tombstones id in one transaction with the check that its
+// billing no longer runs, under the merchant's row lock: a subscription, an
+// invoice or an operation created meanwhile waits for it. A row reopened by an
+// update (a resumed subscription) takes no such lock; its route refuses a
+// deleted merchant.
+func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (gen.SoftDeletePlatformMerchantRow, error) {
+	var row gen.SoftDeletePlatformMerchantRow
+	err := s.database.MerchantTx(merchant.WithID(ctx, id), func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		state, err := q.LockMerchantRetirementState(ctx, id.UUID())
+		if err != nil {
+			return directoryError(id, err)
+		}
+		if state.Live {
+			live, err := q.MerchantLiveBilling(ctx, gen.MerchantLiveBillingParams{MerchantID: id.UUID(), Now: s.now()})
+			if err != nil {
+				return err
+			}
+			var running []string
+			for name, on := range map[string]bool{"live subscriptions": live.Subscriptions, "paid access still running": live.PaidAccess,
+				"open invoices": live.Invoices, "unfinished provider operations": live.Operations} {
+				if on {
+					running = append(running, name)
+				}
+			}
+			if len(running) > 0 {
+				slices.Sort(running)
+				return fmt.Errorf("%w: merchant %s still bills or serves its customers (%s): cancel, settle or let them run out first; to stop its charges now, hold its rebills, which leaves its customers able to cancel", billing.ErrConflict, id, strings.Join(running, ", "))
+			}
+		}
+		row, err = q.SoftDeletePlatformMerchant(ctx, id.UUID())
+		if err != nil {
+			return directoryError(id, err)
+		}
+		return nil
+	})
+	return row, err
 }

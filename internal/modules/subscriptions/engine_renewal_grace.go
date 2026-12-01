@@ -46,8 +46,17 @@ func EngineRenewalGrace(period time.Duration) (time.Duration, error) {
 	return min(engineGraceCap, max(engineGraceFloor, period/engineGraceFraction)), nil
 }
 
+// renewalAllowance is grace(period), the widest for an unknown period: as
+// unknown keeps access.
+func renewalAllowance(period time.Duration) time.Duration {
+	if grace, err := EngineRenewalGrace(period); err == nil {
+		return grace
+	}
+	return engineGraceCap
+}
+
 // EngineAuthenticationWindow bounds how long a first payment may wait on an
-// issuer authentication challenge the payer started. After it the engine
+// issuer authentication challenge the customer started. After it the engine
 // closes the payment and the enrollment fails, releasing the product for a
 // new attempt. A renewal's challenge waits at most EngineRenewalGrace of the
 // renewal's period, the same bound as its access.
@@ -57,18 +66,16 @@ const EngineAuthenticationWindow = time.Hour
 // matched paid access and billing boundaries: open-ended by default, bounded
 // when the merchant suspends held renewals. Paid grants remain finite for both
 // engine and provider schedules.
-func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, periodStart, periodEnd time.Time) error {
+func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, periodStart *time.Time, periodEnd time.Time) error {
 	if ent == nil || sub == nil || sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || !accessMatchesBillingPeriod(sub, periodStart, periodEnd) {
 		return nil
 	}
-	duration := periodEnd.Sub(periodStart)
+	duration := periodSpan(sub, periodStart, periodEnd)
 	if !sub.ProviderAccessDefaultSnapshot {
 		duration = time.Duration(*sub.AccessDurationHoursSnapshot) * time.Hour
 	}
-	grace, err := EngineRenewalGrace(duration)
-	if err != nil {
-		return fmt.Errorf("renewal grace for %s: %w", sub.ID, err)
-	}
+	// No cycle known (no period start, no price): the widest grace.
+	grace := renewalAllowance(duration)
 	policy, err := CasePolicy(ctx, d, sub)
 	if err != nil {
 		return err
@@ -89,13 +96,13 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 // existing paid subscription. The caller owns its transaction and row lock;
 // imports use the same path as observed provider renewals.
 func (s *SubscriptionLifecycleService) EnsureRenewalGrace(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil {
+	if sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	if sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod {
 		return s.dunningAccess(ctx, d, s.newLifecycleEntitlementService(d), sub, s.now())
 	}
-	return pushRenewalGrace(ctx, d, s.newLifecycleEntitlementService(d), sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
+	return pushRenewalGrace(ctx, d, s.newLifecycleEntitlementService(d), sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
 }
 
 // SetSubmittedRenewalGrace keeps access for an unanswered submission, or
@@ -105,7 +112,7 @@ func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Cont
 	if unresolved && sub.Status != models.StatusActive {
 		return nil
 	}
-	if sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+	if sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
 	policy, err := CasePolicy(ctx, d, sub)
@@ -119,7 +126,7 @@ func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Cont
 		}
 		return s.EnsureRenewalGrace(ctx, d, sub)
 	}
-	start := *subscriptionAccessEnd(sub, *sub.CurrentPeriodStartsAt)
+	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)
 	if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}); err != nil {
 		return fmt.Errorf("keep access for submitted renewal %s: %w", sub.ID, err)
 	}

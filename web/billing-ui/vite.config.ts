@@ -49,7 +49,7 @@ export default defineConfig({
         }
       },
     }),
-    scopedCssPlugin({ entries: ["index"] }),
+    scopedCssPlugin(),
   ],
   resolve: {
     alias: {

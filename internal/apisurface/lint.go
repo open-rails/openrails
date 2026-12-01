@@ -43,10 +43,10 @@ var rules = map[string]string{
 // verbs is the closed list a *Client method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
-	"Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
-	"Clear", "Dismiss", "Export", "Extend", "Import", "Link", "Mark", "Preview",
-	"Query", "Record", "Refund", "Reinstate", "Release", "Resolve", "Resume", "Revoke",
-	"Start", "Stop", "Sync", "Waive",
+	"Acknowledge", "Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
+	"Clear", "Deny", "Dismiss", "Erase", "Export", "Extend", "Import", "Link", "Mark", "Preview",
+	"Query", "Record", "Refund", "Reinstate", "Release", "Reset", "Resolve", "Resume", "Revoke",
+	"Snooze", "Start", "Stop", "Sync", "Waive",
 }
 
 // stringParams are the names a *Client method's positional string may have.
@@ -67,7 +67,7 @@ var exceptions = []exception{
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},
 	{"untyped-const", "catalog.BalanceLimit", "the built-in limit key; limit keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
-	{"untyped-const", "billing.CardVaultPlatform", "a value of settings.card_vault, whose other values are PSP keys"},
+	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "adapters/fiber.RouteNamePrefix", "a prefix of Fiber's string route names"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
 	{"enum-field", "billing.ChangeEvidence.Read", "how a provider record was read, not a billing.Read"},

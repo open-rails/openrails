@@ -21,12 +21,12 @@ import (
 // re-derives the tier rules; a subscription that cannot change at all answers
 // why. Staff pass the subscription's customer as user, and every preview is
 // then a staff change: one that waits for the next renewal.
-func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *UserIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
+func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
 	if s.SubscriptionService == nil || s.ProductService == nil || s.PriceService == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
 	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
-	if payer := identity.CustomerIDFromString(user.ID); err != nil || payer.IsZero() || sub.CustomerID != payer.UUID() {
+	if customer := identity.CustomerIDFromString(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 	}
 	if err := validateTierChangeSubscriptionStatus(sub); err != nil {
@@ -60,6 +60,9 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 	out := []billing.SubscriptionChangeOption{}
 	for _, product := range products.Items {
 		for _, price := range prices[product.ID] {
+			if price.Metered != nil {
+				continue
+			}
 			req := &SubscriptionChangeRequest{SubscriptionID: sub.ID, PriceID: price.PublicID.String(), Staff: staff}
 			// A seat count the target can't take previews its fewest seats:
 			// the change can still pick a count it allows.

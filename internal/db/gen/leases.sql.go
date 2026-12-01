@@ -89,31 +89,6 @@ func (q *Queries) DeleteLeaseInFlight(ctx context.Context, arg DeleteLeaseInFlig
 	return err
 }
 
-const getLease = `-- name: GetLease :one
-SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts FROM billing.leases
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetLeaseParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetLease(ctx context.Context, arg GetLeaseParams) (BillingLease, error) {
-	row := q.db.QueryRow(ctx, getLease, arg.MerchantID, arg.ID)
-	var i BillingLease
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CreatedAt,
-		&i.LastSyncAt,
-		&i.SettledThroughN,
-		&i.ClosedAt,
-		&i.Receipts,
-	)
-	return i, err
-}
-
 const insertLease = `-- name: InsertLease :one
 INSERT INTO billing.leases (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
@@ -149,56 +124,6 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (Billi
 		&i.Receipts,
 	)
 	return i, err
-}
-
-const listCustomerInFlight = `-- name: ListCustomerInFlight :many
-SELECT f.limit_key, f.unit, SUM(f.amount)::bigint AS amount
-FROM billing.lease_in_flight f
-JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
-WHERE f.merchant_id = $1::uuid AND f.customer_id = $2::uuid
-  AND l.closed_at IS NULL AND l.last_sync_at > $3::timestamptz
-  AND ($4::uuid IS NULL OR f.lease_id <> $4::uuid)
-GROUP BY f.limit_key, f.unit
-`
-
-type ListCustomerInFlightParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	LeaseLiveSince time.Time
-	ExceptLease    *uuid.UUID
-}
-
-type ListCustomerInFlightRow struct {
-	LimitKey string
-	Unit     string
-	Amount   int64
-}
-
-// What live leases other than except_lease report in flight for one
-// customer, by limit and unit.
-func (q *Queries) ListCustomerInFlight(ctx context.Context, arg ListCustomerInFlightParams) ([]ListCustomerInFlightRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerInFlight,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.LeaseLiveSince,
-		arg.ExceptLease,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCustomerInFlightRow
-	for rows.Next() {
-		var i ListCustomerInFlightRow
-		if err := rows.Scan(&i.LimitKey, &i.Unit, &i.Amount); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listLeaseInFlight = `-- name: ListLeaseInFlight :many
@@ -330,7 +255,7 @@ func (q *Queries) RenewLease(ctx context.Context, arg RenewLeaseParams) error {
 }
 
 const sumWindowHeld = `-- name: SumWindowHeld :one
-SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT SUM(f.amount)
+SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
     FROM billing.lease_in_flight f
     JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
     WHERE f.merchant_id = $2::uuid AND f.customer_id = $3::uuid
@@ -349,7 +274,8 @@ type SumWindowHeldParams struct {
 }
 
 // What live gates other than except_lease report in flight of a limit; only
-// a read of its current window counts it (in_flight).
+// a read of its current window counts it (in_flight). The total saturates:
+// reports of several leases may add up past bigint.
 func (q *Queries) SumWindowHeld(ctx context.Context, arg SumWindowHeldParams) (int64, error) {
 	row := q.db.QueryRow(ctx, sumWindowHeld,
 		arg.InFlight,

@@ -297,7 +297,7 @@ export function usePaymentMethods(): PaymentMethodsState {
   )
   const [pending, mark] = usePending<PaymentMethodAction>()
   const [adding, setAdding] = useState(false)
-  const { replace } = remote
+  const { replace, refetch } = remote
 
   const add = useCallback(
     async (card: NewCard): ActionResult => {
@@ -363,12 +363,15 @@ export function usePaymentMethods(): PaymentMethodsState {
         })
         return null
       } catch (err) {
-        return toBillingError(err)
+        const error = toBillingError(err)
+        // The default changed, but a subscription stayed on its card.
+        if (error.code === "payment_method_update_failed") refetch()
+        return error
       } finally {
         mark(id, null)
       }
     },
-    [client, mark, notify, replace]
+    [client, mark, notify, replace, refetch]
   )
 
   return {

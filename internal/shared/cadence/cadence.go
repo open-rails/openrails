@@ -1,13 +1,46 @@
-// Package cadence holds the cadence definitions shared by price keys, notices
-// and receipts. The analytics buckets have SQL twins in the schema
-// (billing_cycle_label, and billing.price_mrr's named cadences).
+// Package cadence holds the cadence definitions shared by price keys, notices,
+// receipts and the analytics buckets; mrrhistory.Monthly names the cadences
+// that are calendar months.
 package cadence
 
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
+
+// cycleBuckets bucket an access window in hours for analytics: the label of
+// the first bound it is below, else annual.
+var cycleBuckets = []struct {
+	below int
+	label string
+}{{24, "hourly"}, {48, "daily"}, {336, "weekly"}, {1440, "monthly"}, {3600, "quarterly"}, {6480, "semiannual"}}
+
+// CycleLabel is the analytics cadence bucket of an access window; nil is
+// one_time.
+func CycleLabel(hours *int) string {
+	if hours == nil {
+		return "one_time"
+	}
+	for _, b := range cycleBuckets {
+		if *hours < b.below {
+			return b.label
+		}
+	}
+	return "annual"
+}
+
+// CycleLabelSQL is CycleLabel as a SQL expression over an hours expression.
+func CycleLabelSQL(hours string) string {
+	var b strings.Builder
+	b.WriteString("CASE WHEN (" + hours + ") IS NULL THEN 'one_time'")
+	for _, c := range cycleBuckets {
+		fmt.Fprintf(&b, " WHEN (%s) < %d THEN '%s'", hours, c.below, c.label)
+	}
+	b.WriteString(" ELSE 'annual' END")
+	return b.String()
+}
 
 // PriceIntervalLabel is the default price-key interval label. Distinct
 // cadences always get distinct labels: <n>h, or <n>d on whole days, with the

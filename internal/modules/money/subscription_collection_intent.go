@@ -2,7 +2,9 @@ package money
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,8 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -93,6 +97,16 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.HyperSwitch)
 	if err != nil {
+		if errors.Is(err, nmi.ErrV5Missing) {
+			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
+			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
+			if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
+				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String(),
+				Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			}); err != nil {
+				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)
+			}
+		}
 		return intents.Parked("arm accepted recurring charge: " + err.Error())
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
@@ -156,7 +170,7 @@ func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in g
 	if h.Config == nil {
 		return "engine execution mode is not configured"
 	}
-	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.Origin(in.Origin)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.ActingOrigin(in)); blocked {
 		return reason
 	}
 	if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {
@@ -200,7 +214,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 	}
 	var rejected *nmi.CustomerVaultError
 	if errors.Is(err, nmi.ErrSaleRefused) && errors.As(err, &rejected) {
-		declined := intents.RecurringDecline{ResponseCode: rejected.ResponseCode, Reference: rejected.TransactionID, At: h.now()}
+		declined := intents.RecurringDecline{ResponseCode: rejected.ResponseCode, Text: rejected.ResponseText, Reference: rejected.TransactionID, At: h.now()}
 		if err := intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, declined); err != nil {
 			return intents.Ambiguous("retain engine refusal: " + err.Error())
 		}
@@ -216,7 +230,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		}
 		// Direct Post names no issuer code: NMI's 200 can hide one after which
 		// the card is never charged again.
-		declined := intents.RecurringDecline{ResponseCode: refusal.ResponseCode, Reference: reference, At: h.now(), Issuer: intents.ReadNMIIssuerAnswer(ctx, h.Log, in, h.Resolver, reference, p.Initiator == charge.InitiatorCustomer)}
+		declined := intents.RecurringDecline{ResponseCode: refusal.ResponseCode, Text: refusal.ResponseText, Reference: reference, At: h.now(), Issuer: intents.ReadNMIIssuerAnswer(ctx, h.Log, in, h.Resolver, reference, p.Initiator == charge.InitiatorCustomer)}
 		if err := intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, declined); err != nil {
 			return intents.Ambiguous("retain engine refusal: " + err.Error())
 		}
@@ -513,7 +527,10 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 				return err
 			}
 		}
-		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: FindingSubmissionUnresolved, SubjectKey: in.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, FindingSubmissionUnresolved, in.ID.String()); err != nil {
+			return err
+		}
+		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, FindingRenewalVaultMissing, in.ID.String()); err != nil {
 			return err
 		}
 		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())
@@ -619,6 +636,20 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
 		}
+		if in.Rail == "nmi" {
+			switch code {
+			case "410", "411", "440", "441", "460":
+				// NMI refused our account (410, 411) or our request (440, 441, 460),
+				// never the card: no dunning, access kept, the next billing pass retries.
+				if err := h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure()); err != nil {
+					return err
+				}
+				if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+					return h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, true)
+				}
+				return nil
+			}
+		}
 		reason := string(verdict.Reason)
 		failure := verdict.Reason.Failure()
 		if in.Rail == "stripe" && code == "canceled" {
@@ -663,8 +694,14 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"not_executed": true, "declined": false, "not_executed_code": code})
 	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
 		if intents.EvidenceString(current, unresolvedRenewalGraceKey) != "" && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-			if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
+			refused, err := d.Gen(ctx).CycleHasMerchantRefusal(ctx, gen.CycleHasMerchantRefusalParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID, DueAt: p.PreviousPeriodEnd})
+			if err != nil {
 				return err
+			}
+			if !refused {
+				if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
+					return err
+				}
 			}
 		}
 		return h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure())
@@ -680,7 +717,7 @@ func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, in.Rail
 	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerEngine, at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Cycle = &attempts.Cycle{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd, Quantity: p.Renewal.Quantity}
+	a.Cycle = &attempts.Cycle{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
 	a.TokenType = payments.DefaultTokenType(in.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
 	return attempts.Record(ctx, d.Gen(ctx), a)

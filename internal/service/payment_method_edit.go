@@ -232,7 +232,7 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 				return err
 			}
 		}
-		return subscriptions.WakeForReplacedMethod(ctx, d, mid.UUID(), methodID, now)
+		return subscriptions.WakeForReplacedMethod(ctx, d, mid.UUID(), methodID, now, rt.SubscriptionLifecycleService.ProviderCancelScheduler())
 	})
 }
 

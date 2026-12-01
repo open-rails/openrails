@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage is taken in, not posted: intake adds each item's quantities and
@@ -316,7 +318,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err := s.lockWhereGuarded(ctx, q, b, defs, priced); err != nil {
 		return nil, err
 	}
-	if err := b.chargeFailures(ctx, now); err != nil {
+	if err := b.chargeFailures(ctx, q, now); err != nil {
 		return nil, err
 	}
 	for i, it := range items {
@@ -549,18 +551,36 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 	return priced, nil
 }
 
-// lockWhereGuarded takes, in id order, the lock of each customer whose items
-// open a session or first-use window or charge a failure, and locates those
-// customers' items again under it: a window another intake opened meanwhile
-// is found, not opened twice.
+// lockWhereGuarded takes the customer lock for a window opening, a failed
+// charge, or usage counted in a resettable calendar window. It rereads the
+// affected windows after acquiring the lock.
 func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, priced []pricedItem) error {
-	guarded := map[uuid.UUID]bool{}
-	for c := range b.opened {
-		guarded[c] = true
+	guarded, again := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
+	for customer := range b.opened {
+		guarded[customer], again[customer] = true, true
+	}
+	var calendar []limits.Definition
+	for _, def := range defs {
+		if def.Reset.Kind.Calendar() {
+			calendar = append(calendar, def)
+		}
 	}
 	for i, it := range b.items {
-		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
-			guarded[it.Customer.UUID()] = true
+		if b.Results[i].Err != nil {
+			continue
+		}
+		customer := it.Customer.UUID()
+		if it.Failed {
+			if !it.Delegated && len(it.FailedWindows) > 0 {
+				guarded[customer] = true
+			}
+			continue
+		}
+		for _, def := range calendar {
+			if priced[i].units[def.Key] != 0 || def.Unit == it.Currency && b.Results[i].Amount != 0 {
+				guarded[customer], again[customer] = true, true
+				break
+			}
 		}
 	}
 	if len(guarded) == 0 {
@@ -576,10 +596,9 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 			return err
 		}
 	}
-	if len(b.opened) == 0 {
+	if len(again) == 0 {
 		return nil
 	}
-	again := b.opened
 	b.opened = map[uuid.UUID]bool{}
 	for c := range again {
 		delete(b.opens, c)
@@ -602,6 +621,32 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 	type located struct {
 		customer uuid.UUID
 		at       time.Time
+	}
+	type quota struct {
+		customer uuid.UUID
+		key      string
+	}
+	resets := map[quota][]time.Time{}
+	if slices.ContainsFunc(defs, func(def limits.Definition) bool { return def.Reset.Kind.Calendar() }) {
+		customers := map[uuid.UUID]bool{}
+		for i, it := range b.items {
+			customer := it.Customer.UUID()
+			if b.Results[i].Err == nil && !it.Failed && (only == nil || only[customer]) {
+				customers[customer] = true
+			}
+		}
+		if len(customers) > 0 {
+			rows, err := q.ListCalendarLimitResets(ctx, gen.ListCalendarLimitResetsParams{
+				MerchantID: b.merchant, CustomerIds: slices.Collect(maps.Keys(customers)), Since: b.now.Add(-retention.UsageIngestWindow),
+			})
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				key := quota{row.CustomerID, row.LimitKey}
+				resets[key] = append(resets[key], row.WindowStartsAt)
+			}
+		}
 	}
 	windows := map[located]map[string]limits.Claim{}
 	for i := range b.items {
@@ -645,17 +690,16 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		if len(defs) == 0 {
 			continue
 		}
-		// Windows are read once per customer and second, at its last instant
-		// (or now): a grant made earlier in the item's second is in force, as
-		// a window the item opens starts at that second.
-		k := located{customer, at.Truncate(time.Second)}
+		// Cache the customer's windows and grants by second. Calendar reset
+		// boundaries are applied below at the exact admitted instant.
+		readAt := at.Truncate(time.Second).Add(time.Second - time.Microsecond)
+		if b.now.Before(readAt) {
+			readAt = b.now
+		}
+		k := located{customer, readAt}
 		current, ok := windows[k]
 		if !ok {
 			var err error
-			readAt := k.at.Add(time.Second - time.Microsecond)
-			if b.now.Before(readAt) {
-				readAt = b.now
-			}
 			reader := limits.Customer{Q: q, Events: b.settled.store, MerchantID: b.merchant, CustomerID: customer, Now: readAt,
 				Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
@@ -678,6 +722,20 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			}
 			if !counts || units == 0 {
 				continue
+			}
+			if def.Reset.Kind.Calendar() {
+				window, err := limits.Locate(def.Reset, nil, limits.Anchors{}, at)
+				if err != nil {
+					return err
+				}
+				for _, reset := range resets[quota{customer, def.Key}] {
+					if !reset.After(at) && reset.After(window.StartsAt) {
+						window.StartsAt = reset
+						break
+					}
+				}
+				c.Stored = c.Stored && c.Window.StartsAt.Equal(window.StartsAt)
+				c.Window = window
 			}
 			if c.Opens && over(limits.Opening(def.Reset, at), b.now) || !c.Opens && over(bucketed(def.Reset, c.Window, at), b.now) {
 				continue
@@ -750,15 +808,20 @@ func failedLimitKey(currency, window string, delegated bool, invoker string) str
 // transaction's earlier batches and the batch's earlier items took (the
 // store takes none of the transaction's usage before it commits). A
 // delegated invoker's failure, or one with no grace windows, is not charged.
-func (b *UsageIntake) chargeFailures(ctx context.Context, now time.Time) error {
+func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
 	var customers []billing.CustomerID
+	var customerIDs []uuid.UUID
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
 			customers = append(customers, billing.CustomerID(it.Customer.UUID()))
+			customerIDs = append(customerIDs, it.Customer.UUID())
 		}
 	}
 	if len(customers) == 0 {
 		return nil
+	}
+	if err := usagedelivery.RequireVisible(ctx, q, b.merchant, customerIDs); err != nil {
+		return err
 	}
 	rows, err := b.settled.store.LimitUsage(ctx, customers, now.Add(-retention.UsageIngestWindow))
 	if err != nil {
@@ -772,13 +835,15 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, now time.Time) error {
 	used := map[window]int64{}
 	for _, r := range rows {
 		if strings.HasPrefix(r.Key, "failed:") {
-			used[window{r.CustomerID.UUID(), r.Key, r.WindowStartsAt}] += r.Units
+			w := window{r.CustomerID.UUID(), r.Key, r.WindowStartsAt}
+			used[w] = satAdd(used[w], r.Units)
 		}
 	}
 	for _, e := range b.settled.events {
 		for _, l := range e.Limits {
 			if strings.HasPrefix(l.Key, "failed:") {
-				used[window{e.CustomerID.UUID(), l.Key, l.WindowStartsAt}] += l.Units
+				w := window{e.CustomerID.UUID(), l.Key, l.WindowStartsAt}
+				used[w] = satAdd(used[w], l.Units)
 			}
 		}
 	}
@@ -804,7 +869,8 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, now time.Time) error {
 			}
 			charge = max(stated-left, 0)
 			for _, p := range periods {
-				used[window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}] += stated
+				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
+				used[w] = satAdd(used[w], stated)
 			}
 		}
 		if charge > 0 {

@@ -1,6 +1,5 @@
 // Package parking keeps the live provider subscriptions converge cannot land:
-// an unmapped price, a customer linked to no one, a customer already holding
-// the product. A park moves no money and cancels nothing; it raises a finding
+// an unmapped price, a customer linked to no one. A park moves no money and cancels nothing; it raises a finding
 // and waits. Fixing the cause wakes converge in the fixing transaction, and the
 // park closes when the subscription lands by any path (a trigger on
 // billing.subscriptions), so it lands exactly once. Park and Wake take the
@@ -21,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/wakejobs"
 )
@@ -42,8 +42,6 @@ type Subject struct {
 	Reason          billing.ParkReason
 	PriceRef        string
 	CustomerRef     string
-	// HeldBy is the subscription a product_held customer already has.
-	HeldBy *uuid.UUID
 	// Unheld is a subscription no row holds: it parks only while none does,
 	// and the backlog rule applies. While the PSP's import owns it (pulling,
 	// or staging it unlanded) it parks without a finding, so a fix still
@@ -62,11 +60,9 @@ func (s Subject) cause() string {
 	return s.SubscriptionRef
 }
 
-// Result is what Park did. ImportOwned parks raise no finding. Finding is
-// the finding it opened or raised, for the caller to notify.
+// Result is what Park did. ImportOwned parks raise no finding.
 type Result struct {
 	ImportOwned bool
-	Finding     *gen.BillingReconciliationFinding
 }
 
 // Park records s under its cause's lock. A cause fixed meanwhile, or an
@@ -122,30 +118,37 @@ func Park(ctx context.Context, d *db.DB, s Subject, now time.Time) (Result, erro
 			return err
 		}
 		if open && prev.Reason == string(billing.ParkPriceUnmapped) && (s.Reason != billing.ParkPriceUnmapped || deref(prev.PriceRef) != s.PriceRef) {
+			if err := clearRecord(ctx, q, mid.UUID(), FindingPriceUnmapped, s.SubscriptionRef); err != nil {
+				return err
+			}
 			if _, err := SyncPriceFinding(ctx, q, mid.UUID(), s.PSPID, deref(prev.PriceRef), false); err != nil {
 				return err
 			}
 		}
 		if s.Reason == billing.ParkPriceUnmapped || res.ImportOwned {
 			// A customer cause or a missing plan raised before is settled.
-			if err := resolve(ctx, q, mid.UUID(), s.PSPID, FindingUnattributed, s.SubscriptionRef); err != nil {
+			if err := clearRecord(ctx, q, mid.UUID(), FindingUnattributed, s.SubscriptionRef); err != nil {
 				return err
 			}
 		}
 		switch {
 		case s.Reason == billing.ParkPriceUnmapped:
-			// Recounted either way: a park the import now owns no longer counts.
-			f, err := SyncPriceFinding(ctx, q, mid.UUID(), s.PSPID, s.PriceRef, false)
-			if !res.ImportOwned {
-				res.Finding = f
+			// The parked subscription is a record of its price's finding, while
+			// the import does not own it; the price is recounted either way.
+			if res.ImportOwned {
+				if err := clearRecord(ctx, q, mid.UUID(), FindingPriceUnmapped, s.SubscriptionRef); err != nil {
+					return err
+				}
+			} else if err := parkOnPrice(ctx, q, mid.UUID(), s, evidence); err != nil {
+				return err
 			}
+			_, err := SyncPriceFinding(ctx, q, mid.UUID(), s.PSPID, s.PriceRef, false)
 			return err
 		case res.ImportOwned:
 			return nil
 		default:
-			res.Finding, err = openUnattributed(ctx, q, mid.UUID(), s, evidence)
+			return openUnattributed(ctx, q, mid.UUID(), s, evidence)
 		}
-		return err
 	})
 	return res, err
 }
@@ -160,16 +163,19 @@ func Close(ctx context.Context, q *gen.Queries, pspID uuid.UUID, subscriptionRef
 	}
 	row, err := q.CloseOpenPark(ctx, gen.CloseOpenParkParams{MerchantID: mid.UUID(), PspID: pspID, SubscriptionRef: subscriptionRef, ReleasedBy: string(by), At: now})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return resolve(ctx, q, mid.UUID(), pspID, FindingUnattributed, subscriptionRef)
+		return clearRecord(ctx, q, mid.UUID(), FindingUnattributed, subscriptionRef)
 	}
 	if err != nil {
 		return err
 	}
 	if row.Reason == string(billing.ParkPriceUnmapped) {
+		if err := clearRecord(ctx, q, mid.UUID(), FindingPriceUnmapped, subscriptionRef); err != nil {
+			return err
+		}
 		_, err = SyncPriceFinding(ctx, q, mid.UUID(), pspID, deref(row.PriceRef), false)
 		return err
 	}
-	return resolve(ctx, q, mid.UUID(), pspID, FindingUnattributed, subscriptionRef)
+	return clearRecord(ctx, q, mid.UUID(), FindingUnattributed, subscriptionRef)
 }
 
 // wakePage bounds one read of the parks a fix wakes.
@@ -189,7 +195,7 @@ func Wake(ctx context.Context, d *db.DB, pspID uuid.UUID, reason billing.ParkRea
 	}
 	if !d.RiverProducerBound() {
 		// A host tool without a job queue: the next provider event wakes it.
-		d.Log.WarnContext(ctx, "park wake skipped: no River producer is bound", "psp_id", pspID, "reason", reason, "ref", ref)
+		d.Log.DebugContext(ctx, "park wake skipped: no River producer is bound", "psp_id", pspID, "reason", reason, "ref", ref)
 		return 0, nil
 	}
 	q := d.Gen(ctx)
@@ -302,7 +308,11 @@ func importOwns(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject) (
 	if row.Status == string(billing.PSPImportPulling) {
 		return true, nil
 	}
-	return row.StagedState != "" && row.StagedState != string(billing.PSPImportImported), nil
+	switch billing.PSPImportRecordState(row.StagedState) {
+	case "", billing.PSPImportLanded, billing.PSPImportAwaitingRead, billing.PSPImportRead, billing.PSPImportUnresolved:
+		return false, nil
+	}
+	return true, nil
 }
 
 // ImportOwns is the backlog rule read outside a park.
@@ -343,11 +353,11 @@ func SyncPlanless(ctx context.Context, d *db.DB, s Subject) (*gen.BillingReconci
 			if err != nil {
 				return err
 			}
-			return resolve(ctx, q, mid.UUID(), s.PSPID, FindingUnattributed, s.SubscriptionRef)
+			return clearRecord(ctx, q, mid.UUID(), FindingUnattributed, s.SubscriptionRef)
 		}
-		action := fmt.Sprintf("Provider subscription %s names no plan, so no price maps it and it cannot land: give it a plan at the provider (its next event lands or parks it), or cancel it there.", s.SubscriptionRef)
-		row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), FindingType: FindingUnattributed, SubjectKey: s.SubscriptionRef,
-			Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
+		action := "These provider subscriptions name no plan, so no price maps them and they cannot land: give each a plan at the provider (its next event lands or parks it), or cancel it there."
+		row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: FindingUnattributed, CauseKey: "plan_missing",
+			SubjectKey: s.SubscriptionRef, Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
 		raised = &row
 		return err
 	})
@@ -372,7 +382,7 @@ func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID,
 		return nil, err
 	}
 	if mapped {
-		return nil, resolve(ctx, q, mid, pspID, FindingPriceUnmapped, ref)
+		return nil, resolveCause(ctx, q, mid, pspID, FindingPriceUnmapped, ref)
 	}
 	parked, err := q.CountOpenParksByPrice(ctx, gen.CountOpenParksByPriceParams{MerchantID: mid, PspID: pspID, PriceRef: ref})
 	if err != nil {
@@ -385,7 +395,7 @@ func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID,
 		return nil, err
 	}
 	open := false
-	if f, err := q.GetProviderFinding(ctx, gen.GetProviderFindingParams{MerchantID: mid, FindingType: FindingPriceUnmapped, PspID: pspID, SubjectKey: ref}); err == nil {
+	if f, err := q.GetProviderFinding(ctx, gen.GetProviderFindingParams{MerchantID: mid, FindingType: FindingPriceUnmapped, PspID: pspID, CauseKey: ref}); err == nil {
 		open = f.ResolvedAt == nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -396,7 +406,7 @@ func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID,
 		severity = "high"
 		action = fmt.Sprintf("%d live provider subscriptions bill price %s, which maps to no price, and are parked: map it with a provider price and they land, or ignore this finding if it is not ours.", parked, ref)
 	case retired:
-		return nil, resolve(ctx, q, mid, pspID, FindingPriceUnmapped, ref)
+		return nil, resolveCause(ctx, q, mid, pspID, FindingPriceUnmapped, ref)
 	case !raise && !open:
 		return nil, nil
 	}
@@ -404,33 +414,46 @@ func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid, FindingType: FindingPriceUnmapped, SubjectKey: ref,
-		Severity: severity, Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &pspID})
+	row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: FindingPriceUnmapped, CauseKey: ref, SubjectKey: priceSubject(ref),
+		Status: "requires_review", Severity: severity, RecommendedAction: &action, Evidence: evidence, PspID: &pspID})
 	if err != nil {
 		return nil, err
 	}
 	return &row, nil
 }
 
-func openUnattributed(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject, evidence []byte) (*gen.BillingReconciliationFinding, error) {
-	action := fmt.Sprintf("Provider subscription %s bills customer %s, who is linked to no customer: link it (a PSP import's link, or the customer's checkout) and the subscription lands.", s.SubscriptionRef, s.CustomerRef)
-	if s.Reason == billing.ParkProductHeld {
-		held := ""
-		if s.HeldBy != nil {
-			held = " " + s.HeldBy.String()
-		}
-		action = fmt.Sprintf("Provider subscription %s bills a customer who already holds its product through subscription%s: cancel one of them at the provider; the next event converges it.", s.SubscriptionRef, held)
-	}
-	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid, FindingType: FindingUnattributed, SubjectKey: s.SubscriptionRef,
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
-	if err != nil {
-		return nil, err
-	}
-	return &row, nil
+// parkOnPrice records a subscription parked on an unmapped price as a record
+// of the price's finding.
+func parkOnPrice(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject, evidence []byte) error {
+	action := fmt.Sprintf("Live provider subscriptions bill price %s, which maps to no price, and are parked: map it with a provider price and they land.", s.PriceRef)
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: FindingPriceUnmapped, CauseKey: s.PriceRef, SubjectKey: s.SubscriptionRef,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
+	return err
 }
 
-func resolve(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID, findingType, subject string) error {
-	_, err := q.AutoResolveProviderFinding(ctx, gen.AutoResolveProviderFindingParams{MerchantID: mid, FindingType: findingType, PspID: pspID, SubjectKey: subject})
+// openUnattributed records a parked subscription on its reason's finding.
+func openUnattributed(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject, evidence []byte) error {
+	action := "These provider subscriptions bill customers linked to no customer: link each (a PSP import's link, or the customer's checkout) and the subscription lands."
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: FindingUnattributed, CauseKey: string(s.Reason), SubjectKey: s.SubscriptionRef,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
+	return err
+}
+
+// priceSubject is the record an unmapped price raised with no parks names:
+// the price itself.
+func priceSubject(ref string) string { return "price:" + ref }
+
+// clearRecord clears a subscription from the findings of a type that hold it.
+func clearRecord(ctx context.Context, q *gen.Queries, mid uuid.UUID, findingType, subscriptionRef string) error {
+	_, err := findings.Clear(ctx, q, mid, findingType, subscriptionRef)
+	return err
+}
+
+// resolveCause closes the finding of a cause on a PSP with its records.
+func resolveCause(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID, findingType, cause string) error {
+	_, err := findings.CloseWith(ctx, q, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.AutoResolveProviderFinding(ctx, gen.AutoResolveProviderFindingParams{MerchantID: mid, FindingType: findingType, PspID: pspID, CauseKey: cause})
+	})
 	return err
 }
 

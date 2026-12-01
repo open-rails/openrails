@@ -60,154 +60,6 @@ func (q *Queries) ClearDestructiveHold(ctx context.Context, arg ClearDestructive
 	return i, err
 }
 
-const countDestructiveUnitsForActor = `-- name: CountDestructiveUnitsForActor :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE actor_key=$2::text AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$3::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE actor_key=$2::text AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>$4::bigint AND greatest(admitted_at,finished_at)>=$5::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted
-`
-
-type CountDestructiveUnitsForActorParams struct {
-	HourSince     time.Time
-	ActorKey      string
-	ReservedSince time.Time
-	ClearAfter    int64
-	DaySince      time.Time
-}
-
-type CountDestructiveUnitsForActorRow struct {
-	Hourly int64
-	Daily  int64
-}
-
-// Every budget but the erasures' (CountErasureUnits): a reservation holds
-// budget only while it may still start (reserved_since).
-func (q *Queries) CountDestructiveUnitsForActor(ctx context.Context, arg CountDestructiveUnitsForActorParams) (CountDestructiveUnitsForActorRow, error) {
-	row := q.db.QueryRow(ctx, countDestructiveUnitsForActor,
-		arg.HourSince,
-		arg.ActorKey,
-		arg.ReservedSince,
-		arg.ClearAfter,
-		arg.DaySince,
-	)
-	var i CountDestructiveUnitsForActorRow
-	err := row.Scan(&i.Hourly, &i.Daily)
-	return i, err
-}
-
-const countDestructiveUnitsForAutomation = `-- name: CountDestructiveUnitsForAutomation :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND origin='automation' AND (actor_id='dispute_response')=$3::boolean AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$4::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND origin='automation' AND (actor_id='dispute_response')=$3::boolean AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>$5::bigint AND greatest(admitted_at,finished_at)>=$6::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted
-`
-
-type CountDestructiveUnitsForAutomationParams struct {
-	HourSince     time.Time
-	MerchantID    uuid.UUID
-	Disputes      bool
-	ReservedSince time.Time
-	ClearAfter    int64
-	DaySince      time.Time
-}
-
-type CountDestructiveUnitsForAutomationRow struct {
-	Hourly int64
-	Daily  int64
-}
-
-// Dispute responses (actor dispute_response) count apart from the merchant's
-// other autonomous work.
-func (q *Queries) CountDestructiveUnitsForAutomation(ctx context.Context, arg CountDestructiveUnitsForAutomationParams) (CountDestructiveUnitsForAutomationRow, error) {
-	row := q.db.QueryRow(ctx, countDestructiveUnitsForAutomation,
-		arg.HourSince,
-		arg.MerchantID,
-		arg.Disputes,
-		arg.ReservedSince,
-		arg.ClearAfter,
-		arg.DaySince,
-	)
-	var i CountDestructiveUnitsForAutomationRow
-	err := row.Scan(&i.Hourly, &i.Daily)
-	return i, err
-}
-
-const countDestructiveUnitsForDeployment = `-- name: CountDestructiveUnitsForDeployment :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE true AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$2::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE true AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>$3::bigint AND greatest(admitted_at,finished_at)>=$4::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted
-`
-
-type CountDestructiveUnitsForDeploymentParams struct {
-	HourSince     time.Time
-	ReservedSince time.Time
-	ClearAfter    int64
-	DaySince      time.Time
-}
-
-type CountDestructiveUnitsForDeploymentRow struct {
-	Hourly int64
-	Daily  int64
-}
-
-func (q *Queries) CountDestructiveUnitsForDeployment(ctx context.Context, arg CountDestructiveUnitsForDeploymentParams) (CountDestructiveUnitsForDeploymentRow, error) {
-	row := q.db.QueryRow(ctx, countDestructiveUnitsForDeployment,
-		arg.HourSince,
-		arg.ReservedSince,
-		arg.ClearAfter,
-		arg.DaySince,
-	)
-	var i CountDestructiveUnitsForDeploymentRow
-	err := row.Scan(&i.Hourly, &i.Daily)
-	return i, err
-}
-
-const countDestructiveUnitsForMerchant = `-- name: CountDestructiveUnitsForMerchant :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$3::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>$4::bigint AND greatest(admitted_at,finished_at)>=$5::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted
-`
-
-type CountDestructiveUnitsForMerchantParams struct {
-	HourSince     time.Time
-	MerchantID    uuid.UUID
-	ReservedSince time.Time
-	ClearAfter    int64
-	DaySince      time.Time
-}
-
-type CountDestructiveUnitsForMerchantRow struct {
-	Hourly int64
-	Daily  int64
-}
-
-func (q *Queries) CountDestructiveUnitsForMerchant(ctx context.Context, arg CountDestructiveUnitsForMerchantParams) (CountDestructiveUnitsForMerchantRow, error) {
-	row := q.db.QueryRow(ctx, countDestructiveUnitsForMerchant,
-		arg.HourSince,
-		arg.MerchantID,
-		arg.ReservedSince,
-		arg.ClearAfter,
-		arg.DaySince,
-	)
-	var i CountDestructiveUnitsForMerchantRow
-	err := row.Scan(&i.Hourly, &i.Daily)
-	return i, err
-}
-
 const countErasureUnits = `-- name: CountErasureUnits :one
 WITH counted AS (
  SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
@@ -396,7 +248,7 @@ func (q *Queries) DestructiveActionProviderState(ctx context.Context, arg Destru
 const destructiveArchiveBarrier = `-- name: DestructiveArchiveBarrier :one
 SELECT COALESCE(CASE
  WHEN EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=$1::uuid AND state IN ('reserved','started','uncertain')
-   AND NOT (kind='configuration_change' OR kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
+   AND NOT (kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
  WHEN EXISTS(SELECT 1 FROM billing.destructive_holds WHERE cleared_at IS NULL AND (scope='deployment' OR merchant_id=$1::uuid OR scope_key IN (SELECT 'actor:'||actor_key FROM billing.destructive_actions WHERE merchant_id=$1::uuid))) THEN 'destructive_holds'
  WHEN $2::timestamptz IS NOT NULL AND EXISTS(SELECT 1 FROM billing.maintenance_runs WHERE merchant_id=$1::uuid AND kind IN ('prune','approval')
    AND status<>'reversed' AND (finished_at IS NULL OR finished_at>$2::timestamptz)) THEN 'maintenance_runs'
@@ -409,8 +261,8 @@ type DestructiveArchiveBarrierParams struct {
 }
 
 // What keeps a merchant's book from moving, empty when nothing does: a
-// destructive action whose effect may still land (an ordinary catalog or
-// configuration edit aside), an open incident the book would escape, and for
+// destructive action whose effect may still land (an ordinary catalog edit
+// aside), an open incident the book would escape, and for
 // a restore (undo_since set) a prune or approval run that can still be undone
 // and ran after undo_since.
 func (q *Queries) DestructiveArchiveBarrier(ctx context.Context, arg DestructiveArchiveBarrierParams) (string, error) {
@@ -496,33 +348,6 @@ func (q *Queries) DestructiveScopeClearEpoch(ctx context.Context, scopeKey strin
 	var clear_through_sequence int64
 	err := row.Scan(&clear_through_sequence)
 	return clear_through_sequence, err
-}
-
-const enqueueDestructiveHoldEvent = `-- name: EnqueueDestructiveHoldEvent :exec
-INSERT INTO billing.host_outbox(merchant_id,event_type,subject_type,subject_id,occurred_at,data,dedupe_key)
-VALUES($1::uuid,$2::text,'destructive_hold',$3::uuid,$4::timestamptz,$5::jsonb,$6::text)
-ON CONFLICT(merchant_id,dedupe_key) DO NOTHING
-`
-
-type EnqueueDestructiveHoldEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	HoldID     uuid.UUID
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueueDestructiveHoldEvent(ctx context.Context, arg EnqueueDestructiveHoldEventParams) error {
-	_, err := q.db.Exec(ctx, enqueueDestructiveHoldEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.HoldID,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	return err
 }
 
 const erasureQueuedBefore = `-- name: ErasureQueuedBefore :one
@@ -1055,9 +880,10 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 	return err
 }
 
-const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :exec
+const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :many
 UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=$1::timestamptz,resolved_by=$2::text,operator_notes=$3::text,updated_at=$1::timestamptz
-WHERE merchant_id=$4::uuid AND finding_type='life.destructive.hold' AND subject_key=$5::text AND status IN ('requires_review','reconcile_required','ignored')
+WHERE merchant_id=$4::uuid AND finding_type='life.destructive.hold' AND cause_key=$5::text AND status IN ('requires_review','reconcile_required')
+RETURNING id
 `
 
 type ResolveDestructiveHoldFindingParams struct {
@@ -1068,15 +894,30 @@ type ResolveDestructiveHoldFindingParams struct {
 	HoldID     string
 }
 
-func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) error {
-	_, err := q.db.Exec(ctx, resolveDestructiveHoldFinding,
+func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolveDestructiveHoldFinding,
 		arg.Now,
 		arg.Actor,
 		arg.Reason,
 		arg.MerchantID,
 		arg.HoldID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const startDestructiveAction = `-- name: StartDestructiveAction :one

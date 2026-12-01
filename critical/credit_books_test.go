@@ -28,7 +28,7 @@ import (
 // against promotional credit. Amounts are micros of USD.
 func TestCreditBooks(t *testing.T) {
 	t.Run("OR-J40-S10/a-pack-releases-its-price-at-its-rate-and-the-last-credit-the-remainder", packReleasesAtItsRate)
-	t.Run("OR-J40-S11/expiry-and-revocation-are-breakage-and-reinstatement-reverses-it", creditBreakageAndReinstatement)
+	t.Run("OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage", creditBreakage)
 	t.Run("OR-J40-S12/a-gift-spend-grosses-up-and-owed-is-repaid-at-face", giftSpendAndRepaidOwed)
 	t.Run("OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute", creditRefundsAndWonDispute)
 }
@@ -62,7 +62,7 @@ func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days i
 	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
-	created, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: price, Currency: "USD"})
+	created, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
 	require.NoError(t, err)
 	return created.ID
 }
@@ -203,9 +203,8 @@ func packReleasesAtItsRate(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// A lapsed pack's unreleased money is breakage; a revoked pack's is
-// forfeited to breakage, and reinstating it reverses the forfeit.
-func creditBreakageAndReinstatement(t *testing.T) {
+// A lapsed pack's unreleased money is breakage.
+func creditBreakage(t *testing.T) {
 	// Begun in the past: the 49 hours it moves on end before now, where a
 	// payment may be taken.
 	s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
@@ -217,7 +216,7 @@ func creditBreakageAndReinstatement(t *testing.T) {
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
-	// Both lapse and are expired, as the balance watch and admission do. The
+	// Both lapse and are expired, as the credit-expiry pass and admission do. The
 	// pack's 10 credits left are worth $9.090910; the gift deferred nothing.
 	a.clock.Advance(49 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
@@ -231,38 +230,6 @@ func creditBreakageAndReinstatement(t *testing.T) {
 	require.Equal(t, deferred, released)
 	require.EqualValues(t, 9_090_910, glBalance(t, w, "breakage_revenue"))
 
-	// A revoked pack forfeits what it had not released.
-	_, long := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	s.spend(t, 11_000_000, "before-the-revocation")
-	revoked, err := a.alpha.RevokeCreditGrant(t.Context(), "", long, billing.RevokeCreditGrantParams{Reason: "abuse"})
-	require.NoError(t, err)
-	require.Equal(t, billing.CreditGrantRevoked, revoked.State)
-	require.Equal(t, []int64{40_000_000}, lotLegs(t, w, long, "credit_forfeited"))
-	require.EqualValues(t, 49_090_910, glBalance(t, w, "breakage_revenue"))
-	balance(t, a.alpha, s.customer, 0, 0, 0)
-
-	// Reinstating it returns its 44 credits and their $40 to deferral.
-	reinstated, err := a.alpha.ReinstateCreditGrant(t.Context(), "", long, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-	require.NoError(t, err)
-	require.Equal(t, billing.CreditGrantActive, reinstated.State)
-	require.EqualValues(t, 44_000_000, reinstated.RemainingAmount)
-	require.Equal(t, []int64{40_000_000}, lotLegs(t, w, long, "credit_forfeit_reversed"))
-	deferred, released = lotMoney(t, w, long)
-	require.EqualValues(t, 40_000_000, deferred-released)
-	require.EqualValues(t, 9_090_910, glBalance(t, w, "breakage_revenue"))
-	balance(t, a.alpha, s.customer, 44_000_000, 0, 44_000_000)
-	again, err := a.alpha.ReinstateCreditGrant(t.Context(), "", long, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
-	require.NoError(t, err)
-	require.True(t, again.Replayed, "reinstating a live grant replays")
-
-	// It spends at its rate again, and can be revoked again.
-	s.spend(t, 11_000_000, "after-the-reinstatement")
-	require.Equal(t, []int64{10_000_000, 10_000_000}, lotLegs(t, w, long, "credit_released"))
-	_, err = a.alpha.RevokeCreditGrant(t.Context(), "", long, billing.RevokeCreditGrantParams{Reason: "abuse again"})
-	require.NoError(t, err)
-	require.Equal(t, []int64{40_000_000, 30_000_000}, lotLegs(t, w, long, "credit_forfeited"))
-	require.EqualValues(t, 39_090_910, glBalance(t, w, "breakage_revenue"))
-	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 	booksAudited(t, w)
 }
 

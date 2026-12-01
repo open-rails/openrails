@@ -3,22 +3,33 @@ package dashboard
 import (
 	"testing"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
 func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
-	for bits := range 32 {
-		p := Profile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
-		widgets := DefaultWidgets(p)
-		if verr := ValidateWidgets(widgets); verr != nil {
-			t.Errorf("%+v: %v", p, verr)
-		}
-		first := "cash"
-		if p.Subscriptions || Empty(p) {
-			first = "mrr"
-		}
-		if widgets[0].Query.Measures[0] != first {
-			t.Errorf("%+v: the overview starts with %s", p, widgets[0].ID)
+	for bits := range 64 {
+		p := Profile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0, Plans: bits&32 != 0}
+		for _, basis := range []billing.AccountingBasis{billing.AccountingAccrual, billing.AccountingCash} {
+			widgets := DefaultWidgets(p, basis)
+			if verr := ValidateWidgets(widgets); verr != nil {
+				t.Errorf("%+v %s: %v", p, basis, verr)
+			}
+			first := map[billing.AccountingBasis]string{billing.AccountingAccrual: "recognized_revenue", billing.AccountingCash: "cash"}[basis]
+			lead := widgets[0]
+			if p.Subscriptions || Empty(p) {
+				first = "expected_renewal_revenue"
+			} else {
+				lead = widgets[1]
+			}
+			if len(lead.Query.Measures) == 0 || lead.Query.Measures[0] != first {
+				t.Errorf("%+v %s: the overview leads with %s", p, basis, lead.ID)
+			}
+			for i, w := range widgets[1:] {
+				if prev := widgets[i]; w.Grid.Y < prev.Grid.Y || (w.Grid.Y == prev.Grid.Y && w.Grid.X < prev.Grid.X+prev.Grid.W && prev.Viz != Heading) {
+					t.Errorf("%+v %s: %s overlaps or precedes %s", p, basis, w.ID, prev.ID)
+				}
+			}
 		}
 	}
 }

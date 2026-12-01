@@ -28,7 +28,8 @@ func TestPersonalAccessTokens(t *testing.T) {
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
 		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
 			Name: "ci", GroupID: a.alpha.MerchantID().String(),
-			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))},
+			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage)),
+				mustPermission(t, string(billing.MerchantPendingActionsRead)), mustPermission(t, string(billing.MerchantPendingActionsManage))},
 		})
 		require.NoError(t, err)
 
@@ -53,10 +54,10 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, billing.InvoiceComplete, paid.Status)
 		require.Len(t, provider.effects(t), 1)
 
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/proposals", pat.Secret, nil)
-		require.Equal(t, http.StatusOK, status, "the token holds the merchant's config permissions: %s", raw)
+		status, raw = a.request(t, http.MethodGet, "/v1/merchant/pending-actions/proposals", pat.Secret, nil)
+		require.Equal(t, http.StatusOK, status, "the token holds the merchant's pending actions' permissions: %s", raw)
 		body := map[string]any{"ids": []string{uuid.NewString()}, "notes": "automation"}
-		for _, route := range []string{"/v1/merchant/proposals/approve", "/v1/merchant/proposals/dismiss", "/v1/merchant/psp-imports/" + uuid.NewString() + "/apply"} {
+		for _, route := range []string{"/v1/merchant/pending-actions/proposals/approve", "/v1/merchant/pending-actions/proposals/dismiss", "/v1/merchant/psp-imports/" + uuid.NewString() + "/apply"} {
 			key := map[string]string{"Idempotency-Key": "person" + route}
 			status, raw = a.request(t, http.MethodPost, route, pat.Secret, body, key)
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", route, raw)
@@ -64,7 +65,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 			_, raw = a.request(t, http.MethodPost, route, a.aliceToken, body, key)
 			require.NotContains(t, string(raw), "person_required", "%s: a session is a person", route)
 		}
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/proposals/dismiss", a.aliceToken, map[string]any{"ids": []string{uuid.NewString()}})
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/dismiss", a.aliceToken, map[string]any{"ids": []string{uuid.NewString()}})
 		require.Equal(t, http.StatusBadRequest, status, "a session reaches the handler's own checks: %s", raw)
 		require.Contains(t, string(raw), `"code":"invalid_param"`)
 	})

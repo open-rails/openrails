@@ -86,12 +86,13 @@ SELECT cm.key AS meter_key,
        COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
        cm.group_by,
-       rc.filter,
-       rc.allowance,
-       rc.price
+       price.public_id AS price_id,
+       price.currency,
+       price.metered_terms
 FROM billing.catalog_meters cm
-JOIN billing.catalog_rate_cards rc
-  ON rc.merchant_id = cm.merchant_id AND rc.meter_key = cm.key
+JOIN billing.prices price
+  ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
+ AND price.kind = 'metered' AND NOT price.archived
 WHERE cm.merchant_id = $1::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = $2::text
 ORDER BY cm.key
@@ -107,14 +108,14 @@ type ListUsageRatingCardsRow struct {
 	ValueProperty string
 	Aggregation   string
 	GroupBy       []byte
-	Filter        []byte
-	Allowance     []byte
-	Price         []byte
+	PriceID       string
+	Currency      *string
+	MeteredTerms  []byte
 }
 
-// Rating at intake: the rate cards an event type is priced by, and the
+// Rating at intake: the metered prices an event type uses, and the
 // period anchor.
-// Every meter of an event type that has a rate card, with the card.
+// Every meter of an event type that has a metered price, with its terms.
 func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingCardsParams) ([]ListUsageRatingCardsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageRatingCards, arg.MerchantID, arg.EventType)
 	if err != nil {
@@ -129,9 +130,9 @@ func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingC
 			&i.ValueProperty,
 			&i.Aggregation,
 			&i.GroupBy,
-			&i.Filter,
-			&i.Allowance,
-			&i.Price,
+			&i.PriceID,
+			&i.Currency,
+			&i.MeteredTerms,
 		); err != nil {
 			return nil, err
 		}

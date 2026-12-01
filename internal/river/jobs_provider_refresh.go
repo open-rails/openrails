@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -25,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -100,9 +100,6 @@ type ProviderRefreshWorker struct {
 	DeferDelete subscriptions.ProviderCancelScheduler
 	// Contacts supplies customer emails for identity matching.
 	Contacts identity.Directory
-	// Alerts sends requires_review findings to the operator notification
-	// store. nil = no-op.
-	Alerts *alerting.Service
 
 	NMIClients *railresolve.NMIFactory
 	// Endpoints are the loopback fakes the pulls reach (Deps.ProviderEndpoints).
@@ -111,8 +108,7 @@ type ProviderRefreshWorker struct {
 	// WireDataLink adjusts each DataLink client a pass arms (test seam).
 	DataLinkPacing ccbill.Pacing
 	WireDataLink   func(*ccbill.DataLinkClient)
-	// Verifier reads the unverified NMI rows; nil leaves them to the
-	// unknown-cohort reconcile.
+	// Verifier reads the unverified rows, every rail's; nil reads none.
 	Verifier *reconcile.Verifier
 	// Positive usage-invoice recovery does not authorize provider or lifecycle writes.
 	RecoverUsagePayment func(context.Context, uuid.UUID, string) error
@@ -222,7 +218,12 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 
 	err = w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
 
-	logger.InfoContext(ctx, "Provider Refresh: pass completed", "merchants", stats.Merchants, "windows", stats.Windows, "providers", stats.Providers, "applied_changes", stats.AppliedChanges, "new_findings", stats.NewFindings, "updated_findings", stats.UpdatedFindings, "watermark_errors", stats.WatermarkErrors, "provider_errors", stats.ProviderErrors, "converge_errors", stats.ConvergeErrors, "lane_errors", stats.LaneErrors, "gated", stats.Gated, "held", stats.Held, "unarmed", stats.Unarmed)
+	// A pass that changed nothing is routine.
+	level := slog.LevelDebug
+	if stats.AppliedChanges+stats.NewFindings+stats.UpdatedFindings > 0 {
+		level = slog.LevelInfo
+	}
+	logger.Log(ctx, level, "Provider Refresh: pass completed", "merchants", stats.Merchants, "windows", stats.Windows, "providers", stats.Providers, "applied_changes", stats.AppliedChanges, "new_findings", stats.NewFindings, "updated_findings", stats.UpdatedFindings, "watermark_errors", stats.WatermarkErrors, "provider_errors", stats.ProviderErrors, "converge_errors", stats.ConvergeErrors, "lane_errors", stats.LaneErrors, "gated", stats.Gated, "held", stats.Held, "unarmed", stats.Unarmed)
 	if err != nil {
 		return fmt.Errorf("provider refresh: merchant %s: %w", mid, err)
 	}
@@ -266,6 +267,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 		if !overwrite {
 			stats.Gated++
 		}
+		if refreshPostures.Changed(mid, held) {
+			w.logPosture(tctx, logger, mid, held)
+		}
 		accounts, err := w.DB.Gen(tctx).ListPSPsForMerchant(tctx, mid)
 		if err != nil {
 			return err
@@ -275,13 +279,10 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			if psp != uuid.Nil && account.ID != psp {
 				continue
 			}
-			provider := reconcile.Provider(account.Rail)
-			accountBuilder := builder
-			accountBuilder.AccountIDs = map[reconcile.Provider]string{provider: account.AccountID}
-			armed := accountBuilder.Build(tctx, billing.MerchantID(mid))
+			armed, provider, arming := builder.ArmPSP(tctx, billing.MerchantID(mid), account.ID)
 			fetcher, ok := armed.Fetchers[provider]
 			switch {
-			case !ok && armed.Unavailable[provider]:
+			case arming == reconcile.PSPArmingUnavailable:
 				// Configuration unreadable is not "not armed": read it again.
 				stats.ProviderErrors++
 				continue
@@ -291,10 +292,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				stats.Unarmed++
 				logger.DebugContext(ctx, "Provider Refresh: PSP not armed; not refreshable", "psp_id", account.ID, "rail", account.Rail)
 				continue
-			case armed.Coverage[provider].Binding.ID != account.ID:
-				stats.ProviderErrors++
-				continue
 			}
+			binding := armed.Coverage[provider].Binding
+			armed.Coverage[provider] = builder.RailCoverage(tctx, billing.MerchantID(mid), binding)
 			accountOverwrite := overwrite
 			mutations := &reconcile.LocalMutationPolicy{Insert: true, Overwrite: accountOverwrite}
 			var accountResult providerRefreshMerchantResult
@@ -307,7 +307,7 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				continue
 			case reconcile.Paced(fetcher):
 				var wait time.Duration
-				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, armed.Coverage[provider].Binding, fetcher)
+				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, binding, fetcher)
 				stats.Wait = max(stats.Wait, wait)
 			default:
 				accountResult = w.runEventRefresh(tctx, mid, reconcile.ModeEnforce, mutations, armed.Coverage, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher})
@@ -323,40 +323,21 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 		if !overwrite {
 			return nil
 		}
-		if psp != uuid.Nil {
-			// One paced PSP: the merchant's own refresh proves domains and
-			// reads the unknown cohort.
-			if res.Changed {
-				if err := w.runConvergence(tctx, mid); err != nil {
-					stats.ConvergeErrors++
-					logger.WarnContext(ctx, "Provider Refresh: scoped convergence failed", logx.Err(err), "merchant_id", mid)
-				}
-			}
-			return nil
-		}
-
-		// Confirmed-absence gate: a completed exhaustive pull proves a source
-		// domain; mark it reconciled before convergence so held excess
-		// repairs can proceed.
-		if len(res.Proofs) > 0 {
-			if flipped, err := reconcile.MarkReconciledSourceDomains(tctx, w.DB.Gen(tctx), mid, res.Proofs); err != nil {
-				stats.LaneErrors++
-				logger.WarnContext(ctx, "Provider Refresh: mark reconciled domains failed", logx.Err(err), "merchant_id", mid)
-			} else if len(flipped) > 0 {
-				logger.InfoContext(ctx, "Provider Refresh: source domains proven reconciled", "merchant_id", mid, "domains", flipped)
-			}
-		}
 		if res.Changed {
 			if err := w.runConvergence(tctx, mid); err != nil {
 				stats.ConvergeErrors++
 				logger.WarnContext(ctx, "Provider Refresh: scoped convergence failed", logx.Err(err), "merchant_id", mid)
 			}
 		}
-		// Reconcile the `unknown` cohort against the provider, each row with
-		// its own PSP. A PSP that cannot arm leaves its rows `unknown`.
-		if err := w.runUnknownReconcile(tctx, mid, builder); err != nil {
+		if psp != uuid.Nil {
+			// One paced PSP: the merchant's own refresh verifies its rows.
+			return nil
+		}
+		// Verify the unverified rows against their providers, each with its
+		// own PSP. A PSP that cannot arm leaves its rows unverified.
+		if err := w.runUnknownReconcile(tctx, mid); err != nil {
 			stats.LaneErrors++
-			logger.WarnContext(ctx, "Provider Refresh: unknown-cohort reconcile failed", logx.Err(err), "merchant_id", mid)
+			logger.WarnContext(ctx, "Provider Refresh: verification failed", logx.Err(err), "merchant_id", mid)
 		}
 		return nil
 	}); err != nil {
@@ -367,52 +348,40 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 	return nil
 }
 
-// runUnknownReconcile resolves the merchant's `unknown` subscriptions against
-// the provider (one windowed bulk pull per PSP, probes as fallback),
-// backfilling missing charges; with a Verifier, NMI rows go to it instead. The
-// lifecycle service needs only local writes, so it is built with nil deps.
-// Best-effort: a PSP whose pull fails leaves its subscriptions `unknown` for
-// the next pass.
-func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uuid.UUID, builder reconcile.MerchantFetcherBuilder) error {
-	clock := w.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
+// refreshPostures is the posture each merchant's pull last logged.
+var refreshPostures logx.States
+
+// logPosture logs the merchant's controls and whether this run overwrites
+// and converges, or why not. A pull reads them as each of its runs (a link
+// each) starts, so an operator's change between runs shows here.
+func (w *ProviderRefreshWorker) logPosture(ctx context.Context, logger *slog.Logger, mid uuid.UUID, held string) {
+	var args []any
+	if c, err := (controls.View{DB: w.DB}).Get(ctx, mid); err != nil {
+		args = append(args, logx.Err(err))
+	} else {
+		args = append(args, "writes", c.Writes.String(), "destructive_armed", c.DestructiveArmed, "book_armed", c.BookArmed)
 	}
-	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, nil, clock)
-	lc.SetConfig(w.Config)
-	if w.DeferDelete != nil {
-		// A stale-decline cancel must durably queue the deferred NMI delete;
-		// without this the lifecycle WARNs and the remote keeps retrying.
-		lc.SetProviderCancelScheduler(w.DeferDelete)
+	if held == "" {
+		logger.InfoContext(ctx, "Provider Refresh: the pull overwrites and converges", args...)
+		return
 	}
-	opts := reconcile.UnknownReconcileOptions{}
-	var verifyErr error
-	if w.Verifier != nil {
-		opts.SkipRails = []string{string(reconcile.ProviderNMI)}
-		verifyErr = w.Verifier.Pass(ctx, billing.MerchantID(mid))
+	logger.InfoContext(ctx, "Provider Refresh: the pull is advisory: nothing is overwritten or converged", append(args, "held", held)...)
+}
+
+// runUnknownReconcile resolves the merchant's unverified subscriptions, every
+// rail's, through the Verifier: each PSP's rows read in its batches, with the
+// charges its read finds backfilled. Best-effort: a PSP whose read fails
+// leaves its rows unverified for the next pass.
+func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uuid.UUID) error {
+	if w.Verifier == nil {
+		return nil
 	}
-	res, err := reconcile.ReconcileUnknownCohort(ctx, w.DB, lc, builder, billing.MerchantID(mid), w.now(), opts)
-	err = errors.Join(verifyErr, err)
-	if len(res.RailErrors) > 0 {
-		err = errors.Join(err, fmt.Errorf("verification incomplete for %d provider rails", len(res.RailErrors)))
-	}
-	if res.Held > 0 {
-		w.Log.WarnContext(ctx, "Provider Refresh: unknown-cohort cancellations held by the cancel gate (kill switch, arming or budget); the rows stay unverified", "merchant_id", mid, "held", res.Held)
-	}
-	if res.Renewed+res.Adopted+res.PastDue+res.Canceled+res.Backfilled > 0 || len(res.RailErrors) > 0 {
-		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors))
-	}
-	return err
+	return w.Verifier.Pass(ctx, billing.MerchantID(mid))
 }
 
 func (w *ProviderRefreshWorker) runConvergence(ctx context.Context, mid uuid.UUID) error {
 	engine := converge.NewConvergeEngine(w.DB, w.Clock)
 	engine.Now = func() time.Time { return w.now() }
-	if w.Alerts != nil {
-		// A nil *alerting.Service boxed into the FindingNotifier interface
-		// would panic on first use.
-		engine.Notifier = w.Alerts
-	}
 	_, err := engine.Converge(ctx, converge.Scope{Merchant: billing.MerchantID(mid)})
 	return err
 }
@@ -494,9 +463,6 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Disputes = w.Disputes
 	engine.Now = func() time.Time { return now }
-	if w.Alerts != nil {
-		engine.Notifier = w.Alerts // nil-check: see runConvergence
-	}
 	// A run reads the account's whole roster, so one run covers the batch: a
 	// run per day would read the roster once per day of backlog. Each run is
 	// a link of the chain to the horizon, its watermark advanced once read:
@@ -533,8 +499,6 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 			out.NewFindings += rep.NewFindings
 			out.UpdatedFindings += rep.UpdatedFindings
 		}
-		// A completed enforce window's coverage is a pull proof.
-		out.Proofs = res.PullProofs()
 		out.AppliedChanges += len(res.AppliedChanges)
 		out.Changed = out.Changed || len(res.AppliedChanges) > 0
 		// Webhook drift: pull-applied corrections while the rail's
@@ -558,6 +522,11 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 				return false
 			default:
 				out.ProviderErrors++
+				args := []any{"provider", provider, "since", since, "until", until}
+				if rep := res.Summary.Providers[string(provider)]; rep != nil {
+					args = append(args, "apply_errors", rep.ApplyErrors[:min(len(rep.ApplyErrors), 5)], "aborted", rep.Aborted)
+				}
+				w.Log.WarnContext(ctx, "Provider Refresh: window read but not fully applied; watermark unchanged", args...)
 				return false
 			}
 			if err := w.DB.Gen(ctx).UpsertPSPAppliedRefreshWatermark(ctx, gen.UpsertPSPAppliedRefreshWatermarkParams{MerchantID: mid, PspID: pspID, WatermarkAt: until}); err != nil {
@@ -624,12 +593,9 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete)
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Now = func() time.Time { return now }
-	if w.Alerts != nil {
-		engine.Notifier = w.Alerts
-	}
 	res, err := engine.Run(ctx, params)
 	if wait, paced := ccbill.PacedFor(err); paced {
-		w.Log.InfoContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)
+		w.Log.DebugContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)
 		return out, wait
 	}
 	if err != nil {
@@ -787,12 +753,6 @@ func (r *providerRefreshMerchantResult) add(p providerRefreshProviderResult) {
 	r.LaneErrors += p.LaneErrors
 	r.Held += p.Held
 	r.Changed = r.Changed || p.Changed
-	if len(p.Proofs) > 0 {
-		if r.Proofs == nil {
-			r.Proofs = reconcile.PullProofs{}
-		}
-		r.Proofs.Merge(p.Proofs)
-	}
 }
 
 type providerRefreshProviderResult struct {
@@ -808,6 +768,4 @@ type providerRefreshProviderResult struct {
 	LaneErrors int
 	Held       int
 	Changed    bool
-	// Proofs carries the completed pull's coverage for the confirmed-absence gate.
-	Proofs reconcile.PullProofs
 }

@@ -69,6 +69,8 @@ type PSPScope struct {
 	Archived bool
 	// Superseded: its label names another account now.
 	Superseded bool
+	// TakesNewPayments: routing may send new checkouts to it.
+	TakesNewPayments bool
 	// Custodian is the key of the custodian holding the instruments charged
 	// through this PSP, CustodianID its identity (or#880); "" and nil mean the
 	// PSP holds its own.

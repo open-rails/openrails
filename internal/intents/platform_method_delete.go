@@ -22,7 +22,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // The persisted operation name is retained for existing history. The payload
@@ -125,7 +127,7 @@ func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.Billin
 	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || h.Rails.BasisTheoryTransport != nil && cfg.Environment != config.ClassTest {
 		return Ambiguous("accepted platform vault binding or credentials are unavailable")
 	}
-	client, err := basistheory.New(basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, ReadOnly: controls.View{DB: h.DB}.Posture(ctx, current.MerchantID).ReadOnly(), Transport: h.Rails.BasisTheoryTransport})
+	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: h.Rails.BasisTheoryTransport})
 	if err != nil {
 		return Ambiguous("platform vault client is unavailable")
 	}
@@ -203,6 +205,9 @@ func (h *PlatformMethodDeleteHandler) complete(ctx context.Context, in gen.Billi
 		}
 		if n != 1 {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+		}
+		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, in.MerchantID, p.PaymentMethodID); err != nil {
+			return err
 		}
 		evidence, err := json.Marshal(platformDeletionEvidence(p))
 		if err != nil {

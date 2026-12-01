@@ -12,10 +12,11 @@ products:
     entitlements: ["tier:novice"]
     prices:
       novice-offer-1:
-        amount: 12 USD
-        access_duration_hours: 720
-        billing_interval_hours: 720
-
+        kind: fixed
+        fixed:
+          amount: 12 USD
+          access_duration_hours: 720
+          billing_interval_hours: 720
   craftsman:
     display_name: Craftsman
     description: Monthly Host Three membership with membership access.
@@ -24,10 +25,11 @@ products:
     entitlements: ["tier:craftsman"]
     prices:
       craftsman-offer-1:
-        amount: 29 USD
-        access_duration_hours: 720
-        billing_interval_hours: 720
-
+        kind: fixed
+        fixed:
+          amount: 29 USD
+          access_duration_hours: 720
+          billing_interval_hours: 720
   expert:
     display_name: Expert
     description: Monthly Host Three membership with membership access.
@@ -36,10 +38,11 @@ products:
     entitlements: ["tier:expert"]
     prices:
       expert-offer-1:
-        amount: 59 USD
-        access_duration_hours: 720
-        billing_interval_hours: 720
-
+        kind: fixed
+        fixed:
+          amount: 59 USD
+          access_duration_hours: 720
+          billing_interval_hours: 720
   grandmaster:
     display_name: Grandmaster
     description: Monthly Host Three membership with membership access.
@@ -48,6 +51,8 @@ products:
     entitlements: ["tier:grandmaster"]
     prices:
       grandmaster-offer-1:
-        amount: 119 USD
-        access_duration_hours: 720
-        billing_interval_hours: 720
+        kind: fixed
+        fixed:
+          amount: 119 USD
+          access_duration_hours: 720
+          billing_interval_hours: 720

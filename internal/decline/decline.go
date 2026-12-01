@@ -55,7 +55,7 @@ const (
 type Result struct {
 	Rail string
 	// Code is the rail code in its canonical form (NMI: the numeric
-	// response_code).
+	// response_code), or the code a response text bracketed when none came.
 	Code      string
 	Reason    billing.DeclineReason
 	Cause     billing.DeclineCause
@@ -88,7 +88,8 @@ type Evidence struct {
 	// AVS and CVV are NMI's avsresponse/cvvresponse letters, or Stripe's
 	// address_postal_code_check/cvc_check.
 	AVS, CVV string
-	// Text is the gateway's response text.
+	// Text is the gateway's response text, read when Code is generic,
+	// unknown or absent (texts.go).
 	Text string
 	// IssuerCode and IssuerText are the issuer's raw answer: NMI's
 	// processor_response_code/text (Query API), Stripe's network_decline_code.
@@ -102,7 +103,7 @@ type Evidence struct {
 	NetworkToken                  bool
 }
 
-// Classify answers what a rail code means.
+// Classify answers what a rail code means, without its response text.
 func Classify(rail, code string) Result {
 	return ClassifyEvidence(Evidence{Rail: rail, Code: code})
 }
@@ -144,24 +145,58 @@ func (r Result) with(reason billing.DeclineReason) Result {
 	return r
 }
 
+// lookup reads the code, and the response text when the code is generic,
+// unknown or absent: a bracketed code in the text counts as the code, else
+// the rail's text table names the reason. A specific code always wins.
 func lookup(rail, code, text string) Result {
 	r := Result{Rail: strings.ToLower(strings.TrimSpace(rail)), Code: strings.TrimSpace(code)}
 	table, ok := rails[r.Rail]
-	if !ok || r.Code == "" {
+	if !ok {
 		r.Coverage = NoCode
 		return r.with(billing.DeclineUnknown)
 	}
-	r.Code = table.canonical(r.Code)
+	if r.Code != "" {
+		r.Code = table.canonical(r.Code)
+	}
 	reason, found := table.codes[r.Code]
-	if !found {
+	if found && !table.generic[r.Code] {
+		r.Coverage = Mapped
+		return r.with(reason)
+	}
+	if byText, bracket, ok := table.byText(text); ok {
+		if r.Code == "" {
+			r.Code = bracket
+		}
+		r.Coverage = Mapped
+		return r.with(byText)
+	}
+	switch {
+	case found:
+		r.Coverage = Mapped
+		return r.with(reason)
+	case r.Code == "":
+		r.Coverage = NoCode
+	default:
 		r.Coverage = Unmapped
-		return r.with(billing.DeclineUnknown)
 	}
-	if r.Rail == "nmi" && r.Code == "300" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "duplicate transaction") {
-		reason = billing.DeclineDuplicateTransaction
+	return r.with(billing.DeclineUnknown)
+}
+
+// byText is the reason a response text names: its bracketed code's, when
+// that code is specific, else its text rule's.
+func (t railTable) byText(text string) (reason billing.DeclineReason, bracket string, ok bool) {
+	if len(t.texts) == 0 || strings.TrimSpace(text) == "" {
+		return "", "", false
 	}
-	r.Coverage = Mapped
-	return r.with(reason)
+	normalized, bracket := normalizeText(text)
+	if bracket != "" {
+		bracket = t.canonical(bracket)
+		if reason, found := t.codes[bracket]; found && !t.generic[bracket] {
+			return reason, bracket, true
+		}
+	}
+	reason, ok = textReason(t.texts, normalized)
+	return reason, bracket, ok
 }
 
 // AlertUnmapped logs the one loud line for a code no table knows. An unmapped

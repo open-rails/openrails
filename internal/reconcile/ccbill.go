@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -23,7 +24,7 @@ import (
 // window) or one day of transactions (TransactionsOnly).
 // It has no vault read. A termination appears only inside its window, so
 // absence means inactive-or-out-of-window, never unknown-to-CCBill. Rows carry
-// no currency: the matched local record denominates them, never a default. The
+// USD accounting amounts, separate from the currency billed to the member. The
 // roster has no server-side filter, so SubscriptionID narrows here.
 type CCBillFetcher struct {
 	DataLink *ccbill.DataLinkClient
@@ -174,6 +175,7 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 		remote := map[string]any{"source": "ccbill_datalink_export", "read_through": readThrough.UTC()}
 		if p.ListedSubscriptionKey != nil {
 			remote["listed_subscription_id"], remote["listed_amount"] = *p.ListedSubscriptionKey, p.ListedAmount
+			remote["listed_accounting_currency"] = ccbill.DataLinkAccountingCurrency
 		}
 		out = append(out, Finding{
 			Provider:          ProviderCCBill,
@@ -190,10 +192,12 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 	return out, nil
 }
 
-// ccbillLapseInDoubt reports a CCBill lapse the roster contradicts: it cut
-// paid access short, or the roster still lists the member 48 hours after it.
+// ccbillLapseInDoubt reports a CCBill end, a lapse or its member's cancel,
+// the roster contradicts: it cut paid access short, or the roster still lists
+// the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
-	if provider != ProviderCCBill || s.Status != string(models.StatusCanceled) || s.CancelType != string(models.CancelTypeExpired) || s.EndedAt == nil {
+	if provider != ProviderCCBill || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
+		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
 		return false
 	}
 	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
@@ -208,7 +212,8 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 		RawStatus:          strings.TrimSpace(rec.Status),
 		Email:              strings.TrimSpace(rec.Email),
 		Username:           strings.TrimSpace(rec.Username),
-		PlanID:             strings.TrimSpace(rec.Field2),
+		PlanID:             rec.Subaccount,
+		NextBillingAt:      rec.NextBillingAt,
 		Raw: rawJSON(map[string]any{
 			"source": "ccbill_activemembers",
 			"record": rec,
@@ -217,22 +222,27 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 	if !ccbill.IsDataLinkActiveStatus(rec.Status) {
 		sub.Status = SubscriptionStatusUnknown
 	}
-	if next, err := ccbill.ParseTime(rec.RebillDate); err == nil {
-		sub.NextBillingAt = &next
-	}
 	return sub
 }
 
 // normalizeCCBillTermination is a CANCELLATION or EXPIRE export row. A
 // cancellation only stops rebilling: the member keeps the time paid for,
 // through its expire date (NextBillingAt, as a status read names it), so it
-// never ends access now. An expiry does.
+// never ends access now. An expiry does. Either is the member's cancel only
+// as ccbillRowMemberCancel reads it; otherwise its reason is unknown.
 func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription {
 	sub := RemoteSubscription{
 		RailSubscriptionID: row.SubscriptionID(),
 		Status:             SubscriptionStatusCanceled,
 		RawStatus:          string(row.TransactionType),
 		Raw:                ccbillRowRaw(row),
+		CancelKind:         string(models.CancelTypeUnknown),
+	}
+	if _, member := ccbillRowMemberCancel(row); member {
+		sub.CancelKind = string(models.CancelTypeUser)
+	}
+	if canceled, err := ccbill.ParseTime(row.CancelDate()); err == nil {
+		sub.CanceledAt = &canceled
 	}
 	if row.TransactionType == ccbill.DataLinkTxnExpire {
 		sub.Status = SubscriptionStatusExpired
@@ -245,6 +255,39 @@ func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription
 		sub.NextBillingAt = &expires
 	}
 	return sub
+}
+
+// ccbillRowMemberCancel is the day a CANCELLATION or EXPIRE row's member
+// canceled: CCBill records a failed rebill's cancel at the rebill, when the
+// paid time runs out, so only a cancel it dates before its expire date is
+// the member's. False otherwise: such a cancel names no reason.
+func ccbillRowMemberCancel(row ccbill.DataLinkExportRow) (time.Time, bool) {
+	canceled, err1 := ccbill.ParseDate(row.CancelDate())
+	expires, err2 := ccbill.ParseDate(row.ExpireDate())
+	return canceled, err1 == nil && err2 == nil && canceled.Before(expires)
+}
+
+// ccbillStatusMemberCancel is the member's cancel a status read states:
+// status 1, which CCBill's API guide documents as the customer's cancel, or
+// on an inactive (0) subscription a cancelDate before its expirationDate with
+// no refund or void (which may be the merchant's). The date is cancelDate's,
+// nil when it states none.
+func ccbillStatusMemberCancel(status ccbill.SubscriptionStatusResult) (*time.Time, bool) {
+	canceled, dated := status.CanceledOn()
+	var on *time.Time
+	if dated {
+		on = &canceled
+	}
+	switch status.RawStatus {
+	case ccbillStatusNotRebilling:
+		return on, true
+	case "0":
+		refunds, _ := status.Count(ccbill.StatusRefunds)
+		voids, _ := status.Count(ccbill.StatusVoids)
+		expires, ok := status.ExpiresOn()
+		return on, ok && dated && canceled.Before(expires) && refunds == 0 && voids == 0
+	}
+	return nil, false
 }
 
 // ccbillStatusNotRebilling is a status read's subscriptionStatus for an
@@ -338,11 +381,36 @@ func CCBillRemoteTransaction(row ccbill.DataLinkExportRow) RemoteTransaction {
 	default:
 		txn.Type = TransactionTypeSale
 	}
-	txn.setAmount(row.Amount())
+	if amount := row.Amount(); amount != "" {
+		txn.setAmount(amount)
+		txn.AccountingCurrency = ccbill.DataLinkAccountingCurrency
+	}
 	if ts, err := ccbill.ParseTime(row.Timestamp()); err == nil {
 		txn.OccurredAt = ts
 	}
 	return txn
+}
+
+// ccbillSnapshotRows are the DataLink export rows a CCBill read holds.
+func ccbillSnapshotRows(snap *RemoteSnapshot) []ccbill.DataLinkExportRow {
+	var out []ccbill.DataLinkExportRow
+	add := func(raw []byte) {
+		var r struct {
+			Source string   `json:"source"`
+			Type   string   `json:"type"`
+			Fields []string `json:"fields"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Source == "ccbill_datalink_export" && len(r.Fields) > 0 {
+			out = append(out, ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnType(r.Type), Fields: r.Fields})
+		}
+	}
+	for _, t := range snap.Transactions {
+		add(t.Raw)
+	}
+	for _, s := range snap.Subscriptions {
+		add(s.Raw)
+	}
+	return out
 }
 
 func ccbillRowRaw(row ccbill.DataLinkExportRow) []byte {

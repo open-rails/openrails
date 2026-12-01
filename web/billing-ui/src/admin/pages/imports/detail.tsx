@@ -31,11 +31,13 @@ import type { PSP, PSPImport } from "#orck/client/generated/wire"
 import {
   MapButton,
   MapPriceDialog,
-} from "#orck/admin/pages/provider-prices/map-dialog"
+} from "#orck/admin/pages/catalog/map-dialog"
 import { importProgress, recordCount } from "./progress"
 import {
   ProgressText,
+  RECORD_STATES,
   Superseded,
+  recordStates,
   ruleText,
   termsText,
   usePSPs,
@@ -43,14 +45,6 @@ import {
 } from "./shared"
 
 const KINDS = ["customer", "subscription", "transaction"] as const
-const STATES = [
-  "unmatched",
-  "conflict",
-  "linked",
-  "blocked",
-  "held",
-  "imported",
-] as const
 
 export function ImportDetailPage() {
   return useMerchantConfig() ? <ImportDetail /> : null
@@ -111,9 +105,13 @@ function ImportDetail() {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead />
-                {STATES.map((s) => (
-                  <TableHead key={s} className="text-muted-foreground">
-                    {text(s)}
+                {recordStates.map((s) => (
+                  <TableHead
+                    key={s}
+                    className="text-muted-foreground"
+                    title={text(RECORD_STATES[s][1])}
+                  >
+                    {text(RECORD_STATES[s][0])}
                   </TableHead>
                 ))}
               </TableRow>
@@ -122,14 +120,14 @@ function ImportDetail() {
               {KINDS.map((kind) => (
                 <TableRow key={kind} data-kind={kind}>
                   <TableCell className="font-medium">{text(kind)}</TableCell>
-                  {STATES.map((state) => {
+                  {recordStates.map((state) => {
                     const n = recordCount(imp, state, kind)
                     return (
                       <TableCell key={state} data-state={state}>
                         {n ? (
                           <Link
                             className="underline"
-                            to={`/ops/imports/${imp.id}/records?state=${state}&kind=${kind}`}
+                            to={`/data/provider-imports/${imp.id}/records?state=${state}&kind=${kind}`}
                           >
                             {n}
                           </Link>
@@ -145,13 +143,12 @@ function ImportDetail() {
           </Table>
           <Link
             className="mt-3 inline-block text-sm underline"
-            to={`/ops/imports/${imp.id}/records`}
+            to={`/data/provider-imports/${imp.id}/records`}
           >
             <AdminMessage id="Review records" />
           </Link>
         </CardContent>
       </Card>
-      <ProposalCounts imp={imp} />
       {psp && <Plans imp={imp} psp={psp} />}
       <Card>
         <CardHeader>
@@ -196,7 +193,7 @@ function Progress({ imp }: { imp: PSPImport }) {
         )}
         {imp.error_code === "pull_roster_implausible" && (
           <p className="mt-1">
-            <AdminMessage id="The provider listed far fewer live subscriptions than OpenRails holds, so nothing was proposed. Check the PSP's account and pull again." />
+            <AdminMessage id="The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again." />
           </p>
         )}
         {imp.error_code === "psp_not_readable" && (
@@ -220,23 +217,6 @@ function Progress({ imp }: { imp: PSPImport }) {
         </div>
       )}
     </div>
-  )
-}
-
-// ProposalCounts are the differences the pull found in what OpenRails holds:
-// Apply approves the corrections; the rest wait in the inbox.
-function ProposalCounts({ imp }: { imp: PSPImport }) {
-  const { text } = useAdminUI()
-  const p = imp.proposals
-  if (!p.open && !p.approved && !p.dismissed && !p.superseded) return null
-  return (
-    <p className="text-sm" data-testid="import-proposals">
-      <Link className="underline" to={`/ops/proposals?pull_id=${imp.id}`}>
-        {p.open}
-        {text(" open proposals")}
-      </Link>
-      {` (${p.corrections}${text(" corrections Apply approves")}) · ${p.approved}${text(" approved")} · ${p.dismissed}${text(" dismissed")} · ${p.superseded}${text(" superseded")}`}
-    </p>
   )
 }
 
@@ -327,8 +307,8 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
   )
 }
 
-// ImportActions re-links (after mappings or a mapped plan) and applies. Apply
-// lands only linked records and is refused while the import's job runs.
+// ImportActions re-links (after a mapped plan or a new customer) and applies.
+// Apply lands only linked records and is refused while the import's job runs.
 function ImportActions({
   imp,
   psp,

@@ -13,7 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -21,7 +20,7 @@ import (
 // the console and the findings API read.
 const (
 	// FindingLedgerUnbooked is a provider event OpenRails could not book; the
-	// merchant repairs the ledger by hand and resolves the finding.
+	// finding names the command that fixes its case, or says to escalate to engineering.
 	FindingLedgerUnbooked reconcile.FindingType = "consistency.ledger.unbooked"
 	// FindingSolanaCrankerLowGas is a Solana cranker wallet low on the SOL its
 	// pulls pay fees with. It resolves itself once a pull pass finds it funded.
@@ -37,8 +36,8 @@ const (
 	FindingWebhookReplayRefused reconcile.FindingType = "life.webhook.replay_refused"
 )
 
-// LedgerRepair is a provider event OpenRails could not book, which the
-// merchant must repair by hand.
+// LedgerRepair is a provider event OpenRails could not book. Its finding names
+// the command that fixes its case, or says to escalate to engineering.
 type LedgerRepair struct {
 	Provider          string
 	Operation         string
@@ -103,21 +102,21 @@ func RecordLedgerRepair(ctx context.Context, database *db.DB, now time.Time, rep
 	if transaction != "" {
 		action += " (transaction " + transaction + ")"
 	}
-	action += " was not booked to the ledger and needs a manual repair."
+	action += " was not booked to the ledger"
 	if repair.Err != nil {
-		action += " " + repair.Err.Error()
+		action += ": " + repair.Err.Error()
 	}
+	action += ". No OpenRails command books it; escalate it to engineering."
 	if repair.Action != "" {
 		action = repair.Action
 	}
-	rec, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingLedgerUnbooked, SubjectKey: subject, Severity: reconcile.SeverityCritical,
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingLedgerUnbooked, SubjectKey: subject,
 		RecommendedAction: action, Evidence: evidence,
 	})
 	if err != nil {
 		return fmt.Errorf("ledger repair: %w", err)
 	}
-	alertRaised(ctx, database, rec, now)
 	return nil
 }
 
@@ -127,14 +126,6 @@ func repairDigest(parts ...any) string {
 	raw, _ := json.Marshal(parts)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
-}
-
-// alertRaised tells the merchant's operator of a finding a person must look
-// at. The finding stays in the console whatever happens to its alert.
-func alertRaised(ctx context.Context, database *db.DB, rec reconcile.FindingRecord, now time.Time) {
-	if err := notifyFinding(ctx, database, rec, now); err != nil && ctx.Err() == nil && database.Log != nil {
-		database.Log.WarnContext(ctx, "alerting the operator failed; the finding stays in the console", logx.Err(err), "finding_id", rec.ID, "finding_type", rec.Type)
-	}
 }
 
 // CrankerGas is one Solana cranker wallet's SOL balance on a merchant's PSP.
@@ -158,8 +149,8 @@ func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas C
 	if gas.Lamports >= gas.Threshold {
 		return store.ResolveRaisedFinding(ctx, FindingSolanaCrankerLowGas, gas.subject())
 	}
-	rec, err := store.RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingSolanaCrankerLowGas, SubjectKey: gas.subject(), Severity: reconcile.SeverityHigh,
+	_, err := store.RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingSolanaCrankerLowGas, SubjectKey: gas.subject(),
 		RecommendedAction: fmt.Sprintf("Solana cranker %s on %s has %d lamports, below %d: top it up with SOL or its pulls fail. It resolves itself once a pull pass finds it funded.",
 			gas.Wallet, gas.Network, gas.Lamports, gas.Threshold),
 		Evidence: map[string]any{"psp_id": gas.PSPID.String(), "wallet": gas.Wallet, "network": gas.Network,
@@ -168,7 +159,6 @@ func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas C
 	if err != nil {
 		return fmt.Errorf("cranker gas: %w", err)
 	}
-	alertRaised(ctx, database, rec, now)
 	return nil
 }
 
@@ -188,8 +178,8 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 		return fmt.Errorf("message rate limit: database is required")
 	}
 	customer := billing.CustomerID(limit.CustomerID).String()
-	rec, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCustomerMessagesRateLimited, SubjectKey: customer, Severity: reconcile.SeverityMedium,
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesRateLimited, SubjectKey: customer,
 		RecommendedAction: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message was not sent. Find what records so many billing facts for them.",
 			customer, limit.Cap, limit.Window, limit.EventType),
 		Evidence: map[string]any{"customer_id": customer, "message_id": limit.MessageID.String(), "event_type": limit.EventType,
@@ -198,7 +188,6 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 	if err != nil {
 		return fmt.Errorf("message rate limit: %w", err)
 	}
-	alertRaised(ctx, database, rec, now)
 	return nil
 }
 
@@ -235,8 +224,8 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 	if r.From == "" {
 		sender = "the deployment's sender"
 	}
-	rec, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject, Severity: reconcile.SeverityHigh,
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject,
 		RecommendedAction: fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages are not sent; each is retried. Fix the sender's credentials or let it send as this address.",
 			sender, r.Step, r.Code, r.Reply),
 		Evidence: map[string]any{"from_email": r.From, "step": r.Step, "reply_code": r.Code, "reply": r.Reply,
@@ -245,7 +234,6 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 	if err != nil {
 		return fmt.Errorf("message sender refused: %w", err)
 	}
-	alertRaised(ctx, database, rec, now)
 	return nil
 }
 
@@ -271,7 +259,7 @@ func RecordWebhookReplay(ctx context.Context, database *db.DB, now time.Time, r 
 		return fmt.Errorf("webhook replay: database is required")
 	}
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingWebhookReplayRefused, SubjectKey: r.Provider + ":" + r.EventID, Severity: reconcile.SeverityHigh,
+		Type: FindingWebhookReplayRefused, SubjectKey: r.Provider + ":" + r.EventID,
 		RecommendedAction: fmt.Sprintf("A signed %s delivery of event %s (%s) dated %s came after its replay record would be kept, and was refused unapplied. If it was replayed, its signing secret has leaked: rotate it. If it was a genuine late notice, a provider refresh reads what it announced.",
 			r.Provider, r.EventID, r.EventType, r.DatedAt.UTC().Format(time.RFC3339)),
 		Evidence: map[string]any{"provider": r.Provider, "event_id": r.EventID, "event_type": r.EventType,

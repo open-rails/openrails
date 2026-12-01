@@ -110,7 +110,9 @@ func prepareCallbackEvidence(t *testing.T, account string, active bool, paidThro
 	})
 	price := ccbillMemberPrice(t, c.alpha)
 	c.alice = customerOf(c.a().alice)
-	importLegacyCCBill(t, c.alpha, c.clock.Now().UTC().Truncate(time.Second))(legacyCCBillMember(c.alice, price, ccbillStored, "0812233445566778801", paid))
+	importLegacyCCBill(t, c.authorityWorld, c.clock.Now().UTC().Truncate(time.Second))(legacyCCBillMember(c.alice, price, ccbillStored, "0812233445566778801", paid))
+	// DataLink lists the sale that paid the member's period.
+	c.feed.addRebill("0812233445566778801", paid.Add(-720*time.Hour))
 	armDestructive(t, c.authorityWorld, true)
 	return c
 }
@@ -252,7 +254,8 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S92/an-ordinary-ccbill-cancellation-the-roster-still-lists-is-not-critical", func(t *testing.T) {
-		paidThrough := func(now time.Time) time.Time { return now.Add(24 * time.Hour) }
+		// Paid through the end of today.
+		paidThrough := func(now time.Time) time.Time { return now }
 		c := startCallbackEvidence(t, "945280", true, paidThrough)
 		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "user", "source": "webAdmin"})
 		require.Equal(t, http.StatusOK, status, body)

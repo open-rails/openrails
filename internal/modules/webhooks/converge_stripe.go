@@ -55,9 +55,7 @@ type StripeConvergeService struct {
 	InvoiceAttemptService        *payment.InvoiceAttemptService
 	// Objects records the Stripe price a parked subscription bills.
 	Objects *providerobjects.Observer
-	// Findings notifies an operator of the finding a park raises.
-	Findings reconcile.FindingNotifier
-	Log      *slog.Logger
+	Log     *slog.Logger
 }
 
 func (s *StripeConvergeService) now() time.Time {
@@ -117,6 +115,11 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
+		// A charge Stripe made after a final cancel is a refund proposal,
+		// and a member's subscription is stopped there.
+		if err := reconcile.ProposeRefundsAfterCancel(ctx, s.DB, sub, now); err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: charges after cancel: %w", err)
+		}
 	}
 
 	snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
@@ -161,7 +164,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 			return uuid.Nil, fmt.Errorf("stripe converge: observe price %s: %w", rec.PriceID, err)
 		}
 		subject.Reason = billing.ParkPriceUnmapped
-		return uuid.Nil, parkSubscription(ctx, s.DB, s.Findings, subject, now)
+		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
 	}
 
 	userID := normalize.FirstNonEmpty(rec.Metadata["user_id"], rec.Metadata["userId"], rec.Metadata["uid"])
@@ -176,7 +179,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 	if userID == "" {
 		subject.Reason = billing.ParkCustomerUnlinked
-		return uuid.Nil, parkSubscription(ctx, s.DB, s.Findings, subject, now)
+		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
 	}
 	if s.RailCustomerService != nil && rec.CustomerID != "" {
 		_ = s.RailCustomerService.Upsert(ctx, userID, string(models.RailStripe), rec.CustomerID)
@@ -203,9 +206,11 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		// No transaction ID here: all cash, including multiple partial
 		// settlements, is recorded from the verified invoice payments below.
 		var err error
+		// It began when Stripe says, which may be long before this period.
 		sub, _, err = s.SubscriptionLifecycleService.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{
 			UserID: userID, PriceID: priceID, Rail: models.RailStripe, RailSubscriptionID: &railSubID,
 			CurrentPeriodStartsAt: zeroTimePtr(rec.CurrentPeriodStart), CurrentPeriodEndsAt: zeroTimePtr(rec.CurrentPeriodEnd),
+			StartedAt: zeroTimePtr(rec.StartedAt), StartUnknown: rec.StartedAt.IsZero(),
 			AmountProvided: true, Currency: invoice.Currency,
 		})
 		if err != nil {
@@ -219,15 +224,6 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		_, err = subscriptions.RecordStripeBill(ctx, d, sub, invoice, now)
 		return err
 	})
-	if productHeld(err) {
-		subject.Reason, subject.Evidence["customer_id"] = billing.ParkProductHeld, userID
-		if price, perr := s.PriceService.GetByID(ctx, priceID); perr == nil {
-			if held, herr := s.SubscriptionService.GetActiveOrPendingByUserIDAndProductID(ctx, userID, price.ProductID); herr == nil && held != nil {
-				subject.HeldBy, subject.Evidence["held_by"] = &held.ID, held.ID
-			}
-		}
-		return uuid.Nil, parkSubscription(ctx, s.DB, s.Findings, subject, now)
-	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: create membership %s: %w", railSubID, err)
 	}
@@ -325,7 +321,7 @@ func (s *StripeConvergeService) parkDeferred(ctx context.Context, sub *models.Su
 	if err := observePrice(ctx, s.Objects, price, nil); err != nil {
 		return fmt.Errorf("stripe converge: observe price %s: %w", price, err)
 	}
-	return parkSubscription(ctx, s.DB, s.Findings, parking.Subject{PSPID: sub.PspID, Rail: string(models.RailStripe), SubscriptionRef: sub.RailSubscriptionID,
+	return parkSubscription(ctx, s.DB, parking.Subject{PSPID: sub.PspID, Rail: string(models.RailStripe), SubscriptionRef: sub.RailSubscriptionID,
 		Reason: billing.ParkPriceUnmapped, PriceRef: price, CustomerRef: rec.CustomerID,
 		Evidence: map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "price": price, "deferred_invoices": invoices}}, now)
 }

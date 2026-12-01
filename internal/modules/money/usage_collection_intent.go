@@ -16,11 +16,13 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/internal/billingfact"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -205,7 +207,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 	invoiceID := p.InvoiceID
 	return ChargeRequest{
 		MerchantID:          intent.MerchantID,
-		Payer:               identity.CustomerID(p.CustomerID),
+		Customer:            identity.CustomerID(p.CustomerID),
 		Invoker:             p.CustomerID.String(),
 		InvoiceID:           &invoiceID,
 		PaymentMethodID:     p.PaymentMethodID,
@@ -311,7 +313,7 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		if !h.stripeReplayable(intent) {
 			return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
 		}
-		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.Origin(intent.Origin)); blocked {
+		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
 			return intents.Ambiguous("stripe replay deferred: " + reason)
 		}
 		if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {
@@ -479,7 +481,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err != nil || chargedAmount < p.Amount {
 			return fmt.Errorf("collection charge does not cover the frozen invoice amount")
 		}
-		// Take the payer's money lock before invoice/ledger writes. Rounding
+		// Take the customer's money lock before invoice/ledger writes. Rounding
 		// credits use the same spendable-lot path and lock order as deposits.
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
@@ -518,9 +520,6 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			PSP: &p.Instrument.PSPID, Amount: chargedAmount, Currency: currency, At: now}); err != nil {
 			return err
 		}
-		if err := books.Started(ctx, q, intent.MerchantID, currency, now); err != nil {
-			return err
-		}
 		coord := ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
 		transfer, err := q.GetLedgerTransferByCoords(ctx, gen.GetLedgerTransferByCoordsParams{
 			MerchantID: intent.MerchantID, CustomerID: p.CustomerID, Currency: currency,
@@ -538,12 +537,12 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		}
 		var change *models.MoneyTransaction
 		if excess := chargedAmount - p.Amount; excess > 0 {
-			payer := identity.CustomerIDFromString(p.CustomerID.String())
+			customer := identity.CustomerIDFromString(p.CustomerID.String())
 			key := "invoice-rounding:" + intent.ID.String()
 			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
 			// Change the card paid beyond the invoice is credit bought at face.
 			change, err = NewMoneyService(h.DB, h.Clock).depositTx(ctx, h.DB.NewWithPgxTx(tx), DepositParams{
-				CustomerID: &payer, Invoker: payer.String(), Currency: currency, Amount: excess,
+				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
 				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: credits.Purchase,
 			})
 			if err != nil {
@@ -556,6 +555,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: optionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)
+		}
+		if err := paymentlog.Inserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
+			return err
 		}
 		if err := NewMoneyService(h.DB, h.Clock).fundChange(ctx, q, intent.MerchantID, change, p.PaymentID); err != nil {
 			return err
@@ -852,8 +854,9 @@ func queueUsageReceipt(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	if err != nil {
 		return err
 	}
-	return q.CreateNotificationIfAbsent(ctx, gen.CreateNotificationIfAbsentParams{
+	_, err = billingfact.Record(ctx, q, billingfact.Fact{
 		ID:         uuidutil.DerivedV7(uuidutil.TimeOf(payment), uuidutil.DeterministicNamespace, uuidutil.Name(string(models.NotificationUsageCharged), merchantID.String(), payment.String())),
 		MerchantID: merchantID, CustomerID: invoice.CustomerID, EventType: string(models.NotificationUsageCharged), Data: raw, CreatedAt: now,
 	})
+	return err
 }

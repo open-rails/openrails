@@ -13,7 +13,10 @@
 //     digits is a visa with those last four, and DeclineLast4 declines sales
 //     with 202. Tokens stay valid after use, except when adding a billing
 //     entry. A card's AVS and CVV letters ride every answer for it.
-//   - Declines: responsetext is always "DECLINE". A card declined "vault" is
+//   - Declines: a card's code (SetDecline), responsetext (SetDeclineText,
+//     else "DECLINE") and processor_response_code (SetIssuerCode) ride its
+//     Direct Post sales, validations and schedule renewals; a seeded or edited
+//     Sale names its own Declined, DeclineText and IssuerCode. A card declined "vault" is
 //     refused when stored; type=validate approves funds declines 202 and 203.
 //     A card stored by number must pass Luhn and carry an MMYY expiry; its
 //     brand comes from its first digits and its cvv is not checked.
@@ -38,11 +41,28 @@
 //   - v5 JSON carries only the fields OpenRails decodes. Cursors are decimal
 //     offsets; errors use the {"type","error_code","message"} envelope with
 //     400 or 404.
-//   - Recurring engine: schedules bill only on RenewSchedule or RunDue, dated
-//     the schedule's next billing time (so a forced early charge can postdate
-//     the clock); a failed charge advances without retrying.
-//     rebill_subscription charges the schedule amount without moving it.
-//   - No webhooks, batching or chargebacks; Settle settles one sale. A
+//   - Recurring engine, as NMI documents it: a live, unpaused schedule charges
+//     its vault's card once per cycle on its next charge date. A decline fails
+//     that cycle only, whatever the code (261 and 262 included): the date
+//     advances, nothing is retried, and the schedule is never stopped,
+//     paused or deleted by it. update_subscription paused_subscription
+//     (true/false or 1/0) pauses and resumes it; a paused schedule charges
+//     nothing, and resumed it bills from its next date to come (NMI does not
+//     document whether it charges the cycles it was paused through). delete_subscription and v5 DELETE make
+//     it Inactive: readable by id as a tombstone, absent from the recurring
+//     report. Differences: charges happen only on RenewSchedule or RunDue (on
+//     the mock clock), dated the schedule's next billing time, so a forced
+//     early charge can postdate the clock; a schedule more than one cycle
+//     behind charges each missed date in turn; rebill_subscription charges the
+//     schedule amount without moving it, paused or not (NMI does not document
+//     a rebill of a paused schedule).
+//   - Automatic Card Updater: RunAccountUpdater runs it on demand (NMI's runs
+//     on its own schedule) and returns the acu.summary event NMI would post;
+//     a closed-account or contact-customer result pauses every live schedule
+//     on the card's vault, or the one schedule named.
+//   - Rate limits: none unless injected (RateLimitPayments, TooManyRequests).
+//     Arrivals records every request on the wall clock, the clock pacing keeps.
+//   - No other webhooks, batching or chargebacks; Settle settles one sale. A
 //     settled or voided sale's report lists its settle or void action.
 //     Currency is whatever the request names (USD for schedule charges).
 //     Authentication is not checked.

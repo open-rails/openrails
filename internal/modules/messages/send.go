@@ -13,9 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
@@ -23,12 +26,13 @@ import (
 )
 
 // Send settles args' message on the job's attempt. A message already settled
-// or erased is done. Each attempt resolves, in order, whether the merchant
-// sends its event type, whether the fact's PSP moves real money, the
+// or erased is done. Each attempt resolves, in order, whether the merchant's
+// provider writes are readonly, whether the merchant sends its event type,
+// whether the fact's PSP moves real money, the
 // customer's address and the hourly cap; each that stops it is where it
 // ends. Otherwise it renders and sends it. On the last attempt an error
 // fails it.
-func (s *Service) Send(ctx context.Context, args SendArgs, last bool) error {
+func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	m, err := s.DB.Gen(ctx).GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: args.MerchantID, ID: args.MessageID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -60,6 +64,13 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
+	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.MerchantID)
+	if err != nil {
+		return err
+	}
+	if posture.ReadOnly() {
+		return end(statusReadOnly, "")
+	}
 	settings, err := s.Profiles.Messages(ctx)
 	if err != nil {
 		return err
@@ -75,31 +86,14 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	if unreadable {
 		return end(statusFailed, errEventUnreadable)
 	}
-	test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
-		MerchantID: m.MerchantID, PaymentID: optional(data.PaymentID.UUID()),
-		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
-	})
+	r, err := s.recipient(ctx, m.MerchantID, m.CustomerID, data)
 	if err != nil {
 		return err
 	}
-	if test {
-		return end(statusTestEnvironment, "")
+	if r.status != "" {
+		return end(r.status, r.code)
 	}
-	if s.Email == nil {
-		return end(statusFailed, errNoSender)
-	}
-	found, err := s.Contacts.Contacts(ctx, billing.MerchantID(m.MerchantID), []uuid.UUID{m.CustomerID})
-	if err != nil {
-		return err
-	}
-	contact := found[m.CustomerID]
-	if contact.Email == "" {
-		return end(statusNoContact, "")
-	}
-	to, err := mail.ParseAddress(contact.Email)
-	if err != nil || len(to.Address) > maxRecipient {
-		return end(statusFailed, errInvalidRecipient)
-	}
+	contact, to := r.contact, r.to
 	profile, err := s.profile(ctx)
 	if err != nil {
 		return err
@@ -160,6 +154,61 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 		return errors.Join(sendErr, settleErr)
 	}
 	return sendError{sendErr}
+}
+
+// recipient is whom a readable, enabled message goes to, or the status it
+// ends with instead (a test PSP's, no sender, no contact).
+type recipient struct {
+	status, code string
+	contact      identity.Contact
+	to           *mail.Address
+}
+
+func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data billing.NotificationData) (recipient, error) {
+	test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
+		MerchantID: merchantID, PaymentID: optional(data.PaymentID.UUID()),
+		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
+	})
+	if err != nil {
+		return recipient{}, err
+	}
+	if test {
+		return recipient{status: statusTestEnvironment}, nil
+	}
+	if s.Email == nil {
+		return recipient{status: statusFailed, code: errNoSender}, nil
+	}
+	found, err := s.Contacts.Contacts(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
+	if err != nil {
+		return recipient{}, err
+	}
+	contact := found[customerID]
+	if contact.Email == "" {
+		return recipient{status: statusNoContact}, nil
+	}
+	to, err := mail.ParseAddress(contact.Email)
+	if err != nil || len(to.Address) > maxRecipient {
+		return recipient{status: statusFailed, code: errInvalidRecipient}, nil
+	}
+	return recipient{contact: contact, to: to}, nil
+}
+
+// Fate is what the send job would do with a message of a fact of eventType
+// with data about customerID: "" sends it (but for the rate cap), else the
+// status it ends with and why. It writes nothing.
+func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, eventType string, data billing.NotificationData) (billing.MessageStatus, string, error) {
+	settings, err := s.Profiles.Messages(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !Enabled(settings, eventType, data) {
+		return billing.MessageStatus(statusDisabled), "", nil
+	}
+	r, err := s.recipient(ctx, merchantID, customerID, data)
+	if err != nil || r.status == "" {
+		return "", "", err
+	}
+	return billing.MessageStatus(r.status), r.code, nil
 }
 
 // claim marks the message sending to recipient unless the customer was sent

@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -50,11 +51,11 @@ const stripeWebhookMerchantBatch = 1000
 // superseded endpoints still live, or an exhausted endpoint budget.
 const FindingStripeWebhookEndpoint = "consistency.stripe_webhook_endpoint"
 
-// StripeWebhookReconcileArgs is one Stripe PSP's endpoint pass, or with
-// neither set the backstop that queues every armed PSP's.
+// StripeWebhookReconcileArgs identifies one Stripe PSP's endpoint pass. A
+// payload without a merchant is the fleet backstop.
 type StripeWebhookReconcileArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id,omitempty"`
-	AccountID  string    `json:"account_id,omitempty"`
+	PSPID      uuid.UUID `json:"psp_id,omitzero"`
 }
 
 func (StripeWebhookReconcileArgs) Kind() string { return KindStripeWebhookReconcile }
@@ -68,17 +69,27 @@ func (a StripeWebhookReconcileArgs) InsertOpts() river.InsertOpts {
 	}}}
 }
 
-// QueueStripeWebhook queues the PSP's endpoint pass now, in tx. Its pass
+// QueueStripeWebhooks queues the PSPs' endpoint passes now, in tx. A pass
 // waiting for a superseded endpoint's retirement is brought forward; it waits
-// again after. The PSP's row lock orders it with a pass settling: a change
-// either reaches the pass in flight or queues the next one.
-func QueueStripeWebhook(ctx context.Context, d *db.DB, tx pgx.Tx, mid billing.MerchantID, accountID string) error {
-	if _, err := d.NewWithPgxTx(tx).Gen(ctx).LockStripePSPWebhook(ctx, gen.LockStripePSPWebhookParams{MerchantID: mid.UUID(), AccountID: accountID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+// again after. Lock rows in PSP order so concurrent producers and workers
+// settle the same PSP consistently.
+func QueueStripeWebhooks(ctx context.Context, d *db.DB, tx pgx.Tx, mid billing.MerchantID, psps []uuid.UUID) error {
+	q := d.NewWithPgxTx(tx).Gen(ctx)
+	for _, id := range slices.SortedFunc(slices.Values(psps), func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) }) {
+		_, err := q.LockStripePSPWebhook(ctx, gen.LockStripePSPWebhookParams{MerchantID: mid.UUID(), ID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		args := StripeWebhookReconcileArgs{MerchantID: mid.UUID(), PSPID: id}
+		opts := args.InsertOpts()
+		if err := d.QueueRiverJobNowTx(ctx, tx, args, &opts); err != nil {
+			return err
+		}
 	}
-	args := StripeWebhookReconcileArgs{MerchantID: mid.UUID(), AccountID: accountID}
-	opts := args.InsertOpts()
-	return d.QueueRiverJobNowTx(ctx, tx, args, &opts)
+	return nil
 }
 
 // StripeWebhookDigest is what a PSP's managed endpoint is settled at: the
@@ -122,10 +133,16 @@ func (w StripeWebhookReconcileWorker) Work(ctx context.Context, job *river.Job[S
 	if job.Args.MerchantID == uuid.Nil {
 		return w.backstop(ctx)
 	}
-	if job.Args.AccountID == "" {
-		return river.JobCancel(errors.New("stripe webhook reconcile: a merchant's pass names its Stripe account"))
+	if job.Args.PSPID == uuid.Nil {
+		return river.JobCancel(errors.New("stripe webhook reconcile: a merchant's pass names its Stripe PSP"))
 	}
-	return w.reconcile(ctx, job, billing.MerchantID(job.Args.MerchantID), job.Args.AccountID)
+	mid := billing.MerchantID(job.Args.MerchantID)
+	if w.Reload != nil {
+		if err := w.Reload(ctx, mid); err != nil {
+			return fmt.Errorf("stripe webhook merchant %s: reload configuration: %w", mid, err)
+		}
+	}
+	return w.reconcile(ctx, job, mid)
 }
 
 // backstop queues the endpoint pass of each active Stripe PSP of each armed
@@ -145,13 +162,12 @@ func (w StripeWebhookReconcileWorker) backstop(ctx context.Context) error {
 			mid := billing.MerchantID(id)
 			psps, err := w.Merchants.ActivePSPScopesForRail(merchant.WithID(ctx, mid), mid, string(models.RailStripe))
 			if err == nil && len(psps) > 0 {
+				ids := make([]uuid.UUID, 0, len(psps))
+				for _, psp := range psps {
+					ids = append(ids, psp.ID)
+				}
 				err = w.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
-					for _, psp := range psps {
-						if err := QueueStripeWebhook(ctx, w.DB, tx, mid, psp.AccountID); err != nil {
-							return err
-						}
-					}
-					return nil
+					return QueueStripeWebhooks(ctx, w.DB, tx, mid, ids)
 				})
 			}
 			if err != nil {
@@ -166,12 +182,8 @@ func (w StripeWebhookReconcileWorker) backstop(ctx context.Context) error {
 
 // reconcile registers, patches or rolls over one PSP's managed endpoint and
 // retires the superseded ones whose overlap ended, then settles the pass.
-func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.Job[StripeWebhookReconcileArgs], mid billing.MerchantID, accountID string) error {
-	if w.Reload != nil {
-		if err := w.Reload(ctx, mid); err != nil {
-			return fmt.Errorf("stripe webhook merchant %s: reload configuration: %w", mid, err)
-		}
-	}
+func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.Job[StripeWebhookReconcileArgs], mid billing.MerchantID) error {
+	pspID := job.Args.PSPID
 	// The operator kill switch governs the one destructive act: deleting an
 	// endpoint a successor replaced. Registering and patching is additive and
 	// always runs, so Stripe can always reach us.
@@ -179,20 +191,19 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 	now := w.Clock.Now().UTC()
 	var pass stripeWebhookPass
 	err := w.DB.RunInMerchantScope(ctx, mid, "stripe webhook reconcile", func(ctx context.Context) error {
-		psps, err := w.Merchants.ActivePSPScopesForRail(ctx, mid, string(models.RailStripe))
+		psp, found, err := w.Merchants.PSPScopeByID(ctx, mid, pspID)
 		if err != nil {
-			return fmt.Errorf("list stripe psps: %w", err)
+			return fmt.Errorf("load Stripe PSP: %w", err)
 		}
-		i := slices.IndexFunc(psps, func(p merchants.PSPScope) bool { return p.AccountID == accountID })
-		fields := []any{"merchant_id", mid.String(), "stripe_account_id", accountID}
-		if i < 0 {
+		fields := []any{"merchant_id", mid.String(), "psp_id", pspID}
+		if !found || psp.Archived || psp.Rail != string(models.RailStripe) {
 			// Archived or no longer declared: its endpoint drains untouched.
-			w.Log.With(fields...).InfoContext(ctx, "StripeWebhookReconcile: no active PSP for the account; skipped")
+			w.Log.With(fields...).InfoContext(ctx, "StripeWebhookReconcile: no active Stripe PSP; skipped")
 			return nil
 		}
-		psp := psps[i]
-		pass.psp = psp.ID
-		publication := w.Merchants.StripeWebhookPublication(mid, psp.AccountID)
+		fields = append(fields, "stripe_account_id", psp.AccountID)
+		pass.accountID = psp.AccountID
+		publication := w.Merchants.StripeWebhookPublication(mid, pspID)
 		verdict := gate.CheckMerchant(ctx, mid.UUID())
 		res, err := catalog.ReconcileManagedStripeWebhook(ctx, w.Log, catalog.ManagedStripeWebhookParams{
 			Publication:         publication,
@@ -216,7 +227,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		}
 		if res.Skipped {
 			fields = append(fields, "reason", res.SkipReason)
-			w.Log.With(fields...).InfoContext(ctx, "StripeWebhookReconcile: skipped")
+			w.Log.With(fields...).DebugContext(ctx, "StripeWebhookReconcile: skipped")
 			return nil
 		}
 		fields = append(fields, "action", res.Result.Action)
@@ -231,7 +242,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		if res.OperatorAction != "" {
 			w.Log.With(fields...).WarnContext(ctx, "StripeWebhookReconcile: "+res.OperatorAction)
 		}
-		w.recordEndpointFinding(ctx, mid, psp.AccountID, res, verdict)
+		w.recordEndpointFinding(ctx, mid, psp, res, verdict)
 		pass.settled = res.OperatorAction == ""
 		if verdict.Allowed {
 			for _, pending := range res.RetirePending {
@@ -243,17 +254,17 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("stripe webhook merchant %s account %s: %w", mid, accountID, err)
+		return fmt.Errorf("stripe webhook merchant %s PSP %s: %w", mid, pspID, err)
 	}
-	if err := w.settle(ctx, job, mid, accountID, pass); err != nil {
-		return fmt.Errorf("stripe webhook merchant %s account %s: settle: %w", mid, accountID, err)
+	if err := w.settle(ctx, job, mid, pass); err != nil {
+		return fmt.Errorf("stripe webhook merchant %s PSP %s: settle: %w", mid, pspID, err)
 	}
 	return nil
 }
 
 // stripeWebhookPass is what one PSP pass did.
 type stripeWebhookPass struct {
-	psp uuid.UUID
+	accountID string
 	// digest is the configuration the pass worked from; empty when it read
 	// none.
 	digest string
@@ -264,25 +275,27 @@ type stripeWebhookPass struct {
 }
 
 // settle ends the pass in the transaction that records its digest, holding
-// the PSP's row lock QueueStripeWebhook takes: the job completes with it, so a
+// the PSP's row lock QueueStripeWebhooks takes: the job completes with it, so a
 // change queued after it starts a new pass, and one made while the pass ran
 // is seen here. A pass whose configuration changed meanwhile queues the next
 // at once; one waiting on a retirement queues it at the deadline.
-func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job[StripeWebhookReconcileArgs], mid billing.MerchantID, accountID string, pass stripeWebhookPass) error {
+func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job[StripeWebhookReconcileArgs], mid billing.MerchantID, pass stripeWebhookPass) error {
 	return w.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
 		q := w.DB.NewWithPgxTx(tx).Gen(ctx)
-		if _, err := q.LockStripePSPWebhook(ctx, gen.LockStripePSPWebhookParams{MerchantID: mid.UUID(), AccountID: accountID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		pspID := job.Args.PSPID
+		key, err := q.LockStripePSPWebhook(ctx, gen.LockStripePSPWebhookParams{MerchantID: mid.UUID(), ID: pspID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		changed := false
-		if pass.digest != "" {
-			revision, environment, ok, err := w.Merchants.PSPDocumentVersion(ctx, mid, string(models.RailStripe), accountID)
+		if err == nil && pass.digest != "" {
+			revision, environment, ok, err := w.Merchants.StripeWebhookDocumentVersion(ctx, mid, pspID, key)
 			if err != nil {
 				return fmt.Errorf("read the PSP's document: %w", err)
 			}
-			changed = ok && StripeWebhookDigest(w.Config, accountID, environment, revision) != pass.digest
-			if !changed && pass.settled {
-				if err := q.SetPSPWebhookDigest(ctx, gen.SetPSPWebhookDigestParams{MerchantID: mid.UUID(), ID: pass.psp, Digest: pass.digest}); err != nil {
+			changed = ok && StripeWebhookDigest(w.Config, pass.accountID, environment, revision) != pass.digest
+			if ok && !changed && pass.settled {
+				if err := q.SetPSPWebhookDigest(ctx, gen.SetPSPWebhookDigestParams{MerchantID: mid.UUID(), ID: pspID, Digest: pass.digest}); err != nil {
 					return fmt.Errorf("record webhook digest: %w", err)
 				}
 			}
@@ -290,13 +303,13 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, db.RiverTx(tx), job); err != nil {
 			return err
 		}
+		args := StripeWebhookReconcileArgs{MerchantID: mid.UUID(), PSPID: pspID}
+		opts := args.InsertOpts()
 		switch {
 		case changed:
-			return QueueStripeWebhook(ctx, w.DB, tx, mid, accountID)
+			return w.DB.QueueRiverJobNowTx(ctx, tx, args, &opts)
 		case pass.wait > 0:
 			// River schedules on its own wall clock.
-			args := StripeWebhookReconcileArgs{MerchantID: mid.UUID(), AccountID: accountID}
-			opts := args.InsertOpts()
 			opts.ScheduledAt = time.Now().Add(pass.wait)
 			_, err := w.DB.InsertRiverJobTx(ctx, tx, args, &opts)
 			return err
@@ -309,10 +322,10 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 // managed endpoint. Best-effort: the endpoint is already correct in Stripe, and
 // failing to file the paperwork must never fail the pass.
 func (w StripeWebhookReconcileWorker) recordEndpointFinding(
-	ctx context.Context, mid billing.MerchantID, accountID string,
+	ctx context.Context, mid billing.MerchantID, psp merchants.PSPScope,
 	res catalog.ManagedStripeWebhookResult, verdict destructive.Verdict,
 ) {
-	subject := "stripe:" + accountID
+	subject := "stripe:" + psp.ID.String()
 	err := w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(sctx context.Context) error {
 		q := w.DB.Gen(sctx)
 		if res.OperatorAction == "" {
@@ -320,7 +333,8 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 		}
 		evidence, _ := json.Marshal(map[string]any{
 			"provider":       "stripe",
-			"account_id":     accountID,
+			"account_id":     psp.AccountID,
+			"environment":    psp.Environment,
 			"webhook_url":    res.WebhookURL,
 			"action":         string(res.Result.Action),
 			"endpoint_id":    res.Result.EndpointID,
@@ -330,11 +344,11 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 			"gate_reason":    verdict.Reason,
 		})
 		action := res.OperatorAction
-		_, uerr := q.UpsertReconciliationFinding(sctx, gen.UpsertReconciliationFindingParams{
+		_, uerr := findings.Raise(sctx, q, findings.Observation{
 			MerchantID:        mid.UUID(),
+			PspID:             &psp.ID,
 			FindingType:       FindingStripeWebhookEndpoint,
 			SubjectKey:        subject,
-			Severity:          "high",
 			Status:            "requires_review",
 			RecommendedAction: &action,
 			Evidence:          evidence,
@@ -342,14 +356,13 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 		return uerr
 	})
 	if err != nil {
-		w.Log.WarnContext(ctx, "StripeWebhookReconcile: could not persist the endpoint finding", logx.Err(err), "merchant_id", mid.String(), "stripe_account_id", accountID)
+		w.Log.WarnContext(ctx, "StripeWebhookReconcile: could not persist the endpoint finding", logx.Err(err), "merchant_id", mid.String(), "psp_id", psp.ID)
 	}
 }
 
 // resolveStripeWebhookFinding closes a standing finding once the rollover has
 // fully drained.
 func resolveStripeWebhookFinding(ctx context.Context, database *db.DB, mid billing.MerchantID, subject string) error {
-	return database.Gen(ctx).AutoResolveFindingBySubject(ctx, gen.AutoResolveFindingBySubjectParams{
-		MerchantID: mid.UUID(), FindingType: FindingStripeWebhookEndpoint, SubjectKey: subject,
-	})
+	_, err := findings.Clear(ctx, database.Gen(ctx), mid.UUID(), FindingStripeWebhookEndpoint, subject)
+	return err
 }

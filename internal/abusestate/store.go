@@ -1,6 +1,7 @@
 // Package abusestate keeps abuse state: rate-limit windows, admin lockouts,
 // captcha challenges, card-testing declines and one-time challenges, and the
-// request slots a provider paces (CCBill DataLink's hour per account). It
+// request slots a provider paces (CCBill DataLink's hour per account, NMI's
+// send schedule per account). It
 // lives in Redis when one is configured, which
 // every instance shares, and otherwise in this process's memory, which serves
 // one instance only. A configured Redis that stops answering is left for
@@ -181,6 +182,75 @@ func (s *Store) Reopen(ctx context.Context, key string) {
 	_ = s.release(ctx, s.slots, []string{key})
 }
 
+// reserveSlot is Reserve in Redis: the slot opens at the later of the stored
+// instant and ARGV[2]; a caller it opens for within ARGV[4] of ARGV[1] takes
+// it and stores it ARGV[3] later.
+var reserveSlot = redis.NewScript(`
+local now = tonumber(ARGV[1])
+local at = tonumber(ARGV[2])
+local held = tonumber(redis.call('GET', KEYS[1]))
+if held and held > at then at = held end
+if at - now > tonumber(ARGV[4]) then return {at, 0} end
+local next = at + tonumber(ARGV[3])
+redis.call('SET', KEYS[1], string.format('%d', next), 'PX', string.format('%d', math.max(2 * (next - now), 1000)))
+return {at, 1}`)
+
+// Reserve takes the first instant at or after now, the caller's clock, that
+// key's slot is open, when it is at most ahead of now, and keeps the slot
+// until spacing after it: requests a provider paces reserve their send
+// instants in turn. Beyond ahead it reserves nothing and answers when the
+// slot opens. Claim and Defer keep the same slots.
+func (s *Store) Reserve(ctx context.Context, key string, now time.Time, spacing, ahead time.Duration) (time.Time, bool) {
+	from := now.UnixMilli()
+	if held, ok := s.slots.held(key, from, s.now()); ok {
+		from = held
+	}
+	step, within := max(spacing.Milliseconds(), 1), max(ahead.Milliseconds(), 0)
+	if s.redis() {
+		got, err := reserveSlot.Run(ctx, s.rdb, []string{key}, now.UnixMilli(), from, step, within).Int64Slice()
+		if err == nil && len(got) == 2 {
+			return time.UnixMilli(got[0]).UTC(), got[1] == 1
+		}
+		if err == nil {
+			err = errors.New("reserve: unexpected reply")
+		}
+		s.fail(ctx, err)
+	}
+	at, ok := s.slots.reserve(key, now.UnixMilli(), from, step, within, s.now())
+	return time.UnixMilli(at).UTC(), ok
+}
+
+// deferSlot is Defer in Redis: the slot opens no earlier than ARGV[1].
+var deferSlot = redis.NewScript(`
+local held = tonumber(redis.call('GET', KEYS[1]))
+if held and held >= tonumber(ARGV[1]) then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+return 1`)
+
+// Defer keeps key's slot shut until until, or longer if it is held longer:
+// a provider asked its callers to wait. now is the caller's clock.
+func (s *Store) Defer(ctx context.Context, key string, now, until time.Time) {
+	ms := ceilMilli(until)
+	keep := max(2*time.UnixMilli(ms).Sub(now), time.Second)
+	if s.redis() {
+		err := deferSlot.Run(ctx, s.rdb, []string{key}, ms, keep.Milliseconds()).Err()
+		if err == nil {
+			return
+		}
+		s.fail(ctx, err)
+	}
+	s.slots.extend(key, ms, s.now().Add(keep), s.now())
+}
+
+// ceilMilli is t in whole milliseconds, rounded up: a slot never opens early.
+func ceilMilli(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if t.After(time.UnixMilli(ms)) {
+		ms++
+	}
+	return ms
+}
+
 // Put keeps value under key for ttl, until Take spends it.
 func (s *Store) Put(ctx context.Context, key string, value []byte, ttl time.Duration) {
 	now := s.now()
@@ -192,6 +262,25 @@ func (s *Store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 		s.fail(ctx, err)
 	}
 	s.values.put(key, value, now.Add(ttl), now)
+}
+
+// Keep holds value under key for ttl unless key holds one, and returns the
+// value key holds: every caller before its ttl ends reads the first one kept.
+func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Duration) []byte {
+	now := s.now()
+	if s.redis() {
+		err := s.rdb.SetNX(ctx, key, value, ttl).Err()
+		if err == nil {
+			var kept []byte
+			if kept, err = s.rdb.Get(ctx, key).Bytes(); err == nil {
+				return kept
+			}
+		}
+		if !errors.Is(err, redis.Nil) {
+			s.fail(ctx, err)
+		}
+	}
+	return s.values.keep(key, value, now.Add(ttl), now)
 }
 
 // Take spends key's value: at most one caller gets it, before its ttl ends.

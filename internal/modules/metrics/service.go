@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,8 @@ import (
 // Service executes validated metrics plans. Merchant scoping is structural:
 // every statement runs inside MerchantTx with an explicit merchant predicate.
 type Service struct {
-	db *db.DB
+	db    *db.DB
+	cache *resultCache
 }
 
 // NewService binds the metrics engine to the database.
@@ -80,8 +82,70 @@ func (s *Service) Zone(ctx context.Context) (*time.Location, error) {
 	return time.LoadLocation(settings.Config.AccountingTimezone)
 }
 
-// Execute runs a validated plan and returns the merged tabular result.
+// Execute runs a validated plan and returns the merged tabular result; a
+// plan reading the MRR facts or the live revenue schedules may take its
+// figures from the cache (Cache). Every read reports the known-throughs at
+// it, never cached, and what they leave unknown (freshness.go).
 func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
+	k, err := s.knownAt(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.figures(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	if plan.HasTime {
+		k.markSeries(plan, res.Rows)
+		k.markSeries(plan, res.CompareRows)
+		if err := s.heldBuckets(ctx, plan, k, res.Rows); err != nil {
+			return nil, err
+		}
+	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
+		return nil, err
+	}
+	res.Freshness, res.KnownThrough = k.list, k.knownThrough(plan)
+	return res, nil
+}
+
+// figures is the plan's result, from the cache when it may answer: a copy
+// the caller may change.
+func (s *Service) figures(ctx context.Context, plan *Plan) (*Result, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cacheable(plan, mid.UUID()) {
+		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
+		return clone(res), err
+	}
+	return s.execute(ctx, plan)
+}
+
+// clone is a copy of res whose rows the caller may change: a computation
+// answers every caller waiting on it with one result.
+func clone(res *Result) *Result {
+	if res == nil {
+		return nil
+	}
+	out := *res
+	out.Rows = cloneRows(res.Rows)
+	out.CompareRows = cloneRows(res.CompareRows)
+	return &out
+}
+
+func cloneRows(rows [][]any) [][]any {
+	if rows == nil {
+		return nil
+	}
+	out := make([][]any, len(rows))
+	for i, row := range rows {
+		out[i] = append([]any(nil), row...)
+	}
+	return out
+}
+
+func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 	rows, err := s.run(ctx, plan)
 	if err != nil {
 		return nil, err
@@ -112,8 +176,114 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
 		}
 		res.CompareRange = &RangeOut{From: prev.From.UTC(), To: prev.To.UTC()}
 		res.CompareRows = prevRows
+		if !plan.HasTime {
+			if err := s.levelChanges(ctx, plan, prev.To, res); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return res, nil
+}
+
+// levelChanges compares a figure's levels by their change: each level's
+// comparison is the level less its change since the comparison window's
+// end, read from the measure its registry entry names (Change), so the
+// difference is the business's: a correction is no growth. A level whose
+// change cannot be read under
+// the query's dimensions and filters has no comparison: never the level
+// then.
+func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time, res *Result) error {
+	type pair struct{ level, change int }
+	var pairs []pair
+	var changes []*Measure
+	var blank []int
+	for i, m := range plan.Measures {
+		if m.Change == "" {
+			continue
+		}
+		c := measureByName[m.Change]
+		takes := !slices.ContainsFunc(plan.Dims, func(d string) bool { return !c.allowsDim(d) })
+		for d := range plan.Filters {
+			takes = takes && c.allowsDim(d)
+		}
+		if !takes {
+			blank = append(blank, i)
+			continue
+		}
+		pairs = append(pairs, pair{level: i, change: len(changes)})
+		changes = append(changes, c)
+	}
+	if len(pairs) == 0 && len(blank) == 0 {
+		return nil
+	}
+	n := len(plan.Dims)
+	key := func(row []any) string { return fmt.Sprint(row[:n]) }
+	moved := map[string][]any{}
+	if len(changes) > 0 {
+		sub := *plan
+		sub.Measures, sub.From, sub.To, sub.Compare, sub.Order = changes, since, plan.To, "", nil
+		rows, err := s.run(ctx, &sub)
+		if err != nil {
+			return fmt.Errorf("metrics: level changes: %w", err)
+		}
+		for _, row := range rows {
+			moved[key(row)] = row[n:]
+		}
+	}
+	before := map[string][]any{}
+	for _, row := range res.CompareRows {
+		before[key(row)] = row
+	}
+	out := make([][]any, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		k := key(row)
+		cmp := make([]any, len(row))
+		if prev, ok := before[k]; ok {
+			copy(cmp, prev)
+		} else {
+			copy(cmp[:n], row[:n])
+		}
+		delete(before, k)
+		for _, i := range blank {
+			cmp[n+i] = nil
+		}
+		for _, p := range pairs {
+			var change any
+			if m, ok := moved[k]; ok {
+				change = m[p.change]
+			}
+			cmp[n+p.level] = less(row[n+p.level], change)
+		}
+		out = append(out, cmp)
+	}
+	for _, prev := range res.CompareRows {
+		if _, left := before[key(prev)]; !left {
+			continue
+		}
+		for _, p := range pairs {
+			prev[n+p.level] = nil
+		}
+		for _, i := range blank {
+			prev[n+i] = nil
+		}
+		out = append(out, prev)
+	}
+	res.CompareRows = out
+	return nil
+}
+
+// less is a level cell less a change cell of its unit; a missing change is
+// none, an unknown level unknown.
+func less(level, change any) any {
+	switch v := level.(type) {
+	case MoneyCell:
+		c, _ := change.(MoneyCell)
+		return v - c
+	case int64:
+		c, _ := change.(int64)
+		return v - c
+	}
+	return nil
 }
 
 // yearBefore is t a year earlier on zone's calendar: a day's start is the
@@ -135,7 +305,12 @@ func columns(plan *Plan) []Column {
 		cols = append(cols, Column{Name: d, Kind: "dimension"})
 	}
 	for _, m := range plan.Measures {
-		cols = append(cols, Column{Name: m.Name, Kind: "measure", Unit: m.Unit})
+		col := Column{Name: m.Name, Kind: "measure", Unit: m.Unit}
+		if m.prior() || m.forecast() {
+			from, to := priorWindow(plan)
+			col.Period = &RangeOut{From: from.UTC(), To: to.UTC()}
+		}
+		cols = append(cols, col)
 	}
 	return cols
 }
@@ -147,6 +322,8 @@ type leaf struct {
 	n     int64
 	f     float64
 	float bool
+	// unknown: no value can be told (a forecast without a rate's history).
+	unknown bool
 }
 
 func (l leaf) add(o leaf) (leaf, error) {
@@ -192,9 +369,10 @@ type group struct {
 	bucket time.Time // zero when the plan has no time grouping
 	dims   []string
 	vals   map[string]leaf // leaf measure -> value
-	// months is the group's period in calendar months, and trailing the
-	// three months ending at its end, for PerMonth rates.
-	months, trailing float64
+	// months is the group's period in calendar months, trailing the three
+	// months ending at its end and prior the three before the range, for
+	// PerMonth rates.
+	months, trailing, prior float64
 }
 
 func groupKey(bucket time.Time, dims []string) string {
@@ -226,7 +404,11 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), burns)
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), burns, del)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +417,13 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err := s.runUsage(ctx, plan, groups); err != nil {
 		return nil, err
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.runRunoff(ctx, plan, groups); err != nil {
+		return nil, err
+	}
+	if err := s.runForecast(ctx, plan, groups); err != nil {
+		return nil, err
+	}
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, st := range stmts {
 			if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 				return fmt.Errorf("metrics %s: %w", st.family, err)
@@ -257,6 +445,47 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 		rows = rows[:plan.Limit]
 	}
 	return rows, nil
+}
+
+// readTx is the merchant's transaction the plan's statements read in, with
+// no JIT: their aggregates over one merchant's facts run in milliseconds, and
+// the cohort read's estimates (correlated subplans) made PostgreSQL compile
+// it for most of a second.
+func (s *Service) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
+}
+
+// Explain is EXPLAIN (ANALYZE, FORMAT JSON) of each of the plan's
+// statements (Statements) as Execute runs them, in the transaction it reads
+// in: what a slow read costs.
+func (s *Service) Explain(ctx context.Context, plan *Plan) ([]string, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), nil, del)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(stmts))
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		for i, st := range stmts {
+			if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+st.sql, st.args...).Scan(&out[i]); err != nil {
+				return fmt.Errorf("metrics %s: %w", st.family, err)
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // rawRow is one scanned SQL row before merging.
@@ -314,6 +543,7 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 			if err != nil {
 				return fmt.Errorf("measure %s: %w", st.leaves[v].Name, err)
 			}
+			value.unknown = st.unknownNull && vals[i] == nil
 			r.vals[v] = value
 			i++
 		}
@@ -327,6 +557,14 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 		return foldBalance(plan, st, raws, groups)
 	}
 
+	// A series read at each bucket's end names the bucket by its start.
+	var labels map[int64]time.Time
+	if st.atEnd {
+		labels = map[int64]time.Time{}
+		for i, end := range bucketEnds(plan) {
+			labels[end.UnixMicro()] = plan.Buckets[i]
+		}
+	}
 	for _, r := range raws {
 		if r.nullDim {
 			// Snapshot LEFT JOIN artifact: an empty edge yields NULL dims; the
@@ -344,6 +582,13 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 			if plan.HasTime {
 				bucket = *r.bucket
 			}
+			if labels != nil {
+				label, ok := labels[bucket.UnixMicro()]
+				if !ok {
+					return fmt.Errorf("metrics: %s read at %s, no bucket's end", st.family, bucket.Format(time.RFC3339Nano))
+				}
+				bucket = label
+			}
 		}
 		g := ensureGroup(groups, bucket, r.dims)
 		for i, m := range st.leaves {
@@ -354,8 +599,8 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 }
 
 // foldBalance turns per-bucket transfer deltas (NULL bucket = before the first
-// edge) into running balances at each bucket label: balance(e_i) = base +
-// sum(deltas of buckets before e_i). Strictly-before semantics.
+// bucket) into running balances as each bucket ends: balance(b_i) = base +
+// sum(deltas of buckets up to and including b_i).
 func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) error {
 	type combo struct {
 		dims  []string
@@ -398,15 +643,7 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 	}
 	for _, c := range combos {
 		running := append([]leaf(nil), c.base...)
-		for index, label := range plan.Buckets {
-			g := ensureGroup(groups, label, c.dims)
-			for i, m := range st.leaves {
-				g.vals[m.Name] = running[i]
-			}
-			// The last bucket's delta is outside every requested snapshot.
-			if index == len(plan.Buckets)-1 {
-				break
-			}
+		for _, label := range plan.Buckets {
 			if d, ok := c.delta[label]; ok {
 				for i := range running {
 					value, err := running[i].add(d[i])
@@ -415,6 +652,10 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 					}
 					running[i] = value
 				}
+			}
+			g := ensureGroup(groups, label, c.dims)
+			for i, m := range st.leaves {
+				g.vals[m.Name] = running[i]
 			}
 		}
 	}
@@ -471,7 +712,7 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 		for _, g := range groups {
 			key := strings.Join(g.dims, "\x00")
 			for _, v := range g.vals {
-				if v.value() != 0 {
+				if v.value() != 0 || v.unknown {
 					signal[key] = true
 				}
 			}
@@ -501,6 +742,8 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 		}
 		from, to := trailingWindow(plan, label)
 		g.trailing = monthsIn(from, to, plan.zone())
+		from, to = priorWindow(plan)
+		g.prior = monthsIn(from, to, plan.zone())
 		row := make([]any, 0, 1+len(plan.Dims)+len(plan.Measures))
 		if plan.HasTime {
 			row = append(row, g.bucket.UTC().Format(time.RFC3339))
@@ -521,55 +764,34 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 }
 
 // measureValue renders one cell. A difference of counts is a count. Ratios
-// divide exactly (big.Rat): a
-// money-unit ratio (an average amount) rounds half away from zero to whole
-// native units and stays a MoneyCell, checked to fit int64; every other ratio
-// is the correctly rounded float of the exact quotient. Money and counts
-// never pass through a float.
+// divide exactly (big.Rat) and products multiply so: a money-unit one (an
+// average amount, an amount expected) rounds half away from zero to whole
+// native units and stays a MoneyCell, checked to fit int64; every other is
+// the correctly rounded float of the exact value. Money and counts never
+// pass through a float.
 func measureValue(m *Measure, g *group) (any, error) {
-	if m.Class == ClassDifference {
-		diff, ok := componentRat(m, g)
+	if m.composite() {
+		v, ok := componentRat(m, g)
 		if !ok {
 			return nil, nil
 		}
 		if m.Unit == UnitMoney {
-			cell, err := moneyCellFromRat(diff)
+			cell, err := moneyCellFromRat(v)
 			if err != nil {
 				return nil, fmt.Errorf("metrics %s: %w", m.Name, err)
 			}
 			return cell, nil
 		}
-		if diff.IsInt() && diff.Num().IsInt64() {
-			return diff.Num().Int64(), nil
+		if m.Class == ClassDifference && v.IsInt() && v.Num().IsInt64() {
+			return v.Num().Int64(), nil
 		}
-		f, _ := diff.Float64()
-		return f, nil
-	}
-	if m.Class == ClassRatio {
-		quotient, ok := componentRat(measureByName[m.Num], g)
-		if !ok {
-			return nil, nil
-		}
-		den, ok := componentRat(measureByName[m.Den], g)
-		if !ok || den.Sign() == 0 {
-			return nil, nil
-		}
-		quotient.Quo(quotient, den)
-		if m.PerMonth {
-			quotient = perMonth(quotient, g.period(m))
-		}
-		if m.Unit == UnitMoney {
-			cell, err := moneyCellFromRat(quotient)
-			if err != nil {
-				return nil, fmt.Errorf("metrics %s: %w", m.Name, err)
-			}
-			return cell, nil
-		}
-		f, _ := quotient.Float64()
+		f, _ := v.Float64()
 		return f, nil
 	}
 	v := g.vals[m.Name]
 	switch {
+	case v.unknown:
+		return nil, nil
 	case m.Unit == UnitMoney:
 		return MoneyCell(v.n), nil
 	case v.float:
@@ -594,19 +816,28 @@ func componentRat(m *Measure, g *group) (*big.Rat, bool) {
 		if !ok {
 			return nil, false
 		}
-		if m.Class == ClassDifference {
+		switch m.Class {
+		case ClassDifference:
 			return num.Sub(num, den), true
+		case ClassProduct:
+			return num.Mul(num, den), true
 		}
 		if den.Sign() == 0 {
 			return nil, false
 		}
 		num.Quo(num, den)
 		if m.PerMonth {
-			return perMonth(num, g.period(m)), true
+			num = perMonth(num, g.period(m))
+		}
+		if m.Complement {
+			num.Sub(big.NewRat(1, 1), num)
 		}
 		return num, true
 	}
 	v := g.vals[m.Name]
+	if v.unknown {
+		return nil, false
+	}
 	if v.float {
 		r, ok := new(big.Rat).SetString(strconv.FormatFloat(v.f, 'f', -1, 64))
 		if !ok {
@@ -617,10 +848,13 @@ func componentRat(m *Measure, g *group) (*big.Rat, bool) {
 	return new(big.Rat).SetInt64(v.n), true
 }
 
-// period is m's period in months for g: the bucket's, or the trailing
-// window's.
+// period is m's period in months for g: the bucket's, the trailing
+// window's, or the three months before the range.
 func (g *group) period(m *Measure) float64 {
-	if m.Trailing {
+	switch {
+	case m.Prior:
+		return g.prior
+	case m.Trailing:
 		return g.trailing
 	}
 	return g.months

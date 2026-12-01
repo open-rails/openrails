@@ -1,30 +1,28 @@
 package billing
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
-
-	"github.com/open-rails/openrails/catalog"
 )
 
-// DeclaredBilling is one merchant's declared billing facts: what a host knows
-// to be true at AsOf, classified by OpenRails through the same pipeline the
-// pull/probe/webhook planes use. Imports are idempotent by the rows' stable
-// identities; re-posting the same book at the same as_of is a no-op.
+// DeclaredBilling is one batch of a merchant's book from another billing
+// system: only what its provider cannot tell OpenRails. Customers, their links
+// to provider records, which product each provider subscription grants, how
+// and why one ended, comps and one-off sales' access. It carries no money and
+// no provider-statable dates: a read of the provider supplies those.
+//
+// A book is keyed by its rows' source ids and is a delta: post only what is
+// new or changed, as often as needed. Each run creates what is new and
+// updates what the book owns (how and why a subscription ended, comps, card
+// and customer links); it never changes a fact a read of the provider
+// established, and a row it omits is not visited. A book never cancels
+// anything at a provider.
 type DeclaredBilling struct {
-	// AsOf is the evidence horizon: every classification evaluates against it,
-	// never wall-clock, so the same book classifies identically whenever it runs.
+	// AsOf is when the source's book was read. A comp that names no start
+	// starts here.
 	AsOf time.Time `json:"as_of"`
-	// SubscriptionsExhaustive declares that this call covers the merchant's
-	// ENTIRE subscription book, so every local subscription it omits is
-	// canceled. It must be false for batched imports.
-	SubscriptionsExhaustive bool `json:"subscriptions_exhaustive,omitempty"`
-	// ExpectedSubscriptions is the typed confirmation required alongside
-	// SubscriptionsExhaustive; a mismatch refuses the whole import.
-	ExpectedSubscriptions *int `json:"expected_subscriptions,omitempty"`
-	// DefaultPSP attributes every declared provider row that names no PSP of
-	// its own. A row that resolves to neither refuses the whole import.
+	// DefaultPSP attributes every provider row that names no PSP of its own. A
+	// row that resolves to neither refuses the whole book.
 	DefaultPSP     PSPRef                  `json:"default_psp,omitzero"`
 	Customers      []DeclaredCustomer      `json:"customers,omitempty"`
 	PaymentMethods []DeclaredPaymentMethod `json:"payment_methods,omitempty"`
@@ -32,88 +30,35 @@ type DeclaredBilling struct {
 	// later provider events on them attribute to the customer.
 	PSPCustomers  []DeclaredPSPCustomer  `json:"psp_customers,omitempty"`
 	Subscriptions []DeclaredSubscription `json:"subscriptions,omitempty"`
-	Transactions  []DeclaredTransaction  `json:"transactions,omitempty"`
 	// AdminGrants are comped access windows with no payment behind them.
-	// Re-declarations reconcile imported grants at AsOf; removal is explicit.
 	AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
-	// Purchases are settled one-off sales, each an invoice with its payment.
+	// Purchases are one-off sales: the access each grants. Their money is read
+	// from the provider by transaction id.
 	Purchases []DeclaredPurchase `json:"purchases,omitempty"`
-	// HistoricalPayments records confirmed receipts without inventing
-	// subscriptions or access.
-	HistoricalPayments []DeclaredHistoricalPayment `json:"historical_payments,omitempty"`
-}
-
-// DeclaredHistoricalPayment is a confirmed successful NMI payment and its
-// known refunds, whose subscription or catalog purchase is unavailable.
-// The caller supplies those facts. It records history only:
-// no access, recurring agreement or future collection is created.
-// Amount is in native units (micros for USD); PSP falls back to DefaultPSP.
-type DeclaredHistoricalPayment struct {
-	SourceID      string                     `json:"source_id"`
-	Customer      CustomerID                 `json:"customer"`
-	PSP           PSPRef                     `json:"psp,omitzero"`
-	Rail          Rail                       `json:"rail"`
-	TransactionID string                     `json:"transaction_id"`
-	Amount        int64                      `json:"amount,string"`
-	Currency      catalog.Currency           `json:"currency"`
-	PaidAt        time.Time                  `json:"paid_at"`
-	Refunds       []DeclaredHistoricalRefund `json:"refunds,omitempty"`
-}
-
-// DeclaredHistoricalRefund is a confirmed refund with its own provider ID.
-// Amount is positive in the original payment's currency and native units.
-// Customer and PSP are inherited from the enclosing historical payment.
-type DeclaredHistoricalRefund struct {
-	TransactionID string    `json:"transaction_id"`
-	Amount        int64     `json:"amount,string"`
-	RefundedAt    time.Time `json:"refunded_at"`
-}
-
-// DeclaredPurchase is one settled one-off sale: an engine-owned invoice with
-// frozen lines and the rail payment that paid it. Idempotent by SourceID and
-// by (PSP, TransactionID). Amount must equal the lines' total, in a fiat
-// currency; a row that does not is refused with a finding.
-type DeclaredPurchase struct {
-	SourceID string     `json:"source_id"`
-	Customer CustomerID `json:"customer"`
-	Rail     Rail       `json:"rail"`
-	// PSP is the account that took the payment; falls back to DefaultPSP.
-	PSP           PSPRef                `json:"psp,omitzero"`
-	TransactionID string                `json:"transaction_id"`
-	Currency      catalog.Currency      `json:"currency"`
-	Amount        int64                 `json:"amount,string"`
-	PaidAt        time.Time             `json:"paid_at"`
-	Lines         []DeclaredInvoiceLine `json:"lines"`
-	Settlement    *DeclaredSettlement   `json:"settlement,omitempty"`
-	// Evidence is the host's verbatim legacy payload, stored for forensics.
-	Evidence json.RawMessage `json:"evidence,omitempty"`
-}
-
-// DeclaredInvoiceLine is one line as sold. UnitAmount is the price it was sold
-// at, not today's catalog price. AccessEndsAt ends the product's access
-// window; nil takes the price's access duration from PaidAt.
-type DeclaredInvoiceLine struct {
-	Price        PriceID    `json:"price"`
-	Quantity     *int       `json:"quantity,omitempty"`
-	UnitAmount   int64      `json:"unit_amount,string"`
-	Description  string     `json:"description,omitempty"`
-	AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
-}
-
-// DeclaredSettlement is how the rail settled a purchase, as its record shows:
-// for Solana, the transfer's token mint, its amount in the token's base units
-// and the wallets it moved from and to.
-type DeclaredSettlement struct {
-	Asset      string `json:"asset"`
-	Quantity   string `json:"quantity"`
-	FromWallet string `json:"from_wallet,omitempty"`
-	ToWallet   string `json:"to_wallet,omitempty"`
 }
 
 // DeclaredCustomer ensures a customer row for a host subject. Who the
 // customer is comes from the host's directory, never the import.
 type DeclaredCustomer struct {
 	Customer CustomerID `json:"customer"`
+	// CreatedAt is when the customer signed up in the source, never after
+	// AsOf. It dates the customer: a later book may move it earlier, never
+	// later, and it is never after the customer's first record in OpenRails
+	// (a subscription's start, a payment, a grant or access).
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// Contact is who the customer is in the source, kept as its contact
+	// (dated AsOf: a newer directory report wins, and an erased contact stays
+	// erased). A field it leaves empty keeps the kept value; a username
+	// another of the merchant's customers holds is left out
+	// (ImportReasonUsernameTaken, keyed by the customer's id).
+	Contact *DeclaredContact `json:"contact,omitempty"`
+}
+
+// DeclaredContact is a customer's contact as its source records it.
+type DeclaredContact struct {
+	Email    string `json:"email,omitempty"`
+	Username string `json:"username,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 // PSPRef names the PSP a declared row belongs to: the psps row id, or the
@@ -149,29 +94,24 @@ func (r PSPRef) String() string {
 	return strings.TrimSpace(r.Key)
 }
 
-// DeclaredPaymentMethod is a stored instrument fact, idempotent by
-// (psp, rail_customer_ref, rail_method_ref).
+// DeclaredPaymentMethod is a reference to a card a PSP stores for the
+// customer, idempotent by (psp, rail_customer_ref, rail_method_ref). Its
+// display facts are read from the provider. One another customer holds is
+// refused alone (ImportReasonForeignCustomer), never reassigned.
 type DeclaredPaymentMethod struct {
+	SourceID string     `json:"source_id"`
 	Customer CustomerID `json:"customer"`
 	Rail     Rail       `json:"rail"`
 	// PSP is the account holding the vault entry; falls back to DefaultPSP.
 	PSP             PSPRef `json:"psp,omitzero"`
 	RailCustomerRef string `json:"rail_customer_ref"`
 	RailMethodRef   string `json:"rail_method_ref"`
-	// RecurringTransactionID is the account-scoped NMI transaction reference
-	// for an existing recurring stored-card agreement. When omitted, import
-	// takes the first approved sale of the method's NMI schedule (its
-	// recurring signup). It never replaces an already captured reference.
-	RecurringTransactionID string `json:"recurring_transaction_id,omitempty"`
-	// Card is the stored card's display facts, as the provider reported them.
-	Card      *CardDetails `json:"card,omitempty"`
-	CreatedAt time.Time    `json:"created_at,omitempty"`
 }
 
 // DeclaredPSPCustomer is a customer's customer object at one PSP (a Stripe
 // cus_), on a rail that has one. It is recorded unless the customer already
 // maps another one there: that one is kept and Reasons[SourceID] says so. A
-// ref another customer holds refuses the import.
+// ref another customer holds refuses the book.
 type DeclaredPSPCustomer struct {
 	SourceID string     `json:"source_id,omitempty"`
 	Customer CustomerID `json:"customer"`
@@ -181,154 +121,186 @@ type DeclaredPSPCustomer struct {
 	RemoteCustomerRef string `json:"remote_customer_ref"`
 }
 
-// PaymentMethodRef links a DeclaredSubscription to a DeclaredPaymentMethod.
-type PaymentMethodRef struct {
-	Rail            Rail   `json:"rail"`
-	RailCustomerRef string `json:"rail_customer_ref"`
-	RailMethodRef   string `json:"rail_method_ref"`
-}
-
-// CancelEvidence is explicit, settled cancel history. Kind is "" (none),
-// "user_canceled", "chargeback" or "provider_terminated".
-type CancelEvidence struct {
-	Kind string    `json:"kind,omitempty"`
-	At   time.Time `json:"at,omitempty"`
-	// ScheduleLive means the provider-side recurring schedule was not confirmed
-	// dead at AsOf; rails that delete remotely schedule the deferred delete.
-	ScheduleLive bool `json:"schedule_live,omitempty"`
-}
-
-// DunningEvidence is the host's dunning state at AsOf.
-type DunningEvidence struct {
-	Retries      int        `json:"retries"`
-	LastRetryAt  *time.Time `json:"last_retry_at,omitempty"`
-	NextRetryAt  *time.Time `json:"next_retry_at,omitempty"`
-	ScheduleLive bool       `json:"schedule_live"`
-}
-
-// DeclaredTransaction is one provider receipt, including charges and refunds.
-// Amount is in the currency's native units (micros for USD), and must be a
-// whole number of the provider's minor unit. An approved NMI or CCBill charge
-// names the provider's own transaction id (digits only); one with no amount
-// is looked up at the provider by that id after the import.
-type DeclaredTransaction struct {
-	// SourceID requests a receipt outcome independently of the subscription (NMI).
-	SourceID string `json:"source_id,omitempty"`
-	// OriginalTransactionID links a separate NMI refund to its successful charge.
-	OriginalTransactionID string           `json:"original_transaction_id,omitempty"`
-	RailSubscriptionID    string           `json:"rail_subscription_id"`
-	TransactionID         string           `json:"transaction_id"`
-	Type                  string           `json:"type,omitempty"` // sale | refund | chargeback | decline; "" = sale
-	Success               bool             `json:"success"`
-	Amount                int64            `json:"amount,string"`
-	Currency              catalog.Currency `json:"currency"`
-	OccurredAt            time.Time        `json:"occurred_at"`
-	// NextBillingAt is the verified provider boundary accompanying this receipt.
-	NextBillingAt *time.Time `json:"next_billing_at,omitempty"`
-	// StripeInvoice is the complete verified bill, repeated identically for each receipt.
-	StripeInvoice *DeclaredStripeInvoice `json:"stripe_invoice,omitempty"`
-}
-
-// DeclaredSubscription is one subscription's facts, not classifications.
+// DeclaredSubscription is a provider subscription (NMI, Stripe or CCBill) and
+// what it grants. It lands unverified, awaiting its provider's read, which
+// states its start, period, terms and payments; with End it lands canceled.
 type DeclaredSubscription struct {
-	SourceID           string     `json:"source_id"` // host's stable id: idempotency and audit
-	Customer           CustomerID `json:"customer"`
-	Price              PriceID    `json:"price"`
-	Rail               Rail       `json:"rail"`
-	RailSubscriptionID string     `json:"rail_subscription_id"`
+	// SourceID is the host's stable id of the subscription.
+	SourceID string     `json:"source_id"`
+	Customer CustomerID `json:"customer"`
+	// Price is the provider price of its PSP mapping what the subscription
+	// bills; a source that does not know it names the Product it grants
+	// instead. Exactly one of the two is set.
+	Price   PriceID   `json:"price,omitzero"`
+	Product ProductID `json:"product,omitzero"`
+	Rail    Rail      `json:"rail"`
+	// RailSubscriptionID is the provider's subscription. A source that lost it
+	// names RailTransactionID instead, one charge of the subscription (NMI):
+	// it lands as any other, holding its access, its record
+	// PSPImportAwaitingSchedule until a read of the provider finds the schedule
+	// that charge billed. Exactly one is set.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	RailTransactionID  string `json:"rail_transaction_id,omitempty"`
 	// PSP is the merchant account owning this subscription at the provider;
 	// falls back to DefaultPSP.
-	PSP           PSPRef            `json:"psp,omitzero"`
-	StartedAt     time.Time         `json:"started_at"`
-	PaidThrough   *time.Time        `json:"paid_through,omitempty"`
-	Cancel        CancelEvidence    `json:"cancel,omitempty"`
-	Dunning       *DunningEvidence  `json:"dunning,omitempty"`
-	PaymentMethod *PaymentMethodRef `json:"payment_method,omitempty"`
-	// AcceptedSchedule is required for a live imported NMI/CCBill schedule.
-	// These are operator-verified accepted terms, not a request to reconstruct
-	// historical bills from the current catalog or paid-through timestamp.
-	AcceptedSchedule *DeclaredProviderSchedule `json:"accepted_schedule,omitempty"`
-	// Evidence is the host's verbatim legacy payload, stored for forensics.
-	Evidence json.RawMessage `json:"evidence,omitempty"`
+	PSP PSPRef `json:"psp,omitzero"`
+	// End is how the subscription ended, when its source recorded that it did.
+	End *DeclaredEnd `json:"end,omitempty"`
 }
 
-// DeclaredProviderSchedule is the accepted recurring obligation of a provider
-// schedule. FirstDueAt anchors its first renewal; retry dates do not move it.
-type DeclaredProviderSchedule struct {
-	SourceReference string           `json:"source_reference"`
-	Amount          int64            `json:"amount,string"`
-	Currency        catalog.Currency `json:"currency"`
-	Quantity        *int             `json:"quantity,omitempty"`
-	IntervalHours   int              `json:"interval_hours,omitempty"`
-	// IntervalMonths selects calendar cadence; exactly one interval is set.
-	IntervalMonths int       `json:"interval_months,omitempty"`
-	FirstDueAt     time.Time `json:"first_due_at"`
+// DeclaredEnd is how a subscription ended, as its source recorded it. Each
+// field is optional: what the source did not record stays unknown, never
+// defaulted. A later book's CancelType, Feedback and CanceledAt replace an
+// earlier one's; At applies only while no read of the provider has settled
+// the subscription. An end of a subscription a read holds live ends nothing:
+// it is kept for when a read ends it (ImportReasonLiveAtProvider).
+type DeclaredEnd struct {
+	// At is when its access ended.
+	At time.Time `json:"at,omitzero"`
+	// CanceledAt is when the cancel was decided, never after AsOf or At.
+	CanceledAt *time.Time `json:"canceled_at,omitempty"`
+	// CancelType is why it ended.
+	CancelType CancelType `json:"cancel_type,omitempty"`
+	// Feedback is what the customer said when they left, verbatim.
+	Feedback string `json:"feedback,omitempty"`
 }
+
+// CancelType is why a subscription ended. A book states one of the first
+// four.
+type CancelType string
+
+const (
+	// CancelTypeUser: the customer canceled.
+	CancelTypeUser CancelType = "user"
+	// CancelTypeMerchant: the merchant canceled it.
+	CancelTypeMerchant CancelType = "merchant"
+	// CancelTypeExpired: a payment failed and was not recovered.
+	CancelTypeExpired CancelType = "expired"
+	// CancelTypeChargeback: a chargeback ended it.
+	CancelTypeChargeback CancelType = "chargeback"
+	// CancelTypeUpgrade: a tier upgrade superseded it.
+	CancelTypeUpgrade CancelType = "upgrade"
+	// CancelTypeProvider: its provider ended it.
+	CancelTypeProvider CancelType = "provider"
+	// CancelTypeAbandoned: its first payment never completed.
+	CancelTypeAbandoned CancelType = "abandoned"
+	// CancelTypeUnknown: its source recorded the end, not why.
+	CancelTypeUnknown CancelType = "unknown"
+)
 
 // DeclaredAdminGrant is a comped product window with no payment behind it,
-// keyed by SourceID within the merchant. A changed window takes effect at
-// DeclaredBilling.AsOf; identical declarations are skipped. A nil EndsAt is
-// indefinite. Omitting a grant does not remove it.
+// keyed by SourceID within the merchant. A zero StartsAt starts at the book's
+// AsOf; a nil EndsAt is indefinite. A later book may change the window (it
+// takes effect from when it lands) or end it; naming only SourceID and EndsAt
+// ends a comp an earlier book landed (an unknown SourceID is skipped). A
+// window that ends by its start grants nothing. Omitting a grant does not
+// remove it.
 type DeclaredAdminGrant struct {
 	Customer CustomerID `json:"customer"`
 	Product  ProductID  `json:"product"`
 	SourceID string     `json:"source_id"`
-	StartsAt time.Time  `json:"starts_at"`
+	StartsAt time.Time  `json:"starts_at,omitzero"`
 	EndsAt   *time.Time `json:"ends_at,omitempty"`
-	// Removed ends an imported grant at AsOf. StartsAt and EndsAt are ignored.
-	Removed bool `json:"removed,omitempty"`
 }
 
-// BillingImportResult reports per-SourceID outcomes for subscriptions, admin
-// grants, purchases, historical payments and named NMI receipts. Customers and
-// payment methods are idempotent upserts. Reasons says why a source was
-// blocked, or skipped untouched: provider_authority for a subscription whose
-// facts the provider's evidence owns, which a host's book never rewrites.
+// DeclaredPurchase is a one-off sale: the access each of its lines grants
+// from PaidAt, keyed by SourceID. TransactionID is the provider's id of the
+// payment (a Solana signature on Solana); its amount is read from the
+// provider.
+type DeclaredPurchase struct {
+	SourceID string     `json:"source_id"`
+	Customer CustomerID `json:"customer"`
+	Rail     Rail       `json:"rail"`
+	// PSP is the account that took the payment; falls back to DefaultPSP.
+	PSP           PSPRef                 `json:"psp,omitzero"`
+	TransactionID string                 `json:"transaction_id"`
+	PaidAt        time.Time              `json:"paid_at"`
+	Lines         []DeclaredPurchaseLine `json:"lines"`
+}
+
+// DeclaredPurchaseLine is one product a purchase granted. AccessEndsAt ends
+// its access; nil is indefinite.
+type DeclaredPurchaseLine struct {
+	Product      ProductID  `json:"product"`
+	AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
+}
+
+// BillingImportResult reports each source id's outcome: Imported created it,
+// Updated changed what the book owns, Skipped found nothing new, Blocked did
+// not land it. Reasons says why a source was blocked, or what of a landed one
+// was not applied, each as "<ImportReason>: <detail>".
 type BillingImportResult struct {
 	Imported []string          `json:"imported"`
+	Updated  []string          `json:"updated"`
 	Skipped  []string          `json:"skipped"`
 	Blocked  []string          `json:"blocked"`
 	Reasons  map[string]string `json:"reasons"`
 }
 
-// DeclaredStripeInvoice is an operator-verified invoice snapshot. All amounts
-// use the currency's native units, like DeclaredTransaction; no amount is
-// inferred from the current catalog. At most 1000 lines/payments are accepted.
-type DeclaredStripeInvoice struct {
-	ID                string                         `json:"id"`
-	CustomerReference string                         `json:"customer_reference"`
-	Status            string                         `json:"status"`
-	Reason            string                         `json:"reason"`
-	Currency          catalog.Currency               `json:"currency"`
-	Total             int64                          `json:"total,string"`
-	AmountDue         int64                          `json:"amount_due,string"`
-	AmountPaid        int64                          `json:"amount_paid,string"`
-	AmountRemaining   int64                          `json:"amount_remaining,string"`
-	AmountOffStripe   int64                          `json:"amount_off_stripe,string"`
-	StartingBalance   int64                          `json:"starting_balance,string"`
-	PrePaymentCredit  int64                          `json:"pre_payment_credit,string"`
-	DueAt             time.Time                      `json:"due_at"`
-	Lines             []DeclaredStripeInvoiceLine    `json:"lines"`
-	Payments          []DeclaredStripeInvoicePayment `json:"payments"`
+// ImportReason is the stable code that begins each BillingImportResult
+// reason ("<code>: <detail>"): ImportReasonOf reads it back.
+type ImportReason string
+
+// Permanent refusals: the row lands only once the book or the merchant's
+// catalog changes.
+const (
+	// ImportReasonInvalid: the row is malformed (a field missing or out of
+	// range, a source id repeated in the book).
+	ImportReasonInvalid ImportReason = "invalid"
+	// ImportReasonUnknownPrice: no price of the merchant has this id.
+	ImportReasonUnknownPrice ImportReason = "unknown_price"
+	// ImportReasonUnknownProduct: no product of the merchant has this id.
+	ImportReasonUnknownProduct ImportReason = "unknown_product"
+	// ImportReasonPriceNotPSPs: the price is OpenRails' own, or not bound to
+	// the row's PSP.
+	ImportReasonPriceNotPSPs ImportReason = "price_not_psps"
+	// ImportReasonForeignCustomer: another customer holds the provider object.
+	ImportReasonForeignCustomer ImportReason = "foreign_customer"
+	// ImportReasonSourceMoved: the source id landed as another object, or
+	// names another customer or product than it did.
+	ImportReasonSourceMoved ImportReason = "source_moved"
+)
+
+// Transient refusals: the same row may land in a later book.
+const (
+	// ImportReasonScheduleHeld: another subscription landed its provider
+	// schedule meanwhile.
+	ImportReasonScheduleHeld ImportReason = "schedule_held"
+	// ImportReasonDeleting: the card is being deleted at its provider.
+	ImportReasonDeleting ImportReason = "deleting"
+)
+
+// Notes on a landed or skipped row: nothing to retry.
+const (
+	// ImportReasonProviderRead: a read of its provider settled the row
+	// first; the book's end time was not applied.
+	ImportReasonProviderRead ImportReason = "provider_read"
+	// ImportReasonLiveAtProvider: the book ends a subscription its provider's
+	// read holds live. Why it ended and the feedback are kept for when a read
+	// ends it, the subscription is read again, and an operator finding says so.
+	ImportReasonLiveAtProvider ImportReason = "live_at_provider"
+	// ImportReasonPSPCustomerKept: the customer already maps another customer
+	// object on this PSP, which is kept.
+	ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"
+	// ImportReasonUsernameTaken: another of the merchant's customers holds the
+	// contact's username; the rest of the contact landed.
+	ImportReasonUsernameTaken ImportReason = "username_taken"
+	// ImportReasonUnresolved: a read of its provider could not settle the row
+	// (for one named by a charge, find the schedule it billed); the detail says
+	// why. It waits, unchanged, and an operator finding names it.
+	ImportReasonUnresolved ImportReason = "unresolved"
+)
+
+// ImportReasonOf is the code a reason begins with, "" when it has none.
+func ImportReasonOf(reason string) ImportReason {
+	code, _, ok := strings.Cut(reason, ":")
+	if !ok {
+		return ""
+	}
+	return ImportReason(code)
 }
 
-// DeclaredStripeInvoiceLine preserves one finalized line and its service period.
-type DeclaredStripeInvoiceLine struct {
-	ID             string    `json:"id"`
-	PriceReference string    `json:"price_reference,omitempty"`
-	Description    string    `json:"description"`
-	Quantity       *int      `json:"quantity,omitempty"`
-	Amount         int64     `json:"amount,string"`
-	PeriodStart    time.Time `json:"period_start"`
-	PeriodEnd      time.Time `json:"period_end"`
-}
-
-// DeclaredStripeInvoicePayment is a verified actual invoice allocation. Credit
-// and out-of-band settlement belong on the invoice, never in this cash list.
-type DeclaredStripeInvoicePayment struct {
-	ID              string    `json:"id"`
-	ChargeID        string    `json:"charge_id"`
-	PaymentIntentID string    `json:"payment_intent_id,omitempty"`
-	Amount          int64     `json:"amount,string"`
-	PaidAt          time.Time `json:"paid_at"`
+// Transient reports a refusal a later book may land.
+func (r ImportReason) Transient() bool {
+	return r == ImportReasonScheduleHeld || r == ImportReasonDeleting
 }

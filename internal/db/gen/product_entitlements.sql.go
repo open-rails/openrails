@@ -247,7 +247,7 @@ func (q *Queries) ReplaceEntitlement(ctx context.Context, arg ReplaceEntitlement
 	return items, nil
 }
 
-const stepProductRevisions = `-- name: StepProductRevisions :exec
+const stepProductRevisions = `-- name: StepProductRevisions :execrows
 UPDATE billing.products
 SET revision = revision + 1, updated_at = now()
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
@@ -259,7 +259,10 @@ type StepProductRevisionsParams struct {
 }
 
 // A key edit is a product change.
-func (q *Queries) StepProductRevisions(ctx context.Context, arg StepProductRevisionsParams) error {
-	_, err := q.db.Exec(ctx, stepProductRevisions, arg.MerchantID, arg.ProductIds)
-	return err
+func (q *Queries) StepProductRevisions(ctx context.Context, arg StepProductRevisionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stepProductRevisions, arg.MerchantID, arg.ProductIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

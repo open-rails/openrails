@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
@@ -90,7 +88,7 @@ func (s *unitShop) pack(t *testing.T, key string, unit catalog.Currency, units i
 	require.NoError(t, err)
 	out := map[string]billing.PriceID{}
 	for _, p := range prices {
-		price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: p.key, UnitAmount: p.amount, Currency: p.currency})
+		price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: p.key, Currency: p.currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: p.amount}})
 		require.NoError(t, err)
 		out[p.key] = price.ID
 	}
@@ -102,7 +100,7 @@ func (s *unitShop) item(t *testing.T, key string, ownership catalog.Ownership, a
 	t.Helper()
 	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: ownership, Entitlements: keys})
 	require.NoError(t, err)
-	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", UnitAmount: amount, Currency: unit})
+	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: unit, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -306,7 +304,7 @@ func unitAllowanceAndGift(t *testing.T) {
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pro", DisplayName: "Pro", Entitlements: []string{"pro:member"},
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(100)), ExpiresAfterDays: ptr(90)}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
 	require.NoError(t, err)
 	invoice := s.buy(t, price.ID, 10_000_000, "pro-plan")
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
@@ -434,9 +432,9 @@ func unitPricedProduct(t *testing.T) {
 
 	// A unit price is a one-off the balance pays: it bills no cycle and
 	// buys no credit.
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "sword"), Key: "monthly", UnitAmount: 10, Currency: "GOLD", BillingIntervalHours: ptr(720)})
+	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "sword"), Key: "monthly", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10, BillingIntervalHours: ptr(720)}})
 	requireCode(t, err, billing.CodeInvalidParam)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "gold-400"), Key: "in-gold", UnitAmount: 10, Currency: "GOLD"})
+	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "gold-400"), Key: "in-gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10}})
 	requireCode(t, err, billing.CodeInvalidParam)
 }
 
@@ -453,8 +451,7 @@ func imageMeter(t *testing.T, a *authorityWorld) billing.ProductID {
 	t.Helper()
 	images, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "images", DisplayName: "Images"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "images", billing.SetMeterParams{EventType: "image", ValueProperty: "images", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: images.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "GOLD", PerUnit: &catalog.PerUnitPrice{UnitAmount: 4}}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "images", billing.SetMeterParams{EventType: "image", ValueProperty: "images", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: images.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 4}}}}, Currency: "GOLD"})
 	require.NoError(t, err, "4 GOLD an image")
 	return images.ID
 }
@@ -483,17 +480,15 @@ func unitUsage(t *testing.T) {
 	images := imageMeter(t, a)
 	tokens, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "tokens", billing.SetMeterParams{EventType: "completion", ValueProperty: "tokens", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: tokens.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "CREDITS", PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1000}}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "tokens", billing.SetMeterParams{EventType: "completion", ValueProperty: "tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: tokens.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1000}}}}, Currency: "CREDITS"})
 	require.NoError(t, err, "1 credit per 1k tokens")
-	_, err = a.alpha.SetMeter(t.Context(), "gems", billing.SetMeterParams{EventType: "gem", ValueProperty: "n", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: images, Price: catalog.RatePrice{Model: catalog.ModelDynamic, Currency: "GEMS"}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "gems", billing.SetMeterParams{EventType: "gem", ValueProperty: "n", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: images, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "GEMS"})
 	requireCode(t, err, billing.CodeCurrencyUnsupported)
 
 	// A rate card naming no currency is money: it prices no unit.
-	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, rate_cards: [{meter: pings, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]}\n"))
+	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, prices: {pings: {kind: metered, metered: {meter: pings, pricing: {model: per_unit, per_unit: {unit_amount: \"1\"}}}}}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(t.Context(), pings, billing.ApplyCatalogParams{})
+	_, err = a.alpha.ApplyCatalog(t.Context(), pings)
 	require.NoError(t, err)
 
 	customer := billing.CustomerID(uuid.New())
@@ -610,17 +605,16 @@ func unitOverrun(t *testing.T) {
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT sum(amount), sum(forgiven) FROM "+pgx.Identifier{a.schema, "usage_receipts"}.Sanitize()+
 		" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&posted, &forgiven))
 	require.Equal(t, [2]int64{28, 8}, [2]int64{posted, forgiven}, "the posting records what it forgave")
-	require.ElementsMatch(t, []forgivenShare{{Invoker: s.alice.String(), EventType: "image", MeterKey: "images", Amount: 6}, {Invoker: "alice-phone", EventType: "image", MeterKey: "images", Amount: 2}},
-		forgivenShares(t, a, s.alice)[0], "and how it shared it, as it posted")
+	require.Equal(t, [][]lineForgiveness{{{"images", 28, 8}}}, receiptForgiveness(t, a, s.alice), "and on which line")
 	var owed int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND transfer_type = 'owed_accrual'", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&owed))
 	require.Zero(t, owed, "nothing is owed in a unit")
 
 	require.Equal(t, map[string]int64{"charged": 20, "forgiven": 8}, usageChargedBetween(t, a, s.alice, used, a.clock.Now()), "the overrun shows as forgiven usage")
-	// Each invoker's charge gives up its share of the 8, 20:8 to the largest
-	// remainder: what each charged and had forgiven adds up to its usage.
-	require.Equal(t, map[string]int64{s.alice.String() + "/charged": 14, s.alice.String() + "/forgiven": 6, "alice-phone/charged": 6, "alice-phone/forgiven": 2},
+	// A posting knows no invoker: each invoker's usage is what it charged,
+	// and the forgiveness moves out of charged with none.
+	require.Equal(t, map[string]int64{s.alice.String() + "/charged": 20, "alice-phone/charged": 8, "/charged": -8, "/forgiven": 8},
 		usageChargedBetween(t, a, s.alice, used, a.clock.Now(), "invoker"))
 
 	status, raw := a.request(t, http.MethodGet, "/v1/me/usage?currency=GOLD", a.aliceToken, nil)
@@ -802,7 +796,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	toolkit, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
 	require.NoError(t, err)
-	toolkitPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", UnitAmount: 30_000_000, Currency: "USD"})
+	toolkitPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
 	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -917,9 +911,7 @@ func unitPriceFalls(t *testing.T) {
 	require.NoError(t, err)
 	// 4 GOLD an image up to 5, 1 each once there are more.
 	price := tiers(catalog.TierModeVolume, 4, 1, 5)
-	price.Currency = "GOLD"
-	_, err = a.alpha.SetMeter(t.Context(), "images", billing.SetMeterParams{EventType: "image", ValueProperty: "images", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: images.ID, Price: price})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "images", billing.SetMeterParams{EventType: "image", ValueProperty: "images", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: images.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: price}}, Currency: "GOLD"})
 	require.NoError(t, err)
 	grant := func(id string, amount int64) {
 		t.Helper()
@@ -963,8 +955,8 @@ func unitPriceFalls(t *testing.T) {
 	// beyond its price: the 10 forgiven are taken back first, and only the 4
 	// the lots paid beyond it comes back.
 	require.Equal(t, []posting{{20, 10}, {-14, -10}}, postings(), "the fall is credited at the posting that takes it")
-	require.Equal(t, [][]forgivenShare{{{Invoker: s.alice.String(), EventType: "image", MeterKey: "images", Amount: 10}}, {{Invoker: s.alice.String(), EventType: "image", MeterKey: "images", Amount: -10}}},
-		forgivenShares(t, a, s.alice), "the reversal takes back from the shares the receipt stored")
+	require.Equal(t, [][]lineForgiveness{{{"images", 20, 10}}, {{"images", -14, -10}}}, receiptForgiveness(t, a, s.alice),
+		"the falling line takes back what its period forgave")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 5, 0, 5)
 	// Its late window closing changes nothing.
 	a.clock.Advance(70 * 24 * time.Hour)
@@ -1050,31 +1042,24 @@ func unitFirstBalance(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
 }
 
-type forgivenShare struct {
-	Invoker   string `json:"invoker"`
-	EventType string `json:"event_type"`
-	MeterKey  string `json:"meter_key"`
-	Cell      string `json:"cell"`
-	Amount    int64  `json:"amount"`
+// lineForgiveness is one receipt line's meter, amount and forgiveness.
+type lineForgiveness struct {
+	meter            string
+	amount, forgiven int64
 }
 
-// forgivenShares are how each of customer's usage receipts that forgave
-// shared it, in posting order.
-func forgivenShares(t *testing.T, a *authorityWorld, customer billing.CustomerID) [][]forgivenShare {
+// receiptForgiveness is what each of customer's usage receipts forgave, by
+// line, in posting order.
+func receiptForgiveness(t *testing.T, a *authorityWorld, customer billing.CustomerID) [][]lineForgiveness {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT forgiven_lines FROM "+pgx.Identifier{a.schema, "usage_receipts"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND forgiven <> 0 ORDER BY created_at, id", a.alpha.MerchantID().UUID(), customer.UUID())
-	require.NoError(t, err)
-	defer rows.Close()
-	var out [][]forgivenShare
-	for rows.Next() {
-		var raw []byte
-		require.NoError(t, rows.Scan(&raw))
-		var shares []forgivenShare
-		require.NoError(t, json.Unmarshal(raw, &shares))
-		out = append(out, shares)
+	var out [][]lineForgiveness
+	for _, r := range usageReceiptRows(t, a.world, customer) {
+		lines := []lineForgiveness{}
+		for _, l := range r.lines {
+			lines = append(lines, lineForgiveness{l.MeterKey, l.Amount, l.Forgiven})
+		}
+		out = append(out, lines)
 	}
-	require.NoError(t, rows.Err())
 	return out
 }
 
@@ -1090,7 +1075,7 @@ func unitInvoiceRevenue(t *testing.T) {
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 600, "GOLD", "statue:owned")
 	passProduct, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
 	require.NoError(t, err)
-	pass, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: passProduct.ID, Key: "price", UnitAmount: 100, Currency: "GOLD", AccessDurationHours: ptr(720)})
+	pass, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: passProduct.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 100, AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
 	type schedule struct {
@@ -1178,7 +1163,7 @@ func unitInvoiceRevenue(t *testing.T) {
 func reapplyInvoice(t *testing.T, a *authorityWorld, invoice billing.InvoiceID) {
 	t.Helper()
 	require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, tx pgx.Tx, _ *gen.Queries) error {
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		if err != nil {
 			return err
 		}
@@ -1253,7 +1238,7 @@ func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 	t.Helper()
 	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
 	require.NoError(t, err)
-	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", UnitAmount: gold, Currency: "GOLD", AccessDurationHours: ptr(720)})
+	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: gold, AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	status, raw := s.spend(t, price.ID, "pass")
 	require.Equal(t, http.StatusCreated, status, string(raw))

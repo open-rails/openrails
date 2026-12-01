@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -40,18 +41,19 @@ func TestADisarmedEnginePaymentIsNotDispatched(t *testing.T) {
 // recovery.
 func TestAnEnginePaymentWithARevokedKeyIsNotDispatched(t *testing.T) {
 	stripe := stripemock.NewUnstarted(stripemock.Options{})
-	merchant, psp := uuid.New(), uuid.New()
+	mid, psp := uuid.New(), uuid.New()
+	ctx := merchant.WithID(t.Context(), billing.MerchantID(mid))
 	name := strings.ReplaceAll(uuid.NewString(), "-", "")
 	key := "sk_test_acct_" + name
-	service := NewAccountStripeService(&billing.Config{}, merchant, psp, "acct_"+name, key)
+	service := NewAccountStripeService(&billing.Config{}, mid, psp, "acct_"+name, key)
 	service.StripeClients = stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full))
-	service.StripeClients.RegisterPosture("engine/"+name, merchant, psp, "acct_"+name, key)
+	service.StripeClients.RegisterPosture("engine/"+name, mid, psp, "acct_"+name, key)
 	stripe.Intercept(func(r *http.Request) bool { return r.URL.Path == "/v1/payment_intents" }, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"Invalid API Key provided"}}`))}, nil
 	})
-	_, err := service.CreateEnginePayment(t.Context(), enginePayment(merchant, psp))
+	_, err := service.CreateEnginePayment(ctx, enginePayment(mid, psp))
 	require.ErrorIs(t, err, charge.ErrNotDispatched)
-	_, err = service.CreateEnginePayment(t.Context(), enginePayment(merchant, psp))
+	_, err = service.CreateEnginePayment(ctx, enginePayment(mid, psp))
 	require.ErrorIs(t, err, charge.ErrNotDispatched)
 	require.Len(t, stripe.Submitted("/v1/payment_intents"), 1, "the revoked key's next payment is not sent")
 }

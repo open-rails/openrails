@@ -25,21 +25,21 @@ import (
 // owns the ledger side of each transition; these are the invoice's.
 
 // Changed runs in the transaction of every change to what a usage invoice has
-// due or whether it is open, with the invoice as it now stands and d bound to
-// that transaction: delinquency evaluates the invoice's payer there. The
-// delinquency module installs it.
-var Changed func(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error
+// due or whether it is open, with the invoice before (zero for a new one) and
+// as it now stands, d bound to that transaction: delinquency announces the
+// transition it made there. The delinquency module installs it.
+var Changed func(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error
 
 // changed brings the invoice's allowance for doubtful accounts to its state,
 // then runs Changed.
-func changed(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error {
-	if err := books.New(d.Gen(ctx), invoice.MerchantID).SettleAllowance(ctx, invoice.ID, now); err != nil {
+func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
+	if err := books.New(d.Gen(ctx), after.MerchantID).SettleAllowance(ctx, after.ID, now); err != nil {
 		return err
 	}
 	if Changed == nil {
 		return nil
 	}
-	return Changed(ctx, d, invoice, now)
+	return Changed(ctx, d, before, after, now)
 }
 
 // maxLines is the most lines a usage invoice takes; further sources share
@@ -121,7 +121,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 		return invoice, err
 	}
 	if number == nil {
-		return invoice, changed(ctx, d, invoice, now)
+		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
 	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, map[string]any{"number": *number})
 }
@@ -157,8 +157,13 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	if err != nil {
 		return invoice, err
 	}
+	before := invoice
+	if invoice.AmountPaid != nil {
+		paid := *invoice.AmountPaid - amount
+		before.AmountPaid = &paid
+	}
 	if invoice.AmountPaid == nil || *invoice.AmountPaid != invoice.Total {
-		return invoice, changed(ctx, d, invoice, now)
+		return invoice, changed(ctx, d, before, invoice, now)
 	}
 	n, err := q.NextInvoiceNumber(ctx)
 	if err != nil {
@@ -179,7 +184,7 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
 		return invoice, err
 	}
-	return invoice, changed(ctx, d, invoice, now)
+	return invoice, changed(ctx, d, before, invoice, now)
 }
 
 // StartCollection puts one collection operation on an open (or
@@ -202,7 +207,9 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 		return nil
 	}
 	// Collecting an uncollectible invoice reopens it.
-	return changed(ctx, d, invoice, now)
+	after := invoice
+	after.Status, after.AttemptID = string(billing.InvoiceProcessing), &operation
+	return changed(ctx, d, invoice, after, now)
 }
 
 // EndCollection ends a collection that moved no money (not executed) or
@@ -225,7 +232,7 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 	if err != nil {
 		return err
 	}
-	return changed(ctx, d, invoice, now)
+	return changed(ctx, d, inCollection(invoice), invoice, now)
 }
 
 // DeclineCollection records a declined collection: the invoice is open
@@ -252,7 +259,13 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, att
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason}); err != nil {
 		return err
 	}
-	return changed(ctx, d, invoice, now)
+	return changed(ctx, d, inCollection(invoice), invoice, now)
+}
+
+// inCollection is invoice as it stood while its collection ran.
+func inCollection(invoice gen.BillingInvoice) gen.BillingInvoice {
+	invoice.Status = string(billing.InvoiceProcessing)
+	return invoice
 }
 
 // StopCollection stops collecting an open usage invoice until the
@@ -277,6 +290,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	if err != nil || n == 0 {
 		return false, err
 	}
+	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, nil); err != nil {
 		return false, err
@@ -284,7 +298,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
 		return false, err
 	}
-	return true, changed(ctx, d, invoice, now)
+	return true, changed(ctx, d, before, invoice, now)
 }
 
 // MarkUncollectible writes an open usage invoice off; collecting it
@@ -294,8 +308,9 @@ func MarkUncollectible(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if err != nil || n != 1 {
 		return false, err
 	}
+	before := invoice
 	invoice.Status = string(billing.InvoiceUncollectible)
-	return true, changed(ctx, d, invoice, now)
+	return true, changed(ctx, d, before, invoice, now)
 }
 
 // Due is what is still owed on a usage invoice.

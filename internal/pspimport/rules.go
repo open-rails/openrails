@@ -25,10 +25,7 @@ const (
 	FactPlan            = "plan"
 )
 
-var (
-	factName    = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9_-]+)?$`)
-	mappingName = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
-)
+var factName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9_-]+)?$`)
 
 // maxRules bounds an import's rules.
 const maxRules = 20
@@ -71,19 +68,9 @@ func compileRules(in []billing.PSPImportRule) ([]rule, error) {
 			if r.Fact != FactEmail && r.Fact != FactUsername {
 				return nil, apperr.Invalidf("%s: the directory holds emails and usernames only", param).WithParam(param + ".via")
 			}
-			if r.Mapping != "" {
-				return nil, apperr.Invalidf("%s: mapping goes with via mapping", param).WithParam(param + ".mapping")
-			}
-		case billing.PSPImportViaMapping:
-			if !mappingName.MatchString(r.Mapping) {
-				return nil, apperr.Invalidf("%s.mapping %q is not a mapping name", param, r.Mapping).WithParam(param + ".mapping")
-			}
 		case billing.PSPImportViaCustomerID:
-			if r.Mapping != "" {
-				return nil, apperr.Invalidf("%s: mapping goes with via mapping", param).WithParam(param + ".mapping")
-			}
 		default:
-			return nil, apperr.Invalidf("%s.via must be directory, mapping or customer_id", param).WithParam(param + ".via")
+			return nil, apperr.Invalidf("%s.via must be directory or customer_id", param).WithParam(param + ".via")
 		}
 		compiled := rule{PSPImportRule: r}
 		if r.Pattern != "" {

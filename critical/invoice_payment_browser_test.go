@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -20,8 +22,10 @@ import (
 )
 
 // invoicePaymentBrowser opens alice's open Solana invoice in the built
-// InvoicePayment, against the real router, and runs the browser case.
-func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, billing.InvoiceID) {
+// InvoicePayment, against the real router, and runs the browser case. The
+// page holds the invoice as its creation answered it ("given"), or buys its
+// price with a BuyButton ("buy").
+func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*solanaWorld, billing.InvoiceID) {
 	t.Helper()
 	directory, err := filepath.Abs("../web/billing-ui")
 	require.NoError(t, err)
@@ -31,13 +35,14 @@ func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, bill
 	s := newSolanaWorld(t, false)
 	product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
-	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", SellVia: []catalog.SellVia{catalog.SellViaSolana}})
+	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 	require.NoError(t, err)
 	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}}, map[string]string{"Idempotency-Key": "browser-invoice"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
+	created := json.RawMessage(raw)
 
 	target, err := url.Parse(s.server.URL)
 	require.NoError(t, err)
@@ -45,7 +50,14 @@ func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, bill
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /__fixture/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"invoiceId": invoice.ID.String(), "token": s.aliceToken})
+		config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
+		switch {
+		case slices.Contains(mode, "given"):
+			config["invoice"] = created
+		case slices.Contains(mode, "buy"):
+			config["buy"] = price
+		}
+		_ = json.NewEncoder(w).Encode(config)
 	})
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, app) })
 	mux.Handle("/v1/", browserSession(t, s.auth, api))
@@ -109,6 +121,24 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	})
 	t.Run("OR-J04-S79/an-invoice-awaiting-its-wallet-is-read-and-confirmed-well-under-the-purchase-limit", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-02")
+		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice))
+		current, err := s.alpha.GetInvoice(t.Context(), invoice)
+		require.NoError(t, err)
+		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+	})
+	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", "given")
+		require.Zero(t, invoiceAttempts(t, s.world, invoice), "showing it pays nothing")
+	})
+	t.Run("OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
+		require.Zero(t, invoiceAttempts(t, s.world, invoice), "opening the payment pays nothing")
+		page, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1, "the button paid the customer's open invoice of its price, making no other")
+	})
+	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
 		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)

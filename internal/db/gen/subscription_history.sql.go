@@ -13,23 +13,23 @@ import (
 )
 
 const listSubscriptionHistory = `-- name: ListSubscriptionHistory :many
-WITH transitions AS (
-    SELECT 1::int AS source, t.id, t.occurred_at AS at, t.occurred_at AS recorded_at,
-           COALESCE(t.decision, '')::text AS kind, ''::text AS reason,
-           COALESCE(t.from_status, '')::text AS from_status, t.to_status,
-           COALESCE(t.cancel_type, '')::text AS cancel_type,
-           t.from_current_period_ends_at AS from_period_end, t.to_current_period_ends_at AS to_period_end,
+WITH changes AS (
+    SELECT 1::int AS source, c.id, c.occurred_at AS at, c.occurred_at AS recorded_at,
+           c.kind, COALESCE(c.decision, '')::text AS reason,
+           COALESCE(c.from_status, '')::text AS from_status, COALESCE(c.to_status, '')::text AS to_status,
+           COALESCE(c.cancel_type, '')::text AS cancel_type,
+           c.from_current_period_ends_at AS from_period_end, c.to_current_period_ends_at AS to_period_end,
            ''::text AS category, ''::text AS decline_cause, ''::text AS action, ''::text AS observed_via, ''::text AS origin,
-           t.operation_id, NULL::uuid AS invoice_id, NULL::uuid AS payment_id,
+           c.operation_id, NULL::uuid AS invoice_id, NULL::uuid AS payment_id,
            NULL::uuid AS cycle_id, NULL::uuid AS payment_method_id, NULL::uuid AS psp_id,
            0::bigint AS amount, ''::text AS currency, 0::int AS attempt,
-           COALESCE(t.origin, '')::text AS attribution_origin, COALESCE(t.actor, '')::text AS actor, COALESCE(t.executor, '')::text AS executor,
-           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at, NULL::uuid AS method_version_id
-    FROM billing.subscription_status_transitions t
-    WHERE t.merchant_id = $2::uuid AND t.subscription_id = $3::uuid
+           COALESCE(c.origin, '')::text AS attribution_origin, COALESCE(c.actor, '')::text AS actor, COALESCE(c.executor, '')::text AS executor,
+           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at, c.method_version_id
+    FROM billing.subscription_changes c
+    WHERE c.merchant_id = $2::uuid AND c.subscription_id = $3::uuid
       AND ($4::timestamptz IS NULL
-           OR (t.occurred_at, 1::int, t.id) < ($4::timestamptz, $5::int, $6::uuid))
-    ORDER BY t.occurred_at DESC, t.id DESC LIMIT $1::int
+           OR (c.occurred_at, 1::int, c.id) < ($4::timestamptz, $5::int, $6::uuid))
+    ORDER BY c.occurred_at DESC, c.id DESC LIMIT $1::int
 ), attempts AS (
     SELECT 2::int AS source, a.id, a.attempted_at AS at, a.created_at AS recorded_at,
            a.kind, COALESCE(a.reason, '')::text AS reason,
@@ -63,26 +63,10 @@ WITH transitions AS (
       AND ($4::timestamptz IS NULL
            OR (l.occurred_at, 3::int, l.id) < ($4::timestamptz, $5::int, $6::uuid))
     ORDER BY l.occurred_at DESC, l.id DESC LIMIT $1::int
-), changes AS (
-    SELECT 4::int AS source,c.id,c.occurred_at AS at,c.occurred_at AS recorded_at,
-           c.kind,COALESCE(c.decision,'')::text AS reason,
-           ''::text AS from_status,''::text AS to_status,''::text AS cancel_type,
-           NULL::timestamptz AS from_period_end,NULL::timestamptz AS to_period_end,
-           ''::text AS category,''::text AS decline_cause,''::text AS action,''::text AS observed_via,''::text AS origin,
-           c.operation_id,NULL::uuid AS invoice_id,NULL::uuid AS payment_id,NULL::uuid AS cycle_id,
-           NULL::uuid AS payment_method_id,NULL::uuid AS psp_id,0::bigint AS amount,''::text AS currency,0::int AS attempt,
-           COALESCE(c.origin,'')::text AS attribution_origin,COALESCE(c.actor,'')::text AS actor,COALESCE(c.executor,'')::text AS executor,
-           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at, c.method_version_id
-    FROM billing.subscription_billing_changes c
-    WHERE c.merchant_id=$2::uuid AND c.subscription_id=$3::uuid
-      AND ($4::timestamptz IS NULL
-        OR (c.occurred_at,4::int,c.id) < ($4::timestamptz,$5::int,$6::uuid))
-    ORDER BY c.occurred_at DESC,c.id DESC LIMIT $1::int
 )
-SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id FROM transitions
+SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id FROM changes
 UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id FROM attempts
 UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id FROM operations
-UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id FROM changes
 ORDER BY at DESC, source DESC, id DESC LIMIT $1::int
 `
 

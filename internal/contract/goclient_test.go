@@ -30,7 +30,7 @@ var goldenRoutes = []routes.Route{
 		Request: billing.SyncLeasesParams{}, Doc: "SyncLeases settles a lease's usage and answers its views.",
 		Responses: []routes.Reply{{Status: 200, Body: billing.SyncLeasesResult{}}}},
 	{Method: routes.POST, Path: "/v1/catalog/apply", Group: routes.CatalogAdmin, Auth: routes.AuthMerchant, Name: "ApplyCatalog", Level: routes.LevelUpdate,
-		Request: &catalog.Application{}, Query: billing.ApplyCatalogParams{}, Doc: "ApplyCatalog applies a catalog document; params.Force overwrites edits.",
+		Request: &catalog.Application{}, Doc: "ApplyCatalog applies a catalog document at its expected revisions.",
 		Responses: []routes.Reply{{Status: 200, Body: billing.CatalogApplicationReceipt{}}}},
 	{Method: routes.DELETE, Path: "/v1/admin/customers/{customer_id}/payment-methods/{id}", Group: routes.Admin, Auth: routes.AuthMerchant, Name: "DeletePaymentMethod", Level: routes.LevelUpdate,
 		Args: []any{billing.CustomerID{}, billing.PaymentMethodID{}}, Doc: "DeletePaymentMethod removes an unused card.",

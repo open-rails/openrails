@@ -182,8 +182,7 @@ func metadataStringValue(metadata map[string]any, key string) string {
 
 // FindRefundByIdempotencyKey re-discovers a refund via READS: lists the
 // charge's (or payment intent's) refunds and matches the metadata mirror of
-// the idempotency key. found=false with a nil error means Stripe answered and
-// no such refund exists — the verifier's "verified NOT executed".
+// the idempotency key. An incomplete lookup returns an error.
 func (s *StripeRefundService) FindRefundByIdempotencyKey(ctx context.Context, chargeID, idempotencyKey string) (*RefundResult, bool, error) {
 	if s == nil {
 		return nil, false, fmt.Errorf("stripe refund service is not initialized")
@@ -204,41 +203,69 @@ func (s *StripeRefundService) FindRefundByIdempotencyKey(ctx context.Context, ch
 	} else {
 		values.Set("charge", chargeID)
 	}
+	seen := map[string]bool{}
+	for {
+		page, err := s.refundPage(ctx, values, secretKey)
+		if err != nil {
+			return nil, false, err
+		}
+		for i := range page.Data {
+			if page.Data[i].Metadata[StripeRefundMetadataKey] == idempotencyKey {
+				return &page.Data[i], true, nil
+			}
+		}
+		if !page.HasMore {
+			return nil, false, nil
+		}
+		if len(page.Data) == 0 {
+			return nil, false, errors.New("Stripe refund list has more results but no cursor")
+		}
+		cursor := page.Data[len(page.Data)-1].ID
+		if cursor == "" || seen[cursor] {
+			return nil, false, errors.New("Stripe refund list cursor did not advance")
+		}
+		seen[cursor] = true
+		values.Set("starting_after", cursor)
+	}
+}
+
+type refundPage struct {
+	Data    []RefundResult `json:"data"`
+	HasMore bool           `json:"has_more"`
+}
+
+func (s *StripeRefundService) refundPage(ctx context.Context, values url.Values, secretKey string) (refundPage, error) {
+	var page refundPage
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+"/v1/refunds?"+values.Encode(), nil)
 	if err != nil {
-		return nil, false, err
+		return page, err
 	}
 	req.Header.Set("Authorization", "Bearer "+secretKey)
 
 	client := s.StripeClients.Client(0)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, false, fmt.Errorf("stripe refund list failed: %w", err)
+		return page, fmt.Errorf("stripe refund list failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, false, fmt.Errorf("read stripe refund list response: %w", err)
+		return page, fmt.Errorf("read stripe refund list response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
 		msg := ParseStripeAPIError(body)
 		if msg == "" {
 			msg = fmt.Sprintf("stripe refund list failed (%d)", resp.StatusCode)
 		}
-		return nil, false, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
+		return page, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
 	}
 
-	var list struct {
-		Data []RefundResult `json:"data"`
+	if err := json.Unmarshal(body, &page); err != nil {
+		return page, fmt.Errorf("failed to parse stripe refund list response: %w", err)
 	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, false, fmt.Errorf("failed to parse stripe refund list response: %w", err)
+	if page.Data == nil {
+		return page, errors.New("Stripe refund list did not include its data")
 	}
-	for i := range list.Data {
-		if list.Data[i].Metadata[StripeRefundMetadataKey] == idempotencyKey {
-			return &list.Data[i], true, nil
-		}
-	}
-	return nil, false, nil
+	return page, nil
 }

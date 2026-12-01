@@ -51,17 +51,56 @@ type PSP struct {
 	// Archived PSPs take no new work and keep serving what they already
 	// carry until it drains.
 	Archived bool `json:"archived"`
+	// TakesNewPayments: routing sends new checkouts to it. Off, its
+	// subscriptions still renew, and refunds and webhooks still work; a PSP
+	// added with CreatePSP starts off.
+	TakesNewPayments bool `json:"takes_new_payments"`
 	// OpenObligations counts the subscriptions and operations still bound to
 	// the PSP; an archived PSP with none is drained.
 	OpenObligations int64 `json:"open_obligations"`
+	// Armed is whether new payments can use it: it is live and its full
+	// credential set resolves, as purchase asks. Customers' payment pages
+	// offer armed PSPs alone.
+	Armed bool `json:"armed"`
+	// Status is what its configuration lets it do; StatusReason says why it
+	// is not active: the credential not set, or what the provider's check
+	// found.
+	Status       PSPStatus `json:"status"`
+	StatusReason *string   `json:"status_reason"`
+	// Freshness is how far OpenRails' record of the PSP is complete.
+	Freshness PSPFreshness `json:"freshness"`
 	PSPFields
-	Credentials map[string]PSPCredential `json:"credentials"`
+	// CardStorageOptions are where the PSP may store the cards it takes, the
+	// values its Custodian can name: "" (its own vault) first, then each
+	// declared custodian of its environment whose cards its rail charges,
+	// then PlatformCustodian when the deployment has a hosted vault for it.
+	// Null when its rail stores no cards.
+	CardStorageOptions []string                 `json:"card_storage_options"`
+	Credentials        map[string]PSPCredential `json:"credentials"`
 	// Revision advances with every change; an update may name the revision
 	// it read.
 	Revision  int64     `json:"revision"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// PSPStatus is what a PSP's configuration lets it do.
+type PSPStatus string
+
+const (
+	// PSPStatusActive: its credentials are set and its provider accepted them.
+	PSPStatusActive PSPStatus = "active"
+	// PSPStatusNotConfigured: a credential or setting it needs is missing, so
+	// nothing reads or charges through it.
+	PSPStatusNotConfigured PSPStatus = "not_configured"
+	// PSPStatusCredentialsRejected: its provider refused its credentials, or
+	// they belong to another account or environment.
+	PSPStatusCredentialsRejected PSPStatus = "credentials_rejected"
+	// PSPStatusDraining: archived, serving what it carries until it drains.
+	PSPStatusDraining PSPStatus = "draining"
+	// PSPStatusArchived: archived and drained.
+	PSPStatusArchived PSPStatus = "archived"
+)
 
 // PSPAccount is a PSP's account in its rail's own terms
 // (RailDefinition.AccountFields); a PSP sets only its rail's. It never
@@ -92,8 +131,9 @@ func (a PSPAccount) Fields() map[string]string {
 // ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
-	// Custodian is the key of the custodian holding the PSP's cards; empty
-	// when the PSP holds its own.
+	// Custodian is where the PSP stores the cards it takes: a declared
+	// custodian's key, or PlatformCustodian for the hosted vault; empty when
+	// the PSP holds its own.
 	Custodian string `json:"custodian,omitempty"`
 	// TokenizationKey is NMI's public Collect.js key; TokenizationURL
 	// overrides the script URL.
@@ -109,8 +149,10 @@ type PSPFields struct {
 }
 
 // PSPCredential is one credential slot of a PSP: its state, never its value.
+// Required: the PSP is not configured without it.
 type PSPCredential struct {
 	Configured bool `json:"configured"`
+	Required   bool `json:"required"`
 	// ValidatedAt is when the provider last accepted the credential; null
 	// when it was never checked.
 	ValidatedAt *time.Time `json:"validated_at"`
@@ -131,13 +173,15 @@ type PSPListParams struct {
 // (tokenization_key) and stripe (publishable_key) take. Environment is the
 // rail's own; omitted, its real-money one. Credentials are write-only
 // and are checked with the provider, against the environment, before
-// anything is stored. Repeating a create that took effect returns the PSP it
+// anything is stored. The new PSP takes no new payments until UpdatePSP turns
+// TakesNewPayments on. Repeating a create that took effect returns the PSP it
 // made.
 type CreatePSPParams struct {
 	Key         string      `json:"key"`
 	Rail        Rail        `json:"rail"`
 	Environment Environment `json:"environment,omitempty"`
-	// Custodian names a declared merchant-owned vault; empty keeps PSP custody.
+	// Custodian is where the PSP stores the cards it takes, one of its
+	// CardStorageOptions; empty keeps them in its own vault.
 	Custodian string `json:"custodian,omitempty"`
 	PSPAccount
 	TokenizationKey string            `json:"tokenization_key,omitempty"`
@@ -154,9 +198,13 @@ type UpdatePSPParams struct {
 	TokenizationKey  *string           `json:"tokenization_key,omitempty"`
 	PublishableKey   *string           `json:"publishable_key,omitempty"`
 	Credentials      map[string]string `json:"credentials"`
-	// Custodian changes new-card custody only; existing saved instruments and
-	// accepted obligations retain their original custodian. Empty selects PSP custody.
+	// Custodian changes where the PSP stores the cards it takes next, one of
+	// its CardStorageOptions; empty selects its own vault. It moves no saved
+	// card: existing cards and subscriptions keep where they are.
 	Custodian *string `json:"custodian,omitempty"`
+	// TakesNewPayments turns new checkouts through the PSP on or off. Off,
+	// its subscriptions still renew, and refunds and webhooks still work.
+	TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
 	// RetireWebhookOverlap refuses the rotated-out webhook signing secret at
 	// once instead of at the end of its overlap.
 	RetireWebhookOverlap bool `json:"retire_webhook_overlap"`

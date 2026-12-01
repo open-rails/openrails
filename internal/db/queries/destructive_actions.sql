@@ -77,57 +77,24 @@ AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid) ORDER BY
 UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
 
--- name: EnqueueDestructiveHoldEvent :exec
-INSERT INTO billing.host_outbox(merchant_id,event_type,subject_type,subject_id,occurred_at,data,dedupe_key)
-VALUES(sqlc.arg(merchant_id)::uuid,sqlc.arg(event_type)::text,'destructive_hold',sqlc.arg(hold_id)::uuid,sqlc.arg(occurred_at)::timestamptz,sqlc.arg(data)::jsonb,sqlc.arg(dedupe_key)::text)
-ON CONFLICT(merchant_id,dedupe_key) DO NOTHING;
-
--- name: ResolveDestructiveHoldFinding :exec
+-- name: ResolveDestructiveHoldFinding :many
 UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND subject_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required','ignored');
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required')
+RETURNING id;
 
 -- name: DestructiveArchiveBarrier :one
 -- What keeps a merchant's book from moving, empty when nothing does: a
--- destructive action whose effect may still land (an ordinary catalog or
--- configuration edit aside), an open incident the book would escape, and for
+-- destructive action whose effect may still land (an ordinary catalog edit
+-- aside), an open incident the book would escape, and for
 -- a restore (undo_since set) a prune or approval run that can still be undone
 -- and ran after undo_since.
 SELECT COALESCE(CASE
  WHEN EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND state IN ('reserved','started','uncertain')
-   AND NOT (kind='configuration_change' OR kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
+   AND NOT (kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
  WHEN EXISTS(SELECT 1 FROM billing.destructive_holds WHERE cleared_at IS NULL AND (scope='deployment' OR merchant_id=sqlc.arg(merchant_id)::uuid OR scope_key IN (SELECT 'actor:'||actor_key FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid))) THEN 'destructive_holds'
  WHEN sqlc.narg(undo_since)::timestamptz IS NOT NULL AND EXISTS(SELECT 1 FROM billing.maintenance_runs WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind IN ('prune','approval')
    AND status<>'reversed' AND (finished_at IS NULL OR finished_at>sqlc.narg(undo_since)::timestamptz)) THEN 'maintenance_runs'
 END,'')::text AS barrier;
-
--- Every budget but the erasures' (CountErasureUnits): a reservation holds
--- budget only while it may still start (reserved_since).
--- name: CountDestructiveUnitsForActor :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE actor_key=sqlc.arg(actor_key)::text AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE actor_key=sqlc.arg(actor_key)::text AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>sqlc.arg(clear_after)::bigint AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted;
-
--- name: CountDestructiveUnitsForMerchant :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>sqlc.arg(clear_after)::bigint AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted;
-
--- name: CountDestructiveUnitsForDeployment :one
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE true AND origin='staff' AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE true AND origin='staff' AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>sqlc.arg(clear_after)::bigint AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted;
 
 -- Only read enough eligible memberships to decide this ceiling. Each source
 -- stops at the threshold, so the final union holds at most twice that many IDs.
@@ -175,17 +142,6 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
  AND actor_issuer=sqlc.arg(actor_issuer)::text AND actor_id=sqlc.arg(actor_id)::text
  AND request_digest=sqlc.arg(request_digest)::text AND state IN ('reserved','started','uncertain')
 ORDER BY admission_sequence LIMIT 1;
-
--- name: CountDestructiveUnitsForAutomation :one
--- Dispute responses (actor dispute_response) count apart from the merchant's
--- other autonomous work.
-WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND origin='automation' AND (actor_id='dispute_response')=sqlc.arg(disputes)::boolean AND kind<>'erase_contact' AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
- UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND origin='automation' AND (actor_id='dispute_response')=sqlc.arg(disputes)::boolean AND kind<>'erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>sqlc.arg(clear_after)::bigint AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
-)
-SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
- coalesce(sum(units),0)::bigint AS daily FROM counted;
 
 -- A merchant's contact erasures, apart from every other budget: those
 -- running, and those done since the day began after the scope's last clear.

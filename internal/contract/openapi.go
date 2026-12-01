@@ -176,7 +176,12 @@ func (m *model) objectSchema(o *object) *obj {
 func (m *model) body(v any) *obj {
 	t := reflect.TypeOf(v)
 	if stream, ok := v.(routes.Stream); ok {
-		return newObj(stream.ContentType, newObj("schema", newObj("type", "string")))
+		media := newObj("schema", newObj("type", "string"))
+		if stream.Item != nil {
+			// Each line's schema (OpenAPI 3.2's itemSchema).
+			media.set("x-item-schema", m.schema(reflect.TypeOf(stream.Item)))
+		}
+		return newObj(stream.ContentType, media)
 	}
 	return newObj("application/json", newObj("schema", m.schema(t)))
 }
@@ -283,6 +288,13 @@ func (m *model) operation(r routes.Route) *obj {
 	if r.Limit != "" {
 		op.set("x-openrails-operation-limit", string(r.Limit))
 	}
+	if keys := errorMetadataKeys(r); len(keys) > 0 {
+		metadata := newObj()
+		for _, key := range keys {
+			metadata.set(key, m.schema(reflect.TypeOf(r.ErrorMetadata[key])))
+		}
+		op.set("x-openrails-error-metadata", metadata)
+	}
 	op.set("x-openrails-errors", r.Errors)
 	op.set("x-openrails-error-sets", r.ErrorSets())
 	return op
@@ -304,7 +316,7 @@ func (m *model) openAPI() ([]byte, error) {
 			"message", newObj("type", "string"),
 			"request_id", newObj("type", "string"),
 			"param", newObj("type", "string"),
-			"metadata", newObj("type", "object"),
+			"metadata", newObj("type", "object", "description", "An operation's typed members are its x-openrails-error-metadata."),
 			"invoice", newObj("$ref", "#/components/schemas/Invoice", "description", "The invoice a failed payment left open (402 card_error)."),
 		),
 		"required", []string{"type", "code", "message"}))

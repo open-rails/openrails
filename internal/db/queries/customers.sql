@@ -18,6 +18,12 @@ INSERT INTO billing.customers (id, merchant_id, issuer)
 VALUES (sqlc.arg(id), sqlc.arg(merchant_id), sqlc.narg(issuer))
 ON CONFLICT (merchant_id, id) DO NOTHING;
 
+-- name: RecordCustomerSignIn :exec
+-- The customer's first sign-in here with its own credential; a later one
+-- writes nothing.
+UPDATE billing.customers SET signed_in_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id) AND signed_in_at IS NULL;
+
 -- name: EnsureCustomerRow :exec
 -- FK-target materialization before commerce writes. The scoped primary key
 -- resolves concurrent first touches without a read or cross-merchant claim.
@@ -41,6 +47,25 @@ SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY created_at DESC, id DESC;
 
+-- name: ListCustomersByIDRange :many
+-- The customers whose id lies in [lo, hi], newest first: those whose id
+-- begins with a searched prefix, read on the primary key.
+SELECT * FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id BETWEEN sqlc.arg(lo)::uuid AND sqlc.arg(hi)::uuid
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListMemberCustomerIDs :many
+-- The customers among ids holding access at at: a live window of a product
+-- (a subscription period or its renewal grace, a grant or a purchase).
+SELECT c.id::uuid AS id FROM unnest(sqlc.arg(ids)::uuid[]) AS c(id)
+WHERE EXISTS (
+  SELECT 1 FROM billing.product_access pa
+  WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = c.id
+    AND pa.starts_at <= sqlc.arg(at)::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
+    AND (pa.revoked_at IS NULL OR pa.revoked_at > sqlc.arg(at)::timestamptz) AND pa.deleted_at IS NULL
+);
+
 -- name: CountCustomersUpTo :one
 -- The merchant's customers, counted no further than row_limit.
 SELECT count(*) FROM (
@@ -53,6 +78,22 @@ SELECT * FROM billing.customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)
   AND (sqlc.narg(after_at)::timestamptz IS NULL
    OR (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY c.created_at DESC, c.id DESC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListMemberCustomers :many
+-- ListCustomers kept to the customers holding access at at, as
+-- ListMemberCustomerIDs reads it.
+SELECT * FROM billing.customers c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(after_at)::timestamptz IS NULL
+   OR (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND EXISTS (
+    SELECT 1 FROM billing.product_access pa
+    WHERE pa.merchant_id = c.merchant_id AND pa.customer_id = c.id
+      AND pa.starts_at <= sqlc.arg(at)::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
+      AND (pa.revoked_at IS NULL OR pa.revoked_at > sqlc.arg(at)::timestamptz) AND pa.deleted_at IS NULL
+  )
 ORDER BY c.created_at DESC, c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 

@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Charge is money a provider took for an invoice, as its qualified receipt
@@ -84,7 +85,8 @@ const (
 	// OutcomeComplete: the invoice is complete (now, or by an earlier delivery).
 	OutcomeComplete Outcome = "complete"
 	// OutcomeRefunded: the invoice had closed and what it bought is owned
-	// meanwhile; the payment is recorded and its refund queued.
+	// meanwhile, or another payment holds it; the payment is recorded and its
+	// refund queued.
 	OutcomeRefunded Outcome = "refunded"
 )
 
@@ -92,7 +94,8 @@ const (
 // provider-intent completion): the payment, the number, the claims handed
 // to what the lines produce, fulfilment and the invoice.completed event. A charge
 // on a canceled or expired invoice, or one past its expiry, revives it while its
-// claims are free; otherwise the payment is refunded with a finding.
+// claims are free; otherwise the payment is refunded with a finding, as is one
+// on an invoice another payment holds.
 func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (Outcome, error) {
 	if d == nil || d.Pool() != nil {
 		return "", errors.New("an invoice is settled in its charge's transaction")
@@ -112,9 +115,9 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 }
 
 // PaidAgain records, in d's transaction, a charge on an invoice another payment
-// completed: the payment is recorded against the invoice, grants nothing, and
-// its refund is queued with a finding. It reports whether it recorded the
-// charge; a replay records nothing.
+// completed, or closed holding an earlier late payment: the payment is recorded
+// against the invoice, grants nothing, and its refund is queued with a finding.
+// It reports whether it recorded the charge; a replay records nothing.
 func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (bool, error) {
 	if d == nil || d.Pool() != nil {
 		return false, errors.New("an invoice is settled in its charge's transaction")
@@ -128,22 +131,30 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	if invoice.Status != string(billing.InvoiceComplete) || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
+	held := invoice.Status == string(billing.InvoiceComplete) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)
+	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
 	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
 		return false, fmt.Errorf("invoice %s charge contradicts its total", invoiceID)
 	}
-	if _, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: charge.PaymentID}); err == nil {
+	return s.holdBeside(ctx, d, invoice, &charge)
+}
+
+// holdBeside records a charge on an invoice another payment holds: it grants
+// nothing and its refund is queued with a finding. A replay records nothing.
+func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (bool, error) {
+	q := d.Gen(ctx)
+	if _, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID}); err == nil {
 		return false, nil
 	} else if !db.IsNotFound(err) {
 		return false, err
 	}
-	payment, err := s.recordPayment(ctx, d, invoice, &charge)
+	payment, err := s.recordPayment(ctx, d, invoice, charge)
 	if err != nil {
 		return false, err
 	}
-	if err := s.attemptDone(ctx, q, invoice, "succeeded", &charge, s.now()); err != nil {
+	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, s.now()); err != nil {
 		return false, err
 	}
 	return true, intents.RefundLateInvoicePayment(ctx, d, payment, s.Clock)
@@ -155,7 +166,9 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	now := s.now()
 	if invoice.Status == string(billing.InvoiceComplete) {
 		if charge != nil && uuidOf(invoice.PaymentID) != charge.PaymentID {
-			return "", errLateApprovalDup
+			// Another payment completed it: this one is held for refund.
+			_, err := s.holdBeside(ctx, d, invoice, charge)
+			return OutcomeRefunded, err
 		}
 		if charge != nil && charge.PaymentMethodID != uuid.Nil {
 			if err := s.restoreInvoiceCard(ctx, d, invoice, charge, now); err != nil {
@@ -174,8 +187,11 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	var payment *models.Payment
 	if charge != nil {
 		if invoice.PaymentID != nil {
+			// It closed holding an earlier late payment: this one is held
+			// beside it.
 			if *invoice.PaymentID != charge.PaymentID {
-				return "", errLateApprovalDup
+				_, err := s.holdBeside(ctx, d, invoice, charge)
+				return OutcomeRefunded, err
 			}
 			return OutcomeRefunded, nil
 		}
@@ -419,7 +435,9 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		// Its bills name the checkout that bought it.
 		if invoice.PurchaseNumber != nil {
-			if _, err := q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, q, invoice.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID})
+			}); err != nil {
 				return err
 			}
 		}

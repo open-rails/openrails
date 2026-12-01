@@ -35,6 +35,7 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 	if sub.CancelType != nil {
 		s.CancelKind = cancelKindOf(*sub.CancelType)
 	}
+	s.ProviderEnded = sub.ProviderEndedAt != nil
 	return s
 }
 
@@ -58,7 +59,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 			if next.Status == lifecycle.Active || next.Status == lifecycle.Canceled {
 				sub.ClearRetrySchedule()
 			} else {
-				sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt = nil, nil, nil // attempts stay as evidence
+				sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt, sub.ResumedAt = nil, nil, nil, nil // attempts stay as evidence
 			}
 		}
 	}
@@ -67,7 +68,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 	}
 	switch next.Status {
 	case lifecycle.Canceled, lifecycle.Unverified:
-		sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt = nil, nil, nil
+		sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt, sub.ResumedAt = nil, nil, nil, nil
 	case lifecycle.AwaitingMethod:
 		sub.NextRetryAt, sub.RetryAdvisedAt = nil, nil // nothing is charged; GraceEndsAt is the deadline
 	}
@@ -81,8 +82,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		sub.CurrentPeriodEndsAt = &end
 		for _, e := range effects {
 			if g, ok := e.(lifecycle.GrantPeriod); ok {
-				start := g.Start
-				sub.CurrentPeriodStartsAt = &start
+				sub.CurrentPeriodStartsAt = periodStart(g)
 			}
 		}
 	}
@@ -102,7 +102,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		}
 	case before.Status == lifecycle.Canceled:
 		// A pending provider stop is superseded: the schedule bills a live row.
-		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.CancelFeedback, sub.DeletionScheduledAt = nil, nil, nil, nil, nil
+		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.CancelFeedback, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil, nil
 	}
 }
 
@@ -120,6 +120,8 @@ func cancelKindOf(t models.CancelType) lifecycle.CancelKind {
 		return lifecycle.CancelProvider
 	case models.CancelTypeAbandoned:
 		return lifecycle.CancelAbandoned
+	case models.CancelTypeUnknown:
+		return lifecycle.CancelUnknown
 	default:
 		return lifecycle.CancelKind(t)
 	}

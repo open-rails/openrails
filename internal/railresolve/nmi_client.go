@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/psphold"
 )
 
 // NMIClientResolver arms the store-scoped NMI client for one merchant write
@@ -133,7 +134,8 @@ func (a *NMIArmer) Secret(ctx context.Context, mid billing.MerchantID, scope mer
 }
 
 // RequireSecret is Secret plus the fail-closed contract: a declared account
-// with a missing/unreadable secret errors, never a boot fallback.
+// with a missing secret is held (*psphold.Held), an unreadable one errors,
+// never a boot fallback.
 func (a *NMIArmer) RequireSecret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, error) {
 	value, found, err := a.Secret(ctx, mid, scope, key)
 	name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, key)
@@ -144,7 +146,8 @@ func (a *NMIArmer) RequireSecret(ctx context.Context, mid billing.MerchantID, sc
 		return "", fmt.Errorf("merchant %s: %w", mid.String(), scope.ErrUndeclared())
 	}
 	if !found {
-		return "", fmt.Errorf("merchant %s rail %s: secret %s missing (a declared account never falls back to boot rails)", mid.String(), scope.Rail, name)
+		// A declared account never falls back to boot rails.
+		return "", psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
 	}
 	return value, nil
 }

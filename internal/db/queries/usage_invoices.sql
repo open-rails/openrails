@@ -18,7 +18,7 @@ SELECT COALESCE(MIN(LEAST(accrued_at, COALESCE((metadata ->> 'period_starts_at')
     sqlc.arg(window_starts_at)::timestamptz)::timestamptz AS starts_at
 FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= sqlc.arg(window_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(window_ends_at)::timestamptz;
 
@@ -65,13 +65,11 @@ ON CONFLICT (merchant_id, customer_id, currency, source_type, source_id) DO NOTH
 -- name: AttachPendingOwedItemsToInvoice :execrows
 UPDATE billing.owed_items
 SET invoice_id = sqlc.arg(invoice_id)::uuid,
-    status = 'billed',
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)
   AND invoice_id IS NULL
-  AND status = 'pending'
   AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(period_ends_at)::timestamptz;
 
@@ -84,7 +82,7 @@ SELECT COALESCE(NULLIF(metadata ->> 'source', ''), source_type)::text AS source,
        COUNT(*)::bigint AS item_count
 FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(period_ends_at)::timestamptz
 GROUP BY 1
@@ -93,12 +91,13 @@ ORDER BY 1 ASC;
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage invoices collected automatically whose next
 -- charge is due, in due order; none of a merchant whose rebills are held.
--- An idle pass reads no row.
+-- merchant_id names one merchant (a forecast's). An idle pass reads no row.
 SELECT merchant_id, id, customer_id, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
 WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= sqlc.arg(now)::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND c.rebills_held)
+  AND (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id = sqlc.narg(merchant_id)::uuid)
+  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND NOT c.rebills_held)
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id
@@ -166,7 +165,7 @@ SET collection_failure_count = collection_failure_count + 1,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open';
 
 -- name: ResumeStoppedUsageCollection :execrows
--- A payer designating a collection card did what a stopped or parked
+-- A customer designating a collection card did what a stopped or parked
 -- collection waited for: its usage invoices are due again at once.
 -- Uncollectible ones need the merchant, and live collections belong to their
 -- verifier.
@@ -182,7 +181,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- When the customer's unbilled usage in the currency began; none for none.
 SELECT accrued_at FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
 ORDER BY accrued_at
 LIMIT 1;
 

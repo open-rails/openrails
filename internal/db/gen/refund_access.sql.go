@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const listPaymentAccessGrants = `-- name: ListPaymentAccessGrants :many
+const listPaymentAccess = `-- name: ListPaymentAccess :many
 WITH periods AS (
 SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
        s.id AS subscription_id, l.product_id, l.quantity, o.subscription_bill_kind,
@@ -32,54 +32,56 @@ LEFT JOIN billing.provider_schedules ps ON ps.merchant_id=p.merchant_id
   AND ps.source_reference='order:' || o.id::text
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 )
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id FROM billing.grants g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.starts_at, g.ends_at, g.granted_ends_at, g.revoked_at, g.revoke_reason, g.deleted_at, g.destructive_run_id, g.destructive_run_class, g.created_at, g.updated_at, g.quantity, g.actor, g.grant_reason, g.note, g.provisional FROM billing.product_access g
 JOIN billing.payments p ON p.merchant_id=g.merchant_id AND p.customer_id=g.customer_id
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
-  AND g.kind='access' AND g.event='grant'
   AND (g.payment_id=p.id OR EXISTS (
     SELECT 1 FROM periods w WHERE g.source_id=w.subscription_id::text AND g.product_id=w.product_id
-      AND ((g.source_type='subscription' AND g.starts_at=w.starts_at AND g.ends_at IS NOT DISTINCT FROM w.ends_at)
+      AND ((g.source_type='subscription' AND g.starts_at=w.starts_at AND g.granted_ends_at IS NOT DISTINCT FROM w.ends_at)
         OR (g.source_type='grace' AND g.starts_at=w.ends_at))))
 ORDER BY g.id
 `
 
-type ListPaymentAccessGrantsParams struct {
+type ListPaymentAccessParams struct {
 	MerchantID uuid.UUID
 	PaymentID  uuid.UUID
 }
 
 // Checkout lines bind the initial membership; subscription bills bind later
-// periods. Both retain accepted terms, without consulting today's price.
-func (q *Queries) ListPaymentAccessGrants(ctx context.Context, arg ListPaymentAccessGrantsParams) ([]BillingGrant, error) {
-	rows, err := q.db.Query(ctx, listPaymentAccessGrants, arg.MerchantID, arg.PaymentID)
+// periods; a period window whose start no source recorded binds the bill
+// ending where its grant ends. Both retain accepted terms, without consulting today's price.
+func (q *Queries) ListPaymentAccess(ctx context.Context, arg ListPaymentAccessParams) ([]BillingProductAccess, error) {
+	rows, err := q.db.Query(ctx, listPaymentAccess, arg.MerchantID, arg.PaymentID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingGrant
+	var items []BillingProductAccess
 	for rows.Next() {
-		var i BillingGrant
+		var i BillingProductAccess
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.ProductID,
-			&i.Kind,
 			&i.SourceType,
 			&i.SourceID,
 			&i.PaymentID,
-			&i.Event,
-			&i.SupersedesID,
-			&i.SpecSnapshot,
 			&i.StartsAt,
 			&i.EndsAt,
-			&i.Reason,
+			&i.GrantedEndsAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
 			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Quantity,
 			&i.Actor,
 			&i.GrantReason,
-			&i.Quantity,
-			&i.ImportAsOf,
-			&i.ImportRootID,
+			&i.Note,
+			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -100,7 +102,7 @@ WHERE s.deleted_at IS NULL AND s.merchant_id=$1::uuid AND EXISTS (
  WHERE p.deleted_at IS NULL AND p.merchant_id=s.merchant_id AND p.id=$2::uuid
    AND p.customer_id=s.customer_id AND s.id IN (p.subscription_id,o.subscription_id,l.subscription_id)
 )
-ORDER BY s.id FOR UPDATE
+ORDER BY s.id FOR NO KEY UPDATE
 `
 
 type LockPaymentSubscriptionsParams struct {
@@ -173,12 +175,11 @@ SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
    AND p.metadata->>'refund_access_revoked'='true'
 ) AND (EXISTS (SELECT 1 FROM periods w WHERE w.subscription_bill_kind='adjustment')
  OR EXISTS (
- SELECT 1 FROM periods w JOIN billing.grants g ON g.merchant_id=w.merchant_id
+ SELECT 1 FROM periods w JOIN billing.product_access g ON g.merchant_id=w.merchant_id
    AND g.customer_id=w.customer_id AND g.source_id=w.subscription_id::text AND g.product_id=w.product_id
- WHERE g.source_type='subscription' AND g.kind='access' AND g.event='grant'
-   AND NOT EXISTS (SELECT 1 FROM billing.grants t WHERE t.merchant_id=g.merchant_id AND t.supersedes_id=g.id)
-   AND ((g.starts_at=w.starts_at AND (g.ends_at IS DISTINCT FROM w.ends_at OR coalesce(g.quantity, 1) <> coalesce(w.quantity, 1)))
-     OR (g.starts_at>w.starts_at AND g.ends_at IS NOT DISTINCT FROM w.ends_at))
+ WHERE g.source_type='subscription' AND g.revoked_at IS NULL AND g.deleted_at IS NULL
+   AND ((g.starts_at=w.starts_at AND (g.granted_ends_at IS DISTINCT FROM w.ends_at OR coalesce(g.quantity, 1) <> coalesce(w.quantity, 1)))
+     OR (g.starts_at>w.starts_at AND g.granted_ends_at IS NOT DISTINCT FROM w.ends_at))
  ) OR EXISTS (
  SELECT 1 FROM billing.payments p WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid
    AND p.id=$2::uuid AND p.subscription_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM periods)
@@ -190,7 +191,7 @@ type RefundAccessNeedsReviewParams struct {
 	PaymentID  uuid.UUID
 }
 
-// Adjustment bills and replacement grants may combine several payments.
+// Adjustment bills and replacement windows may combine several payments.
 // Without their funding lineage, preserve access and raise a review finding.
 func (q *Queries) RefundAccessNeedsReview(ctx context.Context, arg RefundAccessNeedsReviewParams) (bool, error) {
 	row := q.db.QueryRow(ctx, refundAccessNeedsReview, arg.MerchantID, arg.PaymentID)
@@ -228,7 +229,8 @@ SELECT EXISTS (SELECT 1 WHERE EXISTS (
  SELECT 1 FROM periods w
  WHERE w.customer_id=$2::uuid AND w.subscription_id::text=$4::text
    AND w.product_id=$5::uuid
-   AND (($6::text='subscription' AND w.starts_at=$7::timestamptz
+   -- A window recorded after its period began (no source dated it) is that period's.
+   AND (($6::text='subscription' AND (w.starts_at<=$7::timestamptz OR $7::timestamptz IS NULL)
      AND w.ends_at IS NOT DISTINCT FROM $8::timestamptz)
      OR ($6::text='grace' AND w.ends_at=$7::timestamptz))
 ))
@@ -241,7 +243,7 @@ type RefundRevokedAccessWindowParams struct {
 	SourceID   string
 	ProductID  uuid.UUID
 	SourceType string
-	StartsAt   time.Time
+	StartsAt   *time.Time
 	EndsAt     *time.Time
 }
 

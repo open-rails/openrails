@@ -209,6 +209,8 @@ func TestCustomerBindingContracts(t *testing.T) {
 	})
 	t.Run("OR-J01-S09/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { settings["MappedCustomers"] = true })
+		// A new merchant is readonly and takes no bill until its operator turns writes on.
+		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
 		customer := w.Merchants["alpha"].CustomerID
 		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
@@ -239,7 +241,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.NoError(t, err)
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "mapped-membership", DisplayName: "Mapped membership"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)

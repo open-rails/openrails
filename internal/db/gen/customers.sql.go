@@ -56,7 +56,7 @@ INSERT INTO billing.customers (id, merchant_id)
 VALUES ($1, $2)
 ON CONFLICT (merchant_id, id) DO UPDATE SET
   last_seen_at = now()
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy
+RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo
 `
 
 type EnsureCustomerParams struct {
@@ -79,6 +79,13 @@ func (q *Queries) EnsureCustomer(ctx context.Context, arg EnsureCustomerParams) 
 		&i.CreatedAt,
 		&i.LastSeenAt,
 		&i.BillingPolicy,
+		&i.SignedInAt,
+		&i.InvoiceNetTermsDays,
+		&i.InvoiceCollectionMethod,
+		&i.InvoicePoNumber,
+		&i.InvoiceTax,
+		&i.InvoiceBillingContacts,
+		&i.InvoiceMemo,
 	)
 	return i, err
 }
@@ -120,7 +127,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -139,12 +146,19 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.CreatedAt,
 		&i.LastSeenAt,
 		&i.BillingPolicy,
+		&i.SignedInAt,
+		&i.InvoiceNetTermsDays,
+		&i.InvoiceCollectionMethod,
+		&i.InvoicePoNumber,
+		&i.InvoiceTax,
+		&i.InvoiceBillingContacts,
+		&i.InvoiceMemo,
 	)
 	return i, err
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -181,6 +195,68 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.CreatedAt,
 			&i.LastSeenAt,
 			&i.BillingPolicy,
+			&i.SignedInAt,
+			&i.InvoiceNetTermsDays,
+			&i.InvoiceCollectionMethod,
+			&i.InvoicePoNumber,
+			&i.InvoiceTax,
+			&i.InvoiceBillingContacts,
+			&i.InvoiceMemo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
+WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
+ORDER BY created_at DESC, id DESC
+LIMIT $4::int
+`
+
+type ListCustomersByIDRangeParams struct {
+	MerchantID uuid.UUID
+	Lo         uuid.UUID
+	Hi         uuid.UUID
+	RowLimit   int32
+}
+
+// The customers whose id lies in [lo, hi], newest first: those whose id
+// begins with a searched prefix, read on the primary key.
+func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersByIDRangeParams) ([]BillingCustomer, error) {
+	rows, err := q.db.Query(ctx, listCustomersByIDRange,
+		arg.MerchantID,
+		arg.Lo,
+		arg.Hi,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCustomer
+	for rows.Next() {
+		var i BillingCustomer
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Issuer,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+			&i.BillingPolicy,
+			&i.SignedInAt,
+			&i.InvoiceNetTermsDays,
+			&i.InvoiceCollectionMethod,
+			&i.InvoicePoNumber,
+			&i.InvoiceTax,
+			&i.InvoiceBillingContacts,
+			&i.InvoiceMemo,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +269,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -219,6 +295,116 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.CreatedAt,
 			&i.LastSeenAt,
 			&i.BillingPolicy,
+			&i.SignedInAt,
+			&i.InvoiceNetTermsDays,
+			&i.InvoiceCollectionMethod,
+			&i.InvoicePoNumber,
+			&i.InvoiceTax,
+			&i.InvoiceBillingContacts,
+			&i.InvoiceMemo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberCustomerIDs = `-- name: ListMemberCustomerIDs :many
+SELECT c.id::uuid AS id FROM unnest($1::uuid[]) AS c(id)
+WHERE EXISTS (
+  SELECT 1 FROM billing.product_access pa
+  WHERE pa.merchant_id = $2::uuid AND pa.customer_id = c.id
+    AND pa.starts_at <= $3::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
+    AND (pa.revoked_at IS NULL OR pa.revoked_at > $3::timestamptz) AND pa.deleted_at IS NULL
+)
+`
+
+type ListMemberCustomerIDsParams struct {
+	Ids        []uuid.UUID
+	MerchantID uuid.UUID
+	At         time.Time
+}
+
+// The customers among ids holding access at at: a live window of a product
+// (a subscription period or its renewal grace, a grant or a purchase).
+func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCustomerIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listMemberCustomerIDs, arg.Ids, arg.MerchantID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberCustomers = `-- name: ListMemberCustomers :many
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers c
+WHERE c.merchant_id = $1::uuid
+  AND ($2::timestamptz IS NULL
+   OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
+  AND EXISTS (
+    SELECT 1 FROM billing.product_access pa
+    WHERE pa.merchant_id = c.merchant_id AND pa.customer_id = c.id
+      AND pa.starts_at <= $4::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
+      AND (pa.revoked_at IS NULL OR pa.revoked_at > $4::timestamptz) AND pa.deleted_at IS NULL
+  )
+ORDER BY c.created_at DESC, c.id DESC
+LIMIT $5::int
+`
+
+type ListMemberCustomersParams struct {
+	MerchantID uuid.UUID
+	AfterAt    *time.Time
+	AfterID    *uuid.UUID
+	At         time.Time
+	RowLimit   int32
+}
+
+// ListCustomers kept to the customers holding access at at, as
+// ListMemberCustomerIDs reads it.
+func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustomersParams) ([]BillingCustomer, error) {
+	rows, err := q.db.Query(ctx, listMemberCustomers,
+		arg.MerchantID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.At,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCustomer
+	for rows.Next() {
+		var i BillingCustomer
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Issuer,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+			&i.BillingPolicy,
+			&i.SignedInAt,
+			&i.InvoiceNetTermsDays,
+			&i.InvoiceCollectionMethod,
+			&i.InvoicePoNumber,
+			&i.InvoiceTax,
+			&i.InvoiceBillingContacts,
+			&i.InvoiceMemo,
 		); err != nil {
 			return nil, err
 		}
@@ -265,4 +451,21 @@ func (q *Queries) ListMerchantsForCustomerSubject(ctx context.Context, subject u
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordCustomerSignIn = `-- name: RecordCustomerSignIn :exec
+UPDATE billing.customers SET signed_in_at = now()
+WHERE merchant_id = $1 AND id = $2 AND signed_in_at IS NULL
+`
+
+type RecordCustomerSignInParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// The customer's first sign-in here with its own credential; a later one
+// writes nothing.
+func (q *Queries) RecordCustomerSignIn(ctx context.Context, arg RecordCustomerSignInParams) error {
+	_, err := q.db.Exec(ctx, recordCustomerSignIn, arg.MerchantID, arg.ID)
+	return err
 }

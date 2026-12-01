@@ -1,13 +1,13 @@
 // Package ccbillmock is a stateful CCBill DataLink for tests and test
-// fixtures: the ACTIVEMEMBERS roster, REBILL and CANCELLATION
-// transaction exports and the subscription-management (SMS) status and
-// cancel actions. Point
+// fixtures: the ACTIVEMEMBERS roster, NEW, REBILL, CANCELLATION, EXPIRE and
+// CHARGEBACK transaction exports and the subscription-management (SMS)
+// status and cancel actions. Point
 // Deps.ProviderEndpoints.CCBillDataLinkURL at URL. Only tests and test
 // fixtures may import it.
 //
-// Times are written as CCBill's DataLink guide writes them: a roster row's
-// transaction timestamp as YYYYMMDDHHMMSS, a REBILL row's and every rebill,
-// expire and cancel date as YYYY-MM-DD. CCBill names no zone for them; they are UTC,
+// Times are written as CCBill's DataLink guide writes them: a roster or NEW
+// row's transaction timestamp as YYYYMMDDHHMMSS, a REBILL row's and every
+// rebill, expire and cancel date as YYYY-MM-DD. CCBill names no zone for them; they are UTC,
 // the zone OpenRails reads them in.
 //
 // As CCBill's guide says, DataLink answers a live account (no testMode=1) one
@@ -15,15 +15,18 @@
 // request has been made within the last 60 minutes." and listing it in
 // Unexpected; test mode is exempt.
 //
-// A status read answers 2 (rebilling) for a member with a rebill date, 1
+// A status read answers SetStatus's record, with every field CCBill's API
+// guide lists; otherwise 2 (rebilling) for a member with a rebill date, 1
 // with its expirationDate for one with an expiry instead, or one canceled,
 // and -3 (no record) for any other id; a refused login answers -1.
 //
 // Known differences from real CCBill: credentials are checked only after
-// RequireCredentials; members carry no amount (DataLink's roster names none);
-// exports honor startTime and endTime (CCBill's MST clock), refuse a range
-// over 24 hours as CCBill does, and list only rebills and cancellations. A
-// refused request does not restart the hour.
+// RequireCredentials; a roster row fills only its id, sub-account, date,
+// username, email, status and dates of the guide's default fields; a NEW row
+// is what AddSignup seeds, not every member; exports honor
+// startTime and endTime (CCBill's MST clock), refuse a range over 24 hours as
+// CCBill does, and list only signups, rebills, cancellations, expiries and
+// chargebacks. A refused request does not restart the hour.
 package ccbillmock
 
 import (
@@ -61,6 +64,42 @@ type Cancellation struct {
 	At, Expires    time.Time
 }
 
+// Signup is one NEW row: a member's signup at At with its initial and
+// recurring terms (decimals in major units, periods in days).
+type Signup struct {
+	SubscriptionID, Username, Email string
+	At                              time.Time
+	Initial, Recurring              string
+	InitialDays, RecurringDays      int
+}
+
+// Expiry is one EXPIRE row: a subscription whose paid time ended on Expires;
+// Canceled is when its member canceled, nil when a rebill failed.
+type Expiry struct {
+	SubscriptionID string
+	Expires        time.Time
+	Canceled       *time.Time
+}
+
+// Chargeback is one CHARGEBACK row: a charge of the subscription reversed at
+// At, its amount a decimal in major units with no currency.
+type Chargeback struct {
+	SubscriptionID string
+	At             time.Time
+	Amount         string
+}
+
+// Status is a viewSubscriptionStatus answer, as CCBill's API guide documents
+// it: Status 0 inactive, 1 active with its customer's cancel, 2 active. Cancel
+// and Expires are dates (YYYYMMDD), Signup an instant; zero ones are omitted.
+type Status struct {
+	SubscriptionID                       string
+	Status                               int
+	Recurring                            bool
+	Signup, Cancel, Expires              time.Time
+	Rebills, Chargebacks, Refunds, Voids int
+}
+
 // Call is one SMS action CCBill received.
 type Call struct {
 	Path string
@@ -84,8 +123,12 @@ type Mock struct {
 	mu            sync.Mutex
 	seq           int
 	members       []Member
+	signups       []Signup
 	rebills       []Rebill
 	cancellations []Cancellation
+	expiries      []Expiry
+	chargebacks   []Chargeback
+	statuses      map[string]Status
 	cancels       map[string]int
 	calls         []Call
 	requests      []Request
@@ -107,7 +150,7 @@ var mst = time.FixedZone("MST", -7*60*60)
 
 // New starts DataLink on a loopback listener; Close stops it.
 func New() *Mock {
-	m := &Mock{cancels: map[string]int{}, lastLive: map[string]time.Time{}, clock: time.Now}
+	m := &Mock{cancels: map[string]int{}, statuses: map[string]Status{}, lastLive: map[string]time.Time{}, clock: time.Now}
 	m.server = httptest.NewServer(m)
 	return m
 }
@@ -152,6 +195,39 @@ func (m *Mock) AddCancellation(c Cancellation) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cancellations = append(m.cancellations, c)
+}
+
+// AddSignup records a member's signup and returns its subscription id
+// (SubscriptionID when set).
+func (m *Mock) AddSignup(s Signup) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s.SubscriptionID == "" {
+		s.SubscriptionID = m.nextID()
+	}
+	m.signups = append(m.signups, s)
+	return s.SubscriptionID
+}
+
+// AddExpiry records the end of a subscription's paid time.
+func (m *Mock) AddExpiry(e Expiry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expiries = append(m.expiries, e)
+}
+
+// AddChargeback records a chargeback of a subscription's charge.
+func (m *Mock) AddChargeback(c Chargeback) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.chargebacks = append(m.chargebacks, c)
+}
+
+// SetStatus is the status read's answer for s.SubscriptionID from now on.
+func (m *Mock) SetStatus(s Status) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.statuses[s.SubscriptionID] = s
 }
 
 // RequireCredentials makes DataLink answer only username and password. Any
@@ -240,6 +316,10 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Form.Get("action") {
 		case "viewSubscriptionStatus":
+			if st, ok := m.statuses[id]; ok {
+				_, _ = io.WriteString(w, statusDocument(st))
+				return
+			}
 			mem := m.member(id)
 			if mem == nil && m.cancels[id] == 0 {
 				_, _ = io.WriteString(w, "<results>-3</results>") // no record
@@ -252,6 +332,9 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if m.cancels[id] > 0 {
 				status = "1" // canceled, access through the paid period
 			}
+			if status == "2" && mem != nil && mem.Rebill != nil {
+				dates = "<nextBillingDate>" + mem.Rebill.UTC().Format("20060102") + "</nextBillingDate>"
+			}
 			_, _ = io.WriteString(w, "<results><subscriptionStatus>"+status+"</subscriptionStatus>"+dates+"</results>")
 		case "cancelSubscription":
 			m.cancels[id]++
@@ -263,7 +346,8 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/data/main.cgi" && r.Form.Get("transactionTypes") == "ACTIVEMEMBERS":
 		var rows []string
 		for _, mem := range m.members {
-			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","0000","%s","%s","%s","%s","1","%s","%s"`,
+			// The guide's 26 default fields, after the type and account.
+			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","0000","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
 				mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))
@@ -288,6 +372,16 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req := &m.requests[len(m.requests)-1]
 		req.Start, req.End = start, end
 		var rows []string
+		if strings.Contains(r.Form.Get("transactionTypes"), "NEW") {
+			for _, su := range m.signups {
+				if at := su.At.Truncate(time.Second); at.Before(start) || at.After(end) {
+					continue
+				}
+				// The guide's default NEW fields after the type and account.
+				rows = append(rows, fmt.Sprintf(`"NEW","999999","0000","%s","%s","","","%s","","","","","","","%s","","ACTIVE","%s","%d","%s","%d","Y","VISA","",""`,
+					su.SubscriptionID, su.At.UTC().Format("20060102150405"), su.Username, su.Email, su.Initial, su.InitialDays, su.Recurring, su.RecurringDays))
+			}
+		}
 		if strings.Contains(r.Form.Get("transactionTypes"), "REBILL") {
 			for _, rb := range m.rebills {
 				if at := rb.At.Truncate(time.Second); at.Before(start) || at.After(end) {
@@ -304,6 +398,25 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// The guide's default CANCELLATION fields after the type and
 				// account: subscription id, expire date, cancel date, batched.
 				rows = append(rows, fmt.Sprintf(`"CANCELLATION","999999","0000","%s","%s","%s","N"`, c.SubscriptionID, date(&c.Expires), date(&c.At)))
+			}
+		}
+		if strings.Contains(r.Form.Get("transactionTypes"), "EXPIRE") {
+			for _, e := range m.expiries {
+				// An expiry is listed on its day: DataLink dates it, it states no time.
+				if day := e.Expires.UTC().Truncate(24 * time.Hour); day.Before(start.UTC().Truncate(24*time.Hour)) || day.After(end) {
+					continue
+				}
+				rows = append(rows, fmt.Sprintf(`"EXPIRE","999999","0000","%s","%s","%s","N"`, e.SubscriptionID, date(&e.Expires), date(e.Canceled)))
+			}
+		}
+		if strings.Contains(r.Form.Get("transactionTypes"), "CHARGEBACK") {
+			for _, c := range m.chargebacks {
+				if at := c.At.Truncate(time.Second); at.Before(start) || at.After(end) {
+					continue
+				}
+				// The guide's default CHARGEBACK fields after the type and
+				// account: subscription id, timestamp, accounting amount.
+				rows = append(rows, fmt.Sprintf(`"CHARGEBACK","999999","0000","%s","%s","%s"`, c.SubscriptionID, c.At.UTC().Format("20060102150405"), c.Amount))
 			}
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))
@@ -339,6 +452,28 @@ func (m *Mock) admit(form url.Values) bool {
 	}
 	m.requests = append(m.requests, req)
 	return true
+}
+
+// statusDocument is a status read's XML answer: CCBill's nine fields.
+func statusDocument(s Status) string {
+	day := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format("20060102")
+	}
+	signup := ""
+	if !s.Signup.IsZero() {
+		signup = s.Signup.UTC().Format("20060102150405")
+	}
+	recurring := 0
+	if s.Recurring {
+		recurring = 1
+	}
+	return fmt.Sprintf("<?xml version='1.0'?><results><cancelDate>%s</cancelDate><chargebacksIssued>%d</chargebacksIssued><expirationDate>%s</expirationDate>"+
+		"<recurringSubscription>%d</recurringSubscription><refundsIssued>%d</refundsIssued><signupDate>%s</signupDate><subscriptionStatus>%d</subscriptionStatus>"+
+		"<timesRebilled>%d</timesRebilled><voidsIssued>%d</voidsIssued></results>",
+		day(s.Cancel), s.Chargebacks, day(s.Expires), recurring, s.Refunds, signup, s.Status, s.Rebills, s.Voids)
 }
 
 func date(t *time.Time) string {

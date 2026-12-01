@@ -8,10 +8,11 @@ import type { ColumnDef } from "@tanstack/react-table"
 import type { Customer } from "#orck/client/generated/wire"
 
 import { CursorPager } from "#orck/admin/components/cursor-pager"
+import { CustomerName } from "#orck/admin/components/customer-name"
 import { CustomerSearch } from "#orck/admin/components/customer-search"
 import { DataTable } from "#orck/admin/components/data-table"
-import { StatusBadge } from "#orck/admin/components/status-badge"
 import { Button } from "#orck/admin/components/ui/button"
+import { Input } from "#orck/admin/components/ui/input"
 import {
   Select,
   SelectContent,
@@ -22,85 +23,26 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "#orck/admin/components/ui/tabs"
 import type { SubscriptionFilters } from "#orck/admin/lib/api/endpoints"
 import type { AdminSubscription } from "#orck/admin/lib/api/types"
+import { useCatalogArea, useMerchantConfig } from "#orck/admin/lib/capabilities"
 import { downloadCsv } from "#orck/admin/lib/csv"
-import { useCursorPages } from "#orck/admin/lib/cursor-pages"
+import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
-  customerName,
-  formatDate,
-  rowCustomer,
-  shortId,
+  customerLabel,
+  cycleLabel,
+  formatDay,
+  formatMonthly,
+  railLabel,
 } from "#orck/admin/lib/format"
 
-import { dunningSummary } from "./dunning"
+import { STATES, SubscriptionStatus, endReason, stateLabel } from "./status"
 import { isView, subscriptionViews, viewFilters } from "./views"
 
 const RAILS = ["nmi", "ccbill", "stripe", "solana"]
 
-// Dunning is past_due and awaiting_method: parked, not canceled.
-const statusTabs = [
-  { value: "", label: "All" },
-  { value: "active", label: "Active" },
-  { value: "dunning", label: "Dunning" },
-  { value: "pending", label: "Pending" },
-  { value: "canceled", label: "Canceled" },
-  { value: "awaiting_method", label: "Needs card" },
-  { value: "unverified", label: "Unverified" },
-]
-
-const canceledColumn: ColumnDef<AdminSubscription, unknown> = {
-  header: "Canceled",
-  cell: ({ row }) => (
-    <span className="text-muted-foreground tabular-nums">
-      {formatDate(row.original.canceled_at)}
-    </span>
-  ),
+// periodEnd is when a subscription's paid access ends or ended.
+function periodEnd(sub: AdminSubscription): string | null {
+  return sub.state === "ended" ? sub.ended_at : sub.current_period_ends_at
 }
-
-const columns: ColumnDef<AdminSubscription, unknown>[] = [
-  {
-    header: "Customer",
-    cell: ({ row }) => rowCustomer(row.original),
-  },
-  {
-    header: "Status",
-    cell: ({ row }) => <StatusBadge status={row.original.status} />,
-  },
-  { header: "Rail", cell: ({ row }) => row.original.rail },
-  {
-    header: "Subscription",
-    cell: ({ row }) =>
-      row.original.product?.display_name ?? (
-        <span className="text-xs text-muted-foreground">
-          {shortId(row.original.id, 13)}
-        </span>
-      ),
-  },
-  {
-    header: "Started",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.started_at)}
-      </span>
-    ),
-  },
-  {
-    header: "Period ends",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.current_period_ends_at)}
-      </span>
-    ),
-  },
-  {
-    header: "Dunning",
-    cell: ({ row }) =>
-      row.original.dunning ? (
-        dunningSummary(row.original.dunning)
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
-  },
-]
 
 export function SubscriptionsPage() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
@@ -109,85 +51,193 @@ export function SubscriptionsPage() {
 
   const [params, setParams] = useSearchParams()
   const view = params.get("view") ?? ""
-  const status = params.get("status") ?? ""
-  const dunning = params.get("dunning") === "true"
+  const state = params.get("state") ?? ""
   const rail = params.get("rail") ?? ""
+  const product = params.get("product_id") ?? ""
+  const startedAfter = params.get("started_after") ?? ""
+  const startedBefore = params.get("started_before") ?? ""
   const userId = params.get("customer_id") ?? ""
-  const customerLabel = params.get("customer") ?? ""
+  const customerChip = params.get("customer") ?? ""
   const navigate = useNavigate()
   const exportSubscriptions = useMutation(adminMutations.exportSubscriptions())
+  const catalog = useCatalogArea()
+  const config = useMerchantConfig()
+  const { data: products } = useQuery({
+    ...adminQueries.allProducts(),
+    enabled: catalog,
+  })
+  const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
+  const pspKey = new Map((psps?.data ?? []).map((p) => [p.id, p.key]))
 
+  // A view sets its own state and order; otherwise the latest start first.
   const viewed = isView(view) ? viewFilters(view) : null
   const filters: SubscriptionFilters = {
-    ...(viewed ?? {
-      ...(status ? { status } : {}),
-      ...(dunning ? { dunning: "true" } : {}),
-    }),
+    ...(viewed ?? { sort: "started_at", ...(state ? { state } : {}) }),
     ...(rail ? { rail } : {}),
+    ...(product ? { product_id: product } : {}),
+    ...(startedAfter ? { started_after: startedAfter } : {}),
+    ...(startedBefore ? { started_before: startedBefore } : {}),
     ...(userId ? { customer_id: userId } : {}),
   }
-  const pages = useCursorPages(JSON.stringify(filters))
+  const pages = useUrlCursor()
   const {
     data,
     isPending: loading,
     isFetching,
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
-  const shownColumns =
-    view === "recently_canceled" || status === "canceled"
-      ? [...columns.slice(0, -2), canceledColumn, columns.at(-1)!]
-      : columns
 
-  const setParam = (key: string, value: string) => {
+  // A filter change starts at the first page.
+  const setFilters = (values: Record<string, string>) => {
     const p = new URLSearchParams(params)
-    if (value) p.set(key, value)
-    else p.delete(key)
+    for (const [key, value] of Object.entries(values)) {
+      if (value) p.set(key, value)
+      else p.delete(key)
+    }
+    p.delete("cursor")
     setParams(p)
   }
 
-  // The subscriptions API has no free-text search: CustomerSearch resolves the term
-  // to a customer, then the list filters by its id.
-  const pickCustomer = (c: Customer) => {
-    const p = new URLSearchParams(params)
-    p.set("customer_id", c.id)
-    p.set("customer", customerName(c))
-    setParams(p)
-  }
+  // The subscriptions API has no free-text search: CustomerSearch resolves
+  // the term to a customer, then the list filters by its id.
+  const pickCustomer = (c: Customer) =>
+    setFilters({ customer_id: c.id, customer: customerLabel(c.contact) })
 
-  const clearCustomer = () => {
-    const p = new URLSearchParams(params)
-    p.delete("customer_id")
-    p.delete("customer")
-    setParams(p)
-  }
+  const columns: ColumnDef<AdminSubscription, unknown>[] = [
+    {
+      header: "Customer",
+      cell: ({ row }) => (
+        <CustomerName contact={row.original.customer_contact} />
+      ),
+    },
+    {
+      header: "Product",
+      cell: ({ row }) =>
+        row.original.product?.display_name ?? (
+          <span className="text-muted-foreground">
+            {adminText("Unknown product")}
+          </span>
+        ),
+    },
+    {
+      header: "Amount",
+      cell: ({ row }) =>
+        row.original.terms ? (
+          <span className="tabular-nums" data-amount="">
+            {formatMonthly(row.original.terms)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground" data-amount="">
+            {adminText("Amount pending provider read")}
+          </span>
+        ),
+    },
+    {
+      header: "Status",
+      cell: ({ row }) => <SubscriptionStatus sub={row.original} dunning />,
+    },
+    {
+      header: "Started",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums">
+          {row.original.started_at
+            ? formatDay(row.original.started_at)
+            : adminText("Unknown")}
+        </span>
+      ),
+    },
+    {
+      header: "Period ends",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums">
+          {periodEnd(row.original)
+            ? formatDay(periodEnd(row.original))
+            : adminText("Unknown")}
+        </span>
+      ),
+    },
+    {
+      header: "Billed by",
+      cell: ({ row }) => {
+        const key = pspKey.get(row.original.psp_id)
+        return (
+          <span className="text-muted-foreground">
+            {railLabel(row.original.rail)}
+            {key ? ` · ${key}` : ""}
+          </span>
+        )
+      },
+    },
+  ]
 
   const exportCsv = async () => {
     try {
       const rows = await exportSubscriptions.mutateAsync(filters)
       downloadCsv(
-        `subscriptions-${view || status || "all"}-${new Date().toISOString().slice(0, 10)}.csv`,
+        `subscriptions-${view || state || "all"}-${new Date().toISOString().slice(0, 10)}.csv`,
         [
           "id",
-          "status",
-          "rail",
           "customer_id",
+          "username",
+          "email",
+          "product",
+          "status",
+          "end_reason",
+          "amount",
+          "currency",
+          "cycle",
+          "monthly_amount",
+          "amount_source",
           "started_at",
-          "current_period_ends_at",
+          "period_ends_at",
+          "ended_at",
           "canceled_at",
+          "cancel_feedback",
+          "rail",
+          "psp",
         ],
         rows.map((r) => [
           r.id,
-          r.status,
-          r.rail,
           r.customer_id,
+          r.customer_contact?.username,
+          r.customer_contact?.email,
+          r.product?.display_name,
+          stateLabel(r),
+          r.state === "ended" ? endReason(r.cancel_type) : "",
+          r.terms?.amount,
+          r.terms?.currency,
+          r.terms
+            ? cycleLabel(r.terms.interval_months, r.terms.interval_hours)
+            : "",
+          r.terms?.monthly_amount,
+          r.terms?.source,
           r.started_at,
           r.current_period_ends_at,
+          r.ended_at,
           r.canceled_at,
+          r.cancel_feedback,
+          r.rail,
+          pspKey.get(r.psp_id) ?? r.psp_id,
         ])
       )
     } catch (err) {
       toastApiError(err, "Export subscriptions")
     }
   }
+
+  const productItems = [
+    { value: "all", label: adminText("All products") },
+    ...(products?.data ?? []).map((p) => ({
+      value: p.id,
+      label: p.display_name,
+    })),
+  ]
+  const viewItems = [
+    { value: "none", label: adminText("No saved view") },
+    ...Object.entries(subscriptionViews).map(([value, v]) => ({
+      value,
+      label: adminText(v.label),
+    })),
+  ]
 
   return (
     <div className="flex flex-col gap-4">
@@ -197,28 +247,6 @@ export function SubscriptionsPage() {
         </h1>
         <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <CustomerSearch onPick={pickCustomer} />
-          <Select
-            items={[
-              { value: "all", label: "All rails" },
-              ...RAILS.map((r) => ({ value: r, label: r })),
-            ]}
-            value={rail || "all"}
-            onValueChange={(v) => setParam("rail", !v || v === "all" ? "" : v)}
-          >
-            <SelectTrigger className="w-36">
-              <SelectValue placeholder={adminText("Rail")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">
-                <AdminMessage id={"All rails"} />
-              </SelectItem>
-              {RAILS.map((r) => (
-                <SelectItem key={r} value={r}>
-                  {r}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
           <Button
             variant="outline"
             size="sm"
@@ -236,39 +264,105 @@ export function SubscriptionsPage() {
       </div>
 
       <Tabs
-        value={isView(view) ? view : dunning ? "dunning" : status}
-        onValueChange={(v) => {
-          const p = new URLSearchParams(params)
-          p.delete("status")
-          p.delete("dunning")
-          p.delete("view")
-          if (v === "dunning") p.set("dunning", "true")
-          else if (isView(v)) p.set("view", v)
-          else if (v) p.set("status", v)
-          setParams(p)
-        }}
+        value={isView(view) ? "" : state}
+        onValueChange={(v) => setFilters({ state: v ?? "", view: "" })}
       >
         <TabsList
           variant="line"
           className="w-full justify-start gap-6 overflow-x-auto rounded-none p-0"
         >
-          {[
-            ...statusTabs,
-            ...Object.entries(subscriptionViews).map(([value, v]) => ({
-              value,
-              label: v.label,
-            })),
-          ].map((t) => (
+          {[{ value: "", label: "All" }, ...STATES].map((t) => (
             <TabsTrigger
               key={t.value}
               value={t.value}
               className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
             >
-              {t.label}
+              {adminText(t.label)}
             </TabsTrigger>
           ))}
         </TabsList>
       </Tabs>
+
+      <div className="flex flex-wrap items-end gap-3">
+        <Select
+          items={productItems}
+          value={product || "all"}
+          onValueChange={(v) =>
+            setFilters({ product_id: !v || v === "all" ? "" : v })
+          }
+        >
+          <SelectTrigger className="w-48" aria-label={adminText("Product")}>
+            <SelectValue placeholder={adminText("Product")} />
+          </SelectTrigger>
+          <SelectContent>
+            {productItems.map((p) => (
+              <SelectItem key={p.value} value={p.value}>
+                {p.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          items={[
+            { value: "all", label: adminText("All providers") },
+            ...RAILS.map((r) => ({ value: r, label: railLabel(r) })),
+          ]}
+          value={rail || "all"}
+          onValueChange={(v) =>
+            setFilters({ rail: !v || v === "all" ? "" : v })
+          }
+        >
+          <SelectTrigger className="w-40" aria-label={adminText("Provider")}>
+            <SelectValue placeholder={adminText("Provider")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">
+              <AdminMessage id={"All providers"} />
+            </SelectItem>
+            {RAILS.map((r) => (
+              <SelectItem key={r} value={r}>
+                {railLabel(r)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          <AdminMessage id={"Started from"} />
+          <Input
+            type="date"
+            className="w-40"
+            value={startedAfter}
+            onChange={(e) => setFilters({ started_after: e.target.value })}
+          />
+        </label>
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          <AdminMessage id={"Started to"} />
+          <Input
+            type="date"
+            className="w-40"
+            value={startedBefore}
+            onChange={(e) => setFilters({ started_before: e.target.value })}
+          />
+        </label>
+        <Select
+          items={viewItems}
+          value={isView(view) ? view : "none"}
+          onValueChange={(v) =>
+            setFilters({ view: !v || v === "none" ? "" : v, state: "" })
+          }
+        >
+          <SelectTrigger className="w-44" aria-label={adminText("Saved view")}>
+            <SelectValue placeholder={adminText("Saved view")} />
+          </SelectTrigger>
+          <SelectContent>
+            {viewItems.map((v) => (
+              <SelectItem key={v.value} value={v.value}>
+                {v.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
 
       {userId ? (
         <div className="flex items-center gap-2 text-sm">
@@ -276,13 +370,13 @@ export function SubscriptionsPage() {
             <AdminMessage id={"Customer"} />
           </span>
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {customerLabel || shortId(userId, 13)}
+            {customerChip || adminText("No contact")}
             <Button
               variant="ghost"
               size="icon"
               className="size-5"
               aria-label={adminText("Clear customer filter")}
-              onClick={clearCustomer}
+              onClick={() => setFilters({ customer_id: "", customer: "" })}
             >
               <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
             </Button>
@@ -291,7 +385,7 @@ export function SubscriptionsPage() {
       ) : null}
 
       <DataTable
-        columns={shownColumns}
+        columns={columns}
         data={data?.data ?? []}
         loading={loading}
         onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}

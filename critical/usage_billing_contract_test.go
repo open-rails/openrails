@@ -22,7 +22,7 @@ import (
 
 type usageDueJob struct{}
 
-func (usageDueJob) Kind() string { return "openrails.usage_orders" }
+func (usageDueJob) Kind() string { return "openrails.usage_invoices" }
 
 func runUsageDue(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
@@ -147,6 +147,63 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.Equal(t, invoice.ID, oneUsageInvoice(t, a, customer).ID)
 				p.money(t, 1, cents)
 				balance(t, a.alpha, customer, 0, 0, 0)
+			})
+		}
+		for _, tc := range []struct {
+			name                       string
+			collectionThreshold        *int64
+			loweredCreditLimit         int64
+			loweredCollectionThreshold *int64
+			waitsUnder                 string
+		}{
+			{
+				name: "lowered-threshold", collectionThreshold: ptr(int64(25_000_000)),
+				loweredCreditLimit: 30_000_000, loweredCollectionThreshold: ptr(int64(10_000_000)),
+				waitsUnder: "$20 owed waits under a $25 threshold",
+			},
+			{
+				name: "lowered-credit-limit", loweredCreditLimit: 15_000_000,
+				waitsUnder: "$20 owed waits under a $30 credit limit",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Lowering the collection threshold or the credit limit bills
+				// debt already above it, not at the bill date, without a restart.
+				a, _ := newPSPWorld(t, func(w *world) {
+					w.clock.Advance(time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC).Sub(w.clock.Now()))
+				})
+				state, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
+					MerchantSettings: &billing.MerchantSettings{UsageBilling: &billing.UsageBillingSettings{BillingDay: 25,
+						Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, CollectionThreshold: tc.collectionThreshold, MinimumInvoiceAmount: 1_000_000}}}}})
+				require.NoError(t, err)
+				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+				_, err = a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
+				require.NoError(t, err)
+				usageMeter(t, a.alpha, 10_000_000)
+				oneUsage(t, a.alpha, usageInput(customer, "below-old-threshold", 2))
+				nextDay(a.world)
+				fleet := quietFleet(t, a.world)
+				postDays(t, fleet)
+				runUsageDue(t, fleet)
+				require.EqualValues(t, 20_000_000, owed(t, a.alpha, customer))
+				rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+				require.NoError(t, err)
+				require.Empty(t, rows.Items, tc.waitsUnder)
+				state.UsageBilling.Currencies[0].CreditLimit = tc.loweredCreditLimit
+				state.UsageBilling.Currencies[0].CollectionThreshold = tc.loweredCollectionThreshold
+				_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &state.MerchantSettings})
+				require.NoError(t, err)
+				require.Eventually(t, func() bool {
+					var due bool
+					err := a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{a.schema, "money_settings"}.Sanitize()+`
+					WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' AND usage_due_at <= $3)`,
+						a.alpha.MerchantID().UUID(), customer.UUID(), a.clock.Now()).Scan(&due)
+					return err == nil && due
+				}, 10*time.Second, 20*time.Millisecond)
+				runUsageDue(t, fleet)
+				invoice := oneUsageInvoice(t, a, customer)
+				require.Equal(t, billing.InvoiceOpen, invoice.Status)
+				require.EqualValues(t, 20_000_000, invoice.Total)
 			})
 		}
 	})
@@ -343,7 +400,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
 		}, 30*time.Second, 50*time.Millisecond, "the pass continues past its first page")
 		require.Eventually(t, func() bool {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.usage_orders").States(rivertype.JobStateCompleted).First(100))
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.usage_invoices").States(rivertype.JobStateCompleted).First(100))
 			require.NoError(t, err)
 			for _, job := range jobs.Jobs {
 				var args struct {
@@ -398,7 +455,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			require.NoError(t, err)
 			return len(jobs.Jobs)
 		}
-		require.Eventually(t, func() bool { return running("openrails.usage_orders") == 0 }, 10*time.Second, 50*time.Millisecond,
+		require.Eventually(t, func() bool { return running("openrails.usage_invoices") == 0 }, 10*time.Second, 50*time.Millisecond,
 			"no usage pass waits on the gateway")
 		require.Equal(t, 1, running("openrails.provider_operation"), "the collection's own operation job charges")
 		hold.Release()
@@ -413,7 +470,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-bill-date", 1))
 		_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 		require.NoError(t, err)
-		// No balance watch runs, so nothing posts the charge at 00:00 UTC.
+		// No billing pass runs, so no daily posting takes the charge first.
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -495,10 +552,13 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		occurred := a.clock.Now().UTC()
 		oneUsage(t, a.alpha, usageInput(customer, "in-its-period", 3))
+		// The usage reaches the credit line, so its bill is queued at once:
+		// the month ends before a worker runs, or the bill races the clock.
+		nextMonth(a.world)
 		fleet := startFleet(t, a.world)
 		// The close owes it at its pricing period's last instant; the invoice
 		// that bills it states the period its charge came from.
-		postUsageMonth(t, a.world, fleet)
+		postDays(t, fleet)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 30_000_000, invoice.Total)

@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 874,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -84,6 +83,11 @@
       "name": "A merchant's return URLs name only its own sites: another merchant's embed origin is refused, its issuer's origin and its own embed origins are accepted"
     },
     {
+      "id": "OR-J03-S07",
+      "journey": "J03",
+      "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -126,7 +130,7 @@
     {
       "id": "OR-J05-S03",
       "journey": "J05",
-      "name": "Apply catalog respects revision and manual-edit ownership"
+      "name": "Stale catalog objects keep their newer revisions while unrelated changes apply"
     },
     {
       "id": "OR-J05-S04",
@@ -176,7 +180,7 @@
     {
       "id": "OR-J05-S13",
       "journey": "J05",
-      "name": "Prune keeps a price refused during preparation live with its ownership unchanged, prunes an omitted file-owned price, and does not record the document as applied"
+      "name": "A provider refusal leaves existing and omitted prices alone and the document retryable"
     },
     {
       "id": "OR-J05-S14",
@@ -199,9 +203,19 @@
       "name": "Catalog reapply preserves unchanged field owners; equal-state documents store no receipt or revision, no-op edits write no rows, product edits advance once per merchant and transaction, and unchanged conflicts only refresh the finding"
     },
     {
+      "id": "OR-J05-S18",
+      "journey": "J05",
+      "name": "A catalog's document (GetCatalogDocument) after console edits names each live key's live version, an archived key with two versions by its newest's id, a calendar price with no access, a CCBill provider price with its declared terms and a one-off with the interval it sells; applied back it changes, conflicts and warns nothing and creates or archives no price, and read again in process and over HTTP it is the same"
+    },
+    {
       "id": "OR-J06-S01",
       "journey": "J06",
       "name": "Valid PSP routing binds the intended account environment and currency"
+    },
+    {
+      "id": "OR-J06-S120",
+      "journey": "J06",
+      "name": "A PSP's status says what its configuration lets it do (active; not configured naming the missing credential, of the ones it requires) and ListConnections what reaches it: its last accepted webhook, the refused ones since yesterday, and the subscriptions waiting for a read; the console's Connections page, which replaces Signals, says it in the merchant's words"
     },
     {
       "id": "OR-J06-S02",
@@ -536,7 +550,7 @@
     {
       "id": "OR-J17-S15",
       "journey": "J17",
-      "name": "Six distinct customers can cancel NMI or CCBill schedules within an hour without card-removal reservations or a wave finding; all provider stops execute on a disarmed merchant"
+      "name": "Six distinct customers can cancel NMI or CCBill schedules within an hour under the merchant's destructive-action quota without tripping it; all provider stops execute on a disarmed merchant"
     },
     {
       "id": "OR-J17-S16",
@@ -567,6 +581,16 @@
       "id": "OR-J17-S21",
       "journey": "J17",
       "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement"
+    },
+    {
+      "id": "OR-J17-S22",
+      "journey": "J17",
+      "name": "A customer's cancel of a past-due Stripe subscription ends it at Stripe now (one DELETE), keeps access to the period end and is not resumable: the cancel answer says so, and the customer's and the merchant's resume are refused before and after Stripe ends it, committing nothing"
+    },
+    {
+      "id": "OR-J17-S23",
+      "journey": "J17",
+      "name": "A Stripe cancel taken while the subscription was paid up that finds it delinquent at Stripe makes the cancel final before it ends it (one DELETE): the subscription reads not resumable and its resume is refused, committing nothing"
     },
     {
       "id": "OR-J18-S01",
@@ -664,6 +688,11 @@
       "name": "A full NMI dashboard refund ends the engine membership and prevents renewal, redelivery changes nothing, and a partial refund keeps access and renewal"
     },
     {
+      "id": "OR-J20-S10",
+      "journey": "J20",
+      "name": "A late NMI void revokes only the period its sale paid for, and a void of the latest sale ends the membership"
+    },
+    {
       "id": "OR-J21-S01",
       "journey": "J21",
       "name": "External payment records exact known amount without outgoing charge"
@@ -679,19 +708,19 @@
       "name": "Conflicting merchant customer or account linkage is refused"
     },
     {
-      "id": "OR-J21-S04",
-      "journey": "J21",
-      "name": "Imported settled payment retains original refund allowance and event identity"
-    },
-    {
       "id": "OR-J22-S01",
       "journey": "J22",
       "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; a gate never reports the balance in flight"
     },
     {
-      "id": "OR-J22-S02",
+      "id": "OR-J22-S62",
       "journey": "J22",
-      "name": "A revocation posts settled usage first, so the lot funds it and only the rest is revoked"
+      "name": "Staff can create and read credit lots; the manual revocation and reinstatement routes are absent"
+    },
+    {
+      "id": "OR-J22-S63",
+      "journey": "J22",
+      "name": "A chargeback of expired credit moves its original lot's units from expiry to refunded; winning the dispute restores them to expiry"
     },
     {
       "id": "OR-J22-S03",
@@ -836,7 +865,7 @@
     {
       "id": "OR-J24-S31",
       "journey": "J24",
-      "name": "A sync takes no customer lock: one beside another transaction holding the customer's spend lock settles at once; one that cannot take its locks within its lock budget (a posting holding the customer's queue row) is answered 503 service_unavailable before the commit guard, commits and renews nothing, and its retry settles once"
+      "name": "A lease sync blocked by a customer spend lock or a posting queue row returns 503 service_unavailable within its lock budget. It leaves the balance and lease progress intact, and the retry settles once"
     },
     {
       "id": "OR-J24-S32",
@@ -901,7 +930,7 @@
     {
       "id": "OR-J24-S47",
       "journey": "J24",
-      "name": "A sync that commits and stops before its insert is charged once and counted nowhere in the store; its resend answers the receipts and inserts nothing, and the next item counts once in raw usage, history and its spend window"
+      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate lease never reads incomplete quotas"
     },
     {
       "id": "OR-J24-S48",
@@ -931,12 +960,12 @@
     {
       "id": "OR-J24-S53",
       "journey": "J24",
-      "name": "A SCIM user erasure clears its usage events' invoker and metadata, leaves usage history (which names no invoker) as it was, and keeps quantities and money"
+      "name": "A SCIM erasure clears invoker and metadata from delivered and pending usage, including a late replay, and preserves billing history and amounts"
     },
     {
       "id": "OR-J24-S54",
       "journey": "J24",
-      "name": "A billing archive carries the merchant's usage; restore refuses without an event store or into a merchant with usage there, and restores it into an empty one"
+      "name": "A billing archive carries the merchant's usage; restore refuses without an event store or into a merchant with any usage there, a canceled restore removes the usage it wrote, and it restores into an empty one"
     },
     {
       "id": "OR-J24-S55",
@@ -971,7 +1000,7 @@
     {
       "id": "OR-J24-S65",
       "journey": "J24",
-      "name": "A merchant's configuration first read inside a balance look's transaction loads on its own: the look expires the lapsed lot and the pass succeeds"
+      "name": "A merchant's configuration first read inside credit expiry loads in its transaction and the pass succeeds"
     },
     {
       "id": "OR-J25-S01",
@@ -1036,7 +1065,7 @@
     {
       "id": "OR-J27-S05",
       "journey": "J27",
-      "name": "Subscription boundary repair records grant termination and never restores forbidden future access"
+      "name": "Subscription boundary closure removes future access, and repair never restores it"
     },
     {
       "id": "OR-J27-S06",
@@ -1044,19 +1073,9 @@
       "name": "Subscription closure is atomic under rollback and concurrent replay and leaves other sources intact"
     },
     {
-      "id": "OR-J27-S07",
-      "journey": "J27",
-      "name": "Missing projection repair rechecks a chargeback recorded after detection"
-    },
-    {
       "id": "OR-J27-S08",
       "journey": "J27",
-      "name": "Ordinary cancellation and uncertain subscription state preserve purchased grants"
-    },
-    {
-      "id": "OR-J27-S09",
-      "journey": "J27",
-      "name": "An ended subscription window still applies its recorded grant revocation without repeated repair"
+      "name": "Ordinary cancellation and uncertain subscription state keep purchased access"
     },
     {
       "id": "OR-J28-S01",
@@ -1126,7 +1145,7 @@
     {
       "id": "OR-J31-S01",
       "journey": "J31",
-      "name": "Empty-target restore preserves billing identities and totals while source events remain and foreign cursors expire"
+      "name": "Empty-target restore preserves billing identities and totals while source events remain and foreign cursors expire, and no open destination session reuses a restored invoice number"
     },
     {
       "id": "OR-J31-S02",
@@ -1169,6 +1188,16 @@
       "name": "A canceled unresolved renewal retains its access revocation evidence through terminal completion and archive restore"
     },
     {
+      "id": "OR-J31-S16",
+      "journey": "J31",
+      "name": "A restored archive's PSPs are stale from the restore until the destination reads them: known through nothing, and none of the source's reads move"
+    },
+    {
+      "id": "OR-J31-S17",
+      "journey": "J31",
+      "name": "A restore refuses a destination holding rows of any merchant table of the schema, a table added later included, and takes it once emptied"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
@@ -1204,14 +1233,24 @@
       "name": "A merchant purge whose deletion from the event store fails commits and queues the job that deletes it, which River retries until the store takes it"
     },
     {
+      "id": "OR-J32-S08",
+      "journey": "J32",
+      "name": "With Vault holding merchant configuration, the operator CLI's merchants create claims the name, writes the display name --display-name gives into the merchant's Vault document and exits 0; run again it reports the merchant unchanged, and merchants get reads the display name back"
+    },
+    {
+      "id": "OR-J32-S09",
+      "journey": "J32",
+      "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
+    },
+    {
       "id": "OR-J34-S01",
       "journey": "J34",
-      "name": "Destructive ceiling records and enforces hold for original actor and command"
+      "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
     },
     {
       "id": "OR-J34-S02",
       "journey": "J34",
-      "name": "Wrong authority cannot clear a hold or evade it through impersonation"
+      "name": "Wrong authority cannot reset a merchant's trip or evade it through impersonation; the merchant's configuration manager resets it without root unlock"
     },
     {
       "id": "OR-J34-S03",
@@ -1291,7 +1330,7 @@
     {
       "id": "OR-J07-S09",
       "journey": "J07",
-      "name": "A waiting erasure takes the contact at once and a report older than it cannot restore it"
+      "name": "A waiting erasure takes the contact at once, and the directory can provision the User again"
     },
     {
       "id": "OR-J01-S12",
@@ -1346,17 +1385,12 @@
     {
       "id": "OR-J01-S22",
       "journey": "J01",
-      "name": "A configuration-only person cannot approve a proposal that cancels, revokes, refunds, collects or corrects a subscription"
+      "name": "Proposals are pending actions: a configuration-only person neither lists nor approves one; the pending actions' permissions list and decide them, a proposal that cancels, revokes, refunds, collects or corrects a subscription needing customer support's manage permission too"
     },
     {
       "id": "OR-J01-S23",
       "journey": "J01",
       "name": "A finding approval spends the operation limit of the action it runs"
-    },
-    {
-      "id": "OR-J01-S24",
-      "journey": "J01",
-      "name": "A PSP import's apply approves only the corrections its approver may approve"
     },
     {
       "id": "OR-J01-S25",
@@ -1424,6 +1458,41 @@
       "name": "A server whose AuthKit mounts sign-in alone (a hosted product's staff sign in elsewhere) advertises neither groups, invitations nor setup in /capabilities route_groups and serves none of their routes; without the console the server's own accounts keep their groups and no setup route is mounted"
     },
     {
+      "id": "OR-J01-S39",
+      "journey": "J01",
+      "name": "A root operator's own session holding root:merchants:create creates a merchant through the console's POST /admin/merchants, the operator's provisioning: it answers 201 with the merchant and role owner, the operator holds merchant:owner in its team, the directory lists it, and where Vault holds configuration its display name is written; a name held (resource_conflict), a malformed one (invalid_param) and an unknown field (unknown_field) create nothing"
+    },
+    {
+      "id": "OR-J01-S40",
+      "journey": "J01",
+      "name": "Only a root operator holding root:merchants:create creates a merchant from the console: the merchant's own staff and an operator who reads the directory alone are refused (permission_required), a call without a credential is unauthenticated, and where a file holds configuration a display name is refused before anything is created (merchant_config_read_only)"
+    },
+    {
+      "id": "OR-J01-S41",
+      "journey": "J01",
+      "name": "In the console the openrails binary serves, a fresh server's setup link creates the owner, who enrolls a second factor and is asked to name the first merchant (skippable, no display name where a file holds configuration); the merchant is created owned by them, and its overview asks to connect a payment provider, saying where the file declares one"
+    },
+    {
+      "id": "OR-J01-S42",
+      "journey": "J01",
+      "name": "A reload of the console the openrails binary serves shows its frame and the overview's placeholders while the session's token is still on its way, never a restoring page; back, the session fills it with the merchant and its overview, reading the token, the directory, the operator's access and the billing access once each; without a session the frame gives way to sign-in"
+    },
+    {
+      "id": "OR-J01-S43",
+      "journey": "J01",
+      "name": "The console the openrails binary serves has one merchant switcher, top-left in its sidebar with New merchant for root, and no other merchant picker; the top bar's far right is the profile button, whose menu names the person and opens account settings and signs out, and the overview's period row sits at the right beneath it"
+    },
+    {
+      "id": "OR-J01-S60",
+      "journey": "J01",
+      "name": "A standalone merchant's roles are the owner's and the presets (admin, billing manager, support, analyst, developer); an API key holding each reaches the console areas its title says and no more"
+    },
+    {
+      "id": "OR-J01-S61",
+      "journey": "J01",
+      "name": "The standalone console's Team is the merchant's people and keys with no role editor, a person is invited with one preset role, and the server's own people are Server operators under a Server section with Add a merchant, said plainly"
+    },
+    {
       "id": "OR-J22-S05",
       "journey": "J22",
       "name": "Recurring $20 payments grant 25 service credits once per paid cycle with independent expiry and cash-limited refunds"
@@ -1471,7 +1540,7 @@
     {
       "id": "OR-J23-S08",
       "journey": "J23",
-      "name": "A customer is subject only to the limits a live product or override gives it capacity in, and its capacity is their sum"
+      "name": "Each live product gives its own allowance and losing the product ends that allowance"
     },
     {
       "id": "OR-J23-S09",
@@ -1556,7 +1625,7 @@
     {
       "id": "OR-J23-S35",
       "journey": "J23",
-      "name": "A limit counting two meters by weight (output four times input, a large model's output six more) admits and refuses at the weighted total, and settles each count rounded half up"
+      "name": "A product quota and the Go SDK count only its selected meter"
     },
     {
       "id": "OR-J23-S36",
@@ -1639,11 +1708,6 @@
       "name": "A Solana renewal whose scheduled pull is still owed is not a missed rebill"
     },
     {
-      "id": "OR-J21-S05",
-      "journey": "J21",
-      "name": "Declared CCBill charge is recorded by the pull that reads it, otherwise kept as a finding without a payment"
-    },
-    {
       "id": "OR-J06-S07",
       "journey": "J06",
       "name": "PSP import and its queued job commit together"
@@ -1651,12 +1715,162 @@
     {
       "id": "OR-J06-S08",
       "journey": "J06",
-      "name": "A PSP's environment proof expires after an hour and is proven again before the next write; an account that changed environment is refused"
+      "name": "A PSP's environment proof stands until its credentials or declaration change or it is armed again; an account that changed environment since is refused then"
     },
     {
       "id": "OR-J06-S09",
       "journey": "J06",
       "name": "A live Stripe key of the declared account passes the production write gate; one of another account is Mismatched and writes nothing"
+    },
+    {
+      "id": "OR-J06-S10",
+      "journey": "J06",
+      "name": "Live and test Stripe PSPs on one account each settle their own webhook endpoint and refresh from their own credentials"
+    },
+    {
+      "id": "OR-J06-S11",
+      "journey": "J06",
+      "name": "One unmapped price with many parked subscriptions is one finding listing them all, and one alert"
+    },
+    {
+      "id": "OR-J06-S12",
+      "journey": "J06",
+      "name": "An ended subscription raises nothing and leaves its cause's finding"
+    },
+    {
+      "id": "OR-J06-S121",
+      "journey": "J06",
+      "name": "Clearing a record while it is raised again, and moving records between two causes in opposite directions, never deadlock: every path locks the finding first"
+    },
+    {
+      "id": "OR-J06-S122",
+      "journey": "J06",
+      "name": "Records that are each their own finding alert once per type and PSP while one stays open; with none open, the next alerts"
+    },
+    {
+      "id": "OR-J06-S123",
+      "journey": "J06",
+      "name": "An alert states its finding's own severity: a high finding is emailed as high, not critical"
+    },
+    {
+      "id": "OR-J06-S124",
+      "journey": "J06",
+      "name": "A dismissed record needs no addressing: the same subject seen again raises nothing while another subject raises as usual; a dismissed proposal returns only on other evidence"
+    },
+    {
+      "id": "OR-J06-S125",
+      "journey": "J06",
+      "name": "An alert its channel cannot deliver (no email sender) raises life.alerts.undeliverable and waits for the channel; once a sender is wired it is delivered once and the finding clears"
+    },
+    {
+      "id": "OR-J06-S126",
+      "journey": "J06",
+      "name": "A charge after cancellation is one finding keyed by its payment: a provider's is a refund proposal with its change; the engine's own is a life.charge_after_cancel issue the bell counts, closed when its refund completes"
+    },
+    {
+      "id": "OR-J06-S127",
+      "journey": "J06",
+      "name": "A provider charge after cancellation that is not recorded yet alerts through its critical record-charge proposal; approving it records the charge and raises its refund proposal keyed by the payment"
+    },
+    {
+      "id": "OR-J06-S128",
+      "journey": "J06",
+      "name": "A PSP disarmed as a duplicate gateway account and re-armed once it no longer duplicates another clears its duplicate finding"
+    },
+    {
+      "id": "OR-J06-S129",
+      "journey": "J06",
+      "name": "A record graver than its group's (type and PSP) alert alerts again, one as grave does not, and records first seen together alert once at the gravest"
+    },
+    {
+      "id": "OR-J06-S13",
+      "journey": "J06",
+      "name": "A finding that closed and opens again is a new episode and alerts again"
+    },
+    {
+      "id": "OR-J06-S130",
+      "journey": "J06",
+      "name": "A delivery whose retries run out raises life.alerts.undeliverable and waits for its channel; its next try once the channel recovers sends it and clears the finding"
+    },
+    {
+      "id": "OR-J06-S131",
+      "journey": "J06",
+      "name": "A merchant document refused in Vault keeps serving its last good version, names the refused revision, and an edit with or without the served revision replaces it"
+    },
+    {
+      "id": "OR-J06-S132",
+      "journey": "J06",
+      "name": "A process starting while Vault holds refused merchant and PSP documents serves its last good alert email, alert webhooks and PSP from Vault history"
+    },
+    {
+      "id": "OR-J06-S133",
+      "journey": "J06",
+      "name": "A PSP document added to Vault that does not decode opens its not-served finding and is logged on a running engine's reload, and deleting it closes the finding"
+    },
+    {
+      "id": "OR-J06-S134",
+      "journey": "J06",
+      "name": "Concurrent configuration and alert-webhook edits without a revision all succeed and keep every change, while edits naming the same revision have one winner and four revision mismatches"
+    },
+    {
+      "id": "OR-J06-S135",
+      "journey": "J06",
+      "name": "A day setting above 3650 days is refused with invalid_param and changes nothing; 3650 is accepted"
+    },
+    {
+      "id": "OR-J06-S136",
+      "journey": "J06",
+      "name": "Configuration edits never count against the destructive-action breaker: 30 alert-email edits in an hour all succeed, record no destructive action and open no hold, and the merchant's customer cancels stay admitted"
+    },
+    {
+      "id": "OR-J06-S137",
+      "journey": "J06",
+      "name": "Past 120 configuration edits through the API in an hour, further configuration edits are refused 429 with Retry-After and nothing is written, while the other merchant and non-configuration writes are unaffected, and an hour later edits succeed again"
+    },
+    {
+      "id": "OR-J06-S138",
+      "journey": "J06",
+      "name": "An explicit null clears a profile field and an omitted one is kept"
+    },
+    {
+      "id": "OR-J06-S139",
+      "journey": "J06",
+      "name": "Retrying an alert-webhook create with the same Idempotency-Key returns the first webhook and creates no second; the same key with other terms is refused idempotency_key_reused"
+    },
+    {
+      "id": "OR-J06-S140",
+      "journey": "J06",
+      "name": "A local CLI configuration write against Vault is recorded as the CLI's and the running engine serves it at once"
+    },
+    {
+      "id": "OR-J06-S141",
+      "journey": "J06",
+      "name": "With Vault unreachable, a configuration edit and an alert-webhook create answer 503 service_unavailable with Retry-After within the write bound, reads keep answering from memory, and edits work again once Vault answers"
+    },
+    {
+      "id": "OR-J06-S142",
+      "journey": "J06",
+      "name": "A restart never serves a version from Vault history that a reload would refuse: a PSP version naming another merchant's account is skipped for the newest version that passes, and a PSP with no passing version stays unserved with its finding open"
+    },
+    {
+      "id": "OR-J06-S14",
+      "journey": "J06",
+      "name": "A threshold finding flapping within a day alerts once"
+    },
+    {
+      "id": "OR-J06-S15",
+      "journey": "J06",
+      "name": "The bell counts findings, not records, and no informational one"
+    },
+    {
+      "id": "OR-J06-S16",
+      "journey": "J06",
+      "name": "Acknowledging or snoozing holds an episode; a new episode needs its own"
+    },
+    {
+      "id": "OR-J06-S21",
+      "journey": "J06",
+      "name": "New checkouts route only to PSPs that take new payments: a new PSP starts off, a rail resolves to its one account that is on, none on refuses, and the payment page lists the others unrouted"
     },
     {
       "id": "OR-J12-S08",
@@ -1739,34 +1953,34 @@
       "name": "A provider answer no attempt can read fails the import after five attempts with its error, deletable"
     },
     {
-      "id": "OR-J38-S42",
+      "id": "OR-J38-S14",
       "journey": "J38",
-      "name": "An NMI import lands each schedule in its mapped price's currency, NMI's decimal read exactly (1000.00 as 1000 JPY, 12.50 as 12.50 EUR); an amount not exact in that currency or a plan with no price stays blocked; a book's schedule in another currency than its price's is refused"
+      "name": "A Stripe subscription that ended before the import lands canceled at its ended_at for its cancellation reason, with every invoice it paid"
+    },
+    {
+      "id": "OR-J38-S15",
+      "journey": "J38",
+      "name": "A CCBill member who left lands canceled from its signup to its expiry, voluntary when it canceled, with its rebills, priced by its signup when it never rebilled"
+    },
+    {
+      "id": "OR-J38-S16",
+      "journey": "J38",
+      "name": "A paused NMI schedule lands live, paid through its next billing date, with no end or churn: NMI may resume it and a read of it decides"
     },
     {
       "id": "OR-J38-S30",
       "journey": "J38",
-      "name": "A person pulls a PSP from the console, which shows the pull's phases to pulled; one record is linked by hand, the unmapped plan mapped as an archived price, and two applies land each subscription once, no provider write; the price page's Verify reads the provider price's verification"
-    },
-    {
-      "id": "OR-J38-S31",
-      "journey": "J38",
-      "name": "A 150-row mappings CSV goes out in two requests and deletes one mapping; re-link links by rule; a CCBill subscription two prices match lands on the price a person picks"
-    },
-    {
-      "id": "OR-J38-S32",
-      "journey": "J38",
-      "name": "After a reconcile and Apply the console groups the open proposal; approving the access-ending change is held, dismissing needs notes, a stale approval answers already resolved; a pull finding offers Review, not Resolve"
+      "name": "A person pulls a PSP from the console, which shows the pull's phases to pulled; one record is linked by hand, the unmapped plan mapped from its product's node in the catalog as an archived price, and two applies land each subscription once, no provider write; the price page's Verify reads the provider price's verification"
     },
     {
       "id": "OR-J38-S33",
       "journey": "J38",
-      "name": "An unmapped price's finding routes to provider prices; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
+      "name": "An unmapped price's finding links to its Map dialog on the catalog and offers Dismiss, never Resolve; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
     },
     {
       "id": "OR-J38-S34",
       "journey": "J38",
-      "name": "A refused pull shows its credentials error and settings link with no records; a configuration reader sees every console page with no action and writes nothing; Map needs catalog manage"
+      "name": "A refused pull shows its credentials error and settings link with no records; a configuration reader sees every console page with no action and writes nothing; Map on an import's plans needs catalog manage"
     },
     {
       "id": "OR-J15-S08",
@@ -1796,7 +2010,7 @@
     {
       "id": "OR-J15-S13",
       "journey": "J15",
-      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids"
+      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids; its queued read owns it: no Verifier read, no unresolved bill"
     },
     {
       "id": "OR-J15-S14",
@@ -1814,6 +2028,11 @@
       "name": "Parked subscriptions list newest first by PSP, reason and release, paged, for merchant configuration readers only"
     },
     {
+      "id": "OR-J15-S120",
+      "journey": "J15",
+      "name": "An unmapped plan's parked subscriptions list by its PSP and plan (price_ref), the list behind its issue; a plan without its PSP is refused"
+    },
+    {
       "id": "OR-J15-S17",
       "journey": "J15",
       "name": "With no import yet, an unlinked Stripe subscription parks with its high finding, and linking its customer lands it at once and resolves the finding"
@@ -1826,7 +2045,7 @@
     {
       "id": "OR-J15-S19",
       "journey": "J15",
-      "name": "A held NMI subscription ends only when NMI answers E_NOT_FOUND; E_ROUTE_NOT_FOUND fails its converge, which retries with access intact"
+      "name": "A held NMI subscription ends only on its schedule's deletion tombstone: a route 404 retries, and NMI's E_NOT_FOUND, which says it never held the id under this key, ends nothing"
     },
     {
       "id": "OR-J15-S20",
@@ -1839,36 +2058,6 @@
       "name": "Only an import that is pulling, or stages a subscription unlanded, owns it: before any import and after a failed one its park raises a finding, a pulling import resolves it, and that pull failing wakes the park to raise it again"
     },
     {
-      "id": "OR-J38-S20",
-      "journey": "J38",
-      "name": "A manual reconcile stages what OpenRails does not hold, proposes every difference in what it holds and lands nothing until a person applies"
-    },
-    {
-      "id": "OR-J38-S21",
-      "journey": "J38",
-      "name": "A pull after a host's legacy book corrects price, schedule and start; ending access waits for a person"
-    },
-    {
-      "id": "OR-J38-S22",
-      "journey": "J38",
-      "name": "A host's legacy book after a pull skips provider rows; a webhook converge hands a host row to the provider"
-    },
-    {
-      "id": "OR-J38-S23",
-      "journey": "J38",
-      "name": "A host row landed after the pull is held and corrected at Apply, never landed twice"
-    },
-    {
-      "id": "OR-J38-S24",
-      "journey": "J38",
-      "name": "A row that moved after the roster read gets no state proposal and says so; its money facts are still proposed"
-    },
-    {
-      "id": "OR-J38-S25",
-      "journey": "J38",
-      "name": "A paid Stripe move to another product's price is proposed and waits for a person; an unpaid one proposes nothing"
-    },
-    {
       "id": "OR-J38-S26",
       "journey": "J38",
       "name": "An NMI roster implausibly small against the live book fails the import and raises nothing"
@@ -1877,21 +2066,6 @@
       "id": "OR-J38-S27",
       "journey": "J38",
       "name": "Only a person or the in-process host approves, dismisses or applies; approve is idempotent per key; one import per PSP in flight; a superseded import is not linked or applied"
-    },
-    {
-      "id": "OR-J38-S28",
-      "journey": "J38",
-      "name": "A dismissed correction stays dismissed while the provider only moves its period, and an Apply never approves it"
-    },
-    {
-      "id": "OR-J38-S29",
-      "journey": "J38",
-      "name": "An operator refresh between a pull and its Apply leaves the pull's proposals untouched"
-    },
-    {
-      "id": "OR-J38-S71",
-      "journey": "J38",
-      "name": "Proposal cancellations spend the actor allowance per affected subscription and a replay spends nothing"
     },
     {
       "id": "OR-J38-S72",
@@ -1911,7 +2085,7 @@
     {
       "id": "OR-J38-S35",
       "journey": "J38",
-      "name": "A correction adopts an ended row's cancel kind and date from the provider at Apply, never into or out of a chargeback and never for an unpaid Stripe subscription; status, period and access stay byte-identical and the provider sees no write"
+      "name": "A Stripe end a read finds is recorded as Stripe states it, for every rail: a member's cancel as the user's, a dispute's end as a chargeback (access ended at once), each decided when the provider says; an unpaid subscription Stripe has not ended keeps OpenRails' own end, a book's chargeback stands, and a later pull proposes no correction and writes nothing"
     },
     {
       "id": "OR-J38-S36",
@@ -1922,11 +2096,6 @@
       "id": "OR-J38-S37",
       "journey": "J38",
       "name": "CCBill webhooks naming a 19-digit id apply to the legacy row stored without its leading zero, which takes the provider's spelling; another number matches nothing"
-    },
-    {
-      "id": "OR-J38-S38",
-      "journey": "J38",
-      "name": "A CCBill DataLink import holds and respells a legacy row stored without the leading zero, and links through a zero-dropped legacy mapping"
     },
     {
       "id": "OR-J38-S39",
@@ -1944,9 +2113,19 @@
       "name": "A CCBill sale that arrives after its lapsed page's invoice was paid by card is recorded once against the invoice as a payment held for refund, with a late-payment finding to refund it at CCBill and a repair to cancel its CCBill subscription; it grants nothing, the card keeps paying the invoice, the card is never refunded, and a replay changes nothing"
     },
     {
+      "id": "OR-J38-S51",
+      "journey": "J38",
+      "name": "A second CCBill sale on an invoice that closed (canceled or expired) holding an earlier late sale is recorded once and held for refund beside it, with its own late-payment finding and repair to cancel its CCBill subscription; it is not refused as a duplicate and grants nothing"
+    },
+    {
+      "id": "OR-J38-S52",
+      "journey": "J38",
+      "name": "A card challenge answered after its invoice was canceled, and after a lapsed CCBill page's sale was held on it or completed it, is recorded once against the invoice and held for refund beside that sale, its full refund queued with a late-payment finding; it is not refused as a duplicate, grants nothing, and the sale still holds the invoice"
+    },
+    {
       "id": "OR-J38-S41",
       "journey": "J38",
-      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut and names PSPs by key; staff lists name the customer and plan, and still list by id with the directory down; customer controls find a customer by name and offer its currencies; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
+      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
     },
     {
       "id": "OR-J38-S85",
@@ -1956,27 +2135,32 @@
     {
       "id": "OR-J38-S75",
       "journey": "J38",
-      "name": "A subscription end the provider confirmed is stored as the provider's: read back, a later renewal is kept for refund review and does not reopen it"
+      "name": "A host book's terminated end is no provider's word: it lands expired, and a later renewal the provider reports makes it live again"
     },
     {
       "id": "OR-J38-S79",
       "journey": "J38",
-      "name": "A CCBill cancel the pull lands is a lapse, and the member's reactivation and rebill restore access"
+      "name": "A CCBill cancel the pull lands, dated after the paid time ran out, is of unknown reason (it may be the failed rebill's), dated by CCBill's cancel date, and CCBill's next rebill restores access"
     },
     {
       "id": "OR-J38-S80",
       "journey": "J38",
-      "name": "A CCBill Cancellation is a lapse: a reactivation inside the paid period resumes it, and a late rebill past it restores it"
+      "name": "A CCBill Cancellation CCBill dates inside the paid period is its member's: a reactivation inside the paid period resumes it, and a late rebill past it is recorded without restoring it"
+    },
+    {
+      "id": "OR-J38-S110",
+      "journey": "J38",
+      "name": "A member who reactivates at CCBill after the paid time ran out is raised, then restored by CCBill's next rebill, which closes the finding"
     },
     {
       "id": "OR-J38-S81",
       "journey": "J38",
-      "name": "A failed-rebill cancel on a provider's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
+      "name": "A failed-rebill cancel on a member's or a chargeback's end keeps its kind, and a later rebill restores neither"
     },
     {
       "id": "OR-J22-S06",
       "journey": "J22",
-      "name": "A lapsed lot stays in the balance until its watch, arrears included, expires it"
+      "name": "The expiry pass posts a lapsed credit lot on an arrears account"
     },
     {
       "id": "OR-J29-S08",
@@ -2019,11 +2203,6 @@
       "name": "With the destructive switch off a spent Solana schedule waits past due with access"
     },
     {
-      "id": "OR-J34-S40",
-      "journey": "J34",
-      "name": "A billing import, by the host or staff, cancels only through the destructive switch, the PSP cancellation cap and an admission on the merchant's budget recording its actor"
-    },
-    {
       "id": "OR-J34-S41",
       "journey": "J34",
       "name": "An archive exports right after a catalog edit: a completed action or an ordinary edit never bars it"
@@ -2039,29 +2218,54 @@
       "name": "A restore waits a day, by the deployment's clock, after a prune that can still be undone"
     },
     {
+      "id": "OR-J34-S44",
+      "journey": "J34",
+      "name": "A provider-owned subscription of a product the customer holds lands beside it, unverified until its read, with the rest of the book"
+    },
+    {
       "id": "OR-J34-S34",
       "journey": "J34",
-      "name": "A staff card removal is a staff admission and spends no customer-action budget"
-    },
-    {
-      "id": "OR-J34-S35",
-      "journey": "J34",
-      "name": "A declined charge that spends dunning in a billing import is an admitted cancel, held while the switch is off"
-    },
-    {
-      "id": "OR-J34-S36",
-      "journey": "J34",
-      "name": "A lost admission answer leaves no action spending the budget"
+      "name": "A card removal counts once against the merchant's quota whoever asks: a staff removal as its admitted action, a customer's own as its operation; the next past the quota is refused"
     },
     {
       "id": "OR-J34-S37",
       "journey": "J34",
-      "name": "A merchant's books land one at a time"
+      "name": "A merchant's books land one at a time: a second waits on the first and then skips what it landed"
     },
     {
-      "id": "OR-J34-S38",
+      "id": "OR-J34-S45",
       "journey": "J34",
-      "name": "An abandon waiting on its actions stalls no other admission"
+      "name": "A burst of customers' own cancels past the merchant's hourly quota is refused 429 with Retry-After and trips the merchant's breaker once: one merchant-scope trip naming the triggering customer and target, one critical finding, one host event and one operator alert; another merchant is untouched"
+    },
+    {
+      "id": "OR-J34-S46",
+      "journey": "J34",
+      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened and refuses a merchant still under its own quota"
+    },
+    {
+      "id": "OR-J34-S47",
+      "journey": "J34",
+      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, then runs once after the trip ends"
+    },
+    {
+      "id": "OR-J34-S48",
+      "journey": "J34",
+      "name": "A trip ends by itself once its window rolls back under quota: the next action is admitted, the trip ends with no person, its finding resolves and the host hears it cleared; a reset of the ended trip answers 409"
+    },
+    {
+      "id": "OR-J34-S49",
+      "journey": "J34",
+      "name": "A merchant's trip is reset only by a person holding merchant:config:manage other than the one who tripped it, never by an application or delegation; a deployment's trip only by root:admin-rate-limits:unlock; a reset restarts the scope's windows"
+    },
+    {
+      "id": "OR-J34-S50",
+      "journey": "J34",
+      "name": "A day's ordinary churn, a price change's burst of customer cancels included, within the quotas its active customers allow is admitted with no trip or finding; the day's quota is exactly what they allow"
+    },
+    {
+      "id": "OR-J34-S51",
+      "journey": "J34",
+      "name": "Concurrent customer cancels at the edge of the merchant's quota admit exactly what fits: the rest are refused 429, only the admitted take effect, and one trip opens"
     },
     {
       "id": "OR-J16-S30",
@@ -2071,7 +2275,7 @@
     {
       "id": "OR-J16-S31",
       "journey": "J16",
-      "name": "Held awaiting-method expiry leaves the due pass until its recheck"
+      "name": "A held awaiting-method expiry is taken again by every pass, and one held a day past its due day is reported a day overdue"
     },
     {
       "id": "OR-J16-S32",
@@ -2121,7 +2325,7 @@
     {
       "id": "OR-J15-S30",
       "journey": "J15",
-      "name": "Rebill watch backs off a failing provider probe"
+      "name": "A failed NMI verification read waits for the hourly verification retry"
     },
     {
       "id": "OR-J26-S30",
@@ -2132,6 +2336,11 @@
       "id": "OR-J12-S30",
       "journey": "J12",
       "name": "Marked cards never starve a planned ahead-of-renewal check"
+    },
+    {
+      "id": "OR-J12-S31",
+      "journey": "J12",
+      "name": "A card that still expires before its subscription's renewal a week before it asks its member for another card once that paid period; a card valid through the renewal asks nothing"
     },
     {
       "id": "OR-J12-S12",
@@ -2146,7 +2355,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before a provider sees it"
+      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",
@@ -2172,6 +2381,31 @@
       "id": "OR-J12-S19",
       "journey": "J12",
       "name": "A merchant whose billing fields hide country and postal code saves and charges a card without either, and drops either one sent before NMI or storage sees it"
+    },
+    {
+      "id": "OR-J12-S20",
+      "journey": "J12",
+      "name": "NMI's Account Updater summary naming a vault card or its schedule rereads the vault: a schedule awaiting a new card after an expired-card decline resumes, and its retry is collected on the reissued card"
+    },
+    {
+      "id": "OR-J12-S21",
+      "journey": "J12",
+      "name": "NMI's closed-account and contact-customer summaries close or flag the named card and ask the customer for another; the subscription is never canceled, and a redelivery changes nothing"
+    },
+    {
+      "id": "OR-J12-S22",
+      "journey": "J12",
+      "name": "An NMI schedule whose card the updater closed or flagged, and which NMI therefore paused, waits for another card once its renewal goes uncharged past NMI's rebill deadline: awaiting_method, nothing charged, the customer asked"
+    },
+    {
+      "id": "OR-J12-S23",
+      "journey": "J12",
+      "name": "The purchase rate limit counts an IPv6 client by its /64, the block one subscriber is given: fresh addresses in one /64 share its limit, and another /64 has its own"
+    },
+    {
+      "id": "OR-J12-S24",
+      "journey": "J12",
+      "name": "A card PSP stores the cards it takes where its card storage names, the hosted vault only where the deployment has one, and a change moves no saved card"
     },
     {
       "id": "OR-J06-S30",
@@ -2226,12 +2460,37 @@
     {
       "id": "OR-J22-S50",
       "journey": "J22",
-      "name": "A lapsed lot counts in the balance and its views until its look expires it"
+      "name": "A lapsed lot counts in the balance and its views until expiry posts"
     },
     {
       "id": "OR-J22-S51",
       "journey": "J22",
       "name": "A refund the provider refuses gives back the credit it took off the balance, its money never left deferral"
+    },
+    {
+      "id": "OR-J22-S52",
+      "journey": "J22",
+      "name": "A refund refused after its lot lapsed expires the credit it gives back, and its money breaks"
+    },
+    {
+      "id": "OR-J22-S54",
+      "journey": "J22",
+      "name": "A grant that has already expired or overflows the ledger is refused as invalid; an identical replay after its expiry still replays"
+    },
+    {
+      "id": "OR-J22-S55",
+      "journey": "J22",
+      "name": "A refused whole-pack refund of an arrears customer still expires at its lapse"
+    },
+    {
+      "id": "OR-J22-S56",
+      "journey": "J22",
+      "name": "A refund settling for less than it withdrew after the lapse retires the difference"
+    },
+    {
+      "id": "OR-J22-S57",
+      "journey": "J22",
+      "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
     },
     {
       "id": "OR-J26-S54",
@@ -2329,16 +2588,6 @@
       "name": "A pull the old Solana subscription refuses while its plan change is pending cancels nothing"
     },
     {
-      "id": "OR-J21-S60",
-      "journey": "J21",
-      "name": "An import queues, with its own commit, the one read of the charges it attributed"
-    },
-    {
-      "id": "OR-J21-S61",
-      "journey": "J21",
-      "name": "An imported purchase line whose list total leaves int64 is refused without a payment"
-    },
-    {
       "id": "OR-J06-S60",
       "journey": "J06",
       "name": "A boot reconciles a Stripe webhook endpoint only when its configuration changed"
@@ -2347,11 +2596,6 @@
       "id": "OR-J06-S61",
       "journey": "J06",
       "name": "A superseded Stripe webhook endpoint is retired by the pass scheduled at its deadline"
-    },
-    {
-      "id": "OR-J06-S62",
-      "journey": "J06",
-      "name": "An unresolved undeclared account alerts its operator again once a day"
     },
     {
       "id": "OR-J06-S63",
@@ -2396,7 +2640,7 @@
     {
       "id": "OR-J06-S71",
       "journey": "J06",
-      "name": "Distinct repairs of one transaction alert separately"
+      "name": "Repairs of one cause are one finding with each repair a record of it, and one alert"
     },
     {
       "id": "OR-J14-S70",
@@ -2411,17 +2655,17 @@
     {
       "id": "OR-J16-S71",
       "journey": "J16",
-      "name": "An overdue provider-billed renewal is asked by id from the due pass before the rebill watch reads NMI"
+      "name": "An overdue NMI renewal is unverified by the due pass before NMI is read"
     },
     {
-      "id": "OR-J16-S54",
+      "id": "OR-J16-S72",
       "journey": "J16",
-      "name": "A provider-declared failure inside the merchant's longer dunning schedule stays in dunning: converge reads the subscription's case policy, not the built-in window"
+      "name": "A Stripe or CCBill renewal unpaid a day past its period stays active; two days past, it is unverified with access kept"
     },
     {
-      "id": "OR-J16-S55",
+      "id": "OR-J16-S75",
       "journey": "J16",
-      "name": "A provider-declared failure is judged by its own cycle's window: past a weekly schedule's, it is not dunned however long the monthly window is"
+      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing, imported paid through its first month (a claim), is verified with every invoice Stripe collected recorded: its record names only the latest, so the verifier reads its history since its period ended; the row is active with access"
     },
     {
       "id": "OR-J16-S56",
@@ -2436,7 +2680,7 @@
     {
       "id": "OR-J15-S70",
       "journey": "J15",
-      "name": "An NMI renewal the probe cannot settle is read by id once its grace passes"
+      "name": "An NMI renewal unpaid a day past its period is unverified by the due pass, access kept"
     },
     {
       "id": "OR-J15-S72",
@@ -2469,19 +2713,19 @@
       "name": "A provider operation that ended without an explicit decline stays an abandoned-operation finding; only a decline raises none and closes an open one"
     },
     {
+      "id": "OR-J29-S74",
+      "journey": "J29",
+      "name": "A card deletion held by write posture stays with a person"
+    },
+    {
       "id": "OR-J04-S70",
       "journey": "J04",
       "name": "The hourly health pass raises held engine renewals and closes them once attempted"
     },
     {
-      "id": "OR-J04-S71",
-      "journey": "J04",
-      "name": "An NMI history read that fails fails its own job, never the billing pass, and stays due; the next hour's job reads it and is due again a day later"
-    },
-    {
       "id": "OR-J27-S10",
       "journey": "J27",
-      "name": "Imported admin grant windows change at the evidence horizon and replay without extra history"
+      "name": "Imported comp windows change from when each book lands, end by source id, and replay without extra history"
     },
     {
       "id": "OR-J27-S11",
@@ -2514,6 +2758,16 @@
       "name": "Exact checks and prefix pages stay on their indexes for a customer holding 10,000 of 40,000 products"
     },
     {
+      "id": "OR-J27-S19",
+      "journey": "J27",
+      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+    },
+    {
+      "id": "OR-J27-S20",
+      "journey": "J27",
+      "name": "A window of a subscription that still bills, its period's or its renewal grace's, cannot be revoked alone (resource_conflict): canceling the subscription with its access revoked ends access and billing at once, and no later pass charges it or grants its grace again"
+    },
+    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
@@ -2531,7 +2785,7 @@
     {
       "id": "OR-J04-S45",
       "journey": "J04",
-      "name": "A delinquency grace end is evaluated by the next hourly billing pass, the same day"
+      "name": "A delinquency grace end is read at once from the invoice and told by the next hourly billing pass, the same day, dated at the grace end"
     },
     {
       "id": "OR-J04-S46",
@@ -2556,17 +2810,17 @@
     {
       "id": "OR-J25-S40",
       "journey": "J25",
-      "name": "Usage, a revocation or a lapse that takes a balance to its line queues the balance's look and its notice lands within seconds"
+      "name": "A deduction or expiry crossing a line records an alert with its balance change"
     },
     {
       "id": "OR-J25-S41",
       "journey": "J25",
-      "name": "Usage that leaves a balance above its line queues no look"
+      "name": "Usage that leaves a balance above its line records no alert"
     },
     {
       "id": "OR-J25-S42",
       "journey": "J25",
-      "name": "A balance look that fails leaves its watch due and the next billing pass delivers its notice"
+      "name": "An alert write failure rolls back the deduction"
     },
     {
       "id": "OR-J37-S70",
@@ -2586,7 +2840,7 @@
     {
       "id": "OR-J08-S71",
       "journey": "J08",
-      "name": "An open invoice past its expiry reads expired, without next action or payment options, in every read and list, and cannot be canceled"
+      "name": "An open purchase past its expiry reads expired, without next action or payment options, in every read and the merchant's lists, leaves the customer's own list, and cannot be canceled"
     },
     {
       "id": "OR-J12-S70",
@@ -2611,7 +2865,7 @@
     {
       "id": "OR-J04-S37",
       "journey": "J04",
-      "name": "An invoice expiry backlog past one batch is expired by one billing pass"
+      "name": "A purchase expiry backlog past one batch is expired by one billing pass"
     },
     {
       "id": "OR-J04-S38",
@@ -2651,17 +2905,42 @@
     {
       "id": "OR-J25-S37",
       "journey": "J25",
-      "name": "A billing pass that waited behind a balance's look leaves the watch that look moved on"
+      "name": "Funding supersedes an earlier projected low-balance deadline"
     },
     {
       "id": "OR-J25-S43",
       "journey": "J25",
-      "name": "While ClickHouse is out of reach a balance look at a customer without pending usage expires its lapsed lot"
+      "name": "Credit expiry settles a lot with no pending usage while ClickHouse is out of reach"
+    },
+    {
+      "id": "OR-J25-S44",
+      "journey": "J25",
+      "name": "A refund that empties a balance tells the host and the customer; a lapse tells the customer its credits expired"
     },
     {
       "id": "OR-J29-S37",
       "journey": "J29",
       "name": "A provider operation scheduled ahead is no stuck finding however long ago it was queued; one a day past its attempt, or parked or failing for a day, is"
+    },
+    {
+      "id": "OR-J29-S75",
+      "journey": "J29",
+      "name": "A staff revoke of a customer's last window tells them once at the revoke and files no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S76",
+      "journey": "J29",
+      "name": "A timed grant that lapses is told by the hourly pass as its normal send, with no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S77",
+      "journey": "J29",
+      "name": "A subscription end whose notice went missing is still found and told once by the notify pass"
+    },
+    {
+      "id": "OR-J29-S78",
+      "journey": "J29",
+      "name": "A staff revoke dated ahead is told once by the pass when it takes effect with no missing-notice finding; one dated past the 30-day lookback tells nothing"
     },
     {
       "id": "OR-J18-S06",
@@ -2677,6 +2956,16 @@
       "id": "OR-J18-S08",
       "journey": "J18",
       "name": "An upgrade leaves ended paid periods unrevoked without excess grant effects"
+    },
+    {
+      "id": "OR-J18-S09",
+      "journey": "J18",
+      "name": "A partial refund that keeps access shrinks the upgrade credit to the share the customer kept"
+    },
+    {
+      "id": "OR-J18-S10",
+      "journey": "J18",
+      "name": "A partial refund of an NMI-run renewal shrinks the legacy NMI upgrade credit to the share the customer kept"
     },
     {
       "id": "OR-J19-S07",
@@ -2706,7 +2995,7 @@
     {
       "id": "OR-J22-S10",
       "journey": "J22",
-      "name": "A credit lot's view equals its ledger counters after spend, expiry, revocation, refund and restore, and the ledger audit names a lot whose counters drift"
+      "name": "A credit lot's view equals its ledger counters after spend, expiry, refund and restore, and the ledger audit names a lot whose counters drift"
     },
     {
       "id": "OR-J22-S11",
@@ -2781,7 +3070,7 @@
     {
       "id": "OR-J42-S02",
       "journey": "J42",
-      "name": "A cancellation at period end is scheduled churn with MRR unchanged; a resume reverses it; its end churns, dated at the end"
+      "name": "A cancellation at period end shows its scheduled churn on the subscription and in the scheduled-change filter, its MRR unchanged; a resume clears both"
     },
     {
       "id": "OR-J42-S03",
@@ -2796,12 +3085,12 @@
     {
       "id": "OR-J42-S05",
       "journey": "J42",
-      "name": "A CCBill upgrade replacing its subscription nets to one expansion; an imported subscription opens MRR rather than counting as new"
+      "name": "A CCBill upgrade replacing its subscription nets to one expansion"
     },
     {
       "id": "OR-J42-S06",
       "journey": "J42",
-      "name": "MRR at a past local day's start, across a daylight-saving change, read from 15-minute buckets equals its movements; with sequential scans off each report read, the scheduled ones included, and the due read still plan on an index"
+      "name": "MRR as a past local day ends (the read's instant for the day in progress), across a daylight-saving change, is the movements before it, the day named by its start, and the metrics read the day's movements in the merchant's zone"
     },
     {
       "id": "OR-J42-S07",
@@ -2811,12 +3100,7 @@
     {
       "id": "OR-J42-S08",
       "journey": "J42",
-      "name": "A prune is a correction, not churn, and supersedes the pruned subscription's scheduled churn; undoing it is a correction back that schedules the churn again"
-    },
-    {
-      "id": "OR-J42-S09",
-      "journey": "J42",
-      "name": "A bulk import of over a thousand subscriptions in one transaction settles once: reads of subscription_mrr grow with the book, not its square"
+      "name": "A prune is a correction, not churn, and removes the pruned subscription's scheduled churn; undoing it is a correction back that writes the churn again"
     },
     {
       "id": "OR-J42-S11",
@@ -2831,67 +3115,102 @@
     {
       "id": "OR-J42-S13",
       "journey": "J42",
-      "name": "A card that expires before the renewal it pays for enters at risk on the period change that passes its expiry and leaves when the account updater refreshes it"
+      "name": "A card that expires before the renewal it pays for puts the subscription's MRR at risk now, read from state with no job and no case; a new expiry clears it at once, and no past read holds it"
     },
     {
       "id": "OR-J42-S14",
       "journey": "J42",
-      "name": "A provider subscription OpenRails could not confirm is at risk while unverified and recovered when a read verifies its renewal"
+      "name": "A provider subscription a read could not confirm is at risk while unverified and unconfirmed, and recovered when a read verifies its renewal; awaiting its provider's read it is not at risk"
     },
     {
       "id": "OR-J42-S15",
       "journey": "J42",
-      "name": "Usage delinquency puts the customer's subscription MRR in the currency at risk with the overdue amount beside it; paying the debt recovers it"
-    },
-    {
-      "id": "OR-J42-S16",
-      "journey": "J42",
-      "name": "The risk drain holds a customer's subscriptions while an NMI decline for the same customer queues it and waits: both commit, and the decline, queued after the claim, is re-evaluated by the next drain"
+      "name": "Usage delinquency puts the customer's subscription MRR in the currency at risk now, read from state with no case; paying the debt clears it"
     },
     {
       "id": "OR-J42-S17",
       "journey": "J42",
-      "name": "A subscription at risk canceled at period end keeps its case open while it adds MRR; a resume continues the same case; canceled again, the end closes it churned, voluntary, once, at the end"
+      "name": "A past-due Stripe subscription canceled by its customer is ended at Stripe now, adds its MRR and stays at risk until its period end, its case written closed churned, voluntary, at the end, none of it changed by Stripe ending it; a resume is refused and the end closes the case with nothing run"
     },
     {
       "id": "OR-J42-S18",
       "journey": "J42",
-      "name": "A new default card that expires before the renewal puts the subscription following the default at risk through the queued change; an NMI schedule naming no card of its own is never at risk on the default"
+      "name": "A new default card that expires before the renewal puts the subscription following the default at risk at once, read from state; an NMI schedule naming no card of its own is never at risk on the default"
     },
     {
       "id": "OR-J42-S19",
       "journey": "J42",
-      "name": "An upgrade of a subscription at risk closes its case superseded, counted in no recovery rate, and its replacement opens its own case"
+      "name": "An upgrade of a subscription whose card expires before the renewal moves its at-risk MRR to the replacement, read from state, with no case for the card and no recovery rate"
     },
     {
       "id": "OR-J42-S21",
       "journey": "J42",
-      "name": "A merchant archive carries an open risk case, its episodes and at-risk MRR; the restore queues every customer with MRR, whom the target's drain re-evaluates"
-    },
-    {
-      "id": "OR-J42-S22",
-      "journey": "J42",
-      "name": "A customer whose risk evaluation fails alone is set aside with an mrr.risk.evaluation_failed finding while the rest of the merchant drains; set aside, it is skipped; a later evaluation takes its changes and closes the finding"
+      "name": "A merchant archive carries an open risk case and its episodes: the restore reads the same at-risk MRR now and at a past instant"
     },
     {
       "id": "OR-J42-S23",
       "journey": "J42",
-      "name": "A subscription at risk for its card, canceled at period end, still reads its card: a new expiry clears card_expiring and the case closes recovered"
+      "name": "A subscription whose card expires, canceled at period end, is at risk for the card until a new expiry clears it at once, with no case"
     },
     {
       "id": "OR-J42-S30",
       "journey": "J42",
-      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, in UTC and in a non-UTC zone, plans on indexes with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and a rollup kept by time is read by its time"
+      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, ending now and in the past, in UTC and in a non-UTC zone, reads with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and each movement, line, case and episode read is an index-only range scan bounded by its instant that runs once, never per edge; the checkout and card-testing measures read payment attempts bounded by their instant"
     },
     {
       "id": "OR-J42-S32",
       "journey": "J42",
-      "name": "MRR leaving a product, a currency and a customer settles: a customer's euro plan ends while its dollar plan stays (it stays one customer), another's only plan ends at once, and the first's last plan churns at its period's end through the billing pass's MRR scan; the product totals and the distinct customers fall to none and agree with their flows"
+      "name": "MRR leaving a product, a currency and a customer settles: a customer's euro plan ends while its dollar plan stays (it stays one customer), another's only plan ends at once, and the first's last plan churns at its period's end with nothing run; each product's MRR and the distinct customers fall to none"
     },
     {
       "id": "OR-J42-S33",
       "journey": "J42",
       "name": "A full refund that revokes access ends a subscription whose MRR counted its customer: the refund finalizes, its replay returns the same refund, and the customer leaves the distinct customers once, as one churn, with nothing below zero"
+    },
+    {
+      "id": "OR-J42-S34",
+      "journey": "J42",
+      "name": "A cancellation at period end is a churn movement written at the cancel and dated at the end: MRR holds until then, even read at an instant past it, and drops at the end with no job; a resume before the end removes it"
+    },
+    {
+      "id": "OR-J42-S35",
+      "journey": "J42",
+      "name": "An add-on bought before a cancellation's end turns that end's churn into contraction: the customer stays one, and no churn is read"
+    },
+    {
+      "id": "OR-J42-S36",
+      "journey": "J42",
+      "name": "At-risk MRR follows a change of the subscription's MRR during its case: past reads give the new amount after the change, the case's episodes end at the old amount and begin at the new, and the recovery rate counts the amount recovered"
+    },
+    {
+      "id": "OR-J42-S57",
+      "journey": "J42",
+      "name": "A subscription history a read of its provider writes from its stated start is the history its live changes wrote: the same movements, kinds, causes, levels, logos and instants, a cancel's end ahead scheduled"
+    },
+    {
+      "id": "OR-J42-S44",
+      "journey": "J42",
+      "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
+    },
+    {
+      "id": "OR-J42-S45",
+      "journey": "J42",
+      "name": "A stale PSP with data and no evidence reads a null known-through, never a zero instant: what it sums is unknown throughout and dated by no instant, a figure filtered to another PSP is known through that one's own date, and with none dated nothing is"
+    },
+    {
+      "id": "OR-J42-S46",
+      "journey": "J42",
+      "name": "With one PSP known through 24 days ago and another current, a total series is null from the stale date though the current PSP's renewal is known, MRR is never carried forward, the series filtered to the current PSP is complete with its renewal, and a figure (MRR, subscribers) is its last known value as of the stale date"
+    },
+    {
+      "id": "OR-J42-S47",
+      "journey": "J42",
+      "name": "With every PSP current, no figure is dated and no series point is missing"
+    },
+    {
+      "id": "OR-J42-S48",
+      "journey": "J42",
+      "name": "The console notes beside the range picker the one PSP that is out of date, with its known-through, cause, fix and what awaits it; charts draw its unknown part as missing, figures read as of its known-through, and no widget says incomplete"
     },
     {
       "id": "OR-J28-S09",
@@ -2922,6 +3241,11 @@
       "id": "OR-J38-S47",
       "journey": "J38",
       "name": "A CCBill cancellation whose webhook was missed, read from a paced day of transactions with no roster, cancels at the period end and keeps the time paid for"
+    },
+    {
+      "id": "OR-J38-S48",
+      "journey": "J38",
+      "name": "A CCBill notice for a subscription OpenRails does not hold answers 200 and changes nothing; a rebill for one keeps retrying and is booked once when the subscription lands"
     },
     {
       "id": "OR-J28-S11",
@@ -2959,6 +3283,16 @@
       "name": "Prune keeps a pending refund and a booked NMI chargeback"
     },
     {
+      "id": "OR-J15-S76",
+      "journey": "J15",
+      "name": "An overdue NMI schedule NMI no longer holds ends, and its cycle is missed as schedule_gone"
+    },
+    {
+      "id": "OR-J15-S79",
+      "journey": "J15",
+      "name": "A live PSP whose reads fail for a day is stale through its last read: the rows past its deadline keep their state, one awaiting it is not at risk, a warning past NMI's deadline is told once by event and email, and when it answers the catch-up records what the gap hid and tells it recovered"
+    },
+    {
       "id": "OR-J28-S13",
       "journey": "J28",
       "name": "A CCBill account another merchant archived, or holds only in the other money class, is declarable: only a current PSP of an unretired merchant in the same class holds it"
@@ -2979,6 +3313,11 @@
       "name": "A staff member grants a full batch of credit at once, one batch a minute; the merchant's own application is not metered"
     },
     {
+      "id": "OR-J22-S59",
+      "journey": "J22",
+      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
+    },
+    {
       "id": "OR-J39-S01",
       "journey": "J39",
       "name": "A paid one-off invoice sends one receipt: a replayed settlement queues no second message and a refused send is retried once"
@@ -2986,7 +3325,7 @@
     {
       "id": "OR-J39-S02",
       "journey": "J39",
-      "name": "A fact written inside a billing restore queues no customer message; the same fact outside one queues one"
+      "name": "A billing restore of a merchant whose source logged a customer message logs and queues none at the destination"
     },
     {
       "id": "OR-J39-S03",
@@ -3104,6 +3443,16 @@
       "name": "A staff refund OpenRails completes more than a week after it was asked sends its receipt"
     },
     {
+      "id": "OR-J39-S26",
+      "journey": "J39",
+      "name": "A fact's message is sent by a fleet the engine never started: its send job was queued in the fact's transaction, with no listener or periodic pass"
+    },
+    {
+      "id": "OR-J39-S27",
+      "journey": "J39",
+      "name": "A fact recorded twice queues one customer message, queued, and one send job"
+    },
+    {
       "id": "OR-J28-S16",
       "journey": "J28",
       "name": "A replayed NMI chargeback batch, its reversal already booked, reverses and revokes nothing again: access the merchant restored after the dispute survives it"
@@ -3146,7 +3495,7 @@
     {
       "id": "OR-J48-S08",
       "journey": "J48",
-      "name": "A gate decides on the unit balance and an overrun is forgiven usage"
+      "name": "A gate decides on the unit balance and an overrun is forgiven usage, recorded on the receipt's line and shown with no invoker"
     },
     {
       "id": "OR-J48-S09",
@@ -3156,7 +3505,7 @@
     {
       "id": "OR-J48-S10",
       "journey": "J48",
-      "name": "A period in a unit whose volume price falls below what its receipts took is credited at the posting that takes the usage, taking back what the period forgave, from the shares its receipt stored, before crediting what the lots paid beyond its price"
+      "name": "A period in a unit whose volume price falls below what its receipts took is credited at the posting that takes the usage, taking back on its falling line what the period forgave before crediting what the lots paid beyond its price"
     },
     {
       "id": "OR-J48-S11",
@@ -3231,12 +3580,112 @@
     {
       "id": "OR-J53-S06",
       "journey": "J53",
-      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
+      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; a year of subscribers gained, lost and net by day, one row a day to the last; MRR, subscribers, ARPA and LTV as each month ended (the month in progress as of the read), subscriber churn of the opening base by type, NRR and GRR of the base each month began with; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
     },
     {
       "id": "OR-J53-S07",
       "journey": "J53",
       "name": "A card merchant's chargeback ratio tile is Visa's VAMP ratio, naming its program, and Payment health charts the VAMP and ECM ratios against their levels in force each month (VAMP's excessive level 2.2% before April 2026, 1.5% from); one chargeback under VAMP's minimum count reaches no level whatever its ratio"
+    },
+    {
+      "id": "OR-J53-S08",
+      "journey": "J53",
+      "name": "A metrics query's order term it cannot sort by is refused invalid_order on its own order[i] param: both a measure and a dimension, a direction other than asc or desc, a measure it does not ask for, a dimension it does not group by"
+    },
+    {
+      "id": "OR-J53-S09",
+      "journey": "J53",
+      "name": "NMI's own transaction history is no measure: the schema names no nmi_history measure or nmi_kind dimension, and a query naming nmi_history_authorizations is refused unknown_measure"
+    },
+    {
+      "id": "OR-J53-S10",
+      "journey": "J53",
+      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account equals the general ledger's income-statement transfers grouped by New York months, cash by kind equals the payments and the fees, deferred revenue as each month ends equals the transfers before its end, and the waterfall predicts what the recognition job posts"
+    },
+    {
+      "id": "OR-J53-S11",
+      "journey": "J53",
+      "name": "Credit bought, spent and lapsed is credits sold, usage revenue and breakage, its money held at the pack's rate until it lapses; usage owed beyond the balance is usage revenue and receivable until remitted (owed as the day it accrued ended), then cash; each equals the books"
+    },
+    {
+      "id": "OR-J53-S12",
+      "journey": "J53",
+      "name": "accounting.basis cash leads the revenue charts with cash collected and the accrual default with recognised revenue, with no revenue tile, both bases answering on either; a balance read across accounts is refused with dimension_required; the migration drops saved widgets naming outstanding_credit_liability, outstanding_owed, stream or credits_sold by customer, and deletes a layout it empties"
+    },
+    {
+      "id": "OR-J53-S13",
+      "journey": "J53",
+      "name": "Alice holds two $10 monthly plans and Bob one; an hour apart Alice cancels one at its period's end, Bob cancels his, the merchant schedules Alice's other down to $4 at its renewal, and Bob resumes: MRR stays $30 while committed MRR read at each instant is $30, $20, $10, $4 and $14, what was committed as known then, by currency too"
+    },
+    {
+      "id": "OR-J53-S14",
+      "journey": "J53",
+      "name": "Alice, Bob, Carol and Erin subscribe monthly before the three months ending at last month's start; Erin cancels before them, Alice three days in, Bob renews three times and Carol's renewal is lost; Dave cancels five days before the range: renewals_due counts Bob's and Dave's renewals, scheduled_renewal_loss Dave's, expected_cancel_rate is Alice of three (Erin's cancel, scheduled as the months began, in no rate), expected_involuntary_rate Carol of three, expected_rebill_rate 3/4, and expected_renewal_revenue Bob's renewal kept at the cancel rate to it and paid at 3/4; the rate columns and the forecast name those months, and the overview's forecast reads the same"
+    },
+    {
+      "id": "OR-J53-S16",
+      "journey": "J53",
+      "name": "Five customers on two NMI accounts: in a month two cancel and one moves from one account to the other in one movement; voluntary churn by PSP is each account's own, the move churn on neither, under a PSP filter and by month too, while the overall rate is two customers of five"
+    },
+    {
+      "id": "OR-J53-S17",
+      "journey": "J53",
+      "name": "An NMI member's two renewals came due 20 and 50 days ago with no attempt or miss recorded: rebills reads both unobserved, never lost; rebill, first-try and dunning recovery rates have none to count; the renewals list says unobserved and its lost filter finds none"
+    },
+    {
+      "id": "OR-J53-S18",
+      "journey": "J53",
+      "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
+    },
+    {
+      "id": "OR-J53-S20",
+      "journey": "J53",
+      "name": "A weekly subscription past due with a card expiring before its renewal is at risk under both reasons, and the overview's at-risk tile, dunning and card expiry, counts its MRR once; opened large the tile draws its MRR by reason each day, under both"
+    },
+    {
+      "id": "OR-J53-S21",
+      "journey": "J53",
+      "name": "A Stripe member whose provider's read cannot confirm her past her period: her MRR is unconfirmed_mrr, no part of the at-risk tile, and her member state unknown"
+    },
+    {
+      "id": "OR-J53-S22",
+      "journey": "J53",
+      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; as the day they subscribed ended, two new, one leaving and one at risk, and nobody as the day before ended; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
+    },
+    {
+      "id": "OR-J53-S24",
+      "journey": "J53",
+      "name": "Carol subscribes fifty days ago and churns twenty days ago, Alice subscribes then, Carol comes back ten days ago and Bob three: the overview's top-row tiles follow the page's range against the period before, titled without a window; over 30 days two new customers against Carol's first start before, one reactivated, voluntary churn and MRR and Members compared by their change; over 7 days Bob alone; and Members draws who joined and came back each day"
+    },
+    {
+      "id": "OR-J53-S28",
+      "journey": "J53",
+      "name": "Alice cancels twenty days ago, Bob cancels and resumes an hour later, the merchant cancels Carol eight days ago, and a host's book holds a cancel decided twenty-five days ago and one no one dated: the voluntary churn tile's chart draws each day's cancel decisions by when they were made, Alice's, Carol's, the dated one of the book and the undated one on its end, the resumed on no day; the book's are unknown until its provider is read"
+    },
+    {
+      "id": "OR-J53-S29",
+      "journey": "J53",
+      "name": "A host's book holds memberships ended on a failed payment, on the customer's cancel and for no recorded reason, their starts read from NMI: the involuntary churn tile's chart draws only the failed payment's customer, on the day their MRR went to none"
+    },
+    {
+      "id": "OR-J53-S30",
+      "journey": "J53",
+      "name": "A merchant selling two products: the page lists them for the overview's product picker, MRR sums the products asked, and each product's members and their change stand alone, a customer holding both counted in each and a leave of one product a leave of that product alone"
+    },
+    {
+      "id": "OR-J53-S31",
+      "journey": "J53",
+      "name": "Alice subscribes on day 1 and Bob on day 3, two hours before the read: MRR, subscribers and members by day read each day as it ended, named by its start, and the day in progress as of the read (nothing on day 0, Alice on days 1 and 2, both on day 3), so a level's last point is its figure"
+    },
+    {
+      "id": "OR-J53-S32",
+      "journey": "J53",
+      "name": "A product sells $10 a month as the merchant's own price and as two CCBill FlexForms on the same terms: one plan, so the overview has no Plans section; a member who joins on a FlexForm begins on the merchant's plan and holds it (entries and plan holders by plan); a FlexForm at $15 is a second plan and the section shows"
+    },
+    {
+      "id": "OR-J53-S40",
+      "journey": "J53",
+      "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; the tier group reads as one product as nrr does (the whole, its entries and first upgrades too), each product apart has none; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; Erin is the one entry, on Basic at $10 of entry ARPA; Alice's, Erin's and Dave's first upgrades 10, 1 and 15 days after they first paid have a median of 10, and a window with none is unknown; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
     },
     {
       "id": "OR-J43-S01",
@@ -3361,7 +3810,37 @@
     {
       "id": "OR-J46-S18",
       "journey": "J46",
-      "name": "A chargeback of a refunded charge says to contest it"
+      "name": "An NMI chargeback of a refunded charge books nothing and raises no unbooked finding; the customer review advises contesting it citing the refund"
+    },
+    {
+      "id": "OR-J46-S19",
+      "journey": "J46",
+      "name": "A chargeback's cancel of the customer's other NMI schedule on the charged card is final: while its NMI delete waits, the schedule reads not resumable and destructive, the customer's and the merchant's resume are refused, access does not return and the delete stays queued"
+    },
+    {
+      "id": "OR-J46-S20",
+      "journey": "J46",
+      "name": "A Stripe subscription ended by a chargeback with its paid period ahead reads not resumable and destructive; the customer's and the merchant's resume are refused and nothing reaches Stripe"
+    },
+    {
+      "id": "OR-J46-S21",
+      "journey": "J46",
+      "name": "Every notice of an unbookable Stripe chargeback is one finding"
+    },
+    {
+      "id": "OR-J46-S22",
+      "journey": "J46",
+      "name": "One customer's NMI charges book the chargeback against the closest"
+    },
+    {
+      "id": "OR-J46-S23",
+      "journey": "J46",
+      "name": "A CCBill chargeback naming no recorded charge books against the newest charge only when it fits"
+    },
+    {
+      "id": "OR-J46-S24",
+      "journey": "J46",
+      "name": "An NMI chargeback matches its calendar day and a charge it can still reverse"
     },
     {
       "id": "OR-J43-S08",
@@ -3372,6 +3851,11 @@
       "id": "OR-J43-S09",
       "journey": "J43",
       "name": "A subscription's history reads its provider operations from the operations history, each entry once with its phase, kind, attempt and attribution"
+    },
+    {
+      "id": "OR-J43-S16",
+      "journey": "J43",
+      "name": "A declined renewal's move to past_due and the retry schedule it set are one write in the subscription's change log: its history reads both, at the one instant the write was dated"
     },
     {
       "id": "OR-J43-S10",
@@ -3392,6 +3876,16 @@
       "id": "OR-J43-S13",
       "journey": "J43",
       "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, and a park of an admitted attempt clears its mark"
+    },
+    {
+      "id": "OR-J43-S14",
+      "journey": "J43",
+      "name": "The operations history refuses a delete retention or a merchant purge did not make"
+    },
+    {
+      "id": "OR-J43-S15",
+      "journey": "J43",
+      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded with who and why, each with a canceled operations-history entry; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
     },
     {
       "id": "OR-J45-S01",
@@ -3426,12 +3920,7 @@
     {
       "id": "OR-J45-S07",
       "journey": "J45",
-      "name": "Authorization rate, issuer-discretion decline rate and first-try rebill approval read the stored outcomes and causes: refusals and errors are in neither, missed renewals in neither; the decline mix and Visa categories, and cuts by kind, card brand, BIN, token type and whether the storing transaction's id was sent; the overview shows them as tiles and in Payment health"
-    },
-    {
-      "id": "OR-J45-S08",
-      "journey": "J45",
-      "name": "NMI history months carry each answer's outcome and cause: a catch-all 200 by the issuer's code, 461 as the merchant account's refusal"
+      "name": "Authorization rate, issuer-discretion decline rate and first-try rebill approval read the stored outcomes and causes: refusals and errors are in neither, missed renewals in neither; the decline mix and Visa categories, and cuts by kind, card brand, BIN, token type and whether the storing transaction's id was sent; the overview shows them as tiles and in Payment health, the first-try tile opening on the renewals paid at the first try and after retries, which Payment health charts by month (Retention has no rebill rate)"
     },
     {
       "id": "OR-J45-S10",
@@ -3462,6 +3951,26 @@
       "id": "OR-J45-S15",
       "journey": "J45",
       "name": "A new card on a case the old card's advice deferred is not held to that advice: its plain decline keeps dunning, and the case ends as the card failed, not issuer_deferred"
+    },
+    {
+      "id": "OR-J45-S16",
+      "journey": "J45",
+      "name": "An NMI renewal declined with the catch-all 200 and the text \"Issuer Declined MCC\" waits for another card: no retry is scheduled on the card, retry-now on it is refused, and no due pass charges it"
+    },
+    {
+      "id": "OR-J45-S17",
+      "journey": "J45",
+      "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a bracketed code in the text is the code, a daily limit is retried"
+    },
+    {
+      "id": "OR-J45-S18",
+      "journey": "J45",
+      "name": "Three customers buy on one day: one pays at once, one is declined and pays with another card a minute on, one is declined and never tries again. Every first-purchase attempt records its client network as a keyed hash (two buyers on one /24 share it; no address is stored); failed_first_payments counts the two declines by cause; buyers by checkout_outcome reads one paid at the first try, one after a failure and one pending until seven days pass, then lost, and checkout_loss_rate is one in three"
+    },
+    {
+      "id": "OR-J45-S19",
+      "journey": "J45",
+      "name": "One customer is declined once and pays; within four minutes another account's one invoice takes four declined cards from three client networks. That account is a suspected card tester (card_testers 1, card_test_attempts 4), the customer alone is a customer trying cards (one, two attempts), and the tester's declines are in neither failed_first_payments nor buyers"
     },
     {
       "id": "OR-J41-S01",
@@ -3536,17 +4045,12 @@
     {
       "id": "OR-J41-S15",
       "journey": "J41",
-      "name": "ledger-audit warns of revenue lines completed before the books started and of a provider's tax line, skips a merchant's own unit, and fails a line completed since"
+      "name": "ledger-audit fails unscheduled revenue at any date, warns of a provider's tax and skips a merchant's own unit"
     },
     {
       "id": "OR-J41-S16",
       "journey": "J41",
       "name": "An invoice applied again after a payment sorting earlier arrives applies no payment beyond what it brought"
-    },
-    {
-      "id": "OR-J41-S17",
-      "journey": "J41",
-      "name": "An imported purchase is applied over the access its import grants"
     },
     {
       "id": "OR-J41-S18",
@@ -3576,7 +4080,7 @@
     {
       "id": "OR-J41-S23",
       "journey": "J41",
-      "name": "A refund of a payment from before the books is never refused; its sign breach is a finding"
+      "name": "The first unposted receipt fails ledger-audit and a refund of it still posts with a sign finding"
     },
     {
       "id": "OR-J41-S24",
@@ -3626,7 +4130,7 @@
     {
       "id": "OR-J41-S33",
       "journey": "J41",
-      "name": "A usage invoice's payment, the merchant's first receipt, starts the books, so a reversal of it stored past the poster is named"
+      "name": "A usage invoice payment posts correctly and a reversal of it stored without posting fails the audit"
     },
     {
       "id": "OR-J41-S34",
@@ -3654,6 +4158,11 @@
       "name": "A refund of a money lot the books never booked withdraws its units to units_refunded at once, records its share, books its cash against the payment and raises books.credit.unbooked"
     },
     {
+      "id": "OR-J41-S39",
+      "journey": "J41",
+      "name": "The daily integrity job raises a finding for a payment stored past its poster"
+    },
+    {
       "id": "OR-J40-S10",
       "journey": "J40",
       "name": "A $50 pack of 55 credits defers its price from its payment; 11 credits release exactly $10 and the last credit releases the remainder"
@@ -3661,7 +4170,7 @@
     {
       "id": "OR-J40-S11",
       "journey": "J40",
-      "name": "A lapsed pack's unreleased money is breakage, a revoked pack's is forfeited, and reinstating it reverses the forfeit and lets it be revoked again"
+      "name": "A lapsed pack releases the value of its unused credit to breakage; a gift has no money to release"
     },
     {
       "id": "OR-J40-S12",
@@ -3676,7 +4185,7 @@
     {
       "id": "OR-J40-S14",
       "journey": "J40",
-      "name": "An archive with a reinstated pack and a pack from before the credit books restores, each lot keeping its money"
+      "name": "An archive preserves the ledger amounts of a partly spent pack and a pack whose price never deferred"
     },
     {
       "id": "OR-J40-S15",
@@ -3699,11 +4208,6 @@
       "name": "Refunds in pieces strand no deferred money, and a merchant-unit lot refunds its units in the unit and its money in its paid currency"
     },
     {
-      "id": "OR-J40-S19",
-      "journey": "J40",
-      "name": "A revocation retried under its idempotency key after a reinstatement replays, and a lapsed lot is not reinstated"
-    },
-    {
       "id": "OR-J40-S25",
       "journey": "J40",
       "name": "A credit lot applied beyond its payment's cash fails ledger-audit, as a bill's lines would"
@@ -3716,7 +4220,7 @@
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "Staff partial and full refunds of revoked or spent purchased credit return 409 resource_conflict and move nothing"
+      "name": "Staff partial and full refunds of spent purchased credit return 409 resource_conflict and move nothing"
     },
     {
       "id": "OR-J04-S80",
@@ -3732,11 +4236,6 @@
       "id": "OR-J04-S82",
       "journey": "J04",
       "name": "Deps.ProviderEndpoints sends provider clients only to loopback fakes: a hostname, a non-loopback address, userinfo or a source matching every address refuses New, and so does any endpoint beside a live PSP"
-    },
-    {
-      "id": "OR-J04-S83",
-      "journey": "J04",
-      "name": "A slow NMI history read runs on its own queue: a fleet with one billing worker finishes the billing pass while it waits, and once NMI answers the job catches the account up; the next hour reads nothing, the next day reads it again"
     },
     {
       "id": "OR-J04-S84",
@@ -3761,7 +4260,7 @@
     {
       "id": "OR-J04-S88",
       "journey": "J04",
-      "name": "Behind PgBouncer, a usage policy lock and a billing import lock wait for their holders on direct sessions, a merchant pull lease admits one holder, and four concurrent revocations by an actor allowed two an hour revoke at most two and leave the actor held"
+      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations by an actor allowed two an hour revoke at most two and leave the actor held"
     },
     {
       "id": "OR-J04-S89",
@@ -3821,7 +4320,7 @@
     {
       "id": "OR-J06-S83",
       "journey": "J06",
-      "name": "Six distinct customers can cancel within an hour without a wave finding; card removals past the merchant cap are refused 429 and alert staff once; another customer can still cancel after that cap is exhausted"
+      "name": "Customer cancels and card removals share the merchant's destructive-action quota: past it a removal and a cancel are refused 429, one critical breaker finding records the trip, and staff are alerted once however many refusals follow"
     },
     {
       "id": "OR-J06-S84",
@@ -3861,7 +4360,7 @@
     {
       "id": "OR-J19-S10",
       "journey": "J19",
-      "name": "A migration of 101 CCBill subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the actor's ceiling is refused whole"
+      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the merchant's hourly quota is refused whole"
     },
     {
       "id": "OR-J19-S11",
@@ -3914,6 +4413,51 @@
       "name": "On a standalone server, the verified email a merchant's backend asserts for its own customer is that customer's contact"
     },
     {
+      "id": "OR-J07-S15",
+      "journey": "J07",
+      "name": "On a standalone server, an account names a merchant's customer only once that customer signed in there itself"
+    },
+    {
+      "id": "OR-J38-S53",
+      "journey": "J38",
+      "name": "The console names each customer by username, else email, in every list, and shows its id only on its own page"
+    },
+    {
+      "id": "OR-J38-S54",
+      "journey": "J38",
+      "name": "The customers list names who, what they paid and since when, keeps its page in the URL, lists members apart and finds a customer by its id's start or email"
+    },
+    {
+      "id": "OR-J38-S55",
+      "journey": "J38",
+      "name": "Subscriptions name the product they grant without a price, what they bill a month, and a derived state that filters the list; a subscription's page says why it ended and shows its renewals and history"
+    },
+    {
+      "id": "OR-J38-S56",
+      "journey": "J38",
+      "name": "Payments is one list of every charge, succeeded or failed, naming its customer and what it bought, filtered by outcome in the URL and found by transaction id; a charge's page is titled by its amount"
+    },
+    {
+      "id": "OR-J38-S57",
+      "journey": "J38",
+      "name": "Invoices name what each bills in words and find a customer by name, not a typed id"
+    },
+    {
+      "id": "OR-J38-S58",
+      "journey": "J38",
+      "name": "A customer's page shows its spending limits per currency where the merchant sells credit or usage, and staff set its credit limit there; a subscriptions-only merchant's shows none"
+    },
+    {
+      "id": "OR-J07-S16",
+      "journey": "J07",
+      "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"
+    },
+    {
+      "id": "OR-J07-S17",
+      "journey": "J07",
+      "name": "On a standalone server, the kept copy names only the merchant's own declared customer, and the account once it signed in there wins"
+    },
+    {
       "id": "OR-J38-S82",
       "journey": "J38",
       "name": "A CCBill postback names its customer by a username more than one search's worth of the host's users contain, not leaving it unattributable"
@@ -3921,7 +4465,7 @@
     {
       "id": "OR-J19-S15",
       "journey": "J19",
-      "name": "A migration's subscribers and the source it archives are one destructive command: staff one unit short is refused whole, nothing recorded or archived; at exactly the limit it succeeds with no hold"
+      "name": "A migration is one destructive action whatever its subscribers and the source it archives (its provider writes are each gated as they execute): with the hour's quota spent it is refused whole, nothing recorded or archived; with room for one it succeeds with no trip"
     },
     {
       "id": "OR-J19-S16",
@@ -4034,6 +4578,31 @@
       "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
     },
     {
+      "id": "OR-J40-S50",
+      "journey": "J40",
+      "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
+    },
+    {
+      "id": "OR-J40-S66",
+      "journey": "J40",
+      "name": "A Stripe payout notice is acknowledged without a provider payout read; the charge fee posts and a fresh database has no payout queue or bank accounts"
+    },
+    {
+      "id": "OR-J40-S64",
+      "journey": "J40",
+      "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
+    },
+    {
+      "id": "OR-J40-S65",
+      "journey": "J40",
+      "name": "Rollups are kept at commit: a posting in a savepoint rolled back leaves no rollup and one released keeps its own; a posting in a host's transaction writes its rollups as it posts and ledger-audit is clean"
+    },
+    {
+      "id": "OR-J40-S63",
+      "journey": "J40",
+      "name": "Recording a payment reads its and its reversals' general-ledger legs without a scan of the merchant's legs per leg: among 400 imported payments the read touches fewer buffers than there are payments, under a custom or a generic plan, before the tables are analyzed"
+    },
+    {
       "id": "OR-J47-S01",
       "journey": "J47",
       "name": "Checkout steps are recorded where the customer takes them: created, opened on the first read in person, submitted on the first pay request, paid"
@@ -4041,7 +4610,7 @@
     {
       "id": "OR-J47-S02",
       "journey": "J47",
-      "name": "A merchant's pay URL is opened only when its page reads it; an expired checkout is abandoned at the step it reached"
+      "name": "A merchant's pay URL is opened only when its page reads it; its bill stays open after the pay URL expires, and canceled it is abandoned at the step it reached"
     },
     {
       "id": "OR-J47-S04",
@@ -4106,7 +4675,7 @@
     {
       "id": "OR-J09-S71",
       "journey": "J09",
-      "name": "Definitive NMI gateway refusals reopen the invoice with the response taxonomy, without card-decline attempts or a retained new-card vault"
+      "name": "Definitive NMI gateway refusals reopen the invoice with the response taxonomy, without card-decline attempts; the new-card vault a refused sale made is removed by a queued decline cleanup"
     },
     {
       "id": "OR-J09-S72",
@@ -4121,7 +4690,7 @@
     {
       "id": "OR-J09-S74",
       "journey": "J09",
-      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or let it expire"
+      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or the customer's purchase expires"
     },
     {
       "id": "OR-J09-S75",
@@ -4132,6 +4701,26 @@
       "id": "OR-J09-S76",
       "journey": "J09",
       "name": "An approved new-card sale grants paid access while card storage retries without another charge; late storage records one reusable card agreement and offers the saved card, and a paid replay preserves revoked reuse consent"
+    },
+    {
+      "id": "OR-J09-S77",
+      "journey": "J09",
+      "name": "A card payment of a sub-cent total is refused before any charge or invoice"
+    },
+    {
+      "id": "OR-J09-S78",
+      "journey": "J09",
+      "name": "A sub-cent hosted checkout is refused before any session"
+    },
+    {
+      "id": "OR-J09-S79",
+      "journey": "J09",
+      "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
+    },
+    {
+      "id": "OR-J09-S80",
+      "journey": "J09",
+      "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
     },
     {
       "id": "OR-J28-S17",
@@ -4184,6 +4773,21 @@
       "name": "A confirmed Solana pull whose fork is dropped books nothing and is signed again only after its blockhash provably expired"
     },
     {
+      "id": "OR-J37-S75",
+      "journey": "J37",
+      "name": "An unpaid Solana Pay reference is read every few seconds at first and less often as it ages, up to every 30 seconds, and an idle read writes nothing back"
+    },
+    {
+      "id": "OR-J37-S77",
+      "journey": "J37",
+      "name": "Solana chain reads share the merchant's RPC client: ten wallet requests reuse its connection to the merchant's rpc_url instead of opening one each"
+    },
+    {
+      "id": "OR-J37-S78",
+      "journey": "J37",
+      "name": "A not-found answer from a node that has not finalized a transfer cools no endpoint: the public endpoint answers that one read and the merchant's rpc_url serves the next"
+    },
+    {
       "id": "OR-J38-S86",
       "journey": "J38",
       "name": "A CCBill rebill callback stamped before the windows already read, which no DataLink read lists, raises one high pull.charge.unconfirmed finding with its payment's evidence 36 hours after it was received; the payment is kept and later refreshes do not duplicate it"
@@ -4232,6 +4836,51 @@
       "id": "OR-J38-S97",
       "journey": "J38",
       "name": "A second CCBill rebill callback inside a settled cycle, its next renewal date a day off the accepted cadence, is kept as an extra capture of that cycle, not refused with a 500"
+    },
+    {
+      "id": "OR-J38-S98",
+      "journey": "J38",
+      "name": "An NMI provider price declaring its plan's terms takes them, unconfirmed, while NMI does not answer and is confirmed when it does; NMI's terms win over a declaration that differs, which the receipt reports; a plan stating no terms is still refused, and none states a trial"
+    },
+    {
+      "id": "OR-J38-S99",
+      "journey": "J38",
+      "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads Active; its Settings row names the provider and account in the provider's words (\"Stripe · Account acct_…\"), the environment, which credentials are set (no rotation slots), and one Edit dialog shows the account fixed, the public key editable and secrets write-only"
+    },
+    {
+      "id": "OR-J38-S100",
+      "journey": "J38",
+      "name": "The console's sidebar is the viewport's height whatever the page: a short page does not shorten it, and a long page scrolled to its end leaves it at the top"
+    },
+    {
+      "id": "OR-J38-S101",
+      "journey": "J38",
+      "name": "The console's catalog is one tree shaped like its document: live products first and archived ones folded under Archived, each product's prices on sale before its folded archived ones, a provider price's PSP and FlexForm under it; a new price starts from the product's node, a price's change and its detail from its own, and the YAML tab shows the document (GET /v1/catalog/document) with live items first, writing nothing"
+    },
+    {
+      "id": "OR-J38-S120",
+      "journey": "J38",
+      "name": "Pending actions is the one inbox: a person holding only the pending actions' permissions pages every proposed change on the server, narrows them by change and denies one with a reason through the pending actions' decision; the Proposals page and its menu entry are gone"
+    },
+    {
+      "id": "OR-J38-S61",
+      "journey": "J38",
+      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as upgrades less downgrades from nothing before, in one change line with no period phrase, and 150% of what she paid as they began as growth from existing customers, her first upgrade 35 days after she first paid and new customers' average MRR unknown with nobody new, each tile saying what it counts and a plain title's info naming its term (net expansion MRR, entry ARPA), and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
+    },
+    {
+      "id": "OR-J38-S62",
+      "journey": "J38",
+      "name": "A monthly renewal due at noon on a month's last day is declined and collected by the retry two days later: the Reports page's Monthly renewals counts it paid in the month it came due, as the renewal measures count it recovered there, and none in the month its payment went through"
+    },
+    {
+      "id": "OR-J38-S63",
+      "journey": "J38",
+      "name": "The dashboard's range presets follow one rule, each counting back from today in the unit its label names (Last 7 days, Last 30 days, Last 3 months, Last 6 months, Last 12 months; months are calendar months), and a link naming one opens on it"
+    },
+    {
+      "id": "OR-J38-S64",
+      "journey": "J38",
+      "name": "The Reports page's Explorer names every measure and dimension plainly (Net cash collected, Monthly recurring revenue (MRR), Cash movement, Product), a closed value in its words (dispute won) and picks a product by its name, never by a typed prod_ id"
     },
     {
       "id": "OR-J24-S76",
@@ -4286,7 +4935,7 @@
     {
       "id": "OR-J24-S86",
       "journey": "J24",
-      "name": "A store that refuses a sync's insert after its commit is tried again: once it takes the usage each item counts once; one that refuses every try still answers the receipts and charges each item once, counting none of them, and a resend inserts nothing"
+      "name": "A lost ClickHouse acknowledgment and a prolonged insert refusal both recover. Each settled item contributes once to money, raw usage, history and limits"
     },
     {
       "id": "OR-J24-S87",
@@ -4294,14 +4943,9 @@
       "name": "A failed item's grace counts each failure once: the resend of a sync that failed reads no copy of its own failure, and a later chunk of one sync counts the failures of the chunks before it"
     },
     {
-      "id": "OR-J25-S44",
-      "journey": "J25",
-      "name": "The balance watch's burn rate reads usage history's quarter hours once each has ended: a look inside the quarter hour sees none of it, the next look all of it, once"
-    },
-    {
       "id": "OR-J14-S08",
       "journey": "J14",
-      "name": "NMI engine renewal gateway refusals settle through dunning"
+      "name": "NMI engine renewal card refusals (300, 461) settle through dunning"
     },
     {
       "id": "OR-J14-S09",
@@ -4339,6 +4983,26 @@
       "name": "A renewal submitted long after admission starts verification with the handler backoff"
     },
     {
+      "id": "OR-J14-S16",
+      "journey": "J14",
+      "name": "Three worker processes on a shared billing database settle one NMI renewal"
+    },
+    {
+      "id": "OR-J14-S17",
+      "journey": "J14",
+      "name": "A vanished NMI vault on a renewal raises one operator finding, keeps the card and keeps retrying until the renewal completes"
+    },
+    {
+      "id": "OR-J14-S18",
+      "journey": "J14",
+      "name": "An unconfirmed NMI vault read on a renewal raises no finding"
+    },
+    {
+      "id": "OR-J14-S71",
+      "journey": "J14",
+      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access kept, operator alerted, retried later"
+    },
+    {
       "id": "OR-J04-S90",
       "journey": "J04",
       "name": "A submitted renewal with an unknown answer keeps access under suspend, including a late submission, then follows payment or dunning"
@@ -4356,7 +5020,7 @@
     {
       "id": "OR-J04-S93",
       "journey": "J04",
-      "name": "A normal successful renewal adds only its existing three grant rows and two product access rows"
+      "name": "A normal successful renewal adds only its two product access rows"
     },
     {
       "id": "OR-J04-S94",
@@ -4372,6 +5036,756 @@
       "id": "OR-J04-S96",
       "journey": "J04",
       "name": "Keep-policy verification does not lock the membership"
+    },
+    {
+      "id": "OR-J25-S45",
+      "journey": "J25",
+      "name": "A running charge in a merchant whose accounting zone is not UTC posts nothing at 00:00 UTC and posts at that zone's midnight, through it, on the same receipt as the day's usage"
+    },
+    {
+      "id": "OR-J25-S46",
+      "journey": "J25",
+      "name": "A stop records its instant and posts nothing: what the charge accrued stays pending in the balance, frozen at the stop, until the daily posting takes it once"
+    },
+    {
+      "id": "OR-J24-S88",
+      "journey": "J24",
+      "name": "One receipt holds a period whose volume price fell beside a new period's usage: the rise is spent, the fall credited as a lot, both at the receipt's coordinate, and each period's receipts sum to the price of its quantity"
+    },
+    {
+      "id": "OR-J48-S20",
+      "journey": "J48",
+      "name": "A posting in a merchant's unit forgives what the lots cannot take with the event store out of reach, recording it on its receipt's lines; the metric shows it by rate card with no invoker"
+    },
+    {
+      "id": "OR-J24-S89",
+      "journey": "J24",
+      "name": "A posting just past a period's end dates each period's owed in its own period: the old period's before its end, the new period's when it posted, in its owed items and in the books"
+    },
+    {
+      "id": "OR-J24-S90",
+      "journey": "J24",
+      "name": "A posting credits an earlier period's volume fall before it spends a later period's rise, which draws the fall's lot: nothing owed in USD, nothing forgiven in a merchant's unit"
+    },
+    {
+      "id": "OR-J25-S47",
+      "journey": "J25",
+      "name": "Usage that leaves a balance at its low amount sends balance.low once"
+    },
+    {
+      "id": "OR-J25-S48",
+      "journey": "J25",
+      "name": "A running charge's balance is low at its amount, at the exact instant the fixed rate brings it there, never a runway of spend ahead"
+    },
+    {
+      "id": "OR-J25-S49",
+      "journey": "J25",
+      "name": "With no low amount set no balance.low is sent: a running charge is told only when depleted, at its exact instant"
+    },
+    {
+      "id": "OR-J25-S51",
+      "journey": "J25",
+      "name": "A customer's own low-balance line is an alert setting, not an account: it beats the merchant's line and clearing it inherits the merchant's again; a line in a currency the customer holds nothing in lists no balance there and decides no billing mode, so a credit line set later still opens that account in arrears"
+    },
+    {
+      "id": "OR-J25-S50",
+      "journey": "J25",
+      "name": "An expiring credit lot with a running charge sends the host a depletion event"
+    },
+    {
+      "id": "OR-J06-S87",
+      "journey": "J06",
+      "name": "An unresolved undeclared account alerts its operator once: later billing passes alert it no more and its finding stays open"
+    },
+    {
+      "id": "OR-J06-S97",
+      "journey": "J06",
+      "name": "An operation a readonly merchant's writes hold waits for them without a retry, its wakes and the overdue scan leave it as it is, the merchant logs once, and raising the writes to full or limited runs it, a merchant with no controls of its own included"
+    },
+    {
+      "id": "OR-J06-S98",
+      "journey": "J06",
+      "name": "Arming a copy of the billing book runs the operation the copy held"
+    },
+    {
+      "id": "OR-J06-S99",
+      "journey": "J06",
+      "name": "A system delete a disarmed merchant holds waits a day, not a retry, and arming the merchant's destructive actions runs it in that commit"
+    },
+    {
+      "id": "OR-J08-S72",
+      "journey": "J08",
+      "name": "A merchant invoice never expires: well past 30 days it is open, has no expiry and its customer pays it"
+    },
+    {
+      "id": "OR-J08-S73",
+      "journey": "J08",
+      "name": "A merchant cancels its own invoice well past 30 days: no expiry closed it first"
+    },
+    {
+      "id": "OR-J08-S74",
+      "journey": "J08",
+      "name": "A purchase that expired unpaid leaves the customer's own invoice list, before and after the pass writes it; read by its id it answers, and the merchant's list keeps it"
+    },
+    {
+      "id": "OR-J15-S85",
+      "journey": "J15",
+      "name": "With destructive actions armed and writes full, a card wait that outlives its window while its PSP cannot be read neither ends nor queues a delete; once the PSP is connected and its gap read, the pass ends it on what the read found and queues the NMI delete"
+    },
+    {
+      "id": "OR-J15-S99",
+      "journey": "J15",
+      "name": "An import's recovery read of a PSP declared without credentials parks a day without an error or a retry, the PSP logs once that it is held, and credentials added to Vault outside OpenRails wake the read, which runs without anyone queuing it"
+    },
+    {
+      "id": "OR-J16-S73",
+      "journey": "J16",
+      "name": "An NMI schedule whose rebill NMI declined is dunned by OpenRails; when its retries fail on a fresh PSP it ends and its NMI delete is queued, held under limited writes and sent under full writes with destructive actions armed"
+    },
+    {
+      "id": "OR-J16-S74",
+      "journey": "J16",
+      "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it, as it does a schedule NMI's card updater paused; a wait that outlives its window ends the subscription and deletes the schedule"
+    },
+    {
+      "id": "OR-J12-S74",
+      "journey": "J12",
+      "name": "A readonly merchant's Basis Theory client refuses every write at its transport, and so does a client for no merchant; a merchant that writes gets one that writes"
+    },
+    {
+      "id": "OR-J18-S11",
+      "journey": "J18",
+      "name": "A readonly merchant signs no CCBill upgrade link; under limited the customer's upgrade gets its link"
+    },
+    {
+      "id": "OR-J39-S28",
+      "journey": "J39",
+      "name": "A readonly merchant's customer messages end readonly, queued before or recorded while readonly, and none is sent once writes turn on; a message recorded after is sent"
+    },
+    {
+      "id": "OR-J39-S29",
+      "journey": "J39",
+      "name": "A dunning case emails its member twice at most: its first failure, naming the amount and when it is retried, and its end, naming the renewal unpaid; no retry, and no later ask for a card in the same case, sends another"
+    },
+    {
+      "id": "OR-J39-S30",
+      "journey": "J39",
+      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
+    },
+    {
+      "id": "OR-J37-S76",
+      "journey": "J37",
+      "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
+    },
+    {
+      "id": "OR-J06-S88",
+      "journey": "J06",
+      "name": "A new merchant is readonly, its rebills held and its destructive actions disarmed, and sends nothing to its NMI or Stripe account though their credentials are armed"
+    },
+    {
+      "id": "OR-J06-S90",
+      "journey": "J06",
+      "name": "Writes turn on only by an explicit, reasoned change through the host Go method, the console route (a person, never an API key) or the CLI, each in the configuration history"
+    },
+    {
+      "id": "OR-J06-S91",
+      "journey": "J06",
+      "name": "A merchant a standalone boot creates from its manifest is readonly, rebills held and disarmed"
+    },
+    {
+      "id": "OR-J06-S92",
+      "journey": "J06",
+      "name": "A Stripe write that names no merchant is refused before the wire; the merchant's own write goes out"
+    },
+    {
+      "id": "OR-J06-S93",
+      "journey": "J06",
+      "name": "A merchant held readonly, rebills held and destructive disarmed, with an engine renewal due, a dunning retry due, an expired wait for a card and a queued NMI delete, forecasts exactly what releasing it then does: both charges at their amounts on their cards, the end and its message, the delete; the forecast writes nothing and asks no provider for anything"
+    },
+    {
+      "id": "OR-J06-S94",
+      "journey": "J06",
+      "name": "A person's approval of a waiting system charge under limited writes makes it their request, recorded in the operations history, and it runs at once while an unapproved one waits; a filtered denial needs its expected count, which a dry run gives, and its denied recovery is never sent"
+    },
+    {
+      "id": "OR-J06-S95",
+      "journey": "J06",
+      "name": "The forecast and pending actions need merchant:pending-actions:read, approving and denying merchant:pending-actions:manage as a person: a customer-support viewer is refused permission_required, an API key person_required, and the merchant's owner holds both"
+    },
+    {
+      "id": "OR-J06-S96",
+      "journey": "J06",
+      "name": "Under readonly nothing reaches a provider: an approved charge waits through billing passes and runs once writes are limited, and an unapproved one still waits"
+    },
+    {
+      "id": "OR-J15-S87",
+      "journey": "J15",
+      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's bulk pace: at most four in flight and ten a second, shared through Redis, and both finish"
+    },
+    {
+      "id": "OR-J15-S88",
+      "journey": "J15",
+      "name": "An NMI Query API read answered 429 waits out the Retry-After and resumes in the same run: the catch-up completes and the PSP is current, not unreachable"
+    },
+    {
+      "id": "OR-J26-S66",
+      "journey": "J26",
+      "name": "An NMI renewal sale answered with the Payment API rate limit (code 301) completes as not dispatched, never a decline or an attempt, opens no dunning, and the next send waits out the account's backoff"
+    },
+    {
+      "id": "OR-J26-S67",
+      "journey": "J26",
+      "name": "An overdue usage invoice puts its customer in grace at its due date and delinquent at its grace end: every reader and admission compute it from the invoice at once, and the next pass tells each once, dated at its instant"
+    },
+    {
+      "id": "OR-J26-S68",
+      "journey": "J26",
+      "name": "Paying, waiving or writing off an invoice overdue in grace before any pass told it tells the grace, dated at its due date, then the clearance from grace, each once, in that change"
+    },
+    {
+      "id": "OR-J26-S69",
+      "journey": "J26",
+      "name": "An overdue debt below the delinquency floor stays in grace past its grace end; a second invoice due while the first is owed that reaches the floor makes the customer delinquent at its due date; paying it returns the customer to grace and paying the first clears it, each told once"
+    },
+    {
+      "id": "OR-J42-S49",
+      "journey": "J42",
+      "name": "An idle dashboard makes no metrics read, no React commit and no chart change for over a minute while OpenRails' clock moves (a current PSP is known through each read's instant); back on the page every widget reads again and, its figures the same, no chart is drawn again, the note beside the range still naming the PSP out of date"
+    },
+    {
+      "id": "OR-J42-S50",
+      "journey": "J42",
+      "name": "The dashboard's first load reads each figure once: the page's currency is settled on the server in the batch its widgets read in, so no widget reads without it and again with it, and the layout is read once"
+    },
+    {
+      "id": "OR-J42-S51",
+      "journey": "J42",
+      "name": "A metrics read compiles nothing: on connections where PostgreSQL JIT-compiles every plan, the cohort retention read runs without JIT as the metrics service runs it, while the same statement on its own is compiled"
+    },
+    {
+      "id": "OR-J42-S52",
+      "journey": "J42",
+      "name": "A page's metrics queries in one batch (POST /v1/metrics/batch): the page's settlement comes first, its range's currencies the most cash first and the one applied; each query is answered on its own line as the same query alone answers, the page's currency applied where its measures take one; a query asked twice is answered twice, an invalid one refused on its own line"
+    },
+    {
+      "id": "OR-J42-S53",
+      "journey": "J42",
+      "name": "The console's overview asks its figures in one request: the page and every widget's reads go in one POST /v1/metrics/batch, answered line by line, and no figure is asked on its own"
+    },
+    {
+      "id": "OR-J42-S54",
+      "journey": "J42",
+      "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure, and MRR's bucket reads its level at the known-through, its figure"
+    },
+    {
+      "id": "OR-J42-S55",
+      "journey": "J42",
+      "name": "A merchant selling two products gets a product picker beside the range, all products by default: picking one names it on the page of every metrics batch, the MRR tile reads that product's alone and its info says so, the pick stays in the URL and a reload reads it at once, All products clears it; a merchant selling one product has no picker"
+    },
+    {
+      "id": "OR-J42-S56",
+      "journey": "J42",
+      "name": "A merchant selling two products sees each product's members apart on the overview: the Members tile a line per product with its count (a customer holding both counted in each) and an info saying so, members by state today a donut per product, and one product picked the plain figure"
+    },
+    {
+      "id": "OR-J38-S50",
+      "journey": "J38",
+      "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
+    },
+    {
+      "id": "OR-J38-S49",
+      "journey": "J38",
+      "name": "A PSP import's page reads a running pull every 2 s at first; a read that fails, its retries spent, stops the polling with one message and no further reads; back on the page it reads again and polling resumes"
+    },
+    {
+      "id": "OR-J04-S97",
+      "journey": "J04",
+      "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
+    },
+    {
+      "id": "OR-J55-S14",
+      "journey": "J55",
+      "name": "A schedule the whole NMI roster omits ends only on its deletion tombstone; one NMI holds no record of keeps its claim and access, and the merchant is told"
+    },
+    {
+      "id": "OR-J55-S25",
+      "journey": "J55",
+      "name": "A legacy NMI book of members with cards, current and earlier schedules and charges known by id lands at a bounded number of database statements per row, the same for a batch twice the size, with every row, ref, unknown, end claim and paid-through claim the per-row import keeps"
+    },
+    {
+      "id": "OR-J56-S01",
+      "journey": "J56",
+      "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR row takes the price and adds nothing while no source has recorded its start, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
+    },
+    {
+      "id": "OR-J56-S02",
+      "journey": "J56",
+      "name": "A CCBill renewal whose amount, currency and cycle two prices of the product bill, or none does, names no price: the price stays unknown, the renewal is the customer's payment at CCBill's amount and extends access, no schedule is inferred, and the price's finding names the prices it matched or the terms none bills"
+    },
+    {
+      "id": "OR-J56-S04",
+      "journey": "J56",
+      "name": "A CCBill PSP's DataLink history is read back from now a day at a time to a day before the earliest start still waiting for its price: a rebill's amount one option bills, or a signup's terms, name the price, a rebill's amount two options bill names neither, a chargeback dates the end's reason and a cancel before the paid time ran out is the member's; nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J56-S05",
+      "journey": "J56",
+      "name": "A live CCBill account's DataLink history waits while the refresh is a day behind, then reads one day an hour, newest first, each day once across a restart, and ends once no subscription whose start it has not passed waits for its price"
+    },
+    {
+      "id": "OR-J56-S06",
+      "journey": "J56",
+      "name": "A CCBill refresh's DataLink rebill of a subscription an import left without its price names the one price billing its amount, the rebill its evidence, and writes nothing to CCBill"
+    },
+    {
+      "id": "OR-J56-S07",
+      "journey": "J56",
+      "name": "A CCBill Cancellation is its member's only when CCBill dates it before the paid time ran out, a failed payment only when CCBill states a failed rebill, and otherwise, an Expiration too, of unknown reason, which CCBill's rebill restores"
+    },
+    {
+      "id": "OR-J56-S08",
+      "journey": "J56",
+      "name": "A CCBill refresh's CANCELLATION or EXPIRE row is the member's cancel only when CCBill dates the cancel before the expire date; a cancel after it or an expiry with no cancel lands of unknown reason, never voluntary or a failed payment"
+    },
+    {
+      "id": "OR-J56-S09",
+      "journey": "J56",
+      "name": "An imported CCBill subscription's unknown start bounds no DataLink history read: the read goes back past the import's placeholder to the signup it finds, and, while a start stays unknown, until DataLink answers no row for 400 days before the earliest day it answered one"
+    },
+    {
+      "id": "OR-J56-S10",
+      "journey": "J56",
+      "name": "A CCBill import reads DataLink's amounts as USD accounting amounts: beside a price in another currency a rebill names no price, and a member picked onto that price lands without its rebill booked in that currency"
+    },
+    {
+      "id": "OR-J59-S12",
+      "journey": "J59",
+      "name": "A customer's MRR from none is a reactivation when a payment of an earlier subscription is recorded (an approved charge its provider's read recorded), whatever that subscription's end; a first-ever customer, or one whose earlier subscription never paid (a declined charge only), is new"
+    },
+    {
+      "id": "OR-J60-S03",
+      "journey": "J60",
+      "name": "A claimed end NMI charged after, on a schedule its record shows deleted, is not made live on a computed period: it stays ended at its own end and the finding says so"
+    },
+    {
+      "id": "OR-J60-S06",
+      "journey": "J60",
+      "name": "An ended Stripe subscription none of whose charges the history read holds ends undated, bounded by its last evidence, never at its start"
+    },
+    {
+      "id": "OR-J60-S08",
+      "journey": "J60",
+      "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
+    },
+    {
+      "id": "OR-J60-S09",
+      "journey": "J60",
+      "name": "Reconcile's create-subscription takes Stripe's start for a subscription Stripe began months before, never its current period's start"
+    },
+    {
+      "id": "OR-J60-S11",
+      "journey": "J60",
+      "name": "CCBill's RenewalFailure states no amount or currency: the decline's attempt records none, never the price's, and its cycle bills the price"
+    },
+    {
+      "id": "OR-J60-S12",
+      "journey": "J60",
+      "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
+    },
+    {
+      "id": "OR-J60-S13",
+      "journey": "J60",
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each deleted one ended at its last charge, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
+    },
+    {
+      "id": "OR-J60-S18",
+      "journey": "J60",
+      "name": "The PSP's history is read back in date windows after its subscriptions: a charge no subscription spans is its customer's payment with a finding, one on a vault no customer holds is a finding recorded nowhere"
+    },
+    {
+      "id": "OR-J60-S15",
+      "journey": "J60",
+      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended at its last charge, why unknown) with its charges as its payments"
+    },
+    {
+      "id": "OR-J60-S19",
+      "journey": "J60",
+      "name": "A live imported subscription that names no card or schedule terms takes from its NMI read the card its vault bills (created from the vault read) and NMI's recurring terms as an accepted schedule"
+    },
+    {
+      "id": "OR-J60-S14",
+      "journey": "J60",
+      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end. A live subscription's read accepts NMI's terms as its provider schedule though its price says otherwise ($12.00 a week), so its charges are payments at that; an ended one takes none. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
+    },
+    {
+      "id": "OR-J60-S21",
+      "journey": "J60",
+      "name": "Once a day each armed NMI PSP's new transactions are read forward from its transactions mark in date windows and recorded through the history read's attachment rule, writing nothing to NMI"
+    },
+    {
+      "id": "OR-J60-S22",
+      "journey": "J60",
+      "name": "A subscription a book lands with its price and no start adds no MRR and is in no movement, none dated when it was found; when a read of NMI states its start it enters there, new, at what NMI charges, its history written from the read with no live line"
+    },
+    {
+      "id": "OR-J60-S23",
+      "journey": "J60",
+      "name": "The first read of an imported live NMI subscription no source dated decides it from NMI's record: its last attempt approved, it is active from NMI's start in the period NMI's live schedule is in (its next charge less one cycle, never before that approved charge, to the next charge) with that period's access; its last attempt declined, collection resumes on that period, past_due with access kept and nothing charged; no attempt at all, it stays unverified. NMI's terms are accepted before it is decided, and each approved charge is a payment of the cycle it began"
+    },
+    {
+      "id": "OR-J60-S24",
+      "journey": "J60",
+      "name": "The first read of an imported subscription its source holds live but whose schedule NMI deleted ends it on NMI's word (provider) with its access, its charges in its history notwithstanding: each is a payment of the cycle it began, and nothing is written to NMI"
+    },
+    {
+      "id": "OR-J60-S25",
+      "journey": "J60",
+      "name": "A live schedule the history names on a member's vault lands with access whose start no source recorded: its window starts when OpenRails recorded it, its grant and the wire state that start, and its tenure counts from it"
+    },
+    {
+      "id": "OR-J60-S26",
+      "journey": "J60",
+      "name": "Provider reads due together read every subscription not ended before any ended one, then oldest due first: a book's live members are settled first"
+    },
+    {
+      "id": "OR-J60-S40",
+      "journey": "J60",
+      "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"
+    },
+    {
+      "id": "OR-J60-S41",
+      "journey": "J60",
+      "name": "A provider-run subscription's terms are versions of its provider schedule: when NMI's record bills $12.00 a week instead of $10.00 from its next charge, a read accepts that as a new version from then and a read of the same terms adds none. Its MRR history values each stretch no bill paid by the version in force then: $10.00 a week from its start, $12.00 a week from the change and never before it; its MRR now is the version in force, and the price it disagrees with raises one life.subscription.price_mismatch finding"
+    },
+    {
+      "id": "OR-J61-S01",
+      "journey": "J61",
+      "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"
+    },
+    {
+      "id": "OR-J61-S02",
+      "journey": "J61",
+      "name": "A book posted again creates what is new and fills in why a member left and their feedback, but never moves an end a read of the provider settled"
+    },
+    {
+      "id": "OR-J61-S03",
+      "journey": "J61",
+      "name": "A book's end lands its cancel type, the customer's feedback verbatim and the decision date on the subscription and its cancellation; a reason or feedback the source did not record stays unknown"
+    },
+    {
+      "id": "OR-J61-S04",
+      "journey": "J61",
+      "name": "A book that omits a subscription leaves it untouched, and one that ends a subscription its provider's read holds live ends nothing: the end is kept for later, the provider is read again and an operator finding says so"
+    },
+    {
+      "id": "OR-J61-S05",
+      "journey": "J61",
+      "name": "A small later book changing two rows and adding one updates exactly those rows and their records, under the merchant's one book import, and touches nothing else"
+    },
+    {
+      "id": "OR-J61-S06",
+      "journey": "J61",
+      "name": "A subscription a book names only by one of its charges lands as any imported one (live unverified, ended canceled) with no provider id and a read queued to find its schedule; the same book again duplicates nothing; once found it takes the schedule, its read writes its MRR history from the schedule's start with no movement on the day it was found, and later books update it by source id"
+    },
+    {
+      "id": "OR-J61-S07",
+      "journey": "J61",
+      "name": "A customer a book dates is created when the source says, not at the import; a later book never moves the date later but may move it earlier, and a customer is never created after its first record (a payment or subscription start a provider read recorded)"
+    },
+    {
+      "id": "OR-J61-S08",
+      "journey": "J61",
+      "name": "An import's findings are one per cause, never per subscription: its waiting reads are one finding counting them that closes at zero; its live members on a plan no price maps are one medium finding of that cause listing them, which closes (alerting again should it return) once a read places them; its ended members raise nothing"
+    },
+    {
+      "id": "OR-J61-S09",
+      "journey": "J61",
+      "name": "A book keeps its customers' contacts dated by its as_of: a later book updates what it states and keeps the rest, an older book never overwrites a newer contact, and a username another customer holds is left out and reported"
+    },
+    {
+      "id": "OR-J61-S10",
+      "journey": "J61",
+      "name": "Provider imports count each PSP's catch-up from what imports landed and its daily read's mark, and Read now reads the subscriptions or customers a person names, or a window, refusing what names nothing"
+    },
+    {
+      "id": "OR-J61-S11",
+      "journey": "J61",
+      "name": "An imported live subscription keeps its member's access from landing until a read of its provider decides it: a live row, one named by a charge included, holds one open window before any read and an ended one none; the same book again opens no second window; a book's end of an unread row ends it; a read that ends the subscription ends its access, one that cannot tell keeps it, and one that finds a paid period supersedes the window with that period and its renewal grace, with no gap"
+    },
+    {
+      "id": "OR-J61-S12",
+      "journey": "J61",
+      "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job, NMI naming no schedule on the charge: it is tied to the one schedule on the charge's vault, or to the one of two whose report filtered by it returns the charge, and the read this queues settles it; a one-off sale no schedule billed, and a charge NMI holds no transaction of, leave the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding per cause, and nothing ended or written to NMI"
+    },
+    {
+      "id": "OR-J61-S13",
+      "journey": "J61",
+      "name": "A read that dates nothing dates an import by its evidence: a subscription NMI never held, ended by its book, starts no later than its end once read; a book's end of an unread row with no cancel date dates its cancel decision by that end"
+    },
+    {
+      "id": "OR-J61-S14",
+      "journey": "J61",
+      "name": "An import a read dates without a paid period derives no access, even for a product whose access never ends: an ended one gains none, and a live one keeps only the window its landing opened"
+    },
+    {
+      "id": "OR-J61-S15",
+      "journey": "J61",
+      "name": "A book's end of a row a read settled, left unverified by a held cancel, is a live_at_provider conflict: nothing ends, paid access stands even for a chargeback, the newer end replaces the pending one, and once armed the read that ends it applies the book's newest reason"
+    },
+    {
+      "id": "OR-J61-S16",
+      "journey": "J61",
+      "name": "A book's end of a schedule a read found live without a paid period is a conflict, and NMI's next charge renews it: the charge is recorded with no charge-after-cancel finding and nothing is refunded or stopped at NMI"
+    },
+    {
+      "id": "OR-J61-S17",
+      "journey": "J61",
+      "name": "Arming reads a held row again on the verifier's hourly retry and ends it at its paid-through instant, keeping access until then"
+    },
+    {
+      "id": "OR-J61-S18",
+      "journey": "J61",
+      "name": "A book's future end keeps access until then, a later book moves an unread end and its access together, and a read never treats a future end as a start"
+    },
+    {
+      "id": "OR-J61-S19",
+      "journey": "J61",
+      "name": "A read dates a live import NMI never held by its record: after queued reads and verification its start is when it landed, never empty, while an ended one starts at its book's end"
+    },
+    {
+      "id": "OR-J61-S20",
+      "journey": "J61",
+      "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
+      "id": "OR-J61-S21",
+      "journey": "J61",
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+    },
+    {
+      "id": "OR-J61-S22",
+      "journey": "J61",
+      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
+    },
+    {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
+    },
+    {
+      "id": "OR-J53-S42",
+      "journey": "J53",
+      "name": "Metrics rest on provider records: the schema names no undated-renewal, unpriced, reported-evidence, opening or reported-decline measure, dimension or value, and a query naming one is refused"
+    },
+    {
+      "id": "OR-J04-S98",
+      "journey": "J04",
+      "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
+    },
+    {
+      "id": "OR-J16-S80",
+      "journey": "J16",
+      "name": "An NMI renewal declined while OpenRails was not collecting is charged only after a read of NMI finds it unpaid and the schedule live; its case collects NMI's current renewal and runs the merchant's schedule and window from OpenRails' first own attempt"
+    },
+    {
+      "id": "OR-J16-S81",
+      "journey": "J16",
+      "name": "A do-not-retry answer to a resumed case's first own attempt ends it at once and stops the NMI schedule"
+    },
+    {
+      "id": "OR-J16-S82",
+      "journey": "J16",
+      "name": "A resumed case's charge pays only NMI's current period: the weeks missed are never billed, and the paid period ends where NMI charges the next"
+    },
+    {
+      "id": "OR-J16-S83",
+      "journey": "J16",
+      "name": "A subscription last paid more than six months before collection resumes ends unpaid without a charge, and its NMI schedule is stopped"
+    },
+    {
+      "id": "OR-J16-S84",
+      "journey": "J16",
+      "name": "Resumed cases drain under the merchant's daily budget of resumed attempts: the most recently paid first, a started case's retries ahead of a new case's first attempt, and a case the budget delays still makes its whole schedule from its first own attempt"
+    },
+    {
+      "id": "OR-J16-S85",
+      "journey": "J16",
+      "name": "Staff stop a dunning case: it ends now as a failed payment (expired), access ends, nothing more is charged, and its NMI schedule's stop waits while destructive actions are disarmed"
+    },
+    {
+      "id": "OR-J16-S86",
+      "journey": "J16",
+      "name": "Before collection runs, the dunning plan lists each overdue NMI renewal no read has settled with the budget day of its first attempt, and one last paid more than six months before as ending unpaid"
+    },
+    {
+      "id": "OR-J15-S22",
+      "journey": "J15",
+      "name": "Two live subscriptions of one product, both read live, raise one duplicate record on the PSP's finding naming the later-begun one, the one kept and its charges since the kept one began; a read that ends one clears it"
+    },
+    {
+      "id": "OR-J15-S23",
+      "journey": "J15",
+      "name": "Approving Cancel duplicate and refund refunds the duplicate's charges since the kept one began and deletes its schedule at NMI; access continues through the kept one"
+    },
+    {
+      "id": "OR-J15-S24",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it, cancels in OpenRails and holds the NMI delete and refunds on the intent ledger"
+    },
+    {
+      "id": "OR-J15-S25",
+      "journey": "J15",
+      "name": "Dismissing a duplicate record closes it as the person's: the pair seen again raises nothing, also once a read finds the other began first, while another pair raises"
+    },
+    {
+      "id": "OR-J15-S26",
+      "journey": "J15",
+      "name": "One customer's subscriptions of an older and a newer SKU granting one entitlement raise a duplicate record matched by customer"
+    },
+    {
+      "id": "OR-J15-S27",
+      "journey": "J15",
+      "name": "Two customer records sharing an email, each billed for the same product, raise a likely-duplicate record matched by email"
+    },
+    {
+      "id": "OR-J15-S28",
+      "journey": "J15",
+      "name": "When an import's reads are done, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+    },
+    {
+      "id": "OR-J15-S29",
+      "journey": "J15",
+      "name": "A subscription period NMI charged twice raises one consistency.duplicate.provider_charge record for the extra charge, naming the charge kept; approving it refunds that charge alone at NMI, cancels nothing, and the period charged once raises nothing more"
+    },
+    {
+      "id": "OR-J15-S31",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it and holds the extra charge's refund on the intent ledger; its pending refund keeps the record from being raised again"
+    },
+    {
+      "id": "OR-J15-S32",
+      "journey": "J15",
+      "name": "A CCBill sale of our checkout for a membership the customer already holds lands beside it as CCBill's subscription, an ordinary duplicate record; approving it cancels the sale's subscription through CCBill's cancel and reports its refund refused, to be refunded at CCBill"
+    },
+    {
+      "id": "OR-J15-S33",
+      "journey": "J15",
+      "name": "Approving a duplicate record matched by email cancels the duplicate on its own customer record and refunds its charges at NMI; the kept one stays on the other record"
+    },
+    {
+      "id": "OR-J15-S34",
+      "journey": "J15",
+      "name": "When the kept subscription of an email-matched duplicate ends, the customers sharing its email converge too, and the record clears at once"
+    },
+    {
+      "id": "OR-J15-S35",
+      "journey": "J15",
+      "name": "NMI's live roster is walked when an import's reads are done and then at most once a day by the daily transactions read: a Read now draining the queue the same day walks nothing, and the next day's read walks it and lands a schedule the book lacks on its vault's customer"
+    },
+    {
+      "id": "OR-J15-S36",
+      "journey": "J15",
+      "name": "An archived PSP's roster is never walked, neither when its import's reads are done nor by its daily read: nothing lands on it"
+    },
+    {
+      "id": "OR-J15-S121",
+      "journey": "J15",
+      "name": "Customers holding one card (its fingerprint, else NMI's brand, last four and expiry) are one shared-card group while two of them hold a live subscription, newest first, each named with its live subscriptions; a card only one of them still subscribes on is not listed, a customer's own groups are listed by customer_id, and nothing is raised"
+    },
+    {
+      "id": "OR-J38-S121",
+      "journey": "J38",
+      "name": "The console's findings page shows each consistency.subscription.duplicate record with its customer, how it matched, both subscriptions' start, last charge and amount and the charges to refund; its X dismisses that record at once, and Cancel duplicate and refund asks first, saying a read-only merchant holds the refunds and the provider cancel, then cancels the duplicate in OpenRails with the writes held"
+    },
+    {
+      "id": "OR-J38-S122",
+      "journey": "J38",
+      "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"
+    },
+    {
+      "id": "OR-J23-S51",
+      "journey": "J23",
+      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
+    },
+    {
+      "id": "OR-J23-S52",
+      "journey": "J23",
+      "name": "Totals past int64 saturate: in-flight reports of several leases fill a limit and a view still answers, and units whose sum passes int64 read as the most, never as room"
+    },
+    {
+      "id": "OR-J23-S53",
+      "journey": "J23",
+      "name": "A limit window reads the same units however often the event store has run the read, once ClickHouse compiles it too"
+    },
+    {
+      "id": "OR-J12-S75",
+      "journey": "J12",
+      "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
+    },
+    {
+      "id": "OR-J12-S76",
+      "journey": "J12",
+      "name": "A removal OpenRails cannot carry out is refused up front and the card stays usable"
+    },
+    {
+      "id": "OR-J12-S77",
+      "journey": "J12",
+      "name": "A saved-card payment is not refused for another customer's declines; new cards and customers with declines still consult the address"
+    },
+    {
+      "id": "OR-J12-S78",
+      "journey": "J12",
+      "name": "Default eligibility matches default agreement acceptance for imported, recurring-only and normally saved NMI cards"
+    },
+    {
+      "id": "OR-J12-S79",
+      "journey": "J12",
+      "name": "A default change NMI never received is retried without pinning the subscription to its old card"
+    },
+    {
+      "id": "OR-J12-S80",
+      "journey": "J12",
+      "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
+      "id": "OR-J07-S18",
+      "journey": "J07",
+      "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
+    },
+    {
+      "id": "OR-J07-S19",
+      "journey": "J07",
+      "name": "A directory's dates pin nothing and a deleted User is provisioned again"
+    },
+    {
+      "id": "OR-J07-S21",
+      "journey": "J07",
+      "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
+    },
+    {
+      "id": "OR-J61-S30",
+      "journey": "J61",
+      "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: its access and its own end move to the paid-through and its churn is dated there, the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
+    },
+    {
+      "id": "OR-J61-S31",
+      "journey": "J61",
+      "name": "An imported cancel a read cannot date (NMI holds no charge of it) keeps the end its book gave, still provisional, and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S32",
+      "journey": "J61",
+      "name": "A comp running past an imported cancel's paid-through is untouched: the read ends only the book's window, the member keeps access through the comp, and only the book's window is listed"
+    },
+    {
+      "id": "OR-J61-S33",
+      "journey": "J61",
+      "name": "A live import a read dates keeps its access through its paid period and its renewal grace: nothing of it is cut at the paid-through and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S34",
+      "journey": "J61",
+      "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
     }
   ]
 }

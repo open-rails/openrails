@@ -29,16 +29,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_declined` | 402 | `card_error` | The provider declined the card; metadata.decline_reason says why. |
 | `card_not_saved` | 409 | `api_error` | The card was not saved; enter it again. |
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
-| `card_vault_unknown` | 409 | `invalid_request_error` | settings.card_vault names no live card PSP of the merchant, nor platform. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
-| `charge_psp_incompatible` | 409 | `invalid_request_error` | A charge PSP cannot charge cards from the card vault: a PSP-vaulted card charges only through its own account, a custodian's card through the PSPs naming that custodian. |
-| `charge_psp_unknown` | 409 | `invalid_request_error` | settings.charge_psps names a PSP that is not a live card PSP of the merchant. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
-| `credit_grant_held` | 409 | `invalid_request_error` | A refund of the grant's payment is in flight: retry once it settles. |
 | `credit_grant_not_found` | 404 | `invalid_request_error` | The credit grant does not exist. |
-| `credit_grant_unavailable` | 409 | `invalid_request_error` | The credit grant expired, ended or has no remaining credit. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
 | `custodian_capture_unavailable` | 503 | `api_error` | The card custodian cannot capture cards right now. |
@@ -53,12 +48,12 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default for the currency. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card for the currency. |
-| `default_rate_card_not_found` | 404 | `invalid_request_error` | The meter has no default rate card. |
 | `destructive_actions_held` | 409 | `invalid_request_error` | The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |
-| `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off. |
+| `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off. |
+| `expected_count_mismatch` | 409 | `invalid_request_error` | A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again. |
 | `finding_action_failed` | 502 | `api_error` | Running the finding's recommendation failed; the finding stays open with the error in its notes. |
 | `finding_not_actionable` | 422 | `invalid_request_error` | The finding carries no recommendation to approve; ignore it or fix it out of band. |
 | `finding_requires_merchant_config` | 409 | `invalid_request_error` | The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config. |
@@ -97,7 +92,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `message_send_failed` | 502 | `api_error` | The email sender did not accept the message. |
 | `message_template_invalid` | 400 | `invalid_request_error` | The message template does not render against its event type's sample data; the message says why. |
 | `meter_in_use` | 409 | `invalid_request_error` | The meter is referenced and cannot change this way. |
-| `meter_rate_card_conflict` | 409 | `invalid_request_error` | The meter and its rate card disagree. |
+| `meter_price_conflict` | 409 | `invalid_request_error` | The meter and its metered price disagree. |
 | `method_not_allowed` | 405 | `invalid_request_error` | The path exists but not for this method; Allow lists its methods. |
 | `metrics_query_invalid` | 400 | `invalid_request_error` | The metrics query is invalid; metadata.errors lists why. |
 | `pay_url_attempts_exhausted` | 409 | `invalid_request_error` | The pay URL took its most card attempts; the merchant creates a new invoice. |
@@ -126,9 +121,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `payment_provider_rejected` | 502 | `api_error` | The provider refused to process the charge for a gateway or account reason. |
 | `permission_required` | 403 | `authorization_error` | The credential lacks the permission the route requires. |
 | `person_required` | 403 | `authorization_error` | Only a person signed in, or the embedding host in process, may take this action; an API key or service token may not. |
-| `platform_vault_mixed_class` | 409 | `invalid_request_error` | The platform vault's charge PSPs mix live and test; one platform identity holds one money class. |
-| `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no platform vault for its posture, or its identity for this merchant names another vault tenant; save cards at a PSP's vault. |
-| `platform_vault_unreachable` | 409 | `invalid_request_error` | A charge PSP cannot charge cards from the platform vault (Stripe, or card_entry server); leave it out of charge_psps or save cards at a PSP's vault. |
+| `platform_vault_mixed_class` | 409 | `invalid_request_error` | PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class. |
+| `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian. |
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
 | `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
 | `price_increase_notice_too_short` | 422 | `invalid_request_error` | effective_at is inside the merchant's notice window for a price increase. |
@@ -142,10 +136,10 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `product_not_found` | 404 | `invalid_request_error` | The product does not exist. |
 | `product_tier_group_conflict` | 409 | `invalid_request_error` | A customer holds live subscriptions to more than one product of the tier group. |
 | `product_tier_group_in_use` | 409 | `invalid_request_error` | The tier group cannot change while a subscription has a plan change in flight. |
-| `provider_cancel_held` | 409 | `invalid_request_error` | Cancelling needs a destructive provider action that is not armed for this merchant. |
+| `provider_cancel_held` | 409 | `invalid_request_error` | Canceling needs a destructive provider action that is not armed for this merchant. |
 | `provider_outcome_unknown` | 409 | `api_error` | The provider did not confirm the outcome; read the resource before retrying. |
 | `provider_price_unreadable` | 502 | `api_error` | The provider did not answer for the provider price's terms; retry. |
-| `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture). |
+| `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment. |
 | `provider_writes_held` | 409 | `invalid_request_error` | The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open. |
 | `psp_claim_requires_proof` | 403 | `authorization_error` | Claiming a provider account needs credentials that prove control of it. |
 | `psp_credentials_rejected` | 400 | `invalid_request_error` | The provider rejected the credentials, or answered that they are not in the PSP's declared environment. |
@@ -158,7 +152,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `psp_probe_limited` | 429 | `rate_limit_error` | The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again. |
 | `purchase_review_resolved` | 409 | `invalid_request_error` | The purchase review was already resolved. |
 | `quantity_not_allowed` | 422 | `invalid_request_error` | A quantity was sent for a price that is not sold per seat. |
-| `rate_card_product_not_found` | 404 | `invalid_request_error` | The rate card names a product that does not exist. |
 | `rate_limit_exceeded` | 429 | `rate_limit_error` | Too many requests; Retry-After says when to try again. |
 | `rebill_terms_committed` | 409 | `invalid_request_error` | An accepted recurring payment owns the pending price terms. |
 | `refund_failed` | 502 | `api_error` | The provider refused the refund. |
@@ -204,8 +197,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start. |
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
 | `usage_meter_not_found` | 404 | `invalid_request_error` | The usage meter does not exist. |
-| `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field. |
+| `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field. |
 | `usage_out_of_order` | 409 | `invalid_request_error` | A usage item skips a number the lease has not settled; send the items in order. |
-| `usage_rate_card_invalid` | 400 | `invalid_request_error` | The usage rate card is invalid. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

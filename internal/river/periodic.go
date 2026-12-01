@@ -6,7 +6,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/internal/modules/messages"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // Periodic is one recurring pass, queued by its Args' InsertOpts. Its kind is
@@ -24,18 +24,19 @@ var Periodics = []Periodic{
 	// Every due scan, in turn: what is due by the pass is billed, retried,
 	// lapsed or expired by it.
 	{Args: BillingPassArgs{}, Every: BillingPassInterval, Hourly: true},
-	// NMI PSPs due for their roughly daily history read, off the billing queue.
-	{Args: NMIHistoryArgs{}, Every: NMIHistoryInterval, Hourly: true},
 	// Health findings and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
+	// Findings whose episode's alert is due: each alerts once, after its
+	// digest window.
+	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
+	// Daily ledger integrity and posting findings for every merchant.
+	{Args: LedgerIntegrityArgs{}, Every: LedgerIntegrityInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.
 	{Args: StripeWebhookReconcileArgs{}, Every: StripeWebhookReconcileInterval},
-	// Customer messages queued while no dispatcher listened.
-	{Args: messages.DispatchArgs{}, Every: messages.DispatchInterval},
-	// MRR risk changes queued while no drain was woken.
-	{Args: MRRRiskArgs{}, Every: MRRRiskInterval},
+	// Queues every armed NMI PSP's read of its new transactions.
+	{Args: reconcile.PSPTransactionsArgs{}, Every: reconcile.PSPTransactionsInterval},
 }
 
 // topOfHour is the cron schedule 0 * * * * in UTC.

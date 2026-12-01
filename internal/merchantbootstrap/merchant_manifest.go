@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -194,6 +195,7 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 		return nil, config.RefuseDeclarationBesideVault(req.Config, mt.Slug, mt)
 	}
 	mt, refused := ScopeDeclaration(req.Config, mt)
+	logIgnoredPreviousWebhookSecrets(ctx, req.Merchants.Log, mt)
 	set := merchantdocs.Declared(id, mt, time.Now().UTC())
 	if _, ok := refused[merchantdocs.MerchantDoc]; ok {
 		set.Merchant, set.HasMerchant = merchantdocs.Doc[merchantdocs.Merchant]{}, false
@@ -207,6 +209,21 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 		return nil, err
 	}
 	return set.Rejected, nil
+}
+
+// logIgnoredPreviousWebhookSecrets logs each served PSP that declares a previous webhook secret without a valid webhook_overlap_expires_at: the PSP serves and the previous secret is ignored.
+func logIgnoredPreviousWebhookSecrets(ctx context.Context, logger *slog.Logger, mt billing.MerchantDocument) {
+	for key, account := range mt.PSPs {
+		for name, secret := range account.Secrets {
+			previous := strings.ToLower(strings.TrimSpace(name))
+			if slices.Contains(merchants.PreviousWebhookSecretKeys, previous) && strings.TrimSpace(secret) != "" {
+				raw, _ := account.Settings[merchants.WebhookOverlapExpiresKey].(string)
+				if _, err := time.Parse(time.RFC3339, strings.TrimSpace(raw)); err != nil {
+					logger.ErrorContext(ctx, fmt.Sprintf("psps.%s.webhook_overlap_expires_at (RFC 3339) is required with secrets.%s; the previous secret is ignored", key, previous))
+				}
+			}
+		}
+	}
 }
 
 // ScopeDeclaration is mt without what it cannot serve, and each document it
@@ -223,7 +240,7 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 			mt.Messages = nil
 		}
 	}
-	if err := validateMerchantDocument(cfg, mt); err != nil {
+	if err := validateMerchantDocument(mt); err != nil {
 		refused[merchantdocs.MerchantDoc] = err.Error()
 		for key := range mt.PSPs {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
@@ -236,6 +253,9 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 	}
 	for key, account := range mt.PSPs {
 		normalized, err := validatePSPDeclaration(key, account)
+		if err == nil {
+			err = validatePSPCustody(cfg, mt, key)
+		}
 		if err != nil {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = err.Error()
 			delete(mt.PSPs, key)
@@ -282,16 +302,22 @@ func ValidateMerchantDeclaration(cfg *billing.Config, mt billing.MerchantDocumen
 
 // validateMerchantDocument checks the merchant document a declaration names
 // before it is served.
-func validateMerchantDocument(cfg *billing.Config, mt billing.MerchantDocument) error {
+func validateMerchantDocument(mt billing.MerchantDocument) error {
 	if _, err := merchantconfig.Normalize(mt.DisplayName, mt.MerchantSettings); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	declared := merchantdocs.Declared(billing.MerchantID{}, mt, time.Time{})
+	return nil
+}
+
+// validatePSPCustody refuses a declared PSP storing its cards in a hosted
+// vault the deployment does not have or cannot reach its rail from.
+func validatePSPCustody(cfg *billing.Config, mt billing.MerchantDocument, key string) error {
 	var vault *billing.CardVaultConfig
 	if cfg != nil && cfg.CardVault != (billing.CardVaultConfig{}) {
 		vault = &cfg.CardVault
 	}
-	return merchants.CardVaultRefusal(vault, mt.MerchantSettings, declared.PSPs)
+	declared := merchantdocs.Declared(billing.MerchantID{}, billing.MerchantDocument{PSPs: billing.PSPs{key: mt.PSPs[key]}}, time.Time{})
+	return merchants.PlatformCustodyRefusal(vault, declared.PSPs)
 }
 
 // validatePSPDeclaration checks one declared PSP and returns it in its

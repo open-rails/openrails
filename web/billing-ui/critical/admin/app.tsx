@@ -1,5 +1,14 @@
+/* eslint-disable react-refresh/only-export-components */
+import { useMemo, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
-import { BillingAdmin } from "@openrails/billing-ui/admin"
+import {
+  AdminShell,
+  BillingAdminPages,
+  BillingAdminProvider,
+  BillingNotifications,
+  useBillingNav,
+  type BillingAdminNavigation,
+} from "@openrails/billing-ui/admin"
 
 // The console as a host mounts it: its API through this origin's proxy to
 // the real router, each request carrying the signed-in staff member's token.
@@ -25,10 +34,59 @@ const auth = {
     return fetch(input, { ...init, headers })
   },
 }
-createRoot(document.getElementById("app")!).render(
-  <BillingAdmin
-    baseUrl={`${location.origin}/v1`}
-    auth={auth}
-    basePath="/console"
-  />
-)
+
+// The host's router: the history API.
+const subscribe = (notify: () => void) => {
+  window.addEventListener("popstate", notify)
+  return () => window.removeEventListener("popstate", notify)
+}
+const here = () => location.pathname + location.search
+
+function Console() {
+  const at = useSyncExternalStore(subscribe, here)
+  const navigation = useMemo<BillingAdminNavigation>(() => {
+    const url = new URL(at, location.origin)
+    return {
+      pathname: url.pathname,
+      search: url.search,
+      navigate(to, options) {
+        history[options?.replace ? "replaceState" : "pushState"](null, "", to)
+        dispatchEvent(new PopStateEvent("popstate"))
+      },
+    }
+  }, [at])
+  return (
+    <BillingAdminProvider
+      baseUrl={`${location.origin}/v1`}
+      auth={auth}
+      basePath="/console"
+      navigation={navigation}
+    >
+      <Shell navigation={navigation} />
+    </BillingAdminProvider>
+  )
+}
+
+// The shell a host composes: billing's pages, its navigation and its bell.
+function Shell({ navigation }: { navigation: BillingAdminNavigation }) {
+  const billing = useBillingNav()
+  return (
+    <AdminShell
+      navigation={navigation}
+      loading={!billing}
+      sections={
+        billing
+          ? [
+              { label: "Billing", items: billing.items },
+              { label: "Settings", items: [billing.settings] },
+            ]
+          : []
+      }
+      actions={<BillingNotifications />}
+    >
+      <BillingAdminPages />
+    </AdminShell>
+  )
+}
+
+createRoot(document.getElementById("app")!).render(<Console />)

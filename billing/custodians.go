@@ -9,8 +9,8 @@ const (
 )
 
 // Custodian is the merchant's declared card-vault account. Credentials report
-// presence only. The hosted platform vault is selected through CardVault and
-// is not a merchant-owned custodian declaration.
+// presence only. The hosted vault is not a merchant-owned declaration: a PSP
+// selects it by naming PlatformCustodian.
 type Custodian struct {
 	Key         string                   `json:"key"`
 	Kind        CardVaultKind            `json:"kind"`

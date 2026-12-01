@@ -1,3 +1,4 @@
+import { priceAmountLabel } from "#orck/admin/pages/catalog/price-format"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { FACT_TILES } from "#orck/admin/lib/tile-grids"
 import { useAdminServices } from "#orck/admin/context"
@@ -12,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fact } from "#orck/admin/components/fact-card"
 import { MissingRecord } from "#orck/admin/components/missing-record"
 import { FormFieldErrors } from "#orck/admin/components/form-field-errors"
-import { StatusBadge } from "#orck/admin/components/status-badge"
+import { StatusBadge, statusLabel } from "#orck/admin/components/status-badge"
 import { TypedConfirmDialog } from "#orck/admin/components/typed-confirm-dialog"
 import { Badge } from "#orck/admin/components/ui/badge"
 import { Button } from "#orck/admin/components/ui/button"
@@ -51,20 +52,27 @@ import {
 import type { ScheduledChange } from "#orck/admin/lib/api/types"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
-  customerName,
+  customerLabel,
   formatCard,
+  formatCardExpiry,
+  formatCycle,
   formatDate,
+  formatDay,
+  formatMoneyCode,
+  formatMonthly,
   formatNativeAmount,
-  shortId,
+  railLabel,
 } from "#orck/admin/lib/format"
-
-// formatDay is a date without its time: "Dec 2, 2026".
-const formatDay = (iso: string) =>
-  new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" })
 
 import { ChangeSubscriptionDialog } from "#orck/admin/pages/subscriptions/change-subscription-dialog"
 import { dunningSummary } from "#orck/admin/pages/subscriptions/dunning"
-import { useAdminUpdates } from "#orck/admin/lib/capabilities"
+import {
+  useAdminUpdates,
+  useMerchantConfig,
+} from "#orck/admin/lib/capabilities"
+import { SubscriptionHistory, SubscriptionRenewals } from "./history"
+import { SubscriptionStatus, endSeen, stateLabel } from "./status"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 export function SubscriptionDetailPage() {
   const { text: adminText } = useAdminUI()
@@ -86,6 +94,8 @@ export function SubscriptionDetailPage() {
   const { data: customer } = useQuery(
     adminQueries.customer(sub?.customer_id ?? "")
   )
+  const config = useMerchantConfig()
+  const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
   if (loading)
     return (
       <p className="text-sm text-muted-foreground">
@@ -117,8 +127,9 @@ export function SubscriptionDetailPage() {
       ? (sub.rail === "nmi" || sub.rail === "stripe") &&
         (collecting || sub.resumable)
       : sub.rail === "nmi" && collecting
-  const customerLabel = customer ? customerName(customer) : undefined
+  const customerNamed = customerLabel(customer?.contact) || undefined
   const planName = sub.product?.display_name
+  const pspKey = psps?.data.find((p) => p.id === sub.psp_id)?.key
 
   return (
     <div className="flex flex-col gap-4">
@@ -133,12 +144,22 @@ export function SubscriptionDetailPage() {
         </Button>
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-            {planName ?? adminText("Subscription")}
-            <StatusBadge status={sub.status} />
+            {planName ?? adminText("Unknown product")}
+            <SubscriptionStatus sub={sub} />
           </h1>
+          <p className="text-sm text-muted-foreground" data-terms="">
+            {sub.terms
+              ? formatCycle(sub.terms)
+              : adminText("Amount pending provider read")}
+          </p>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            {sub.id} · {sub.rail}
-            {sub.rail_subscription_id ? ` · ${sub.rail_subscription_id}` : ""}
+            {railLabel(sub.rail)}
+            {pspKey ? ` · ${pspKey}` : ""}
+            {sub.rail_subscription_id
+              ? ` · ${adminText("its id there")} ${sub.rail_subscription_id}`
+              : ""}
+            {" · "}
+            <span className="font-mono">{sub.id}</span>
           </p>
         </div>
         <div className="flex flex-wrap gap-2 sm:ml-auto">
@@ -166,7 +187,7 @@ export function SubscriptionDetailPage() {
             <CancelDialog
               id={sub.id}
               customerId={sub.customer_id}
-              customer={customerLabel}
+              customer={customerNamed}
               plan={planName}
               periodEnd={sub.current_period_ends_at}
             />
@@ -176,61 +197,90 @@ export function SubscriptionDetailPage() {
 
       <div className={FACT_TILES}>
         <Fact label={adminText("Customer")}>
-          {sub.customer_id ? (
-            <Link
-              className="text-xs underline-offset-2 hover:underline"
-              to={`/customers/${sub.customer_id}`}
-            >
-              {customerLabel ?? shortId(sub.customer_id, 13)}
-            </Link>
+          <Link
+            className="text-xs underline-offset-2 hover:underline"
+            to={`/customers/${sub.customer_id}`}
+          >
+            <CustomerName contact={customer?.contact} />
+          </Link>
+        </Fact>
+        <Fact label={adminText("Amount")}>
+          {sub.terms ? (
+            <span className="flex flex-col">
+              <span>{formatMonthly(sub.terms)}</span>
+              <span className="text-xs text-muted-foreground">
+                {sub.terms.source === "provider"
+                  ? `${adminText("As")} ${railLabel(sub.rail)} ${adminText("states it")}`
+                  : adminText("Its price")}
+              </span>
+            </span>
+          ) : (
+            <span className="text-muted-foreground">
+              {adminText("Pending provider read")}
+            </span>
+          )}
+        </Fact>
+        <Fact label={adminText("Status")}>
+          <span className="flex flex-col">
+            <span>{stateLabel(sub, adminText)}</span>
+            {endSeen(sub) && (
+              <span className="text-xs text-muted-foreground">
+                {adminText(endSeen(sub)!)}
+              </span>
+            )}
+            {sub.dunning && (
+              <span className="text-xs text-muted-foreground">
+                {dunningSummary(sub.dunning)}
+              </span>
+            )}
+          </span>
+        </Fact>
+        <Fact label={adminText("Started")}>
+          {sub.started_at ? formatDay(sub.started_at) : adminText("Unknown")}
+        </Fact>
+        <Fact
+          label={adminText(sub.state === "ended" ? "Ended" : "Current period")}
+        >
+          {sub.state === "ended" ? (
+            sub.ended_at ? (
+              formatDay(sub.ended_at)
+            ) : (
+              adminText("Unknown")
+            )
+          ) : (
+            <>
+              {sub.current_period_starts_at || !sub.current_period_ends_at
+                ? formatDay(sub.current_period_starts_at)
+                : adminText("Unknown")}{" "}
+              → {formatDay(sub.current_period_ends_at)}
+            </>
+          )}
+        </Fact>
+        <Fact label={adminText("Card")}>
+          {sub.card ? (
+            <span className="flex flex-col">
+              <span>{formatCard(sub.card)}</span>
+              <span className="text-xs text-muted-foreground">
+                {adminText("Expires")} {formatCardExpiry(sub.card)}
+              </span>
+            </span>
+          ) : sub.collection_policy !== "engine" ? (
+            <span className="text-muted-foreground">
+              {adminText("Pending provider read")}
+            </span>
           ) : (
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Started")}>{formatDate(sub.started_at)}</Fact>
-        <Fact label={adminText("Current period")}>
-          {formatDate(sub.current_period_starts_at)} →{" "}
-          {formatDate(sub.current_period_ends_at)}
+        <Fact label={adminText("MRR")}>
+          {sub.mrr ? formatMoneyCode(sub.mrr.amount, sub.mrr.currency) : "—"}
         </Fact>
-        <Fact label={adminText("Price")}>
-          <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-2">
-              {sub.price?.unit_amount !== undefined && sub.price?.currency ? (
-                <Link
-                  className="underline-offset-2 hover:underline"
-                  to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
-                >
-                  {formatNativeAmount(
-                    sub.price.unit_amount,
-                    sub.price.currency
-                  )}
-                </Link>
-              ) : (
-                <Link
-                  className="text-xs underline-offset-2 hover:underline"
-                  to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
-                >
-                  {shortId(sub.price_id ?? "—", 13)}
-                </Link>
-              )}
-              {sub.price?.archived && (
-                <Badge
-                  variant="secondary"
-                  title={adminText("Pinned to an archived (prior) version")}
-                >
-                  <AdminMessage id={"prior version"} />
-                </Badge>
-              )}
-            </span>
-            {sub.price?.key && (
-              <span className="text-xs text-muted-foreground">
-                {sub.price.key}
-              </span>
-            )}
-            {sub.scheduled_change && (
-              <ScheduledChangeBadge change={sub.scheduled_change} />
-            )}
-          </div>
+        <Fact label={adminText("At risk")}>
+          {sub.mrr_risk
+            ? sub.mrr_risk.reasons
+                .map((r) => adminText(riskReason[r] ?? statusLabel(r)))
+                .join(", ")
+            : adminText("No")}
         </Fact>
         {sub.quantity !== null && (
           <Fact label={adminText("Seats")}>
@@ -239,33 +289,47 @@ export function SubscriptionDetailPage() {
               ` → ${sub.scheduled_change.quantity} at renewal`}
           </Fact>
         )}
-        <Fact label={adminText("Dunning")}>
-          {sub.dunning ? dunningSummary(sub.dunning) : "—"}
-        </Fact>
-        <Fact
-          label={
-            sub.dunning?.waiting_for_new_card ? "Card deadline" : "Final retry"
-          }
-        >
-          {formatDate(sub.dunning?.final_retry_at)}
-        </Fact>
-        <Fact label={adminText("Last decline")}>
-          {sub.dunning?.last_failure_reason ?? "—"}
-        </Fact>
+        {sub.scheduled_change && (
+          <Fact label={adminText("At renewal")}>
+            <ScheduledChangeBadge change={sub.scheduled_change} />
+          </Fact>
+        )}
+        {sub.dunning && (
+          <Fact
+            label={adminText(
+              sub.dunning.waiting_for_new_card ? "Card deadline" : "Final retry"
+            )}
+          >
+            {formatDate(sub.dunning.final_retry_at)}
+          </Fact>
+        )}
+        {sub.dunning?.last_failure_reason && (
+          <Fact label={adminText("Last decline")}>
+            {adminText(statusLabel(sub.dunning.last_failure_reason))}
+          </Fact>
+        )}
+        {/* Who canceled is known even when no source dated the decision. */}
         <Fact label={adminText("Canceled")}>
-          {sub.canceled_at ? (
-            <>
-              {formatDate(sub.canceled_at)}
+          {sub.canceled_at || sub.cancel_type ? (
+            <span className="flex flex-col">
+              {sub.canceled_at && <span>{formatDay(sub.canceled_at)}</span>}
               {sub.cancel_type && (
-                <span className="block text-xs text-muted-foreground">
-                  {adminText(cancelledBy[sub.cancel_type] ?? sub.cancel_type)}
+                <span className="text-xs text-muted-foreground">
+                  {adminText(canceledBy[sub.cancel_type] ?? "Unknown reason")}
                 </span>
               )}
-            </>
+            </span>
           ) : (
             "—"
           )}
         </Fact>
+        {sub.cancel_feedback && (
+          <Fact label={adminText("Member's feedback")}>
+            <span className="text-sm [overflow-wrap:anywhere]">
+              {sub.cancel_feedback}
+            </span>
+          </Fact>
+        )}
       </div>
 
       <Card>
@@ -284,7 +348,7 @@ export function SubscriptionDetailPage() {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Payment"} />
+                    <AdminMessage id={"Date"} />
                   </TableHead>
                   <TableHead className="text-muted-foreground">
                     <AdminMessage id={"Status"} />
@@ -294,9 +358,6 @@ export function SubscriptionDetailPage() {
                   </TableHead>
                   <TableHead className="text-muted-foreground">
                     <AdminMessage id={"Amount"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                    <AdminMessage id={"Created"} />
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -308,20 +369,17 @@ export function SubscriptionDetailPage() {
                         className="text-xs underline-offset-2 hover:underline"
                         to={`/payments/${p.id}`}
                       >
-                        {shortId(p.id, 13)}
+                        {formatDay(p.created_at)}
                       </Link>
                     </TableCell>
                     <TableCell>
                       <StatusBadge status={p.status} />
                     </TableCell>
                     <TableCell className="@max-[36rem]/page:hidden">
-                      {p.kind}
+                      {adminText(statusLabel(p.kind))}
                     </TableCell>
                     <TableCell>
                       {formatNativeAmount(p.amount, p.currency)}
-                    </TableCell>
-                    <TableCell className="@max-[36rem]/page:hidden">
-                      {formatDate(p.created_at)}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -330,19 +388,32 @@ export function SubscriptionDetailPage() {
           )}
         </CardContent>
       </Card>
+      <SubscriptionRenewals subscriptionId={sub.id} />
+      <SubscriptionHistory subscriptionId={sub.id} />
     </div>
   )
 }
 
-// cancelledBy says who ended a subscription, by its cancel_type.
-const cancelledBy: Record<string, string> = {
-  user: "By the customer",
-  merchant: "By staff",
-  expired: "Not renewed",
+// canceledBy says who ended a subscription, by its cancel_type.
+const canceledBy: Record<string, string> = {
+  user: "By the member",
+  merchant: "By you",
+  expired: "Payment failed",
   chargeback: "After a chargeback",
-  upgrade: "Replaced by an upgrade",
-  provider: "Ended by the provider",
+  upgrade: "Changed plan",
+  provider: "At its provider, no reason given",
   abandoned: "First payment never completed",
+  unknown: "Unknown reason",
+}
+
+// riskReason says why a subscription's MRR is at risk.
+const riskReason: Record<string, string> = {
+  past_due: "Overdue",
+  needs_payment_method: "Needs new card",
+  unverified: "Unconfirmed by its provider",
+  renewal_declined: "Last renewal declined",
+  card_expiring: "Card expires before renewal",
+  delinquent: "Customer is delinquent",
 }
 
 function CancelDialog({
@@ -643,10 +714,7 @@ function ScheduledChangeBadge({ change }: { change: ScheduledChange }) {
   return (
     <Badge className="bg-held-surface text-held">
       {change.source === "migration" ? "migrates" : "changes"}
-      <AdminMessage id={" to"} />{" "}
-      {toPrice
-        ? formatNativeAmount(toPrice.unit_amount, toPrice.currency)
-        : shortId(change.price_id, 9)}{" "}
+      <AdminMessage id={" to"} /> {toPrice ? priceAmountLabel(toPrice) : "…"}{" "}
       <AdminMessage id={"at the first renewal from "} />
       {formatDate(change.effective_at)}
     </Badge>

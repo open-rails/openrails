@@ -36,6 +36,9 @@ func requireCurrency(currency string) (string, error) {
 // registryCurrency is requireCurrency for an operation of the merchant in
 // ctx that takes money, naming param when it refuses (currencyRefusal).
 func (s *Service) registryCurrency(ctx context.Context, param, code string) (string, error) {
+	if strings.TrimSpace(code) == "" {
+		return "", apperr.Invalidf("currency required").WithParam(param)
+	}
 	normalized, err := requireCurrency(code)
 	if errors.Is(err, ErrCurrencyUnsupported) {
 		return "", s.currencyRefusal(ctx, param, moneyutil.NormalizeCurrency(code))
@@ -130,7 +133,7 @@ func (s *Service) ownUnit(ctx context.Context, param, code string) error {
 }
 
 // checkCatalogUnits refuses (currency_unsupported) a catalog document whose
-// prices, credit grants or rate cards name a unit the merchant does not
+// prices or credit grants name a unit the merchant does not
 // declare. Parsing it already refused any other unknown currency.
 func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Application) error {
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
@@ -147,11 +150,7 @@ func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Applica
 				}
 			}
 		}
-		for i, card := range product.RateCards.Value {
-			if err := s.ownUnit(ctx, fmt.Sprintf("products.%s.rate_cards[%d].price.currency", key, i), string(card.Price.Currency)); err != nil {
-				return err
-			}
-		}
+
 	}
 	return nil
 }

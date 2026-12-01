@@ -40,7 +40,7 @@ SELECT EXISTS (
 SELECT EXISTS (
     SELECT 1 FROM billing.owed_items
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-      AND invoice_id IS NULL AND status = 'pending' AND source_type = 'owed_reopened'
+      AND invoice_id IS NULL AND source_type = 'owed_reopened'
 )::boolean AS reopened;
 
 -- name: ListUsagePaymentReversals :many

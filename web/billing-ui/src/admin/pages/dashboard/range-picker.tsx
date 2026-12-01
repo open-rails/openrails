@@ -13,12 +13,17 @@ import {
   SelectValue,
 } from "#orck/admin/components/ui/select"
 
-import { DEFAULT_PRESET, RANGE_PRESETS, rangeDates, rangeLabel } from "./range"
+import {
+  DEFAULT_PRESET,
+  RANGE_PRESETS,
+  rangeLabel,
+  type CalendarRange,
+} from "./range"
 import { useDashboardRange } from "./use-range"
 
 const CUSTOM = "custom"
 
-export function RangePicker() {
+export function RangePicker({ dates }: { dates?: CalendarRange }) {
   const { text: adminText } = useAdminUI()
 
   const [range, setRange] = useDashboardRange()
@@ -27,24 +32,31 @@ export function RangePicker() {
   const startInput = useRef<HTMLInputElement>(null)
   const endInput = useRef<HTMLInputElement>(null)
   const custom = "from" in range
+  const shown = "from" in range ? range : dates
   const items = [
     ...RANGE_PRESETS.map((p) => ({ value: p.value, label: p.label })),
     { value: CUSTOM, label: "Custom range" },
   ]
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span
-        className="hidden text-sm text-muted-foreground tabular-nums sm:inline"
-        aria-live="polite"
-      >
-        {rangeLabel(range)}
-      </span>
+      {shown && (
+        <span
+          className="hidden text-sm text-muted-foreground tabular-nums sm:inline"
+          aria-live="polite"
+        >
+          {rangeLabel(shown)}
+        </span>
+      )}
       <Select
         items={items}
         value={custom ? CUSTOM : range.preset}
         onValueChange={(next) => {
           if (!next) return
-          setRange(next === CUSTOM ? rangeDates(range) : { preset: next })
+          if (next === CUSTOM) {
+            if (shown) setRange(shown)
+          } else {
+            setRange({ preset: next })
+          }
         }}
       >
         <SelectTrigger
@@ -56,7 +68,11 @@ export function RangePicker() {
         </SelectTrigger>
         <SelectContent>
           {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
+            <SelectItem
+              key={item.value}
+              value={item.value}
+              disabled={item.value === CUSTOM && !shown}
+            >
               {item.label}
             </SelectItem>
           ))}

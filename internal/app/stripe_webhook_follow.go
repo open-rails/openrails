@@ -3,10 +3,9 @@ package app
 import (
 	"context"
 	"errors"
-	"maps"
 	"reflect"
-	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -16,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
@@ -28,8 +28,8 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 	if r.DB == nil {
 		return
 	}
-	var changed []string
-	loaded := map[string]string{}
+	var changed []uuid.UUID
+	loaded := map[uuid.UUID]string{}
 	for key, doc := range current.PSPs {
 		p := doc.Value
 		if p.Rail != string(models.RailStripe) || p.Archived {
@@ -38,12 +38,13 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 		if _, rejected := current.Rejected[merchantdocs.PSPDoc(key)]; rejected {
 			continue
 		}
+		id := merchants.PspID(p.Rail, p.Environment, p.AccountID)
 		before, ok := previous.PSPs[key]
 		switch {
 		case !ok:
-			loaded[p.AccountID] = riverjobs.StripeWebhookDigest(r.Config, p.AccountID, p.Environment, doc.Revision)
+			loaded[id] = riverjobs.StripeWebhookDigest(r.Config, p.AccountID, p.Environment, doc.Revision)
 		case !reflect.DeepEqual(before.Value, p):
-			changed = append(changed, p.AccountID)
+			changed = append(changed, id)
 		}
 	}
 	if len(changed)+len(loaded) == 0 {
@@ -52,30 +53,24 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 	r.Go("stripe webhook registration", func(ctx context.Context) {
 		ctx = merchant.WithID(ctx, mid)
 		err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			accounts := changed
 			if len(loaded) > 0 {
 				settled, err := r.DB.NewWithPgxTx(tx).Gen(ctx).ListPSPWebhookDigests(ctx, gen.ListPSPWebhookDigestsParams{MerchantID: mid.UUID(), Rail: string(models.RailStripe)})
 				if err != nil {
 					return err
 				}
-				at := map[string]string{}
+				at := map[uuid.UUID]string{}
 				for _, s := range settled {
 					if s.WebhookDigest != nil {
-						at[s.AccountID] = *s.WebhookDigest
+						at[s.ID] = *s.WebhookDigest
 					}
 				}
-				for _, account := range slices.Sorted(maps.Keys(loaded)) {
-					if at[account] != loaded[account] {
-						accounts = append(accounts, account)
+				for id, digest := range loaded {
+					if at[id] != digest {
+						changed = append(changed, id)
 					}
 				}
 			}
-			for _, account := range accounts {
-				if err := riverjobs.QueueStripeWebhook(ctx, r.DB, tx, mid, account); err != nil {
-					return err
-				}
-			}
-			return nil
+			return riverjobs.QueueStripeWebhooks(ctx, r.DB, tx, mid, changed)
 		})
 		if err != nil && !errors.Is(err, db.ErrNoRiverProducer) && ctx.Err() == nil {
 			r.Log.WarnContext(ctx, "stripe webhook: cannot queue the endpoint pass; the daily pass registers it", logx.Err(err), "merchant_id", mid.String())

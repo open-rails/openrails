@@ -362,7 +362,7 @@ func (s *DeduplicationService) run(ctx context.Context, claim *idempotency.Claim
 		s.Log.With(fields...).WarnContext(ctx, "Webhook failed with non-retryable error; marked complete to avoid futile retries", logx.Err(processingErr))
 		return nil
 	}
-	s.Log.With(fields...).InfoContext(ctx, "Webhook processed successfully")
+	s.Log.With(fields...).DebugContext(ctx, "Webhook processed successfully")
 	return nil
 }
 

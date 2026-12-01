@@ -9,7 +9,12 @@ import { RESET } from "#orck/account/format"
 import { EmptyState } from "#orck/account/section"
 import type { BillingAppearance } from "#orck/appearance"
 import { BuyButton } from "#orck/buy-button"
-import type { Invoice, InvoiceAttribution, Product } from "#orck/client/types"
+import type {
+  FixedPrice,
+  Invoice,
+  InvoiceAttribution,
+  Product,
+} from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
 import {
   Card,
@@ -19,7 +24,7 @@ import {
   CardTitle,
 } from "#orck/components/ui/card"
 import { useMessages } from "#orck/i18n/context"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 
 export interface ProductListProps {
   /**
@@ -50,17 +55,21 @@ export interface ProductListProps {
   className?: string
 }
 
-type ListedPrice = ProductListProps["products"][number]["prices"][number]
-
-const sameTerms = (a: ListedPrice, b: ListedPrice) =>
-  a.unit_amount === b.unit_amount &&
+const sameTerms = (a: FixedPrice, b: FixedPrice) =>
+  a.fixed.unit_amount === b.fixed.unit_amount &&
   a.currency === b.currency &&
-  a.billing_interval_hours === b.billing_interval_hours &&
-  a.billing_interval_months === b.billing_interval_months &&
-  a.access_duration_hours === (b.provider?.access_duration_default ? b.billing_interval_hours : b.access_duration_hours) &&
-  !a.trial_unit_amount && !b.trial_unit_amount &&
-  !a.trial_duration_hours && !b.trial_duration_hours &&
-  !a.quantity && !b.quantity
+  a.fixed.billing_interval_hours === b.fixed.billing_interval_hours &&
+  a.fixed.billing_interval_months === b.fixed.billing_interval_months &&
+  a.fixed.access_duration_hours ===
+    (b.provider?.access_duration_default
+      ? b.fixed.billing_interval_hours
+      : b.fixed.access_duration_hours) &&
+  !a.fixed.trial_unit_amount &&
+  !b.fixed.trial_unit_amount &&
+  !a.fixed.trial_duration_hours &&
+  !b.fixed.trial_duration_hours &&
+  !a.fixed.quantity &&
+  !b.fixed.quantity
 
 export function ProductList({
   products: given,
@@ -83,12 +92,24 @@ export function ProductList({
     .filter((product) => !product.archived)
     .map((product) => {
       const live = product.prices.filter(
-        (p) => !p.archived && !p.customer_amount && (!p.provider || p.provider.rail === "ccbill")
+        (p): p is FixedPrice =>
+          p.kind === "fixed" &&
+          !p.archived &&
+          !p.fixed.customer_amount &&
+          (!p.provider || p.provider.rail === "ccbill")
       )
       return {
         product,
         prices: live.filter(
-          (p) => !p.provider || !live.some((o) => !o.provider && (!o.sell_via?.length || o.sell_via.includes("card")) && sameTerms(o, p))
+          (p) =>
+            !p.provider ||
+            !live.some(
+              (o) =>
+                !o.provider &&
+                (!o.fixed.sell_via?.length ||
+                  o.fixed.sell_via.includes("card")) &&
+                sameTerms(o, p)
+            )
         ),
       }
     })

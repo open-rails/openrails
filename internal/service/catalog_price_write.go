@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -37,7 +38,7 @@ type priceWrite struct {
 // Nested calls reuse the existing transaction through a savepoint.
 func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.Price, error) {
 	req, product, priceID := w.req, w.product, w.id
-	if !w.providerOwned {
+	if req.FixedPriceTerms != nil && !w.providerOwned {
 		w.providerMonths = req.BillingIntervalMonths
 	}
 	var price *models.Price
@@ -61,6 +62,18 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		if err := lockCatalogKey(ctx, tx, tid, "price-key", key); err != nil {
 			return err
 		}
+		chain, err := prices.ListChainByKey(ctx, tid.UUID(), product.ID, key)
+		if err != nil {
+			return err
+		}
+		if len(chain) > 0 && chain[0].Kind() != req.Kind {
+			return priceConflict(nil, product.Key, key, w)
+		}
+		if req.Metered != nil {
+			if err := s.checkMeteredPrice(ctx, gen.New(tx), tid.UUID(), req); err != nil {
+				return err
+			}
+		}
 		if !req.Archived {
 			displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), product.ID, key)
 			if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {
@@ -80,8 +93,17 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		}
 
 		// The id is the terms': a deleted price of these terms revives.
-		if _, err := gen.New(tx).RevivePrice(ctx, gen.RevivePriceParams{MerchantID: tid.UUID(), ID: priceID, Archived: req.Archived}); err != nil {
+		revived, err := gen.New(tx).RevivePrice(ctx, gen.RevivePriceParams{MerchantID: tid.UUID(), ID: priceID, Archived: req.Archived})
+		if err != nil {
 			return fmt.Errorf("revive price %s: %w", priceID, err)
+		}
+		if len(revived) > 0 {
+			if err := catalogrev.StepPriceKeys(ctx, gen.New(tx), tid.UUID(), []catalogrev.PriceKey{{ProductID: revived[0].ProductID, Key: revived[0].Key}}); err != nil {
+				return err
+			}
+			if err := catalogrev.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
+				return err
+			}
 		}
 		existing, existErr := prices.GetByID(ctx, priceID)
 		if existErr != nil && !errors.Is(existErr, pgx.ErrNoRows) {
@@ -98,7 +120,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 					return fmt.Errorf("reactivate price %s: %w", priceID, err)
 				}
 			}
-			if !w.providerOwned && !slices.Equal(existing.SellVia, req.SellVia) {
+			if req.FixedPriceTerms != nil && !w.providerOwned && !slices.Equal(existing.SellVia, req.SellVia) {
 				if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
 					return err
 				}
@@ -109,25 +131,21 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			price = existing
 		} else {
 			price = &models.Price{
-				ID:                   priceID,
-				MerchantID:           tid.UUID(),
-				ProductID:            req.ProductID.UUID(),
-				Archived:             req.Archived,
-				Amount:               req.UnitAmount,
-				CustomerAmount:       req.CustomerAmount,
-				Quantity:             req.Quantity,
-				Currency:             string(req.Currency),
-				AccessDurationHours:  req.AccessDurationHours,
-				BillingIntervalHours: req.BillingIntervalHours,
-				TrialUnitAmount:      req.TrialUnitAmount,
-				TrialDurationHours:   req.TrialDurationHours,
-				PSPLinks:             w.links,
-				ProviderOwned:        w.providerOwned,
-				ProviderPSPID:        w.providerPSPID, ProviderSnapshot: w.providerSnapshot, BillingIntervalMonths: w.providerMonths, ProviderAccessDefault: w.providerAccessDefault,
-				SellVia:   req.SellVia,
-				Key:       key,
-				CreatedAt: now,
-				UpdatedAt: now,
+				ID:            priceID,
+				MerchantID:    tid.UUID(),
+				ProductID:     req.ProductID.UUID(),
+				Archived:      req.Archived,
+				Currency:      string(req.Currency),
+				Metered:       req.Metered,
+				PSPLinks:      w.links,
+				ProviderOwned: w.providerOwned,
+				ProviderPSPID: w.providerPSPID, ProviderSnapshot: w.providerSnapshot, BillingIntervalMonths: w.providerMonths, ProviderAccessDefault: w.providerAccessDefault,
+				Key: key, CreatedAt: now, UpdatedAt: now,
+			}
+			if fixed := req.FixedPriceTerms; fixed != nil {
+				price.Amount, price.CustomerAmount, price.Quantity = fixed.UnitAmount, fixed.CustomerAmount, fixed.Quantity
+				price.AccessDurationHours, price.BillingIntervalHours = fixed.AccessDurationHours, fixed.BillingIntervalHours
+				price.TrialUnitAmount, price.TrialDurationHours, price.SellVia = fixed.TrialUnitAmount, fixed.TrialDurationHours, fixed.SellVia
 			}
 			if err := prices.Create(ctx, price); err != nil {
 				if db.IsUniqueViolation(err) {

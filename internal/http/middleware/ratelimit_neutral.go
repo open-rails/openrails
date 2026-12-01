@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -124,7 +125,7 @@ func EvaluateRateLimit(logger *slog.Logger, w http.ResponseWriter, r *http.Reque
 			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 		}
 		if r.ContentLength > maxBytes {
-			logger.WarnContext(r.Context(), "Request rejected: Content-Length exceeds route threshold", "bucket", bucket, "content_length", r.ContentLength, "max", maxBytes)
+			logger.Log(r.Context(), refusedNoted.level("too large", strings.Join(SubjectKeys(subjects), ","), bucket), "Request rejected: Content-Length exceeds route threshold", "bucket", bucket, "content_length", r.ContentLength, "max", maxBytes)
 			return RateLimitDecision{
 				Outcome: RateLimitTooLarge,
 				Bucket:  bucket,
@@ -208,13 +209,41 @@ func EvaluateRateLimit(logger *slog.Logger, w http.ResponseWriter, r *http.Reque
 			retryAfter = 60
 		}
 		headers["Retry-After"] = strconv.Itoa(retryAfter)
-		logger.WarnContext(r.Context(), "Rate limit exceeded", "limited_subject", combined.subject.Key, "client_ip", clientIP, "user_id", userID, "path", loggedPath(r), "method", r.Method, "bucket", bucket)
+		logger.Log(r.Context(), refusedNoted.level("limited", combined.subject.Key, bucket), "Rate limit exceeded", "limited_subject", combined.subject.Key, "client_ip", clientIP, "user_id", userID, "path", loggedPath(r), "method", r.Method, "bucket", bucket)
 		decision.Outcome = RateLimitTooMany
 		return decision
 	}
 
 	decision.Outcome = RateLimitAllow
 	return decision
+}
+
+// refusedNoted is the subjects refused this minute: a subject's first refusal
+// in a bucket a minute warns, the rest are debug. It is dropped each minute,
+// so a flood of subjects holds at most a minute of them.
+var refusedNoted minuteSet
+
+type minuteSet struct {
+	mu     sync.Mutex
+	minute int64
+	seen   map[string]struct{}
+}
+
+// level is warn for the first of why, subject and bucket this minute, else
+// debug.
+func (m *minuteSet) level(why, subject, bucket string) slog.Level {
+	key := why + "\x00" + subject + "\x00" + bucket
+	minute := time.Now().Unix() / 60
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen == nil || m.minute != minute {
+		m.minute, m.seen = minute, map[string]struct{}{}
+	}
+	if _, ok := m.seen[key]; ok {
+		return slog.LevelDebug
+	}
+	m.seen[key] = struct{}{}
+	return slog.LevelWarn
 }
 
 // evaluateCaptchaVerify verifies the captcha token and, on success, clears the
@@ -332,7 +361,7 @@ func writeJSONResponse(w http.ResponseWriter, status int, body any) {
 func captchaSiteKey(cfg billing.CaptchaAccount) string { return cfg.SiteKey }
 
 // rateLimitSubjectsHTTP derives the ip: subject from the resolver's client IP
-// (nil resolver: the socket peer).
+// (nil resolver: the socket peer), keyed by iputil.Subscriber.
 func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies) []RateLimitSubject {
 	if r == nil {
 		return nil
@@ -340,7 +369,7 @@ func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies) []R
 	subjects := make([]RateLimitSubject, 0, 2)
 	resolved := resolver.ClientIP(r)
 	if clientIP := strings.TrimSpace(resolved); clientIP != "" {
-		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: RateLimitScopeIP + ":" + clientIP})
+		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: RateLimitScopeIP + ":" + iputil.Subscriber(clientIP)})
 	}
 	return subjects
 }

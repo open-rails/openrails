@@ -110,7 +110,7 @@ const createPayment = `-- name: CreatePayment :execrows
 INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
     status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata, credit_grant_snapshot,
+    discount_reason, discount_metadata,
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
@@ -122,51 +122,50 @@ INSERT INTO billing.payments (
     $9::text,
     $10, $11,
     $12, $13,
-    $14, $15,
-    $16,
+    $14,
+    $15,
+    COALESCE(NULLIF($16::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF($17::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($18::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    $19, $20, $21,
-    $22::uuid,
-    $23, $24, $25, $26,
-    $27,
-    $28::text, $29::uuid, $30::int, $31::text, $32::uuid
+    $18, $19, $20,
+    $21::uuid,
+    $22, $23, $24, $25,
+    $26,
+    $27::text, $28::uuid, $29::int, $30::text, $31::uuid
 )
 `
 
 type CreatePaymentParams struct {
-	ID                  uuid.UUID
-	MerchantID          uuid.UUID
-	Channel             string
-	Rail                *string
-	TransactionID       string
-	Amount              int64
-	ListAmount          int64
-	Currency            string
-	Status              string
-	SubscriptionID      *uuid.UUID
-	RefundedPaymentID   *uuid.UUID
-	DiscountCode        *string
-	DiscountReason      *string
-	DiscountMetadata    []byte
-	CreditGrantSnapshot []byte
-	Metadata            []byte
-	PurchasedAt         time.Time
-	CreatedAt           time.Time
-	CardBrand           *string
-	CardLast4           *string
-	CustomerID          uuid.UUID
-	PspID               *uuid.UUID
-	AttemptKind         *string
-	FailureCode         *string
-	FailureReason       *string
-	ReversalKind        *string
-	TokenType           *string
-	MoneyMovement       string
-	InvoiceID           *uuid.UUID
-	Quantity            *int32
-	RefundReason        *string
-	PaymentMethodID     *uuid.UUID
+	ID                uuid.UUID
+	MerchantID        uuid.UUID
+	Channel           string
+	Rail              *string
+	TransactionID     string
+	Amount            int64
+	ListAmount        int64
+	Currency          string
+	Status            string
+	SubscriptionID    *uuid.UUID
+	RefundedPaymentID *uuid.UUID
+	DiscountCode      *string
+	DiscountReason    *string
+	DiscountMetadata  []byte
+	Metadata          []byte
+	PurchasedAt       time.Time
+	CreatedAt         time.Time
+	CardBrand         *string
+	CardLast4         *string
+	CustomerID        uuid.UUID
+	PspID             *uuid.UUID
+	AttemptKind       *string
+	FailureCode       *string
+	FailureReason     *string
+	ReversalKind      *string
+	TokenType         *string
+	MoneyMovement     string
+	InvoiceID         *uuid.UUID
+	Quantity          *int32
+	RefundReason      *string
+	PaymentMethodID   *uuid.UUID
 }
 
 // billing.payments — immutable payment event log.
@@ -188,7 +187,6 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (i
 		arg.DiscountCode,
 		arg.DiscountReason,
 		arg.DiscountMetadata,
-		arg.CreditGrantSnapshot,
 		arg.Metadata,
 		arg.PurchasedAt,
 		arg.CreatedAt,
@@ -217,7 +215,7 @@ const createPaymentIfNotExists = `-- name: CreatePaymentIfNotExists :execrows
 INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
     status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata, credit_grant_snapshot,
+    discount_reason, discount_metadata,
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
@@ -229,52 +227,51 @@ INSERT INTO billing.payments (
     $9::text,
     $10, $11,
     $12, $13,
-    $14, $15,
-    $16,
+    $14,
+    $15,
+    COALESCE(NULLIF($16::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF($17::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($18::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    $19, $20, $21,
-    $22::uuid,
-    $23, $24, $25, $26,
-    $27,
-    $28::text, $29::uuid, $30::int, $31::text, $32::uuid
+    $18, $19, $20,
+    $21::uuid,
+    $22, $23, $24, $25,
+    $26,
+    $27::text, $28::uuid, $29::int, $30::text, $31::uuid
 )
 ON CONFLICT DO NOTHING
 `
 
 type CreatePaymentIfNotExistsParams struct {
-	ID                  uuid.UUID
-	MerchantID          uuid.UUID
-	Channel             string
-	Rail                *string
-	TransactionID       string
-	Amount              int64
-	ListAmount          int64
-	Currency            string
-	Status              string
-	SubscriptionID      *uuid.UUID
-	RefundedPaymentID   *uuid.UUID
-	DiscountCode        *string
-	DiscountReason      *string
-	DiscountMetadata    []byte
-	CreditGrantSnapshot []byte
-	Metadata            []byte
-	PurchasedAt         time.Time
-	CreatedAt           time.Time
-	CardBrand           *string
-	CardLast4           *string
-	CustomerID          uuid.UUID
-	PspID               *uuid.UUID
-	AttemptKind         *string
-	FailureCode         *string
-	FailureReason       *string
-	ReversalKind        *string
-	TokenType           *string
-	MoneyMovement       string
-	InvoiceID           *uuid.UUID
-	Quantity            *int32
-	RefundReason        *string
-	PaymentMethodID     *uuid.UUID
+	ID                uuid.UUID
+	MerchantID        uuid.UUID
+	Channel           string
+	Rail              *string
+	TransactionID     string
+	Amount            int64
+	ListAmount        int64
+	Currency          string
+	Status            string
+	SubscriptionID    *uuid.UUID
+	RefundedPaymentID *uuid.UUID
+	DiscountCode      *string
+	DiscountReason    *string
+	DiscountMetadata  []byte
+	Metadata          []byte
+	PurchasedAt       time.Time
+	CreatedAt         time.Time
+	CardBrand         *string
+	CardLast4         *string
+	CustomerID        uuid.UUID
+	PspID             *uuid.UUID
+	AttemptKind       *string
+	FailureCode       *string
+	FailureReason     *string
+	ReversalKind      *string
+	TokenType         *string
+	MoneyMovement     string
+	InvoiceID         *uuid.UUID
+	Quantity          *int32
+	RefundReason      *string
+	PaymentMethodID   *uuid.UUID
 }
 
 func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymentIfNotExistsParams) (int64, error) {
@@ -293,7 +290,6 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 		arg.DiscountCode,
 		arg.DiscountReason,
 		arg.DiscountMetadata,
-		arg.CreditGrantSnapshot,
 		arg.Metadata,
 		arg.PurchasedAt,
 		arg.CreatedAt,
@@ -318,26 +314,8 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 	return result.RowsAffected(), nil
 }
 
-const deletePayment = `-- name: DeletePayment :execrows
-DELETE FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
-  AND deleted_at IS NULL
-`
-
-type DeletePaymentParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-func (q *Queries) DeletePayment(ctx context.Context, arg DeletePaymentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePayment, arg.ID, arg.MerchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getLatestChargeBySubscriptionID = `-- name: GetLatestChargeBySubscriptionID :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.subscription_id = $1
   AND purch.amount > 0
   AND COALESCE(purch.status::text, 'succeeded') = 'succeeded'
@@ -385,7 +363,6 @@ func (q *Queries) GetLatestChargeBySubscriptionID(ctx context.Context, arg GetLa
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -417,7 +394,7 @@ func (q *Queries) GetLatestPaidPaymentIDForSubscription(ctx context.Context, arg
 }
 
 const getPaymentByID = `-- name: GetPaymentByID :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 `
 
@@ -460,7 +437,6 @@ func (q *Queries) GetPaymentByID(ctx context.Context, arg GetPaymentByIDParams) 
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -471,7 +447,7 @@ func (q *Queries) GetPaymentByID(ctx context.Context, arg GetPaymentByIDParams) 
 }
 
 const getPaymentByNMISubscriptionOrder = `-- name: GetPaymentByNMISubscriptionOrder :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $1::uuid AND purch.psp_id = $2::uuid
   AND purch.metadata ->> 'nmi_subscription_order_id' = $3::text
   AND purch.deleted_at IS NULL
@@ -518,7 +494,6 @@ func (q *Queries) GetPaymentByNMISubscriptionOrder(ctx context.Context, arg GetP
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -529,7 +504,7 @@ func (q *Queries) GetPaymentByNMISubscriptionOrder(ctx context.Context, arg GetP
 }
 
 const getPaymentByPSPTransactionID = `-- name: GetPaymentByPSPTransactionID :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $1::uuid
   AND purch.psp_id IS NOT DISTINCT FROM $2::uuid
   AND purch.channel = $3::text AND purch.rail IS NOT DISTINCT FROM $4::text
@@ -585,7 +560,6 @@ func (q *Queries) GetPaymentByPSPTransactionID(ctx context.Context, arg GetPayme
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -596,7 +570,7 @@ func (q *Queries) GetPaymentByPSPTransactionID(ctx context.Context, arg GetPayme
 }
 
 const getPaymentByStripeInvoice = `-- name: GetPaymentByStripeInvoice :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $1::uuid AND purch.psp_id = $2::uuid
   AND purch.metadata ->> 'stripe_invoice_id' = $3::text
   AND purch.deleted_at IS NULL
@@ -643,7 +617,6 @@ func (q *Queries) GetPaymentByStripeInvoice(ctx context.Context, arg GetPaymentB
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -701,8 +674,53 @@ func (q *Queries) GetPaymentRefundTotals(ctx context.Context, arg GetPaymentRefu
 	return items, nil
 }
 
+const getPeriodChargedAndKept = `-- name: GetPeriodChargedAndKept :one
+WITH charges AS (
+    SELECT p.id, p.amount FROM billing.payments p
+    WHERE p.merchant_id = $1::uuid
+      AND p.subscription_id = $2::uuid
+      AND p.currency = $3::text
+      AND p.metadata ->> 'period_start' = $4::text
+      AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+      AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+      AND p.deleted_at IS NULL
+)
+SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
+       GREATEST(COALESCE((SELECT sum(c.amount) FROM charges c), 0)
+         + COALESCE((SELECT sum(r.amount) FROM billing.payments r JOIN charges c ON r.refunded_payment_id = c.id
+                     WHERE r.merchant_id = $1::uuid
+                       AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0), 0)::bigint AS kept
+`
+
+type GetPeriodChargedAndKeptParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Currency       string
+	PeriodStart    string
+}
+
+type GetPeriodChargedAndKeptRow struct {
+	Charged int64
+	Kept    int64
+}
+
+// What a subscription's charges for one paid period took, and what they keep
+// after their refunds, chargebacks and won disputes. A pending refund counts
+// as given back.
+func (q *Queries) GetPeriodChargedAndKept(ctx context.Context, arg GetPeriodChargedAndKeptParams) (GetPeriodChargedAndKeptRow, error) {
+	row := q.db.QueryRow(ctx, getPeriodChargedAndKept,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Currency,
+		arg.PeriodStart,
+	)
+	var i GetPeriodChargedAndKeptRow
+	err := row.Scan(&i.Charged, &i.Kept)
+	return i, err
+}
+
 const getRefundByAdminIdempotencyKey = `-- name: GetRefundByAdminIdempotencyKey :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.refunded_payment_id = $1
   AND purch.metadata ->> 'admin_refund_idempotency_key' = $3::text
   AND purch.deleted_at IS NULL
@@ -749,7 +767,6 @@ func (q *Queries) GetRefundByAdminIdempotencyKey(ctx context.Context, arg GetRef
 		&i.DestructiveRunID,
 		&i.DestructiveRunClass,
 		&i.MoneyMovement,
-		&i.CreditGrantSnapshot,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
 		&i.Quantity,
@@ -844,7 +861,7 @@ func (q *Queries) LinkRefundedPayment(ctx context.Context, arg LinkRefundedPayme
 }
 
 const listPaymentsByCustomer = `-- name: ListPaymentsByCustomer :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $1::uuid
   AND purch.customer_id = $2::uuid
   AND COALESCE(purch.metadata ->> 'nmi_subscription_order_id', '') = ''
@@ -897,7 +914,6 @@ func (q *Queries) ListPaymentsByCustomer(ctx context.Context, arg ListPaymentsBy
 			&i.DestructiveRunID,
 			&i.DestructiveRunClass,
 			&i.MoneyMovement,
-			&i.CreditGrantSnapshot,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
 			&i.Quantity,
@@ -915,7 +931,7 @@ func (q *Queries) ListPaymentsByCustomer(ctx context.Context, arg ListPaymentsBy
 }
 
 const listPaymentsByIDs = `-- name: ListPaymentsByIDs :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -965,7 +981,6 @@ func (q *Queries) ListPaymentsByIDs(ctx context.Context, arg ListPaymentsByIDsPa
 			&i.DestructiveRunID,
 			&i.DestructiveRunClass,
 			&i.MoneyMovement,
-			&i.CreditGrantSnapshot,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
 			&i.Quantity,
@@ -983,7 +998,7 @@ func (q *Queries) ListPaymentsByIDs(ctx context.Context, arg ListPaymentsByIDsPa
 }
 
 const listPaymentsPage = `-- name: ListPaymentsPage :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments p
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments p
 WHERE p.merchant_id = $1::uuid
   AND COALESCE(p.metadata ->> 'nmi_subscription_order_id', '') = ''
   AND p.deleted_at IS NULL
@@ -1079,7 +1094,6 @@ func (q *Queries) ListPaymentsPage(ctx context.Context, arg ListPaymentsPagePara
 			&i.DestructiveRunID,
 			&i.DestructiveRunClass,
 			&i.MoneyMovement,
-			&i.CreditGrantSnapshot,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
 			&i.Quantity,
@@ -1133,7 +1147,7 @@ func (q *Queries) ListRefundRowsForTotal(ctx context.Context, arg ListRefundRows
 }
 
 const listRefundsForPayment = `-- name: ListRefundsForPayment :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, credit_grant_snapshot, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE payments.merchant_id = $2::uuid AND refunded_payment_id = $1
   AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -1184,7 +1198,6 @@ func (q *Queries) ListRefundsForPayment(ctx context.Context, arg ListRefundsForP
 			&i.DestructiveRunID,
 			&i.DestructiveRunClass,
 			&i.MoneyMovement,
-			&i.CreditGrantSnapshot,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
 			&i.Quantity,
@@ -1245,47 +1258,65 @@ func (q *Queries) MarkPaymentFailed(ctx context.Context, arg MarkPaymentFailedPa
 }
 
 const matchChargebackPayments = `-- name: MatchChargebackPayments :many
-SELECT p.id AS payment_id,
-       p.transaction_id AS payment_transaction_id,
-       p.subscription_id AS subscription_id,
-       COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
-       p.customer_id::text AS user_id,
-       p.amount AS amount,
-       p.currency AS currency,
-       p.purchased_at AS purchased_at,
-       COALESCE(pm.card_last4, '')::text AS card_last4
-FROM billing.payments p
-LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
-  AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
-  AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
-LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
-  AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
-LEFT JOIN LATERAL (
-  SELECT cpm.id FROM billing.payment_methods cpm
-  WHERE p.subscription_id IS NULL
-    AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
-    AND cpm.card_last4 = $1::text
-  LIMIT 1) customer_card ON true
-WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
-  AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
-  AND p.refunded_payment_id IS NULL
-  AND p.deleted_at IS NULL
-  AND p.rail = $4::text
-  AND p.amount > 0
-  AND (p.currency, p.amount) IN (
-    SELECT reading.currency, reading.amount
-    FROM unnest($5::text[], $6::bigint[]) AS reading(currency, amount))
-  AND (pm.card_last4 = $1::text
-    OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $1::text
-    OR customer_card.id IS NOT NULL)
-  AND p.purchased_at >= $7::timestamptz
-  AND p.purchased_at <= $8::timestamptz
-ORDER BY ABS(EXTRACT(EPOCH FROM (p.purchased_at - $9::timestamptz))) ASC,
-         p.purchased_at DESC
+SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
+       user_id, amount, currency, purchased_at, card_last4,
+       day_distance, unreversed, candidates, customer_candidates
+FROM (
+  SELECT p.id AS payment_id,
+         p.transaction_id AS payment_transaction_id,
+         p.subscription_id AS subscription_id,
+         COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
+         p.customer_id::text AS user_id,
+         p.amount AS amount,
+         p.currency AS currency,
+         p.purchased_at AS purchased_at,
+         COALESCE(pm.card_last4, '')::text AS card_last4,
+         CASE WHEN p.purchased_at < $1::timestamptz
+                THEN EXTRACT(EPOCH FROM ($1::timestamptz - p.purchased_at))
+              WHEN p.purchased_at >= $2::timestamptz
+                THEN EXTRACT(EPOCH FROM (p.purchased_at - $2::timestamptz))
+              ELSE 0 END::float8 AS day_distance,
+         (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
+                      FROM billing.payments r
+                      WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
+                        AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
+         count(*) OVER () AS candidates,
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
+  FROM billing.payments p
+  LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
+    AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
+    AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
+  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
+    AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
+  -- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
+  LEFT JOIN LATERAL (
+    SELECT cpm.id FROM billing.payment_methods cpm
+    WHERE p.subscription_id IS NULL
+      AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
+      AND cpm.card_last4 = $3::text
+    LIMIT 1) customer_card ON true
+  WHERE p.merchant_id = $4::uuid AND p.psp_id = $5::uuid
+    AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
+    AND p.refunded_payment_id IS NULL
+    AND p.deleted_at IS NULL
+    AND p.rail = $6::text
+    AND p.amount > 0
+    AND (p.currency, p.amount) IN (
+      SELECT reading.currency, reading.amount
+      FROM unnest($7::text[], $8::bigint[]) AS reading(currency, amount))
+    AND (pm.card_last4 = $3::text
+      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $3::text
+      OR customer_card.id IS NOT NULL)
+    AND p.purchased_at >= $9::timestamptz
+    AND p.purchased_at <= $10::timestamptz
+) candidates
+ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
 LIMIT 2
 `
 
 type MatchChargebackPaymentsParams struct {
+	DayStart   time.Time
+	DayEnd     time.Time
 	Last4      string
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
@@ -1294,7 +1325,6 @@ type MatchChargebackPaymentsParams struct {
 	Amounts    []int64
 	FromAt     time.Time
 	ToAt       time.Time
-	TargetAt   time.Time
 }
 
 type MatchChargebackPaymentsRow struct {
@@ -1307,16 +1337,22 @@ type MatchChargebackPaymentsRow struct {
 	Currency             string
 	PurchasedAt          time.Time
 	CardLast4            string
+	DayDistance          float64
+	Unreversed           bool
+	Candidates           int64
+	CustomerCandidates   int64
 }
 
 // NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 // (subscription or one-time) matched by amount + card last4 within ±7d of the
-// chargeback date, closest-in-time first. LIMIT 2 so the caller can detect ambiguity.
+// chargeback date, preferring unreversed charges nearest its calendar day.
+// Match only one customer's unique best unreversed charge, or a sole reversed charge.
 // The batch names no currency: (currencies, amounts) is every registered
 // reading of its amount, and a charge matches in its own currency.
-// A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
 func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargebackPaymentsParams) ([]MatchChargebackPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, matchChargebackPayments,
+		arg.DayStart,
+		arg.DayEnd,
 		arg.Last4,
 		arg.MerchantID,
 		arg.PspID,
@@ -1325,7 +1361,6 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 		arg.Amounts,
 		arg.FromAt,
 		arg.ToAt,
-		arg.TargetAt,
 	)
 	if err != nil {
 		return nil, err
@@ -1344,6 +1379,10 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 			&i.Currency,
 			&i.PurchasedAt,
 			&i.CardLast4,
+			&i.DayDistance,
+			&i.Unreversed,
+			&i.Candidates,
+			&i.CustomerCandidates,
 		); err != nil {
 			return nil, err
 		}
@@ -1403,7 +1442,7 @@ func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRef
 	return err
 }
 
-const snapshotPaymentCards = `-- name: SnapshotPaymentCards :exec
+const snapshotPaymentCards = `-- name: SnapshotPaymentCards :many
 UPDATE billing.payments
 SET card_brand = $1::text,
     card_last4 = $2::text
@@ -1418,6 +1457,7 @@ WHERE merchant_id = $3::uuid AND psp_id = $4::uuid
         AND charge.deleted_at IS NULL))
   AND card_last4 IS NULL
   AND deleted_at IS NULL
+RETURNING id, old.card_brand AS old_card_brand
 `
 
 type SnapshotPaymentCardsParams struct {
@@ -1428,15 +1468,35 @@ type SnapshotPaymentCardsParams struct {
 	TransactionIds []string
 }
 
+type SnapshotPaymentCardsRow struct {
+	ID           uuid.UUID
+	OldCardBrand *string
+}
+
 // Fill a card snapshot onto Stripe payments, and the refunds of them, that
-// still lack one.
-func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) error {
-	_, err := q.db.Exec(ctx, snapshotPaymentCards,
+// still lack one; each row filled, with the brand it had.
+func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) ([]SnapshotPaymentCardsRow, error) {
+	rows, err := q.db.Query(ctx, snapshotPaymentCards,
 		arg.CardBrand,
 		arg.CardLast4,
 		arg.MerchantID,
 		arg.PspID,
 		arg.TransactionIds,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SnapshotPaymentCardsRow
+	for rows.Next() {
+		var i SnapshotPaymentCardsRow
+		if err := rows.Scan(&i.ID, &i.OldCardBrand); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

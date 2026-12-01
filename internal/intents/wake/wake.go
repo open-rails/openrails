@@ -5,6 +5,7 @@ package wake
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"time"
 
@@ -70,4 +71,31 @@ func Requeue(ctx context.Context, d *db.DB, tx pgx.Tx, merchantID, id uuid.UUID)
 		return false, err
 	}
 	return !result.UniqueSkippedAsDuplicate, nil
+}
+
+// Merchant wakes merchantID's operations now, in the transaction q runs in, so
+// they commit with what changed (a change of its writes): a sleeping wake is
+// made available, and one running is queued again beside it, as it may have
+// read the merchant's writes before the change.
+func Merchant(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
+	return wakeWhere(ctx, q, river.NewJobListParams().Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchantID.String()}))
+}
+
+// All is Merchant for every merchant's operations (the book armed).
+func All(ctx context.Context, q *gen.Queries) error {
+	return wakeWhere(ctx, q, river.NewJobListParams())
+}
+
+func wakeWhere(ctx context.Context, q *gen.Queries, params *river.JobListParams) error {
+	// An available job is retried too: the retry holds it until q commits, so
+	// it cannot start against the writes before the change.
+	params = params.Kinds(Kind).States(rivertype.JobStateAvailable, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled)
+	return db.WakeRiverJobsWith(ctx, q, params, func(job *rivertype.JobRow) error {
+		var args Args
+		if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+			return err
+		}
+		_, err := db.InsertRiverJobWith(ctx, q, args, Opts(time.Time{}))
+		return err
+	})
 }

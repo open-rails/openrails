@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Released migrations are immutable: every migration file the latest release
-# shipped is byte-identical here. A schema change is a new migration.
+# From v1.0.0 released migrations are immutable: every migration file the
+# latest release shipped is byte-identical here, and a schema change is a new
+# migration. Before it a schema change edits 0001 and databases are rebuilt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 dir=internal/migrate/postgres
-# 0.284.0's baseline replaced every earlier chain; older releases are not compared.
-first=v0.284.0
+first=v1.0.0
 
 latest="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
 if [[ -z "$latest" || "$(printf '%s\n%s\n' "$first" "$latest" | sort -V | head -1)" != "$first" ]]; then

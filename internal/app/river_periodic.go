@@ -44,8 +44,8 @@ func (r *Runtime) claimPeriodic(id string, interval time.Duration) bool {
 	holder := r.riverSchemaOrDefault()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	n, err := r.DB.GenDirectory().ClaimPeriodicLease(ctx, gen.ClaimPeriodicLeaseParams{
-		Kind: id, Holder: holder, TtlSeconds: (interval * 4 / 5).Seconds(),
+	n, err := r.DB.GenDirectory().ClaimRunLease(ctx, gen.ClaimRunLeaseParams{
+		Key: id, Holder: holder, TtlSeconds: (interval * 4 / 5).Seconds(),
 	})
 	if err != nil {
 		r.Log.WarnContext(ctx, "periodic lease unreadable; running the pass", logx.Err(err), "periodic", id)

@@ -13,38 +13,28 @@ import (
 // Customers is merchant mid's customers of issuer as AuthKit knows them,
 // keyed by their subject, the customer's id: a trusted issuer's are those it
 // pushed over SCIM or whose tokens carried contact claims, in the merchant's
-// group; the merchant's own ("") are ownCustomers.
+// group; the merchant's own ("") are assertedCustomers. This AuthKit's users
+// are Accounts.
 func (c *ControlPlane) Customers(mid billing.MerchantID, issuer string) userinfo.Lookup {
 	if issuer == "" {
-		return ownCustomers{c: c, mid: mid}
+		return assertedCustomers{c: c, mid: mid}
 	}
 	return c.client.RemoteUserInfo(iam.GroupByID(mid.String()), issuer)
 }
 
-// ownCustomers are the merchant's own customers: this AuthKit's users, and
-// the users its applications name in assertions (RFC 7523), whom AuthKit
-// keeps under the application's issuer while the customer is the merchant's
-// own. A user no AuthKit user is, whom two applications hold differently, is
-// absent: which one names the customer is unknown.
-type ownCustomers struct {
+// Accounts are this AuthKit's users, every merchant's to sign in with.
+func (c *ControlPlane) Accounts() userinfo.Lookup { return c.client.UserInfo() }
+
+// assertedCustomers are the merchant's own customers its applications name in
+// assertions (RFC 7523), whom AuthKit keeps under the application's issuer. A
+// customer two applications hold differently is absent: which one names it is
+// unknown.
+type assertedCustomers struct {
 	c   *ControlPlane
 	mid billing.MerchantID
 }
 
-func (o ownCustomers) Get(ctx context.Context, ids []string) (map[string]userinfo.User, error) {
-	out, err := o.c.client.UserInfo().Get(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	var rest []string
-	for _, id := range ids {
-		if _, ok := out[id]; !ok {
-			rest = append(rest, id)
-		}
-	}
-	if len(rest) == 0 {
-		return out, nil
-	}
+func (o assertedCustomers) Get(ctx context.Context, ids []string) (map[string]userinfo.User, error) {
 	issuers, err := o.c.TrustedIssuers(ctx, o.mid)
 	if err != nil {
 		return nil, err
@@ -52,7 +42,7 @@ func (o ownCustomers) Get(ctx context.Context, ids []string) (map[string]userinf
 	held := map[string]userinfo.User{}
 	ambiguous := map[string]bool{}
 	for _, issuer := range issuers {
-		found, err := o.c.client.RemoteUserInfo(iam.GroupByID(o.mid.String()), issuer).Get(ctx, rest)
+		found, err := o.c.client.RemoteUserInfo(iam.GroupByID(o.mid.String()), issuer).Get(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -63,28 +53,19 @@ func (o ownCustomers) Get(ctx context.Context, ids []string) (map[string]userinf
 			held[id] = u
 		}
 	}
-	for id, u := range held {
-		if !ambiguous[id] {
-			out[id] = u
-		}
+	for id := range ambiguous {
+		delete(held, id)
 	}
-	return out, nil
+	return held, nil
 }
 
-func (o ownCustomers) Search(ctx context.Context, query string, limit int) ([]userinfo.User, error) {
-	out, err := o.c.client.UserInfo().Search(ctx, query, limit)
-	if err != nil || len(out) >= limit {
-		return out, err
-	}
+func (o assertedCustomers) Search(ctx context.Context, query string, limit int) ([]userinfo.User, error) {
 	issuers, err := o.c.TrustedIssuers(ctx, o.mid)
 	if err != nil {
 		return nil, err
 	}
-	native := len(out)
+	var out []userinfo.User
 	seen := map[string]int{}
-	for i, u := range out {
-		seen[u.ID] = i
-	}
 	ambiguous := map[string]bool{}
 	for _, issuer := range issuers {
 		found, err := o.c.client.RemoteUserInfo(iam.GroupByID(o.mid.String()), issuer).Search(ctx, query, limit)
@@ -93,8 +74,7 @@ func (o ownCustomers) Search(ctx context.Context, query string, limit int) ([]us
 		}
 		for _, u := range found {
 			if i, ok := seen[u.ID]; ok {
-				// An AuthKit user is answered as Get answers it.
-				ambiguous[u.ID] = ambiguous[u.ID] || i >= native && out[i] != u
+				ambiguous[u.ID] = ambiguous[u.ID] || out[i] != u
 				continue
 			}
 			seen[u.ID] = len(out)

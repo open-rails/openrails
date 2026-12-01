@@ -321,9 +321,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 					w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
 				}
 			})
-			custody, newVault := "owned", "nmi"
+			custody := "owned"
 			if profile == "hosted-isolated-vault" {
-				custody, newVault = "", "platform"
+				custody = billing.PlatformCustodian
 				_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/openrails/platform_vault/"+merchantBTTenant, map[string]any{"data": map[string]any{"api_key": "private-merchant", "collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 				require.NoError(t, err)
 			} else {
@@ -332,11 +332,11 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			}
 			_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
 			require.NoError(t, err)
-			_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: newVault}})
-			require.NoError(t, err)
 			psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, psps.Items, 1)
+			_, err = a.alphaRemote.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+			require.NoError(t, err)
 			collected := vendor.collect(merchantBTTenant)
 			input := billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: collected, BillingDetails: billedTo("US", "10001")}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
@@ -345,6 +345,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &method))
 			require.Equal(t, billing.PaymentMethodActive, method.Status)
 			require.Equal(t, "4242", *method.Card.Last4)
+			require.True(t, method.DefaultEligible)
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			require.Equal(t, http.StatusOK, status, string(raw))
 			journal.money(t, 0, 0)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
 			require.Equal(t, 201, status, string(raw))
@@ -364,7 +367,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			journal.money(t, 0, 0)
 			product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
 			require.NoError(t, err)
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 23_000_000, Currency: "USD", BillingIntervalHours: ptr(24)})
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
 			buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()
@@ -398,12 +401,17 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, "engine", string(sub.CollectionPolicy))
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			due := *sub.CurrentPeriodEndsAt
-			if profile == "hosted-isolated-vault" {
-				_, err = a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: "nmi"}})
-			} else {
-				_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
-			}
+			_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
 			require.NoError(t, err, "changing new-card custody must preserve existing mandates")
+			status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var methods billing.ListPage[billing.PaymentMethod]
+			require.NoError(t, json.Unmarshal(raw, &methods))
+			require.Len(t, methods.Items, 1)
+			require.False(t, methods.Items[0].DefaultEligible)
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 			a.clock.Advance(due.Sub(a.clock.Now()))
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {

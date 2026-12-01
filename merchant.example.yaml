@@ -21,7 +21,9 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
-    # Custodian is the key of a declared custodian holding this PSP's cards; "" means NMI's customer vault holds them.
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
+    # Custodian is where this PSP stores the cards it takes: a declared custodian's key, or billing.PlatformCustodian for the deployment's hosted vault; "" means NMI's customer vault.
     custodian: ""
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
     webhook_overlap_expires_at: ""
@@ -50,6 +52,8 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # PublishableKey (pk_…) enables embedded Elements; without it purchase redirects to Stripe Checkout.
@@ -77,10 +81,12 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # WebhookOverlapExpiresAt ends the previous token's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
-    require_webhook_token: ""
+    require_webhook_token: true
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
     dispute_ratio_limit: ""
     # Its credentials.
@@ -102,6 +108,8 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # Treasury is the Solana address every payment to the merchant lands in: the PSP's identity.
     treasury: ""
     # Its credentials.
@@ -224,6 +232,8 @@ dunning_policy:
   access_during_dunning: ""
   # AccessWhileRenewalHeld is DunningAccessKeep (default: a renewal with no outcome because collection is stopped keeps access until it is attempted) or DunningAccessSuspend (access ends at the renewal allowance, min(24h, max(2h, period/10)) past the paid period, while nothing is sent).
   access_while_renewal_held: ""
+# ResumedAttemptsPerDay caps the attempts the merchant's resumed dunning cases (renewals missed while OpenRails was not collecting) make together each UTC day: nil is 50, 0 holds them.
+resumed_attempts_per_day: 0
 # Checkout is the checkout's settings (embed origins, billing fields); a patch replaces it whole.
 checkout:
   # EmbedOrigins are the origins that may frame the merchant's embedded pay URLs: exact https origins (http on loopback), at most 10, no wildcards.
@@ -236,8 +246,6 @@ checkout:
     postal_code: ""
 # BalanceNotices are the default low-balance lines of the merchant's customers; a patch replaces it whole.
 balance_notices:
-  # RunwayHours is the line in hours of spend at the customer's burn rate: 24 when unset, 0 off.
-  runway_hours: 0
   # LowAmounts are amount lines per currency; none for a currency not listed.
   low_amounts:
       # Currency is the balance's currency.
@@ -248,10 +256,8 @@ balance_notices:
 accounting:
   # Timezone is the IANA zone (Europe/Berlin) whose days and months the metrics, MRR reports and usage history group in, and where usage posts at the end of each day; empty is UTC.
   timezone: ""
-# CardVault is where new cards are saved: a card PSP's key, whose own vault (or the custodian it names) holds them, or CardVaultPlatform.
-card_vault: ""
-# ChargePSPs are the card PSPs, in order, that new card charges go to: each must charge cards from CardVault.
-charge_psps: []
+  # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
+  basis: ""
 # BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
 billing_policies:
     # Name is the policy's, which bindings name.
@@ -268,15 +274,15 @@ billing_policies:
         limit: "0"
         # Currency is the window's; empty is the request's.
         currency: ""
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for payers bound here; nil defers to it.
+    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
     collection_threshold_amount: "0"
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for payers bound here; nil defers to it.
+    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
     delinquency_grace_days: 0
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for payers bound here; nil defers to it.
+    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
     delinquency_amount_floor: "0"
-    # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a payer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
+    # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a customer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
     collection_cycle_boundary: ""
-    # BadSpendWindows are the #497 per-PAYER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-payer overage is charged.
+    # BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
     bad_spend_windows:
         # Key names the window.
       - key: ""
@@ -363,5 +369,5 @@ messages:
       text: ""
 # Secrets are the merchant's own credentials.
 secrets:
-  # SCIMToken is a provisioning token (at least 32 characters) the merchant's directory presents at /scim/v2.
+  # SCIMToken is a provisioning token (at least 32 characters) the merchant's directory presents at /v1/app/scim/v2, served only to an embedded host without Deps.UserInfo.
   scim_token: ""

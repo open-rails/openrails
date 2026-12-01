@@ -39,7 +39,14 @@ type FlexFormResponse struct {
 type CCBillClient struct {
 	config          *config.CCBillConfig
 	flexFormBaseURL string
+	// ReadOnly signs no FlexForm: a signed link lets CCBill charge the
+	// customer, so none is made while the merchant writes nothing.
+	ReadOnly bool
 }
+
+// ErrReadOnly refuses a FlexForm link of a merchant whose provider writes are
+// readonly.
+var ErrReadOnly = errors.New("ccbill: no FlexForm link is signed while the merchant's provider writes are readonly")
 
 func requireConfig(cfg *config.CCBillConfig) *config.CCBillConfig {
 	if cfg == nil {
@@ -78,6 +85,9 @@ func NewClient(cfg *config.CCBillConfig) (*CCBillClient, error) {
 
 // GenerateFlexFormURL builds a signed FlexForm subscription pay URL.
 func (c *CCBillClient) GenerateFlexFormURL(params *GenerateFlexFormURLParams) (*FlexFormResponse, error) {
+	if c.ReadOnly {
+		return nil, ErrReadOnly
+	}
 	if err := validateFlexFormIdentity(params.Username, params.Email, params.FlexID); err != nil {
 		return nil, err
 	}
@@ -138,6 +148,9 @@ type GenerateUpgradeFlexFormURLParams struct {
 // GenerateUpgradeFlexFormURL builds a FlexForm URL that moves an existing
 // subscription to another tier (up or down).
 func (c *CCBillClient) GenerateUpgradeFlexFormURL(params *GenerateUpgradeFlexFormURLParams) (*FlexFormResponse, error) {
+	if c.ReadOnly {
+		return nil, ErrReadOnly
+	}
 	if err := validateFlexFormIdentity(params.Username, params.Email, params.FlexID); err != nil {
 		return nil, err
 	}

@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
-	"math"
 	"net/http"
 	"testing"
 	"time"
@@ -16,13 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -80,7 +74,7 @@ func TestPublicEntitlements(t *testing.T) {
 		buy(uniquePrice.ID, "unique-second")
 		customer := owned.CustomerID.UUID()
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		convergeCustomer := func() []billing.Finding {
 			t.Helper()
@@ -126,13 +120,9 @@ func TestPublicEntitlements(t *testing.T) {
 		second := publicGrant(t, a, "surviving-source", 48)
 		a.clock.Advance(time.Hour)
 		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), first.ID, billing.RevokeProductAccessParams{Reason: "One complimentary source ends"}))
-		var granter, revoker *string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT g.actor, r.actor FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa JOIN "+
-			pgx.Identifier{a.schema, "grants"}.Sanitize()+" g ON g.merchant_id = pa.merchant_id AND g.id = pa.grant_id JOIN "+
-			pgx.Identifier{a.schema, "grants"}.Sanitize()+" r ON r.merchant_id = g.merchant_id AND r.supersedes_id = g.id AND r.event = 'revoke' WHERE pa.merchant_id = $1 AND pa.id = $2",
-			a.alpha.MerchantID().UUID(), first.ID.UUID()).Scan(&granter, &revoker))
+		granter, revoker := accessRevoker(t, a, first.ID.UUID())
 		require.NotNil(t, granter)
-		require.Equal(t, granter, revoker, "the revoke names the staff member who made it, as the grant does")
+		require.Equal(t, *granter, revoker, "the revoke's destructive action names the staff member who made it, as the grant does")
 		publicAccess(t, a, a.clock.Now(), true)
 		publicAccess(t, a, first.StartsAt.Add(24*time.Hour), true)
 		publicAccess(t, a, *second.EndsAt, false)
@@ -142,6 +132,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, row := range rows.Items {
 			if row.ID == first.ID {
 				require.NotNil(t, row.RevokedAt)
+				require.Equal(t, ptr("One complimentary source ends"), row.RevokeReason, "a free grant's revoke keeps the staff reason, as every source's does")
 			} else {
 				require.Equal(t, second.ID, row.ID)
 				require.Nil(t, row.RevokedAt)
@@ -150,7 +141,7 @@ func TestPublicEntitlements(t *testing.T) {
 
 		// A dated revoke from an Ops finding also revokes the grant, names
 		// its staff member, and stays revoked through re-projection.
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		asOf := second.StartsAt.Add(30 * time.Minute).UTC().Truncate(time.Second)
@@ -165,16 +156,13 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		datedRevoke := func() {
 			t.Helper()
-			var granter, revoker *string
-			var effective, revokedAt time.Time
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT g.actor, r.actor, r.starts_at, pa.revoked_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa JOIN "+
-				pgx.Identifier{a.schema, "grants"}.Sanitize()+" g ON g.merchant_id = pa.merchant_id AND g.id = pa.grant_id JOIN "+
-				pgx.Identifier{a.schema, "grants"}.Sanitize()+" r ON r.merchant_id = g.merchant_id AND r.supersedes_id = g.id AND r.event = 'revoke' WHERE pa.merchant_id = $1 AND pa.id = $2",
-				a.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&granter, &revoker, &effective, &revokedAt))
+			granter, revoker := accessRevoker(t, a, second.ID.UUID())
 			require.NotNil(t, granter)
-			require.Equal(t, granter, revoker, "the dated revoke names the staff member who made it")
-			require.True(t, effective.Equal(asOf), "the grant's revoke takes effect at as_of: %s", effective)
-			require.True(t, revokedAt.Equal(asOf), "the window ends at as_of: %s", revokedAt)
+			require.Equal(t, *granter, revoker, "the dated revoke's destructive action names the staff member who made it")
+			var revokedAt time.Time
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT revoked_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				a.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&revokedAt))
+			require.True(t, revokedAt.Equal(asOf), "the window is revoked at as_of: %s", revokedAt)
 			publicAccess(t, a, a.clock.Now(), false)
 		}
 		datedRevoke()
@@ -182,6 +170,36 @@ func TestPublicEntitlements(t *testing.T) {
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 		require.NoError(t, err)
 		datedRevoke()
+	})
+	t.Run("OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke", func(t *testing.T) {
+		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
+		product, price := publicSale(t, a, "comp-and-pass", 9_990_000, ptr(24))
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		granted, err := a.alphaRemote.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, granted, 1)
+		a.clock.Advance(time.Hour)
+		purchasedAt := a.clock.Now()
+		publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-during-comp")
+		windows, err := a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
+		require.NoError(t, err)
+		require.Len(t, windows.Items, 2)
+		var pass billing.ProductAccessGrant
+		for _, window := range windows.Items {
+			if window.SourceType == billing.ProductAccessSourcePurchase {
+				pass = window
+			}
+		}
+		require.NotNil(t, pass.EndsAt)
+		require.Equal(t, purchasedAt, pass.StartsAt)
+		require.Equal(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		publicAccess(t, a, a.clock.Now(), true)
+		windows, err = a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{IDs: []billing.ProductAccessID{pass.ID}})
+		require.NoError(t, err)
+		require.Len(t, windows.Items, 1)
+		require.Equal(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
+		require.Zero(t, accessEndedNotices(t, a.world, customer))
 	})
 	t.Run("OR-J27-S03/exact-window-boundaries-and-historical-tenure", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
@@ -219,12 +237,15 @@ func TestPublicEntitlements(t *testing.T) {
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				publicAccess(t, a, time.Time{}, !revoke)
 				if revoke {
-					var requester, revoker *string
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.subject, r.actor FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+
-						pgx.Identifier{a.schema, "grants"}.Sanitize()+" r ON r.merchant_id = i.merchant_id AND r.event = 'revoke' AND r.reason = 'refund' WHERE i.merchant_id = $1 AND i.intent_type = 'stripe_refund'",
-						a.alpha.MerchantID().UUID()).Scan(&requester, &revoker))
+					var requester *string
+					var revoker, reason string
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.subject, d.actor_id, pa.revoke_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+
+						pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" d ON d.merchant_id = i.merchant_id AND d.kind = 'refund' AND d.target = $2 JOIN "+
+						pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = i.merchant_id AND pa.payment_id = $3 WHERE i.merchant_id = $1 AND i.intent_type = 'stripe_refund'",
+						a.alpha.MerchantID().UUID(), invoice.Payment.PaymentID.UUID().String(), invoice.Payment.PaymentID.UUID()).Scan(&requester, &revoker, &reason))
 					require.NotNil(t, requester)
-					require.Equal(t, requester, revoker, "the access revoke names who asked for the refund")
+					require.Equal(t, *requester, revoker, "the refund that revoked access names who asked for it")
+					require.Equal(t, "refund", reason)
 				}
 				retained, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 				require.NoError(t, err)
@@ -276,7 +297,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.False(t, member(t, a, sub))
 			// Nothing stands between the customer and buying it again.
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			again := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+			again := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, again, map[string]string{"Idempotency-Key": "membership-again"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
@@ -304,7 +325,7 @@ func TestPublicEntitlements(t *testing.T) {
 
 func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.ProductAccessGrant) {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	service := entitlements.NewEntitlementService(database, a.clock)
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
@@ -313,7 +334,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 	start := grant.StartsAt
 	_, err = service.PushAccess(ctx, entitlements.PushAccessParams{
 		UserID: a.alice.ID, CustomerID: grant.CustomerID.UUID(), ProductID: movie.ID.UUID(),
-		SourceType: models.AccessSourceGrant, SourceID: "scheduled-movie", Actor: a.alice.ID, GrantReason: grants.ReasonComp,
+		SourceType: models.AccessSourceGrant, SourceID: "scheduled-movie", Actor: a.alice.ID, GrantReason: models.GrantReasonComp,
 		NotBefore: ptr(start.Add(time.Hour)), EndsAt: ptr(start.Add(4 * time.Hour)),
 	})
 	require.NoError(t, err)
@@ -384,7 +405,7 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				a, _, sub := purchasedMembership(t)
 				enableLifecycleMaintenance(t, a)
-				database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+				database, err := producerDB(a.pool, a.schema)
 				require.NoError(t, err)
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				a.clock.Advance(time.Hour)
@@ -397,7 +418,7 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='canceled', cancel_type='chargeback', canceled_at=$1, ended_at=$1, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				if removed {
-					// The previous boundary writer changed projections without terminating grants.
+					// Another writer closed the windows as the boundary does.
 					_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET deleted_at=CASE WHEN starts_at >= $1 THEN $1 ELSE deleted_at END, ends_at=CASE WHEN starts_at < $1 AND (ends_at IS NULL OR ends_at > $1) THEN $1 ELSE ends_at END WHERE merchant_id=$2 AND source_type='subscription' AND source_id=$3 AND deleted_at IS NULL AND revoked_at IS NULL", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID().String())
 					require.NoError(t, err)
 				} else {
@@ -418,7 +439,7 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 					_, err = repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 					require.NoError(t, err)
 					check(a.clock.Now(), false)
-					assertGrantTermination(t, a, window.GrantID, nil)
+					assertWindowRemoved(t, a, window.ID, &closedAt)
 					armDestructive(t, a, true)
 				}
 				results := make(chan error, 4)
@@ -436,32 +457,52 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 					require.NoError(t, err)
 					check(a.clock.Now(), false)
 					check(closedAt.Add(-time.Microsecond), true)
-					assertGrantTermination(t, a, window.GrantID, &closedAt)
+					assertWindowRemoved(t, a, window.ID, &closedAt)
 				}
 			})
 		}
 	})
 }
 
-// Original grants stay immutable; a boundary is one additional event at business time.
-func assertGrantTermination(t *testing.T, a *authorityWorld, grant uuid.UUID, at *time.Time) {
+// accessRevoker is who granted a window and who revoked it: the actor of its
+// revoke_access destructive action.
+func accessRevoker(t *testing.T, a *authorityWorld, access uuid.UUID) (*string, string) {
 	t.Helper()
-	var count int
-	var startsAt *time.Time
-	err := a.pool.QueryRow(t.Context(), "SELECT count(*), min(starts_at) FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" WHERE merchant_id=$1 AND supersedes_id=$2", a.alpha.MerchantID().UUID(), grant).Scan(&count, &startsAt)
-	require.NoError(t, err)
+	var granter *string
+	var revoker string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT pa.actor, d.actor_id FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa JOIN "+
+		pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" d ON d.merchant_id = pa.merchant_id AND d.kind = 'revoke_access' AND d.target = pa.id::text AND d.state = 'succeeded'"+
+		" WHERE pa.merchant_id = $1 AND pa.id = $2", a.alpha.MerchantID().UUID(), access).Scan(&granter, &revoker))
+	return granter, revoker
+}
+
+// A window removed by a boundary never granted access; at nil: still there.
+func assertWindowRemoved(t *testing.T, a *authorityWorld, access uuid.UUID, at *time.Time) {
+	t.Helper()
+	var deletedAt *time.Time
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), access).Scan(&deletedAt))
 	if at == nil {
-		require.Zero(t, count)
+		require.Nil(t, deletedAt)
 	} else {
-		require.Equal(t, 1, count)
-		require.Equal(t, at.UTC(), startsAt.UTC())
+		require.NotNil(t, deletedAt)
+		require.Equal(t, at.UTC(), deletedAt.UTC())
 	}
+}
+
+// grantFacts is every grant's terms, which ending access never changes.
+func grantFacts(t *testing.T, a *authorityWorld) string {
+	t.Helper()
+	var facts string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT json_agg(json_build_object('id', id, 'customer_id', customer_id, 'product_id', product_id, 'source_type', source_type, 'source_id', source_id, "+
+		"'payment_id', payment_id, 'starts_at', starts_at, 'granted_ends_at', granted_ends_at, 'quantity', quantity, 'actor', actor, 'grant_reason', grant_reason, 'note', note) ORDER BY id)::text FROM "+
+		pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&facts))
+	return facts
 }
 
 func TestSubscriptionAccessBoundary(t *testing.T) {
 	t.Run("OR-J27-S06/closure-is-atomic-and-source-scoped", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		a.clock.Advance(time.Hour)
@@ -478,8 +519,7 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 		grants, err := a.alpha.CreateProductAccess(t.Context(), "unrelated-source", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, EndsAt: &end, Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
-		var before string
-		require.NoError(t, a.pool.QueryRow(ctx, "SELECT json_agg(g ORDER BY g.id)::text FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND event='grant'", a.alpha.MerchantID().UUID()).Scan(&before))
+		before := grantFacts(t, a)
 		rollback := errors.New("abort caller transaction")
 		err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			require.NoError(t, entitlements.NewEntitlementService(database.NewWithPgxTx(tx), a.clock).BoundSubscriptionAccess(ctx, sub.ID.UUID(), bound))
@@ -491,12 +531,11 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, retained.DeletedAt)
 			require.Equal(t, end.UTC(), retained.EndsAt.UTC())
-			assertGrantTermination(t, a, window.GrantID, nil)
 		}
 		// A merchant cannot close a different merchant's source by knowing its ID.
 		require.NoError(t, service.BoundSubscriptionAccess(merchant.WithID(t.Context(), a.beta.MerchantID()), sub.ID.UUID(), bound))
 		for _, window := range windows {
-			assertGrantTermination(t, a, window.GrantID, nil)
+			assertWindowRemoved(t, a, window.ID, nil)
 		}
 		results := make(chan error, 4)
 		for range 4 {
@@ -510,59 +549,16 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 				retained, err := service.GetAccessByID(ctx, window.ID)
 				require.NoError(t, err)
 				require.Equal(t, bound.UTC(), retained.EndsAt.UTC())
-				assertGrantTermination(t, a, window.GrantID, nil)
+				assertWindowRemoved(t, a, window.ID, nil)
 			} else {
-				assertGrantTermination(t, a, window.GrantID, &bound)
+				assertWindowRemoved(t, a, window.ID, &bound)
 			}
 		}
-		var after string
-		require.NoError(t, a.pool.QueryRow(ctx, "SELECT json_agg(g ORDER BY g.id)::text FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND event='grant'", a.alpha.MerchantID().UUID()).Scan(&after))
-		require.Equal(t, before, after, "original grant facts must not change")
+		require.Equal(t, before, grantFacts(t, a), "original grant facts must not change")
 		a.clock.Advance(2 * time.Hour)
 		answer, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.True(t, answer.Entitlements["membership:paid"], "the independent grant still covers access")
-	})
-}
-
-func TestSubscriptionAccessRepairRecheck(t *testing.T) {
-	t.Run("OR-J27-S07/repair-rechecks-chargeback-after-detection", func(t *testing.T) {
-		a, _, sub := purchasedMembership(t)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
-		require.NoError(t, err)
-		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		a.clock.Advance(time.Hour)
-		bound := a.clock.Now().Truncate(time.Microsecond)
-		a.clock.Advance(bound.Sub(a.clock.Now()))
-		start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
-		window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-		_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET deleted_at=$1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), window.ID)
-		require.NoError(t, err)
-		// The source changes after detection, before the repair acquires its customer lock.
-		fired := false
-		remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
-			if fired || site.Point != failpoint.BeforeRepair || site.Kind != "derive.grant_effect.missing" {
-				return nil
-			}
-			fired = true
-			_, err := a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='canceled', cancel_type='chargeback', canceled_at=$1, ended_at=$1, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
-			return err
-		})
-		t.Cleanup(remove)
-		customer := sub.CustomerID.UUID()
-		repair := converge.NewConvergeEngine(database, a.clock)
-		_, err = repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-		require.NoError(t, err)
-		require.True(t, fired)
-		remove()
-		var deletedAt *time.Time
-		require.NoError(t, a.pool.QueryRow(ctx, "SELECT deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), window.ID).Scan(&deletedAt))
-		require.NotNil(t, deletedAt, "stale missing-effect repair must not restore the window")
-		assertGrantTermination(t, a, window.GrantID, nil)
-		armDestructive(t, a, true)
-		_, err = repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-		require.NoError(t, err)
-		assertGrantTermination(t, a, window.GrantID, &bound)
 	})
 }
 
@@ -571,7 +567,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 		for _, status := range []string{"canceled", "unverified"} {
 			t.Run(status, func(t *testing.T) {
 				a, _, sub := purchasedMembership(t)
-				database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+				database, err := producerDB(a.pool, a.schema)
 				require.NoError(t, err)
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				a.clock.Advance(time.Hour)
@@ -579,18 +575,16 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				a.clock.Advance(bound.Sub(a.clock.Now()))
 				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
 				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, cancel_type='user', canceled_at=$2, ended_at=$2, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
-				require.NoError(t, err)
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET deleted_at=$1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), window.ID)
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, unverified_reason=CASE WHEN $1='unverified' THEN 'awaiting_provider' END, cancel_type='user', canceled_at=$2, ended_at=$2, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				enableLifecycleMaintenance(t, a)
 				customer := sub.CustomerID.UUID()
 				_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 				require.NoError(t, err)
-				assertGrantTermination(t, a, window.GrantID, nil)
-				var restored bool
-				require.NoError(t, a.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND grant_id=$2 AND deleted_at IS NULL)", a.alpha.MerchantID().UUID(), window.GrantID).Scan(&restored))
-				require.True(t, restored, "ordinary and uncertain sources still repair missing windows")
+				kept, err := entitlements.NewEntitlementService(database, a.clock).GetAccessByID(ctx, window.ID)
+				require.NoError(t, err, "ordinary and uncertain sources keep their future windows")
+				require.Nil(t, kept.RevokedAt)
+				require.Equal(t, end.UTC(), kept.EndsAt.UTC())
 				a.clock.Advance(2 * time.Hour)
 				answer, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
@@ -616,49 +610,6 @@ func subscriptionAccessWindow(t *testing.T, a *authorityWorld, service *entitlem
 	return window
 }
 
-func TestSubscriptionAccessRepairTerminated(t *testing.T) {
-	t.Run("OR-J27-S09/an-ended-window-still-applies-its-recorded-revocation", func(t *testing.T) {
-		a, _, sub := purchasedMembership(t)
-		armDestructive(t, a, true)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
-		require.NoError(t, err)
-		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		a.clock.Advance(time.Hour)
-		bound := a.clock.Now().Truncate(time.Microsecond)
-		a.clock.Advance(bound.Sub(a.clock.Now()))
-		start, end := bound.Add(time.Hour), bound.Add(2*time.Hour)
-		window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-		_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='canceled', cancel_type='chargeback', canceled_at=$1, ended_at=$1, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
-		require.NoError(t, err)
-		_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET ends_at=$1 WHERE merchant_id=$2 AND source_type='subscription' AND source_id=$3 AND starts_at < $1", bound, a.alpha.MerchantID().UUID(), sub.ID.UUID().String())
-		require.NoError(t, err)
-		// Model a committed revocation whose projection still needs repair.
-		err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			ledger := grants.New(gen.New(tx), a.alpha.MerchantID().UUID())
-			if err := ledger.LockCustomer(ctx, sub.CustomerID.UUID()); err != nil {
-				return err
-			}
-			_, err := ledger.RevokeAsOf(ctx, window.GrantID, "chargeback", "", bound)
-			return err
-		})
-		require.NoError(t, err)
-		a.clock.Advance(3 * time.Hour)
-		customer := sub.CustomerID.UUID()
-		repair := converge.NewConvergeEngine(database, a.clock)
-		for pass := range 2 {
-			result, err := repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-			require.NoError(t, err)
-			var retracted bool
-			require.NoError(t, a.pool.QueryRow(ctx, "SELECT revoked_at IS NOT NULL OR deleted_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), window.ID).Scan(&retracted))
-			require.True(t, retracted, "an ended window must honor its already recorded grant revocation")
-			assertGrantTermination(t, a, window.GrantID, &bound)
-			if pass == 1 {
-				require.Zero(t, result.AutoFixed, "a completed retraction must not be reported as fixed again")
-			}
-		}
-	})
-}
-
 func TestImportedAdminGrants(t *testing.T) {
 	t.Run("OR-J27-S10/imported-window-changes-and-replay", func(t *testing.T) {
 		w := newWorld(t)
@@ -670,113 +621,83 @@ func TestImportedAdminGrants(t *testing.T) {
 		history := func() string {
 			t.Helper()
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_build_object('grants', (SELECT jsonb_agg(g ORDER BY id) FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g), 'access', (SELECT jsonb_agg(a ORDER BY id) FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+" a))::text").Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(a ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+" a").Scan(&state))
 			return state
 		}
-		apply := func(asOf time.Time, decl billing.DeclaredAdminGrant, changed bool) {
+		// Each book is posted at the world's now; a replay changes nothing.
+		apply := func(decl billing.DeclaredAdminGrant, outcome func(*billing.BillingImportResult) []string) {
 			t.Helper()
-			book := billing.DeclaredBilling{AsOf: asOf, AdminGrants: []billing.DeclaredAdminGrant{decl}}
+			book := billing.DeclaredBilling{AsOf: w.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{decl}}
 			result, err := w.alpha.ImportBilling(t.Context(), book)
 			require.NoError(t, err)
-			if changed {
-				require.Equal(t, []string{decl.SourceID}, result.Imported)
-			} else {
-				require.Equal(t, []string{decl.SourceID}, result.Skipped)
-			}
+			require.Empty(t, result.Blocked, "%v", result.Reasons)
+			require.Equal(t, []string{decl.SourceID}, outcome(result))
 			before := history()
 			replay, err := w.alpha.ImportBilling(t.Context(), book)
 			require.NoError(t, err)
 			require.Empty(t, replay.Imported)
-			require.Equal(t, []string{decl.SourceID}, replay.Skipped)
-			require.Equal(t, before, history(), "replay changes neither the ledger nor its projection")
+			require.Equal(t, before, history(), "replay changes no window")
 		}
+		imported := func(r *billing.BillingImportResult) []string { return r.Imported }
+		updated := func(r *billing.BillingImportResult) []string { return r.Updated }
 		check := func(at time.Time, allowed bool) {
 			t.Helper()
 			got, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:read"}, At: at})
 			require.NoError(t, err)
 			require.Equal(t, allowed, got.Entitlements["comp:read"], at.String())
 		}
-		apply(start, grant, true)
+		apply(grant, imported)
+		check(start.Add(time.Hour), true)
+		check(start.Add(24*time.Hour), false)
+		// A later book's window replaces it from when it lands.
+		w.clock.Advance(time.Hour)
 		grant.EndsAt = ptr(start.Add(48 * time.Hour))
-		apply(start.Add(time.Hour), grant, true)
+		apply(grant, updated)
 		check(start.Add(36*time.Hour), true)
+		check(start.Add(48*time.Hour), false)
+		w.clock.Advance(time.Hour)
 		grant.EndsAt = ptr(start.Add(4 * time.Hour))
-		apply(start.Add(2*time.Hour), grant, true)
+		apply(grant, updated)
 		check(start.Add(3*time.Hour), true)
 		check(start.Add(4*time.Hour), false)
-		// The expired interval is revived by a later end.
+		check(start.Add(36*time.Hour), false)
+		// An ended window is extended by a later end.
+		w.clock.Advance(3 * time.Hour)
 		grant.EndsAt = ptr(start.Add(72 * time.Hour))
-		apply(start.Add(5*time.Hour), grant, true)
-		check(start.Add(4*time.Hour), false)
+		apply(grant, updated)
 		check(start.Add(5*time.Hour), true)
-		removed := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: grant.SourceID, Removed: true}
-		apply(start.Add(6*time.Hour), removed, true)
-		check(start.Add(6*time.Hour-time.Microsecond), true)
-		check(start.Add(6*time.Hour), false)
-		apply(start.Add(7*time.Hour), grant, true)
-		check(start.Add(6*time.Hour), false)
-		check(start.Add(7*time.Hour), true)
-		grant.StartsAt = start.Add(9 * time.Hour)
-		grant.EndsAt = nil
-		apply(start.Add(8*time.Hour), grant, true)
-		check(start.Add(8*time.Hour), false)
-		check(start.Add(9*time.Hour), true)
-		apply(start.Add(10*time.Hour), grant, false)
+		check(start.Add(71*time.Hour), true)
+		// Naming only its source and an end ends it.
+		w.clock.Advance(time.Hour)
+		ended := w.clock.Now().UTC().Truncate(time.Microsecond)
+		apply(billing.DeclaredAdminGrant{SourceID: grant.SourceID, EndsAt: &ended}, updated)
+		check(ended.Add(-time.Microsecond), true)
+		check(ended, false)
+		// An end of a comp no book landed is skipped and grants nothing.
+		result, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{{SourceID: "never-landed", EndsAt: &ended}}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"never-landed"}, result.Skipped)
+		// Comped again, open-ended.
+		w.clock.Advance(time.Hour)
+		grant.StartsAt, grant.EndsAt = w.clock.Now().UTC().Truncate(time.Microsecond), nil
+		again := grant.StartsAt
+		apply(grant, updated)
+		check(again, true)
+		check(again.Add(1000*time.Hour), true)
 		// Omission leaves the source's state alone.
-		_, err = w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(11 * time.Hour)})
-		require.NoError(t, err)
-		check(start.Add(12*time.Hour), true)
-		// Shortening to an end before AsOf grants no replacement interval.
-		grant.EndsAt = ptr(start.Add(9*time.Hour + 30*time.Minute))
-		apply(start.Add(12*time.Hour), grant, true)
-		check(start.Add(12*time.Hour), false)
-		check(start.Add(11*time.Hour), true)
-		check(start.Add(30*time.Minute), true)
 		before := history()
-		stale := grant
-		stale.EndsAt = nil
-		for _, horizon := range []time.Time{start.Add(11 * time.Hour), start.Add(12 * time.Hour)} {
-			result, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: horizon, AdminGrants: []billing.DeclaredAdminGrant{stale}})
-			require.NoError(t, err)
-			require.Equal(t, []string{stale.SourceID}, result.Blocked)
-			require.Contains(t, result.Reasons[stale.SourceID], "as_of later than its last change")
-			require.Empty(t, result.Imported)
-			require.Empty(t, result.Skipped)
-			require.Equal(t, before, history())
-		}
-		var events, roots, supersedes, revokes int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE event='grant'), count(*) FILTER (WHERE event='supersede'), count(*) FILTER (WHERE event='revoke') FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()).Scan(&events, &roots, &supersedes, &revokes))
-		require.Equal(t, 13, events)
-		require.Equal(t, 7, roots)
-		require.Equal(t, 5, supersedes)
-		require.Equal(t, 1, revokes)
-		// The ordinary module projection can replay every stored grant twice.
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		_, err = w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now()})
 		require.NoError(t, err)
-		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		for range 2 {
-			require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				q := database.NewWithPgxTx(tx).Gen(ctx)
-				ledger := grants.New(q, w.alpha.MerchantID().UUID())
-				stored, err := q.ListGrantsByCustomer(ctx, gen.ListGrantsByCustomerParams{MerchantID: w.alpha.MerchantID().UUID(), CustomerID: customer.UUID()})
-				if err != nil {
-					return err
-				}
-				for _, g := range stored {
-					if err := ledger.MaterializeGrant(ctx, g); err != nil {
-						return err
-					}
-				}
-				missing, err := ledger.MissingEffects(ctx, ptr(customer.UUID()), math.MaxInt32)
-				require.NoError(t, err)
-				require.Empty(t, missing)
-				excess, err := ledger.UnretractedTerminations(ctx, ptr(customer.UUID()), math.MaxInt32)
-				require.NoError(t, err)
-				require.Empty(t, excess)
-				return nil
-			}))
-			require.Equal(t, before, history())
-		}
-
+		require.Equal(t, before, history())
+		// A window that ends by its start ends the comp from when it lands.
+		w.clock.Advance(2 * time.Hour)
+		gone := w.clock.Now().UTC().Truncate(time.Microsecond)
+		apply(billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: grant.SourceID, StartsAt: gone, EndsAt: &gone}, updated)
+		check(gone.Add(-time.Microsecond), true)
+		check(gone, false)
+		var windows, bounded int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE ends_at IS DISTINCT FROM granted_ends_at OR deleted_at IS NOT NULL) FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()).Scan(&windows, &bounded))
+		require.Equal(t, 5, windows, "one window a grant that grants")
+		require.Equal(t, 4, bounded, "each replaced or ended window ends when the book lands")
 	})
 }

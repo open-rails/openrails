@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -157,7 +158,7 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 // verified provider receipt of its full remaining amount. It never creates an
 // accepted charge, infers its initiator, establishes a stored-card agreement,
 // or calls the provider. A smaller payment does not authorize collection of
-// a possibly lost remainder. Canonical writers share the payer/invoice locks
+// a possibly lost remainder. Canonical writers share the customer/invoice locks
 // below. Restore and trusted manual imports must be coordinated with active
 // writers; the cross-table receipt checks do not establish global database
 // uniqueness.
@@ -216,7 +217,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return err
 		}
 		if len(customers) != 1 || customers[0] != invoice.CustomerID {
-			return fmt.Errorf("%w: vault does not identify the invoice's payer", ErrUsageRecoveryHeld)
+			return fmt.Errorf("%w: vault does not identify the invoice's customer", ErrUsageRecoveryHeld)
 		}
 		other, err := q.UsageRecoveryHasOtherPayment(ctx, gen.UsageRecoveryHasOtherPaymentParams{MerchantID: mid.UUID(), PspID: receipt.psp, TransactionID: facts.Sale.TransactionID})
 		if err != nil {
@@ -269,9 +270,6 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			PSP: &receipt.psp, Amount: charged, Currency: invoice.Currency, At: facts.PaidAt}); err != nil {
 			return err
 		}
-		if err := books.Started(ctx, q, mid.UUID(), invoice.Currency, s.now()); err != nil {
-			return err
-		}
 		transfer, err := ledger.New(q, mid.UUID()).PayOwed(ctx, invoice.CustomerID, invoice.Currency, due, ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID)
 		if err != nil {
 			return err
@@ -285,15 +283,18 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		}
 		var change *models.MoneyTransaction
 		if surplus := charged - due; surplus > 0 {
-			payer := identity.CustomerID(invoice.CustomerID)
+			customer := identity.CustomerID(invoice.CustomerID)
 			roundingKey := "invoice-observed-rounding:" + key
 			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
-			if change, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &payer, Invoker: payer.String(), Currency: invoice.Currency, Amount: surplus,
+			if change, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
 				Source: "invoice_rounding_purchase", SourceID: &roundingKey, Description: &description, Funding: credits.Purchase}); err != nil {
 				return err
 			}
 		}
 		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, LedgerTransferID: transfer.ID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken)}); err != nil {
+			return err
+		}
+		if err := paymentlog.Inserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
 		if err := s.fundChange(ctx, q, mid.UUID(), change, paymentID); err != nil {

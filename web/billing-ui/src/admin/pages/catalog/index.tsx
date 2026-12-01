@@ -1,20 +1,16 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Add01Icon } from "@hugeicons/core-free-icons"
+import { Add01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
-import { Link } from "#orck/admin/router"
+import { Link, useSearchParams } from "#orck/admin/router"
 
 import { useForm } from "@tanstack/react-form"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { FormFieldErrors } from "#orck/admin/components/form-field-errors"
-import { CursorPager } from "#orck/admin/components/cursor-pager"
-import { useCursorPages } from "#orck/admin/lib/cursor-pages"
-import { LinkedTableRow } from "#orck/admin/components/linked-table-row"
-import { StatusBadge } from "#orck/admin/components/status-badge"
 import { Badge } from "#orck/admin/components/ui/badge"
-import { Button } from "#orck/admin/components/ui/button"
+import { Button, buttonVariants } from "#orck/admin/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -26,255 +22,806 @@ import {
 } from "#orck/admin/components/ui/dialog"
 import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "#orck/admin/components/ui/select"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
 import { Switch } from "#orck/admin/components/ui/switch"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "#orck/admin/components/ui/table"
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "#orck/admin/components/ui/tabs"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import type { Price, Product } from "#orck/client/generated/wire"
+import type {
+  Application,
+  ApplyProduct,
+  Price,
+  Product,
+} from "#orck/client/generated/wire"
 import {
   currencyScale,
+  formatNativeAmount,
   nativeAmountFromInput,
-  shortId,
   supportedCurrencies,
 } from "#orck/admin/lib/format"
-import { parseHours, parseBillingInterval } from "#orck/admin/lib/duration"
+import {
+  formatHours,
+  parseHours,
+  parseBillingInterval,
+} from "#orck/admin/lib/duration"
+import { cn } from "#orck/admin/lib/utils"
+import { toYAML } from "#orck/admin/lib/yaml"
 
 import { CatalogApplicationDialog } from "#orck/admin/pages/catalog/application-dialog"
+import { MapPriceDialog } from "#orck/admin/pages/catalog/map-dialog"
 import {
   priceAmountLabel,
   priceIntervalLabel,
 } from "#orck/admin/pages/catalog/price-format"
 import { PriceChangeWizard } from "#orck/admin/pages/catalog/price-wizard"
-import { useCatalogWrites } from "#orck/admin/lib/capabilities"
+import {
+  useCatalogWrites,
+  useMerchantConfig,
+} from "#orck/admin/lib/capabilities"
 
-// Each part of the catalog is its own page, reached from the sub-items the
-// sidebar reveals under Catalog. The shell around them is identical, so it
-// lives here rather than being repeated three times.
+// The catalog is one page shaped like its document: tier groups, their
+// products, each product's prices and under each price its provider. Every
+// level lists what is live first; archived products and prices fold away
+// below it. Edits happen on the node they change. The YAML tab is the
+// document itself, read-only.
 const CatalogWritesContext = React.createContext(false)
 
-function CatalogSection({
-  title,
-  children,
-}: {
-  title: string
-  children: React.ReactNode
-}) {
+export function CatalogPage() {
+  const { text } = useAdminUI()
   const writesAllowed = useCatalogWrites()
+  const [params, setParams] = useSearchParams()
+  const view = params.get("view") === "yaml" ? "yaml" : "tree"
+  const mapRef = params.get("map")
+  const without = (...keys: string[]) => {
+    const next = new URLSearchParams(params)
+    for (const key of keys) next.delete(key)
+    return next
+  }
   return (
     <CatalogWritesContext.Provider value={writesAllowed}>
-      <div className="flex flex-col gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+      <Tabs
+        value={view}
+        onValueChange={(next) => {
+          const updated = without("view")
+          if (next === "yaml") updated.set("view", "yaml")
+          setParams(updated)
+        }}
+        className="flex flex-col gap-4"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            <AdminMessage id={"Catalog"} />
+          </h1>
+          <TabsList>
+            <TabsTrigger value="tree">
+              <AdminMessage id={"Tree"} />
+            </TabsTrigger>
+            <TabsTrigger value="yaml">
+              <AdminMessage id={"YAML"} />
+            </TabsTrigger>
+          </TabsList>
+          {writesAllowed && (
+            <div className="ml-auto flex gap-2">
+              <CatalogApplicationDialog />
+              <ProductDialog />
+            </div>
+          )}
+        </div>
         {!writesAllowed && (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "Catalog updates are unavailable. You can still browse products and prices."
-              }
-            />
+            {text(
+              "Catalog updates are unavailable. You can still browse products and prices."
+            )}
           </p>
         )}
-        {children}
-      </div>
+        <TabsContent value="tree">
+          <CatalogTree />
+        </TabsContent>
+        <TabsContent value="yaml">
+          <CatalogYAML />
+        </TabsContent>
+      </Tabs>
+      {writesAllowed && mapRef && (
+        <MapFromLink
+          priceRef={mapRef}
+          pspId={params.get("psp")}
+          onClose={() => setParams(without("map", "psp"))}
+        />
+      )}
     </CatalogWritesContext.Provider>
   )
 }
 
-export function CatalogProductsPage() {
-  const { text: adminText } = useAdminUI()
-
-  return (
-    <CatalogSection title={adminText("Products")}>
-      <ProductsTab />
-    </CatalogSection>
-  )
-}
-
-export function CatalogPricesPage() {
-  const { text: adminText } = useAdminUI()
-
-  return (
-    <CatalogSection title={adminText("Prices")}>
-      <PricesTab />
-    </CatalogSection>
-  )
-}
-
-const CATALOG_PAGE_SIZE = 100
-
-function ProductsTab() {
+// MapFromLink is the Map dialog an unmapped price's finding links to.
+function MapFromLink({
+  priceRef,
+  pspId,
+  onClose,
+}: {
+  priceRef: string
+  pspId: string | null
+  onClose: () => void
+}) {
   const { adminQueries } = useAdminServices()
-
-  const writesAllowed = React.useContext(CatalogWritesContext)
-  const pages = useCursorPages("", CATALOG_PAGE_SIZE)
-  const {
-    data,
-    isPending: loading,
-    isFetching,
-  } = useQuery(
-    adminQueries.products({
-      limit: pages.size,
-      cursor: pages.cursor,
-      errorAction: "Load products",
-    })
-  )
-
+  const { data } = useQuery(adminQueries.psps())
+  if (!data) return null
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex justify-end gap-2">
-        {writesAllowed && (
+    <MapPriceDialog
+      psp={data.data.find((p) => p.id === pspId)}
+      priceRef={priceRef}
+      onClose={onClose}
+    />
+  )
+}
+
+// --- Tree ---
+
+interface ProductBranch {
+  product: Product
+  live: Price[]
+  archived: Price[]
+}
+
+interface TierGroupBranch {
+  name: string
+  live: ProductBranch[]
+  archived: ProductBranch[]
+}
+
+interface Catalog {
+  groups: TierGroupBranch[]
+  products: ProductBranch[]
+  archivedGroups: TierGroupBranch[]
+  archivedProducts: ProductBranch[]
+}
+
+const byName = (a: string, b: string) => a.localeCompare(b)
+
+// catalogTree groups prices under their products and products under their
+// tier groups (by rank), live before archived at every level. A tier group
+// with no live product is archived whole.
+function catalogTree(products: Product[], prices: Price[]): Catalog {
+  const priced = new Map<string, Price[]>()
+  for (const price of prices)
+    priced.set(price.product_id, [
+      ...(priced.get(price.product_id) ?? []),
+      price,
+    ])
+  const branches = products
+    .map((product): ProductBranch => {
+      const all = [...(priced.get(product.id) ?? [])].sort(
+        (a, b) => byName(a.key, b.key) || b.version - a.version
+      )
+      return {
+        product,
+        live: all.filter((p) => !p.archived),
+        archived: all.filter((p) => p.archived),
+      }
+    })
+    .sort(
+      (a, b) =>
+        a.product.tier_rank - b.product.tier_rank ||
+        byName(a.product.display_name, b.product.display_name)
+    )
+  const grouped = new Map<string, ProductBranch[]>()
+  const standalone: ProductBranch[] = []
+  for (const branch of branches) {
+    const group = branch.product.tier_group
+    if (group) grouped.set(group, [...(grouped.get(group) ?? []), branch])
+    else standalone.push(branch)
+  }
+  const groups = [...grouped]
+    .sort(([a], [b]) => byName(a, b))
+    .map(([name, members]) => ({
+      name,
+      live: members.filter((m) => !m.product.archived),
+      archived: members.filter((m) => m.product.archived),
+    }))
+  return {
+    groups: groups.filter((g) => g.live.length > 0),
+    products: standalone.filter((b) => !b.product.archived),
+    archivedGroups: groups.filter((g) => g.live.length === 0),
+    archivedProducts: standalone.filter((b) => b.product.archived),
+  }
+}
+
+function CatalogTree() {
+  const { adminQueries } = useAdminServices()
+  const products = useQuery(
+    adminQueries.allProducts({ errorAction: "Load products" })
+  )
+  const prices = useQuery(
+    adminQueries.allPrices({ errorAction: "Load prices" })
+  )
+  const tree = React.useMemo(
+    () =>
+      products.data && prices.data
+        ? catalogTree(products.data.data, prices.data.data)
+        : undefined,
+    [products.data, prices.data]
+  )
+  if (products.isError || prices.isError)
+    return (
+      <p role="alert" className="text-sm text-muted-foreground">
+        <AdminMessage id={"The catalog could not be loaded."} />
+      </p>
+    )
+  if (!tree)
+    return (
+      <div className="flex flex-col gap-3 py-2">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Skeleton key={i} className="h-6 w-full" />
+        ))}
+      </div>
+    )
+  const archived =
+    tree.archivedProducts.length +
+    tree.archivedGroups.reduce((n, g) => n + g.archived.length, 0)
+  if (!tree.groups.length && !tree.products.length && !archived)
+    return (
+      <p className="py-8 text-center text-sm text-muted-foreground">
+        <AdminMessage id={"No products yet."} />
+      </p>
+    )
+  return (
+    <ul data-tree="catalog" className="flex flex-col text-sm">
+      {tree.groups.map((group) => (
+        <TierGroupNode key={group.name} group={group} />
+      ))}
+      {tree.products.map((branch) => (
+        <ProductNode key={branch.product.id} branch={branch} />
+      ))}
+      <ArchivedNode count={archived}>
+        {() => (
           <>
-            <CatalogApplicationDialog />
-            <ProductDialog />
+            {tree.archivedGroups.map((group) => (
+              <TierGroupNode key={group.name} group={group} />
+            ))}
+            {tree.archivedProducts.map((branch) => (
+              <ProductNode key={branch.product.id} branch={branch} />
+            ))}
           </>
         )}
-      </div>
-      {loading ? (
-        <div className="flex flex-col gap-3 py-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-6 w-full" />
-          ))}
-        </div>
-      ) : (
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Product"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Key"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Tier"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Entitlements"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Revision"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"State"} />
-                </TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(data?.data ?? []).map((p) => (
-                <ProductRow key={p.id} product={p} />
-              ))}
-              {!data?.data?.length && (
-                <TableRow>
-                  <TableCell
-                    colSpan={7}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    <AdminMessage id={"No products yet."} />
-                  </TableCell>
-                </TableRow>
+      </ArchivedNode>
+    </ul>
+  )
+}
+
+// TreeNode is one line of the tree: its name, the key facts beside it and
+// the actions that edit it. Its children render only while it is open.
+function TreeNode({
+  kind,
+  nodeKey,
+  id,
+  archived = false,
+  label,
+  facts,
+  actions,
+  defaultOpen = false,
+  children,
+}: {
+  kind: string
+  nodeKey?: string
+  id?: string
+  archived?: boolean
+  label: React.ReactNode
+  facts?: React.ReactNode
+  actions?: React.ReactNode
+  defaultOpen?: boolean
+  children?: () => React.ReactNode
+}) {
+  const [open, setOpen] = React.useState(defaultOpen)
+  return (
+    <li
+      data-node={kind}
+      data-key={nodeKey}
+      data-id={id}
+      data-state={archived ? "archived" : "live"}
+    >
+      <div
+        className={cn(
+          "flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-0.5 hover:bg-muted/50",
+          archived && "text-muted-foreground"
+        )}
+      >
+        {children ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                open && "rotate-90"
               )}
-            </TableBody>
-          </Table>
-        </div>
+            />
+            {label}
+          </button>
+        ) : (
+          <span className="flex min-w-0 items-center gap-1.5 pl-5">
+            {label}
+          </span>
+        )}
+        {facts && (
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            {facts}
+          </span>
+        )}
+        {actions && (
+          <span className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+            {actions}
+          </span>
+        )}
+      </div>
+      {children && open && (
+        <ul className="ml-[0.55rem] border-l pl-3">{children()}</ul>
       )}
-      <CursorPager
-        pages={pages}
-        rows={data?.data?.length ?? 0}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
-        sizes={[50, 100, 200]}
-      />
+    </li>
+  )
+}
+
+// FieldLine is one field of a node, written as the document writes it.
+function FieldLine({
+  name,
+  children,
+}: {
+  name: string
+  children: React.ReactNode
+}) {
+  return (
+    <li
+      data-node="field"
+      data-key={name}
+      className="flex min-h-7 items-baseline gap-2 px-1 py-0.5 pl-6 font-mono text-xs"
+    >
+      <span className="shrink-0 text-muted-foreground">{name}:</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+    </li>
+  )
+}
+
+// ArchivedNode folds a level's archived items away, closed until opened.
+function ArchivedNode({
+  count,
+  children,
+}: {
+  count: number
+  children: () => React.ReactNode
+}) {
+  const { text } = useAdminUI()
+  if (!count) return null
+  return (
+    <TreeNode
+      kind="archived"
+      archived
+      label={
+        <span>
+          {text("Archived")} <span className="tabular-nums">({count})</span>
+        </span>
+      }
+    >
+      {children}
+    </TreeNode>
+  )
+}
+
+function TierGroupNode({ group }: { group: TierGroupBranch }) {
+  const { text } = useAdminUI()
+  const archived = group.live.length === 0
+  const count = group.live.length + group.archived.length
+  return (
+    <TreeNode
+      kind="tier-group"
+      nodeKey={group.name}
+      archived={archived}
+      defaultOpen={!archived}
+      label={<span className="font-medium">{group.name}</span>}
+      facts={
+        <span>
+          {text("tier group")} · {count}{" "}
+          {count === 1 ? text("product") : text("products")}
+        </span>
+      }
+    >
+      {() =>
+        archived ? (
+          group.archived.map((branch) => (
+            <ProductNode key={branch.product.id} branch={branch} />
+          ))
+        ) : (
+          <>
+            {group.live.map((branch) => (
+              <ProductNode key={branch.product.id} branch={branch} />
+            ))}
+            <ArchivedNode count={group.archived.length}>
+              {() =>
+                group.archived.map((branch) => (
+                  <ProductNode key={branch.product.id} branch={branch} />
+                ))
+              }
+            </ArchivedNode>
+          </>
+        )
+      }
+    </TreeNode>
+  )
+}
+
+function ProductNode({ branch }: { branch: ProductBranch }) {
+  const { text } = useAdminUI()
+  const writesAllowed = React.useContext(CatalogWritesContext)
+  const { product, live, archived } = branch
+  const grant = product.credit_grant
+  return (
+    <TreeNode
+      kind="product"
+      nodeKey={product.key}
+      id={product.id}
+      archived={product.archived}
+      defaultOpen={!product.archived}
+      label={
+        <>
+          <span className="font-medium text-foreground">
+            {product.display_name}
+          </span>
+          <code className="text-xs text-muted-foreground">{product.key}</code>
+        </>
+      }
+      facts={
+        <>
+          {product.tier_group && (
+            <span>
+              {text("rank")} {product.tier_rank}
+            </span>
+          )}
+          <span>
+            {live.length} {text("on sale")}
+          </span>
+          {product.archived && (
+            <Badge variant="secondary">
+              <AdminMessage id={"archived"} />
+            </Badge>
+          )}
+        </>
+      }
+      actions={writesAllowed && <ProductActions product={product} />}
+    >
+      {() => (
+        <>
+          {product.description && (
+            <FieldLine name="description">{product.description}</FieldLine>
+          )}
+          <FieldLine name="entitlements">
+            {product.entitlements.length
+              ? product.entitlements.join(", ")
+              : "[]"}
+          </FieldLine>
+          {product.required_entitlements.length > 0 && (
+            <FieldLine name="required_entitlements">
+              {product.required_entitlements.join(", ")}
+            </FieldLine>
+          )}
+          {product.ownership && (
+            <FieldLine name="ownership">{product.ownership}</FieldLine>
+          )}
+          {grant && (
+            <FieldLine name="credit_grant">
+              {grant.amount
+                ? formatNativeAmount(grant.amount, grant.currency)
+                : `${grant.currency} ${text("from the payment")}`}
+              {grant.expires_after_days
+                ? ` · ${text("expires after")} ${grant.expires_after_days} ${text("days")}`
+                : ""}
+            </FieldLine>
+          )}
+          {live.map((price) => (
+            <PriceNode key={price.id} price={price} product={product} />
+          ))}
+          <ArchivedNode count={archived.length}>
+            {() =>
+              archived.map((price) => (
+                <PriceNode key={price.id} price={price} product={product} />
+              ))
+            }
+          </ArchivedNode>
+        </>
+      )}
+    </TreeNode>
+  )
+}
+
+// ProductActions edit a product where it sits: its fields, archiving, a new
+// price, and a provider's own price mapped to it.
+function ProductActions({ product }: { product: Product }) {
+  const { text } = useAdminUI()
+  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const config = useMerchantConfig()
+  const queryClient = useQueryClient()
+  const setActive = useMutation(adminMutations.setProductActive(queryClient))
+  const [mapping, setMapping] = React.useState(false)
+  return (
+    <>
+      {!product.archived && <PriceDialog product={product} />}
+      {!product.archived && config && (
+        <Button variant="ghost" size="xs" onClick={() => setMapping(true)}>
+          <AdminMessage id={"Map provider price"} />
+        </Button>
+      )}
+      <ProductDialog product={product} />
+      <Button
+        variant="ghost"
+        size="xs"
+        disabled={setActive.isPending}
+        onClick={async () => {
+          try {
+            await setActive.mutateAsync({
+              id: product.id,
+              active: product.archived,
+              revision: product.revision,
+            })
+            toast.success(
+              text(product.archived ? "Product restored" : "Product archived")
+            )
+          } catch (err) {
+            toastApiError(
+              err,
+              text(product.archived ? "Restore product" : "Archive product")
+            )
+          }
+        }}
+      >
+        {text(product.archived ? "Restore" : "Archive")}
+      </Button>
+      {mapping && (
+        <MapPriceDialog product={product} onClose={() => setMapping(false)} />
+      )}
+    </>
+  )
+}
+
+function PriceNode({ price, product }: { price: Price; product: Product }) {
+  const { text } = useAdminUI()
+  const writesAllowed = React.useContext(CatalogWritesContext)
+  const provider = price.provider
+  const recurring = Boolean(
+    price.fixed?.billing_interval_hours || price.fixed?.billing_interval_months
+  )
+  const access = price.fixed?.access_duration_hours ?? 0
+  // A recurring price's access follows its hourly billing interval unless it
+  // states another.
+  const ownAccess =
+    access > 0 && (!recurring || access !== price.fixed?.billing_interval_hours)
+  return (
+    <TreeNode
+      kind="price"
+      nodeKey={price.key}
+      id={price.id}
+      archived={price.archived}
+      label={<code className="text-xs text-foreground">{price.key}</code>}
+      facts={
+        <>
+          <span className="text-foreground tabular-nums">
+            {priceAmountLabel(price)}
+          </span>
+          <span>{priceIntervalLabel(price)}</span>
+          {recurring && ownAccess && (
+            <span>
+              {text("access")} {formatHours(access)}
+            </span>
+          )}
+          {price.fixed?.trial_duration_hours ? (
+            <span>
+              {text("trial")} {formatHours(price.fixed?.trial_duration_hours)}
+            </span>
+          ) : null}
+          {provider && <Badge variant="secondary">{provider.psp}</Badge>}
+          {price.archived && <span>v{price.version}</span>}
+        </>
+      }
+      actions={
+        <>
+          <Link
+            className={buttonVariants({ variant: "ghost", size: "xs" })}
+            to={`/catalog/prices/${encodeURIComponent(price.id)}`}
+          >
+            <AdminMessage id={"Details"} />
+          </Link>
+          {writesAllowed &&
+            !provider &&
+            !price.archived &&
+            !product.archived && (
+              <PriceChangeWizard
+                price={price}
+                productName={product.display_name}
+                productKey={product.key}
+              />
+            )}
+          {writesAllowed && !(price.archived && product.archived) && (
+            <PriceActiveButton price={price} />
+          )}
+        </>
+      }
+    >
+      {() => (
+        <>
+          <FieldLine name="id">{price.id}</FieldLine>
+          {ownAccess && (
+            <FieldLine name="access_duration">{formatHours(access)}</FieldLine>
+          )}
+          {price.fixed?.trial_duration_hours ? (
+            <FieldLine name="trial">
+              {formatHours(price.fixed?.trial_duration_hours)}
+              {price.fixed?.trial_unit_amount && price.currency
+                ? ` · ${formatNativeAmount(price.fixed?.trial_unit_amount, price.currency)}`
+                : ""}
+            </FieldLine>
+          ) : null}
+          {price.fixed?.quantity && (
+            <FieldLine name="quantity">
+              {price.fixed?.quantity.min}–{price.fixed?.quantity.max}
+            </FieldLine>
+          )}
+          {!provider && (
+            <FieldLine name="sell_via">
+              {price.fixed?.sell_via?.length
+                ? price.fixed?.sell_via.join(", ")
+                : text("every method")}
+            </FieldLine>
+          )}
+          {provider && (
+            <li
+              data-node="provider"
+              data-key={provider.psp}
+              className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
+            >
+              <span className="text-muted-foreground">{text("provider")}:</span>
+              <span>{provider.psp}</span>
+              <span className="text-muted-foreground">{provider.rail}</span>
+              {Object.entries(provider.ids ?? {})
+                .filter(([, value]) => value)
+                .map(([name, value]) => (
+                  <span key={name} className="[overflow-wrap:anywhere]">
+                    {name}={value}
+                  </span>
+                ))}
+              {provider.retired && (
+                <Badge variant="secondary">
+                  <AdminMessage id={"retired"} />
+                </Badge>
+              )}
+            </li>
+          )}
+          {price.solana_plan && (
+            <li
+              data-node="provider"
+              data-key="solana"
+              className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
+            >
+              <span className="text-muted-foreground">{text("provider")}:</span>
+              <span>solana</span>
+              <span className="[overflow-wrap:anywhere]">
+                plan={price.solana_plan}
+              </span>
+            </li>
+          )}
+        </>
+      )}
+    </TreeNode>
+  )
+}
+
+function PriceActiveButton({ price }: { price: Price }) {
+  const { text } = useAdminUI()
+  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const queryClient = useQueryClient()
+  const setActive = useMutation(adminMutations.setPriceActive(queryClient))
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      disabled={setActive.isPending}
+      onClick={async () => {
+        try {
+          await setActive.mutateAsync({
+            id: price.id,
+            active: price.archived,
+            revision: price.revision,
+          })
+          toast.success(
+            text(price.archived ? "Price restored" : "Price archived")
+          )
+        } catch (err) {
+          toastApiError(
+            err,
+            text(price.archived ? "Restore price" : "Archive price")
+          )
+        }
+      }}
+    >
+      {text(price.archived ? "Restore" : "Archive")}
+    </Button>
+  )
+}
+
+// --- YAML ---
+
+type Archivable = { archived?: boolean | null }
+
+// liveFirst lists a map's live entries before its archived ones, each in
+// the document's order.
+function liveFirst<T extends Archivable>(
+  items?: Record<string, T>
+): Record<string, T> | undefined {
+  if (!items) return undefined
+  const all = Object.entries(items)
+  return Object.fromEntries([
+    ...all.filter(([, item]) => !item.archived),
+    ...all.filter(([, item]) => item.archived),
+  ])
+}
+
+function documentLiveFirst(document: Application): Application {
+  const products = liveFirst(document.products)
+  return {
+    ...document,
+    products:
+      products &&
+      Object.fromEntries(
+        Object.entries(products).map(
+          ([key, product]): [string, ApplyProduct] => [
+            key,
+            {
+              ...product,
+              prices: liveFirst(product.prices),
+              provider_prices: liveFirst(product.provider_prices),
+            },
+          ]
+        )
+      ),
+  }
+}
+
+function CatalogYAML() {
+  const { adminQueries } = useAdminServices()
+  const { data, isError } = useQuery(adminQueries.catalogDocument())
+  const yaml = React.useMemo(
+    () => (data ? toYAML(documentLiveFirst(data)) : ""),
+    [data]
+  )
+  if (isError)
+    return (
+      <p role="alert" className="text-sm text-muted-foreground">
+        <AdminMessage id={"The catalog document could not be loaded."} />
+      </p>
+    )
+  if (!data) return <Skeleton className="h-40 w-full" />
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm text-muted-foreground">
+        <AdminMessage
+          id={
+            "The catalog as the document openrails catalog apply takes, live items first. Applying it changes nothing."
+          }
+        />
+      </p>
+      <pre
+        data-testid="catalog-yaml"
+        className="max-h-[70vh] overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-xs leading-relaxed"
+      >
+        {yaml}
+      </pre>
     </div>
   )
 }
 
-function ProductRow({ product }: { product: Product }) {
-  const { toast, toastApiError, adminMutations } = useAdminServices()
-
-  const writesAllowed = React.useContext(CatalogWritesContext)
-  const queryClient = useQueryClient()
-  const setProductActive = useMutation(
-    adminMutations.setProductActive(queryClient)
-  )
-  const toggle = async () => {
-    try {
-      await setProductActive.mutateAsync({
-        id: product.id,
-        active: product.archived,
-        revision: product.revision,
-      })
-      toast.success(
-        product.archived ? "Product activated" : "Product deactivated"
-      )
-    } catch (err) {
-      toastApiError(err, "Toggle product")
-    }
-  }
-  return (
-    <TableRow className={product.archived ? "opacity-60" : undefined}>
-      <TableCell className="font-medium">{product.display_name}</TableCell>
-      <TableCell className="text-xs text-muted-foreground">
-        {product.key}
-      </TableCell>
-      <TableCell>
-        {product.tier_group
-          ? `${product.tier_group} #${product.tier_rank}`
-          : "—"}
-      </TableCell>
-      <TableCell>
-        <span className="flex flex-wrap gap-1">
-          {product.entitlements.map((e) => (
-            <Badge key={e} variant="secondary" className="text-[10px]">
-              {e}
-            </Badge>
-          ))}
-        </span>
-      </TableCell>
-      <TableCell className="text-xs text-muted-foreground tabular-nums">
-        {product.revision}
-      </TableCell>
-      <TableCell>
-        {product.archived ? (
-          <Badge variant="secondary">
-            <AdminMessage id={"archived"} />
-          </Badge>
-        ) : (
-          <StatusBadge status="active" />
-        )}
-      </TableCell>
-      <TableCell className="text-right">
-        {writesAllowed && (
-          <div className="flex justify-end gap-2">
-            {writesAllowed && <ProductDialog product={product} />}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!writesAllowed || setProductActive.isPending}
-              onClick={toggle}
-            >
-              {product.archived ? "Activate" : "Deactivate"}
-            </Button>
-          </div>
-        )}
-      </TableCell>
-    </TableRow>
-  )
-}
+// --- Dialogs ---
 
 function productFormValues(product?: Product) {
   return {
@@ -347,7 +894,7 @@ function ProductDialog({ product }: { product?: Product }) {
       <DialogTrigger
         render={
           product ? (
-            <Button variant="outline" size="sm">
+            <Button variant="ghost" size="xs">
               <AdminMessage id={"Edit"} />
             </Button>
           ) : (
@@ -538,182 +1085,6 @@ function ProductDialog({ product }: { product?: Product }) {
   )
 }
 
-function PricesTab() {
-  const { adminQueries } = useAdminServices()
-
-  const writesAllowed = React.useContext(CatalogWritesContext)
-  const pages = useCursorPages("", CATALOG_PAGE_SIZE)
-  const { data: products } = useQuery(
-    adminQueries.allProducts({ errorAction: "Load products" })
-  )
-  const {
-    data,
-    isPending: loading,
-    isFetching,
-  } = useQuery(
-    adminQueries.prices({
-      limit: pages.size,
-      cursor: pages.cursor,
-      errorAction: "Load prices",
-    })
-  )
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex justify-end">
-        {writesAllowed && <PriceDialog products={products?.data ?? []} />}
-      </div>
-      {loading ? (
-        <div className="flex flex-col gap-3 py-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-6 w-full" />
-          ))}
-        </div>
-      ) : (
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Price"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Product"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Amount"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Renews"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Providers"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"State"} />
-                </TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(data?.data ?? []).map((price) => (
-                <PriceRow
-                  key={price.id}
-                  price={price}
-                  product={products?.data.find(
-                    (p) => p.id === price.product_id
-                  )}
-                />
-              ))}
-              {!data?.data?.length && (
-                <TableRow>
-                  <TableCell
-                    colSpan={7}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    <AdminMessage id={"No prices yet."} />
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-      <CursorPager
-        pages={pages}
-        rows={data?.data?.length ?? 0}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
-        sizes={[50, 100, 200]}
-      />
-    </div>
-  )
-}
-
-function PriceRow({ price, product }: { price: Price; product?: Product }) {
-  const { toast, toastApiError, adminMutations } = useAdminServices()
-
-  const productName = product?.display_name ?? shortId(price.product_id, 13)
-  const writesAllowed = React.useContext(CatalogWritesContext)
-  const queryClient = useQueryClient()
-  const setPriceActive = useMutation(adminMutations.setPriceActive(queryClient))
-  const toggle = async () => {
-    try {
-      await setPriceActive.mutateAsync({
-        id: price.id,
-        active: price.archived,
-        revision: price.revision,
-      })
-      toast.success(price.archived ? "Price activated" : "Price deactivated")
-    } catch (err) {
-      toastApiError(err, "Toggle price")
-    }
-  }
-  return (
-    <LinkedTableRow
-      to={`/catalog/prices/${encodeURIComponent(price.id)}`}
-      className={price.archived ? "opacity-60" : undefined}
-    >
-      <TableCell className="text-xs text-muted-foreground">
-        <Link
-          className="underline-offset-2 hover:underline"
-          to={`/catalog/prices/${encodeURIComponent(price.id)}`}
-        >
-          {price.id}
-        </Link>
-      </TableCell>
-      <TableCell className="font-medium">{productName}</TableCell>
-      <TableCell className="tabular-nums">{priceAmountLabel(price)}</TableCell>
-      <TableCell>{priceIntervalLabel(price)}</TableCell>
-      <TableCell>
-        <span className="flex flex-wrap gap-1">
-          {price.provider ? (
-            <Badge variant="secondary">
-              {price.provider.psp}
-              <AdminMessage id={"'s price"} />
-            </Badge>
-          ) : (
-            (price.sell_via ?? []).map((method) => (
-              <Badge key={method} variant="secondary">
-                {method}
-              </Badge>
-            ))
-          )}
-        </span>
-      </TableCell>
-      <TableCell>
-        {price.archived ? (
-          <Badge variant="secondary">
-            <AdminMessage id={"archived"} />
-          </Badge>
-        ) : (
-          <StatusBadge status="active" />
-        )}
-      </TableCell>
-      <TableCell className="text-right">
-        {writesAllowed && (
-          <div className="flex justify-end gap-2">
-            {writesAllowed && (
-              <PriceChangeWizard
-                price={price}
-                productName={productName}
-                productKey={product?.key}
-              />
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!writesAllowed || setPriceActive.isPending}
-              onClick={toggle}
-            >
-              {price.archived ? "Activate" : "Deactivate"}
-            </Button>
-          </div>
-        )}
-      </TableCell>
-    </LinkedTableRow>
-  )
-}
-
 const durationError = ({ value }: { value: string }) =>
   !value || parseHours(value)
     ? undefined
@@ -724,7 +1095,15 @@ const billingIntervalError = ({ value }: { value: string }) =>
     ? undefined
     : "Use a fixed interval, such as 30 days, or a calendar interval, such as 1 month"
 
-function PriceDialog({ products }: { products: Product[] }) {
+const priceFormValues = {
+  amount: "",
+  currency: "USD",
+  accessDuration: "",
+  billingInterval: "",
+}
+
+// PriceDialog adds a price to the product whose node it opens from.
+function PriceDialog({ product }: { product: Product }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
   const { text: adminText, id: adminId } = useAdminUI()
@@ -733,13 +1112,7 @@ function PriceDialog({ products }: { products: Product[] }) {
   const queryClient = useQueryClient()
   const createPrice = useMutation(adminMutations.createPrice(queryClient))
   const form = useForm({
-    defaultValues: {
-      productId: "",
-      amount: "",
-      currency: "USD",
-      accessDuration: "",
-      billingInterval: "",
-    },
+    defaultValues: priceFormValues,
     onSubmit: async ({ value }) => {
       const unitAmount = nativeAmountFromInput(value.amount, value.currency)
       if (unitAmount === null || BigInt(unitAmount) <= 0n) return
@@ -752,11 +1125,20 @@ function PriceDialog({ products }: { products: Product[] }) {
         return
       try {
         await createPrice.mutateAsync({
-          product_id: value.productId,
-          unit_amount: unitAmount,
+          product_id: product.id,
+          kind: "fixed",
           currency: value.currency,
-          ...(accessHours ? { access_duration_hours: accessHours } : {}),
-          ...billing,
+          fixed: {
+            unit_amount: unitAmount,
+            access_duration_hours: accessHours ?? null,
+            billing_interval_hours: null,
+            billing_interval_months: null,
+            trial_unit_amount: null,
+            trial_duration_hours: null,
+            quantity: null,
+            sell_via: [],
+            ...billing,
+          },
         })
         form.reset()
         toast.success("Price created")
@@ -776,21 +1158,22 @@ function PriceDialog({ products }: { products: Product[] }) {
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger
         render={
-          <Button size="sm">
-            <HugeiconsIcon icon={Add01Icon} className="size-4" />
-            <AdminMessage id={" Price"} />
+          <Button variant="ghost" size="xs">
+            <HugeiconsIcon icon={Add01Icon} className="size-3" />
+            <AdminMessage id={"Add price"} />
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
           <DialogTitle>
-            <AdminMessage id={"New price"} />
+            <AdminMessage id={"New price for "} />
+            {product.display_name}
           </DialogTitle>
           <DialogDescription>
             <AdminMessage
               id={
-                "These terms cannot be changed later. To charge a different amount, create another price and deactivate this one."
+                "These terms cannot be changed later. To charge a different amount, create another price and archive this one."
               }
             />
           </DialogDescription>
@@ -804,31 +1187,6 @@ function PriceDialog({ products }: { products: Product[] }) {
           className="grid gap-4"
         >
           <div className="grid gap-3">
-            <form.Field name="productId">
-              {(field) => (
-                <Field label={adminText("Product")} id={"pr-prod"}>
-                  <Select
-                    items={products.map((product) => ({
-                      value: product.id,
-                      label: `${product.display_name} (${product.key})`,
-                    }))}
-                    value={field.state.value || null}
-                    onValueChange={(value) => field.handleChange(value ?? "")}
-                  >
-                    <SelectTrigger id={adminId("pr-prod")} className="w-full">
-                      <SelectValue placeholder={adminText("Pick a product…")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {products.map((product) => (
-                        <SelectItem key={product.id} value={product.id}>
-                          {product.display_name} ({product.key})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-            </form.Field>
             {/* Amount and currency are one money value, so they sit on one row
                 under one label — two labelled columns pull apart whenever the
                 hint wraps. */}
@@ -980,7 +1338,6 @@ function PriceDialog({ products }: { products: Product[] }) {
             <form.Subscribe
               selector={(state) =>
                 [
-                  state.values.productId,
                   state.values.amount,
                   state.values.currency,
                   state.values.accessDuration,
@@ -990,7 +1347,6 @@ function PriceDialog({ products }: { products: Product[] }) {
               }
             >
               {([
-                productId,
                 amount,
                 currency,
                 accessDuration,
@@ -1001,7 +1357,6 @@ function PriceDialog({ products }: { products: Product[] }) {
                   type="submit"
                   disabled={
                     isSubmitting ||
-                    !productId ||
                     BigInt(nativeAmountFromInput(amount, currency) ?? "0") <=
                       0n ||
                     durationError({ value: accessDuration }) !== undefined ||

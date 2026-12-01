@@ -8,19 +8,35 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 import { DataTable } from "#orck/admin/components/data-table"
 import { errorText } from "#orck/admin/lib/error-text"
-import { StatusBadge } from "#orck/admin/components/status-badge"
-import { Input } from "#orck/admin/components/ui/input"
+import {
+  StatusBadge,
+  statusLabel,
+} from "#orck/admin/components/status-badge"
 import { Label } from "#orck/admin/components/ui/label"
 
 import type { Invoice } from "#orck/client/generated/wire"
 import type { InvoiceFilters } from "#orck/admin/lib/api/invoice-endpoints"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
+  customerLabel,
   formatDate,
+  formatDay,
   formatNativeAmount,
-  rowCustomer,
-  shortId,
 } from "#orck/admin/lib/format"
+import { CustomerSearch } from "#orck/admin/components/customer-search"
+import { CustomerName } from "#orck/admin/components/customer-name"
+
+// ORIGINS name what an invoice bills.
+const ORIGINS: Record<string, string> = {
+  customer: "Purchase",
+  subscription: "Subscription",
+  usage: "Usage",
+  merchant: "Created by you",
+}
+
+// Shown is a list's filters as its URL keeps them: the API's, and the
+// picked customer's name for its chip.
+type Shown = InvoiceFilters & { customer?: string }
 
 // dueAt is when an invoice is owed: a usage invoice's or a renewal's due date.
 const dueAt = (invoice: Invoice) =>
@@ -32,7 +48,8 @@ const columns: ColumnDef<Invoice, unknown>[] = [
       <Link className="underline" to={`/invoices/${row.original.id}`}>
         {row.original.number != null
           ? `#${row.original.number}`
-          : row.original.lines[0]?.description || shortId(row.original.id)}
+          : row.original.lines[0]?.description ||
+            formatDay(row.original.created_at)}
       </Link>
     ),
   },
@@ -40,11 +57,15 @@ const columns: ColumnDef<Invoice, unknown>[] = [
     header: "Customer",
     cell: ({ row }) => (
       <Link to={`/customers/${row.original.customer_id}`}>
-        {rowCustomer(row.original)}
+        <CustomerName contact={row.original.customer_contact} />
       </Link>
     ),
   },
-  { header: "Origin", cell: ({ row }) => row.original.origin },
+  {
+    header: "Origin",
+    cell: ({ row }) =>
+      ORIGINS[row.original.origin] ?? statusLabel(row.original.origin),
+  },
   {
     header: "Status",
     cell: ({ row }) => (
@@ -75,12 +96,16 @@ const columns: ColumnDef<Invoice, unknown>[] = [
 ]
 export function InvoicesPage() {
   const { invoiceQueries } = useAdminServices()
-
+  const { text } = useAdminUI()
   const [params, setParams] = useSearchParams()
-  const filters: InvoiceFilters = Object.fromEntries(
-    ["customer_id", "origin", "status", "overdue"].flatMap((key) =>
+  const shown: Shown = Object.fromEntries(
+    ["customer_id", "customer", "origin", "status", "overdue"].flatMap((key) =>
       params.get(key) ? [[key, params.get(key)!]] : []
     )
+  )
+  // The chip's name is the console's, not the API's.
+  const filters: InvoiceFilters = Object.fromEntries(
+    Object.entries(shown).filter(([key]) => key !== "customer")
   )
   const paging = useUrlCursor(25)
   const { data, isPending, isFetching, error } = useQuery(
@@ -101,9 +126,38 @@ export function InvoicesPage() {
           />
         </p>
       </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <CustomerSearch
+          onPick={(c) => {
+            const p = new URLSearchParams(params)
+            p.set("customer_id", c.id)
+            p.set("customer", customerLabel(c.contact))
+            p.delete("cursor")
+            setParams(p)
+          }}
+        />
+        {shown.customer_id && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
+            {shown.customer || text("No contact")}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const p = new URLSearchParams(params)
+                p.delete("customer_id")
+                p.delete("customer")
+                p.delete("cursor")
+                setParams(p)
+              }}
+            >
+              <AdminMessage id={"Clear"} />
+            </Button>
+          </span>
+        )}
+      </div>
       <InvoiceFiltersForm
-        key={JSON.stringify(filters)}
-        filters={filters}
+        key={JSON.stringify(shown)}
+        filters={shown}
         onApply={(next) => {
           const p = new URLSearchParams()
           for (const [key, value] of Object.entries(next)) {
@@ -140,12 +194,12 @@ function InvoiceFiltersForm({
   filters,
   onApply,
 }: {
-  filters: InvoiceFilters
-  onApply: (filters: InvoiceFilters) => void
+  filters: Shown
+  onApply: (filters: Shown) => void
 }) {
-  const { id: adminId } = useAdminUI()
+  const { id: adminId, text } = useAdminUI()
 
-  const [draft, setDraft] = useState<InvoiceFilters>(filters)
+  const [draft, setDraft] = useState<Shown>(filters)
   const setFilter = (key: string, value: string) =>
     setDraft((old) => ({ ...old, [key]: value }))
   return (
@@ -156,16 +210,6 @@ function InvoiceFiltersForm({
         onApply(draft)
       }}
     >
-      <div>
-        <Label htmlFor={adminId("invoice-customer")}>
-          <AdminMessage id={"Customer ID"} />
-        </Label>
-        <Input
-          id={adminId("invoice-customer")}
-          value={draft.customer_id ?? ""}
-          onChange={(e) => setFilter("customer_id", e.target.value.trim())}
-        />
-      </div>
       <div>
         <Label htmlFor={adminId("invoice-origin")}>
           <AdminMessage id={"Origin"} />
@@ -179,9 +223,9 @@ function InvoiceFiltersForm({
           <option value="">
             <AdminMessage id={"All origins"} />
           </option>
-          {["customer", "merchant", "subscription", "usage"].map((origin) => (
+          {Object.entries(ORIGINS).map(([origin, label]) => (
             <option key={origin} value={origin}>
-              {origin}
+              {text(label)}
             </option>
           ))}
         </select>
@@ -209,7 +253,7 @@ function InvoiceFiltersForm({
             "uncollectible",
           ].map((status) => (
             <option key={status} value={status}>
-              {status}
+              {text(statusLabel(status))}
             </option>
           ))}
         </select>

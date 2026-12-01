@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -37,6 +36,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails/nmiproxy"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -297,16 +297,6 @@ func (s *InvoiceAttemptService) custodyOf(ctx context.Context, o InvoiceOption) 
 	if err != nil {
 		return "", nil, err
 	}
-	if svc := merchants.Of(s.db); svc != nil {
-		platform, err := svc.PlatformCardCustodian(ctx, mid)
-		if err != nil {
-			return "", nil, err
-		}
-		if platform != nil {
-			return models.CustodianPlatform, &platform.ID, nil
-		}
-	}
-
 	purchase := s.purchaseService
 	if purchase == nil {
 		return "", nil, errors.New("invoice payment is unavailable")
@@ -344,10 +334,10 @@ type InvoicePayInput struct {
 	Solana          *InvoiceSolana
 	Hosted          *InvoiceHosted
 	Key             string
-	User            *UserIdentity
+	User            *CustomerIdentity
 	// Identify fills User's verified email and username, which a provider's
 	// own page (a CCBill FlexForm) names the customer by.
-	Identify func(context.Context, *UserIdentity) error
+	Identify func(context.Context, *CustomerIdentity) error
 	Prices   []*models.Price
 	Products []*models.Product
 }
@@ -406,7 +396,7 @@ func (s *InvoiceAttemptService) PayInvoice(ctx context.Context, in InvoicePayInp
 	case in.Hosted != nil:
 		return s.payInvoiceHosted(ctx, in)
 	}
-	if err := s.GuardCardAttempt(ctx, in.User); err != nil {
+	if err := s.GuardCardAttempt(ctx, in.User, in.PaymentMethodID != uuid.Nil); err != nil {
 		return InvoiceCharge{}, err
 	}
 	out, err := s.payInvoice(ctx, in)
@@ -507,6 +497,11 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 		return InvoiceCharge{}, err
 	}
 
+	// A card is charged in whole minor units; a sub-minor total has no card option.
+	if _, err := moneyutil.NativeToRailMinorExact(invoice.Currency, invoice.Total); err != nil {
+		return InvoiceCharge{}, invoices.ErrOptionMissing
+	}
+
 	options, err := s.CustomerInvoiceOptions(ctx, invoice.CustomerID, in.Prices, in.Products)
 	if err != nil {
 		return InvoiceCharge{}, err
@@ -582,6 +577,7 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 	if err := sale.requireArmed(ctx, target); err != nil {
 		return InvoiceCharge{}, err
 	}
+	network := s.clientNetwork(ctx, in.User)
 	var intent gen.BillingProviderIntent
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
@@ -613,6 +609,7 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 			InvoiceAttemptID:       attemptID, RequestFingerprint: fingerprint, Provider: target.Rail, PSP: target.PSP,
 			Amount: current.Total, ListAmount: current.Total, Currency: current.Currency, Description: "Invoice " + billing.InvoiceID(invoice.ID).String(),
 			UserID: invoice.CustomerID.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoice.ID, Recurring: invoice.HasRecurring(),
+			ClientNetwork: network,
 		}
 		var charged *uuid.UUID
 		if card != nil {
@@ -879,7 +876,7 @@ func (s *InvoiceAttemptService) prepareBasisTheoryCard(ctx context.Context, purc
 
 // newCardBilling is who a new NMI card bills: the details entered with it,
 // the customer's email otherwise.
-func newCardBilling(d *billing.BillingDetails, user *UserIdentity) *payments.NewCardBilling {
+func newCardBilling(d *billing.BillingDetails, user *CustomerIdentity) *payments.NewCardBilling {
 	out := &payments.NewCardBilling{}
 	text := func(v *string) string {
 		if v == nil {

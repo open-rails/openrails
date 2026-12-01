@@ -201,6 +201,43 @@ func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested strin
 	}
 }
 
+// resolveNewPaymentTarget resolves a selector for a new checkout: a bare rail
+// kind picks among its PSPs that take new payments, so a rail with several
+// accounts and one of them on resolves to that one.
+func (s *PurchaseService) resolveNewPaymentTarget(ctx context.Context, requested string) (railTarget, error) {
+	target, err := s.resolveRailTarget(ctx, requested)
+	var ambiguous *AmbiguousRailError
+	if !errors.As(err, &ambiguous) {
+		return target, err
+	}
+	tid, scopeErr := merchant.Require(ctx)
+	if scopeErr != nil {
+		return railTarget{}, scopeErr
+	}
+	scopes, scopeErr := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, ambiguous.Rail)
+	if scopeErr != nil {
+		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", ambiguous.Rail, scopeErr)
+	}
+	var taking []merchants.PSPScope
+	for _, scope := range scopes {
+		if scope.TakesNewPayments {
+			taking = append(taking, scope)
+		}
+	}
+	switch len(taking) {
+	case 0:
+		// Every one is off: the first is named, and newPaymentsSkip says why.
+		return resolvedRailTarget(ambiguous.Rail, scopes[0])
+	case 1:
+		return resolvedRailTarget(ambiguous.Rail, taking[0])
+	}
+	keys := make([]string, 0, len(taking))
+	for _, scope := range taking {
+		keys = append(keys, strings.ToLower(strings.TrimSpace(scope.Key)))
+	}
+	return railTarget{}, &AmbiguousRailError{Rail: ambiguous.Rail, Keys: keys}
+}
+
 func resolvedRailTarget(requested string, scope merchants.PSPScope) (railTarget, error) {
 	if scope.ID == uuid.Nil {
 		return railTarget{}, errors.New("payment provider identity is unavailable")
@@ -306,12 +343,23 @@ func (s *PurchaseService) nmiFactory() *railresolve.NMIFactory {
 	return &railresolve.NMIFactory{Postures: controls.View{DB: d}, Log: s.Log}
 }
 
+// resolveCCBillClient is the merchant's FlexForm signer: readonly while the
+// merchant's posture is, or unknown.
 func (s *PurchaseService) resolveCCBillClient(ctx context.Context) (*ccbill.CCBillClient, error) {
 	cfg, err := s.resolveCCBillConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ccbill.NewClient(cfg)
+	client, err := ccbill.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client.ReadOnly = s.Posture == nil || s.Posture.Posture(ctx, mid.UUID()).ReadOnly()
+	return client, nil
 }
 
 func (s *PurchaseService) resolveCCBillConfig(ctx context.Context) (*config.CCBillConfig, error) {

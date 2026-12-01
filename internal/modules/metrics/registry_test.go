@@ -19,7 +19,7 @@ func TestRegistry(t *testing.T) {
 		}
 	}
 	slices.Sort(ops)
-	want := []string{"entitled_customers", "nmi_history_authorizations", "open_findings", "verification_pressure",
+	want := []string{"entitled_customers", "open_findings", "verification_pressure",
 		"verification_pressure_age_seconds", "webhook_drift_events", "webhook_rejects", "webhook_silence_age_seconds"}
 	if !slices.Equal(ops, want) {
 		t.Fatalf("ops measures = %v, want %v", ops, want)
@@ -95,10 +95,11 @@ func TestDimensionNamesAreUnique(t *testing.T) {
 }
 
 // Every family a statement reads names its merchant: the predicate is the
-// merchant scope. The event store's read the context's merchant.
+// merchant scope. The event store's and the runoff read the context's
+// merchant.
 func TestEveryFamilyNamesItsMerchant(t *testing.T) {
 	for fam, spec := range families {
-		if spec.Kind != "depletion" && spec.Kind != "store" && merchantCols[fam] == "" {
+		if spec.Kind != "depletion" && spec.Kind != "store" && spec.Kind != "runoff" && merchantCols[fam] == "" {
 			t.Errorf("family %s names no merchant column", fam)
 		}
 	}
@@ -113,9 +114,13 @@ func TestEveryMeasureCompiles(t *testing.T) {
 		if m.Internal {
 			continue
 		}
+		var per []string
+		if m.Per != "" {
+			per = []string{m.Per}
+		}
 		for i, q := range []Query{
-			{Measures: []string{m.Name}, Range: &QueryRange{Last: "7d"}},
-			{Measures: []string{m.Name}, By: []string{"time"}, Grain: "auto", Range: &QueryRange{Last: "30d"}},
+			{Measures: []string{m.Name}, By: per, Range: &QueryRange{Last: "7d"}},
+			{Measures: []string{m.Name}, By: append([]string{"time"}, per...), Grain: "auto", Range: &QueryRange{Last: "30d"}},
 		} {
 			plan, verr := ValidateAt(&q, now)
 			if verr != nil {
@@ -124,7 +129,7 @@ func TestEveryMeasureCompiles(t *testing.T) {
 				}
 				continue
 			}
-			stmts, err := compile(plan, uuid.New(), nil)
+			stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
 			if err != nil {
 				t.Errorf("%s by %v: %v", m.Name, q.By, err)
 				continue

@@ -50,7 +50,7 @@ FROM closed
 JOIN billing.products p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = closed.product_id
 ORDER BY p.key;
 
--- name: StepProductRevisions :exec
+-- name: StepProductRevisions :execrows
 -- A key edit is a product change.
 UPDATE billing.products
 SET revision = revision + 1, updated_at = now()

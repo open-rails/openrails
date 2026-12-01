@@ -12,9 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 )
 
-// wakeChannel is what billing.wake_dispute_responses notifies when what a
-// response waits for changes; its payload is the schema.
-const wakeChannel = "openrails_dispute_responses"
+const wakeChannel = disputejob.WakeChannel
 
 // Wake queues the response of every case still waiting, across merchants.
 // Waiting cases are few and indexed: no case that finished is read.

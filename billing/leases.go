@@ -240,14 +240,14 @@ type LimitCapacity struct {
 }
 
 // ViewPricing is how a gate costs a request of EventType in Currency: how
-// each named-unit limit counts it, and the money rate cards in force with
+// each named-unit limit counts it, and the metered prices in force with
 // their price bounds. The server prices settlement exactly.
 type ViewPricing struct {
-	Currency    catalog.Currency `json:"currency"`
-	EventType   string           `json:"event_type"`
-	Counts      []ViewCount      `json:"counts"`
-	RateCards   []ViewRateCard   `json:"rate_cards"`
-	PriceBounds []PriceBound     `json:"price_bounds"`
+	Currency      catalog.Currency   `json:"currency"`
+	EventType     string             `json:"event_type"`
+	Counts        []ViewCount        `json:"counts"`
+	MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
+	PriceBounds   []PriceBound       `json:"price_bounds"`
 }
 
 // ViewCount is how one named-unit limit counts a meter: each matching
@@ -258,15 +258,13 @@ type ViewCount struct {
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
-	GroupBy       map[string]string   `json:"group_by"`
-	Filter        map[string][]string `json:"filter"`
-	Weight        int64               `json:"weight"`
-	Per           int64               `json:"per"`
 }
 
-// ViewRateCard is a meter as the catalog declares it and the money rate
+// ViewMeteredPrice is a meter as the catalog declares it and the money rate
 // card that prices it.
-type ViewRateCard struct {
+type ViewMeteredPrice struct {
+	Currency      catalog.Currency    `json:"currency,omitempty"`
+	PriceID       PriceID             `json:"price_id,omitzero"`
 	Meter         string              `json:"meter"`
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`

@@ -16,8 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -72,8 +71,10 @@ type ConvergeFinding struct {
 	Shape      Shape
 	Class      Class
 	Severity   Severity
-	SubjectKey string // stable per-finding identity within (merchant, provider, type)
+	SubjectKey string // the affected record; its cause is the type's (findings registry)
 	Provider   string // "self" for internal planes; a provider name for PULL
+	// PSPID is the PSP the cause is on, when it is on one.
+	PSPID *uuid.UUID
 	// Retracts marks a repair of another shape that closes access, so the
 	// destructive gate holds it as it holds every EXCESS repair.
 	Retracts          bool
@@ -116,12 +117,8 @@ func markTruncated(ctx context.Context, n int, findingTypes ...string) {
 // shared reconciliation_findings ledger, applying AUTO repairs; the
 // destructive gate holds every retraction.
 type ConvergeEngine struct {
-	DB  *db.DB
-	Now func() time.Time
-	// Notifier bridges persisted findings into the operator notification
-	// store. Optional; nil is a no-op. Set directly on the constructed engine.
-	Notifier reconcile.FindingNotifier
-
+	DB     *db.DB
+	Now    func() time.Time
 	passes []Pass
 	// notify is not in passes: it detects on the state the repairs just left
 	// (a window DERIVE re-projected this run never emails), so it runs after
@@ -181,7 +178,7 @@ func (e *ConvergeEngine) Converge(ctx context.Context, scope Scope) (ConvergeRes
 
 // Health evaluates the merchant's health findings (recovery funnel, held
 // renewals, payment health, the unverified backlog, stuck and abandoned
-// provider operations) and tells customers whose timed access lapsed.
+// provider operations) and sends access-ended notices or finds missing ones.
 func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
@@ -235,14 +232,8 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 				res.Held++
 				res.HeldReason = held
 			}
-			row, perr := e.persist(ctx, q, scope, *runID, findings[i], status, held)
-			if perr != nil {
+			if perr := e.persist(ctx, q, scope, *runID, findings[i], status, held); perr != nil {
 				return perr
-			}
-			if e.Notifier != nil {
-				if nerr := e.Notifier.NotifyFinding(ctx, reconcile.FindingRecordFromRow(row)); nerr != nil {
-					e.Log.WarnContext(ctx, "converge: finding notification failed; continuing", logx.Err(nerr), "finding_id", row.ID)
-				}
 			}
 			res.Findings++
 			switch status {
@@ -295,23 +286,23 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	for _, f := range reported {
 		keep = append(keep, f.Type+findingKeySep+f.SubjectKey)
 	}
-	var err error
-	if scope.Customer != nil {
-		_, err = q.ResolveClearedCustomerFindings(ctx, gen.ResolveClearedCustomerFindingsParams{
-			MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
-		})
-	} else {
-		_, err = q.ResolveClearedFindings(ctx, gen.ResolveClearedFindingsParams{
+	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		if scope.Customer != nil {
+			return q.ListClearedCustomerFindings(ctx, gen.ListClearedCustomerFindingsParams{
+				MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
+			})
+		}
+		return q.ListClearedFindings(ctx, gen.ListClearedFindingsParams{
 			MerchantID: scope.Merchant.UUID(), FindingTypes: types, ObservedFrom: observedFrom, Keep: keep,
 		})
-	}
+	})
 	if err != nil {
 		return fmt.Errorf("converge: resolve cleared findings: %w", err)
 	}
 	return nil
 }
 
-// findingKeySep joins a finding's type and subject (ResolveClearedFindings).
+// findingKeySep joins a finding's type and subject (ListClearedFindings).
 const findingKeySep = "\x1f"
 
 // retractionHold reads the destructive gate at most once per run, at the
@@ -363,10 +354,10 @@ func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f 
 	}
 }
 
-// persist upserts a finding into the shared ledger and returns the row for a
-// FindingNotifier. finding_type is the qualified slug; shape/class, the hold
-// and details ride in evidence.
-func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scope, runID uuid.UUID, f ConvergeFinding, status, held string) (gen.BillingReconciliationFinding, error) {
+// persist raises a finding's record on the finding of its cause.
+// finding_type is the qualified slug; shape/class, the hold and details ride
+// in evidence.
+func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scope, runID uuid.UUID, f ConvergeFinding, status, held string) error {
 	meta := map[string]any{
 		"shape": string(f.Shape), "class": string(f.Class),
 	}
@@ -382,26 +373,26 @@ func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scop
 	}
 	evidence, err := json.Marshal(payload)
 	if err != nil {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("converge: marshal evidence %s: %w", f.Type, err)
+		return fmt.Errorf("converge: marshal evidence %s: %w", f.Type, err)
 	}
 	var recommended *string
 	if f.RecommendedAction != "" {
 		recommended = &f.RecommendedAction
 	}
-	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID:        scope.Merchant.UUID(),
 		FindingType:       f.Type,
+		PspID:             f.PSPID,
 		SubjectKey:        f.SubjectKey,
-		Severity:          string(f.Severity),
 		Status:            status,
+		Severity:          string(f.Severity),
 		RecommendedAction: recommended,
 		Evidence:          evidence,
 		RunID:             &runID,
-	})
-	if err != nil {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("converge: upsert finding %s (%s): %w", f.Type, f.SubjectKey, err)
+	}); err != nil {
+		return fmt.Errorf("converge: raise finding %s (%s): %w", f.Type, f.SubjectKey, err)
 	}
-	return row, nil
+	return nil
 }
 
 // subjectSubscription is the subscription a "subscription:<id>" subject names.

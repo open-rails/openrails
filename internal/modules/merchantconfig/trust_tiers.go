@@ -4,14 +4,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// TrustRule is one trust tier's requirement in one currency, as
-// billing.trust_tier reads it: the tier, the net amount paid and the 24-hour
-// days since the first payment it asks.
+// TrustRule is one trust tier's requirement in one currency (Settings.TrustTier):
+// the tier, the net amount paid and the 24-hour days since the first payment
+// it asks.
 type TrustRule struct {
 	Tier          string `json:"tier"`
 	NetPaidAmount int64  `json:"net_paid_amount"`
@@ -104,4 +106,58 @@ func minorUnit(units moneyutil.Currency) int64 {
 		step *= 10
 	}
 	return step
+}
+
+// TrustTier is a customer's effective trust tier in currency at now: its
+// explicit tier, else the first of the currency's rules (highest first) its
+// net amount paid and its first payment's age meet, else DefaultTrustLevel.
+func (s Settings) TrustTier(currency string, explicit *string, netPaid int64, firstPaidAt *time.Time, now time.Time) string {
+	if explicit != nil && *explicit != "" {
+		return *explicit
+	}
+	for _, r := range s.TrustRules[currency] {
+		if netPaid < r.NetPaidAmount {
+			continue
+		}
+		if r.Days != 0 && (firstPaidAt == nil || firstPaidAt.After(now.Add(-time.Duration(r.Days)*24*time.Hour))) {
+			continue
+		}
+		return r.Tier
+	}
+	return DefaultTrustLevel
+}
+
+// AccountPolicy is the billing policy bound to a usage account from what its
+// customer is: assignment, explicit tier and paid totals in the currency.
+func (s Settings) AccountPolicy(currency string, assigned, explicitTier *string, netPaid int64, firstPaidAt *time.Time, now time.Time) (models.BillingPolicy, bool) {
+	name := ""
+	if assigned != nil {
+		name = *assigned
+	}
+	_, p, ok, _ := s.Policy(name, s.TrustTier(currency, explicitTier, netPaid, firstPaidAt, now))
+	return p, ok
+}
+
+// UsageCreditLimit is a usage account's credit line in currency: its own when
+// overridden, else its bound policy's cap in its currency, else terms.
+func UsageCreditLimit(currency string, p models.BillingPolicy, bound, override bool, own, terms int64) int64 {
+	switch {
+	case override:
+		return own
+	case bound && (p.PolicyCurrency == "" || p.PolicyCurrency == currency) && p.OutstandingCapAmount != 0:
+		return p.OutstandingCapAmount
+	}
+	return terms
+}
+
+// UsageCollectionThreshold is when a usage account's arrears are invoiced:
+// its bound policy's threshold in its currency, else terms; nil for none.
+func UsageCollectionThreshold(currency string, p models.BillingPolicy, bound bool, terms *int64) *int64 {
+	if bound && (p.PolicyCurrency == "" || p.PolicyCurrency == currency) && p.CollectionThresholdAmount != nil && *p.CollectionThresholdAmount > 0 {
+		return p.CollectionThresholdAmount
+	}
+	if terms != nil && *terms > 0 {
+		return terms
+	}
+	return nil
 }

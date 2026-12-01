@@ -44,16 +44,73 @@ const (
 	CancelTypeUpgrade    CancelType = "upgrade"    // Superseded by a tier upgrade
 	CancelTypeProvider   CancelType = "provider"   // The provider confirmed it ended
 	CancelTypeAbandoned  CancelType = "abandoned"  // Its first payment never completed
+	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
+// MRRCause is the MRR cause of a cancel of this type (mrrhistory.CancelCause).
+func (c CancelType) MRRCause() string {
+	switch c {
+	case CancelTypeUser:
+		return "canceled"
+	case CancelTypeMerchant:
+		return "merchant_canceled"
+	case CancelTypeChargeback:
+		return "chargeback"
+	case CancelTypeUpgrade:
+		return "upgrade"
+	case CancelTypeExpired, CancelTypeAbandoned:
+		return "expired"
+	}
+	return "unknown"
+}
+
+// CancelFinal reports a canceled subscription no resume undoes: a merchant's
+// cancel (account deletion included), a chargeback's, one its provider
+// confirmed, a start that never paid, or one OpenRails ended at its provider.
+func (s *Subscription) CancelFinal() bool {
+	if s == nil || s.Status != StatusCanceled {
+		return false
+	}
+	if s.ProviderEndedAt != nil {
+		return true
+	}
+	if s.CancelType == nil {
+		return false
+	}
+	switch *s.CancelType {
+	case CancelTypeMerchant, CancelTypeChargeback, CancelTypeProvider, CancelTypeAbandoned:
+		return true
+	}
+	return false
+}
+
 // Terminal reports whether a cancel of this kind is final: no renewal
-// revives it. A lapse (expired) and an upgrade are not.
+// revives it. A lapse (expired), an end of unknown reason and an upgrade are
+// not.
 func (c CancelType) Terminal() bool {
 	switch c {
 	case CancelTypeChargeback, CancelTypeUser, CancelTypeMerchant, CancelTypeProvider, CancelTypeAbandoned:
 		return true
 	}
 	return false
+}
+
+// TerminalUnder is Terminal under every collection policy: a member's own
+// cancel is final wherever the schedule is charged, so the provider's later
+// charge is refunded, never a restore.
+func (c CancelType) TerminalUnder(CollectionPolicy) bool {
+	return c.Terminal()
+}
+
+// Reasoned reports a cancel that says why: every kind but an end its
+// provider confirmed without a reason (provider) or whose source did not
+// record one (unknown).
+func (c CancelType) Reasoned() bool {
+	switch c {
+	case "", CancelTypeProvider, CancelTypeUnknown:
+		return false
+	}
+	return true
 }
 
 type Subscription struct {
@@ -65,7 +122,9 @@ type Subscription struct {
 	// CustomerID is the host's subject UUID within MerchantID.
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 	ProductID  uuid.UUID `json:"product_id"` // Denormalized for efficient product-based lookups
-	PriceID    uuid.UUID `json:"price_id"`   // Required for all subscriptions
+	// PriceID is uuid.Nil on a provider-run subscription whose source did
+	// not know its price: it adds no MRR until the price is known.
+	PriceID uuid.UUID `json:"price_id"`
 	// ScheduledChange is the pending change, loaded only by the readers that
 	// serve the subscription on the wire; it is not a column.
 	ScheduledChange *ScheduledChange `json:"-"`
@@ -79,11 +138,18 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status                SubscriptionStatus `json:"status"`
-	StartedAt             time.Time          `json:"started_at"`
-	EndedAt               *time.Time         `json:"ended_at"`
-	CurrentPeriodStartsAt *time.Time         `json:"current_period_starts_at"`
-	CurrentPeriodEndsAt   *time.Time         `json:"current_period_ends_at"`
+	Status SubscriptionStatus `json:"status"`
+	// StartedAt is when it began: as its provider states it, else the
+	// earliest evidence OpenRails holds. nil only until a read of its
+	// provider settles it (an import awaiting its first read).
+	StartedAt *time.Time `json:"started_at"`
+	// EndedAt is when it ended or ends: as stated, else the last evidence that
+	// it was live. nil on a canceled row only until a read settles it.
+	EndedAt *time.Time `json:"ended_at"`
+	// CurrentPeriodStartsAt is nil with CurrentPeriodEndsAt set when no source
+	// recorded when the period began: its cycle is its price's.
+	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
+	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
 	// Payment rail information
 	Rail               Rail   `json:"rail"`                 // Rail: nmi, ccbill, solana
@@ -112,12 +178,23 @@ type Subscription struct {
 	CancelFeedback *string     `json:"cancel_feedback"` // User's cancellation message
 	CancelType     *CancelType `json:"cancel_type"`     // Who/what caused cancellation
 	CanceledAt     *time.Time  `json:"canceled_at"`
+	// UnverifiedReason is why an unverified row is (awaiting_provider or
+	// unconfirmed), kept by the database; nil otherwise.
+	UnverifiedReason *string `json:"unverified_reason"`
 
 	// DeletionScheduledAt is set when an NMI-backed cancellation defers the
 	// rail-side delete until shortly before the paid period ends. While set,
 	// the cancellation is reversible; the River finalizer clears it after
 	// DeleteRecurringSubscription.
 	DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
+	// ProviderEndedAt is when OpenRails ended the subscription at its provider
+	// ahead of its paid period's end: set, the cancel is final. Written only by
+	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
+	// ProviderTerms are its provider terms now (the version of its provider
+	// schedule in force, on its price), set by subscriptions.LoadProviderTerms;
+	// nil without. Read only here.
+	ProviderTerms *ProviderTerms `json:"-"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
 	// decision advances it by one against this value.
@@ -128,6 +205,10 @@ type Subscription struct {
 	// DunningPolicy is the merchant's policy recorded when the current
 	// dunning case opened; nil outside a case.
 	DunningPolicy []byte `json:"-"`
+	// ResumedAt marks a resumed dunning case (a renewal missed while
+	// OpenRails was not collecting): its window runs from here, the case's
+	// first own attempt once it is admitted. nil for a case opened on time.
+	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
 	loaded          lifecycleFields
 	decision        string
@@ -168,6 +249,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.EndedAt = nil
 	s.CancelType = nil
 	s.CanceledAt = nil
+	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.CancelFeedback = nil
@@ -184,6 +266,7 @@ func (s *Subscription) ClearRetrySchedule() {
 	s.NextRetryAt = nil
 	s.GraceEndsAt = nil
 	s.RetryAdvisedAt = nil
+	s.ResumedAt = nil
 }
 
 // AdviceDeferred reports a dunning case the network's advice deferred to the
@@ -253,6 +336,14 @@ func (s *Subscription) RememberLifecycle() {
 	s.loaded, s.decision, s.historyDecision = s.lifecycle(), "", ""
 }
 
+// StoppedBilling reports whether the lifecycle being saved ends a
+// subscription that was live and not canceling when read: it left the live
+// statuses or began canceling.
+func (s *Subscription) StoppedBilling() bool {
+	billing := func(f lifecycleFields) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	return billing(s.loaded) && !billing(s.lifecycle())
+}
+
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 
@@ -275,4 +366,14 @@ func (s *Subscription) HistoryDecision() string {
 		return s.decision
 	}
 	return s.historyDecision
+}
+
+// ProviderTerms are what a provider charges each cycle for all a
+// subscription's seats: Amount in Currency's native units, over exactly one
+// of IntervalMonths and IntervalHours.
+type ProviderTerms struct {
+	Amount         int64
+	Currency       string
+	IntervalMonths *int
+	IntervalHours  *int
 }

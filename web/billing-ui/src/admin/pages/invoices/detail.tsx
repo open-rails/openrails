@@ -7,7 +7,10 @@ import type { ColumnDef } from "@tanstack/react-table"
 
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 import { DataTable } from "#orck/admin/components/data-table"
-import { StatusBadge } from "#orck/admin/components/status-badge"
+import {
+  StatusBadge,
+  statusLabel,
+} from "#orck/admin/components/status-badge"
 import { MissingRecord } from "#orck/admin/components/missing-record"
 import { errorText } from "#orck/admin/lib/error-text"
 import { Button } from "#orck/admin/components/ui/button"
@@ -41,7 +44,7 @@ import {
   currencyScale,
   formatDate,
   formatNativeAmount,
-  shortId,
+  railLabel,
 } from "#orck/admin/lib/format"
 import { taxDisplay } from "../customers/invoice-profile-model"
 import {
@@ -68,11 +71,14 @@ const historyColumns: ColumnDef<Payment, unknown>[] = [
   },
   {
     header: "Method",
-    cell: ({ row }) => row.original.rail ?? row.original.channel,
+    cell: ({ row }) =>
+      row.original.rail
+        ? railLabel(row.original.rail)
+        : statusLabel(row.original.channel),
   },
   {
     header: "Reference",
-    cell: ({ row }) => row.original.transaction_id || shortId(row.original.id),
+    cell: ({ row }) => row.original.transaction_id || "—",
   },
 ]
 export function InvoiceDetailPage() {
@@ -160,7 +166,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                 className="underline"
                 to={`/subscriptions/${invoice.renewal.subscription_id}`}
               >
-                {shortId(invoice.renewal.subscription_id)}
+                <AdminMessage id={"Open its subscription"} />
               </Link>
             </p>
             <p>
@@ -259,13 +265,9 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             <p role="status">
               <AdminMessage
                 id={
-                  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result, or when it is resolved with "
+                  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result."
                 }
               />
-              <code>
-                <AdminMessage id={"openrails intents resolve"} />
-              </code>
-              <AdminMessage id={"."} />
             </p>
           )}
         </CardContent>
@@ -476,13 +478,9 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
         <p role="status">
           <AdminMessage
             id={
-              "A collection of this invoice is in progress. It must finish, or be resolved with "
+              "A collection of this invoice is in progress. Other actions wait until its provider answers."
             }
           />
-          <code>
-            <AdminMessage id={"openrails intents resolve"} />
-          </code>
-          <AdminMessage id={", before another action."} />
         </p>
       )}
       <div className="flex flex-wrap gap-2">

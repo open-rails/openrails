@@ -141,6 +141,8 @@ func TestEndingsSayTheirCause(t *testing.T) {
 		"We couldn't take your renewal payment, so your subscription to Pro has ended.", "Your access ended on November 23, 2026. You won't be charged again.",
 		"Subscribe again any time: https://alpha.example/plans")
 	requireText(t, end("non_recoverable"), "Your subscription to Alpha has ended", "Your bank told us your card can no longer be charged, so your subscription to Pro has ended.")
+	unpaid := alpha(t, models.NotificationPremiumEnded, billing.NotificationData{Reason: "expired", EndedAt: &ended, AccessEnded: true, ProductName: "Pro", AmountDue: amount(10_000_000), Currency: "USD"})
+	requireText(t, unpaid, "Your subscription to Alpha has ended", "We couldn't take your renewal payment of 10.00 USD, so your subscription to Pro has ended.")
 	staff := end("admin")
 	requireText(t, staff, "Your subscription to Alpha was canceled", "Your subscription to Pro was canceled by Alpha.", "You won't be charged again.",
 		"If you didn't expect this, please contact us: https://alpha.example/help")
@@ -217,4 +219,12 @@ func TestTidy(t *testing.T) {
 	if got := tidy(" \n\n "); got != "" {
 		t.Fatalf("%q", got)
 	}
+}
+
+func TestExpiringCardNotice(t *testing.T) {
+	renewal := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	expiring := alpha(t, models.NotificationPaymentMethodUpdateRequired, billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal, ProductName: "Pro"})
+	requireText(t, expiring, "Update your payment method for Alpha", "The card on file for Pro expires before your next renewal on December 15, 2026.")
+	declined := alpha(t, models.NotificationPaymentMethodUpdateRequired, billing.NotificationData{ProductName: "Pro"})
+	requireText(t, declined, "Update your payment method for Alpha", "Your bank declined the card on file for Pro")
 }

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -21,6 +20,9 @@ const Recheck = 30 * time.Second
 
 // loadTimeout bounds a load.
 const loadTimeout = 30 * time.Second
+
+// writeTimeout bounds a write's source work and its wait for a reload.
+const writeTimeout = 10 * time.Second
 
 // SyncFunc reconciles a freshly loaded set with the identities Postgres
 // records and returns the set to serve; it may move documents into
@@ -41,13 +43,11 @@ type Cache struct {
 	// reloads are the background reloads running; Close waits for them.
 	reloads sync.WaitGroup
 
-	mu             sync.Mutex
-	reconcile      SyncFunc
-	record         RecordFunc
-	announce       func(context.Context, billing.MerchantID) error
-	entries        map[billing.MerchantID]*entry
-	admissions     *destructive.Admissions
-	fingerprintKey []byte
+	mu        sync.Mutex
+	reconcile SyncFunc
+	record    RecordFunc
+	announce  func(context.Context, billing.MerchantID) error
+	entries   map[billing.MerchantID]*entry
 	// hold refuses every load and write until Release.
 	hold error
 	Log  *slog.Logger
@@ -66,6 +66,8 @@ type entry struct {
 	failedAt   time.Time
 	refreshing atomic.Bool
 	again      atomic.Bool
+	// reloadFailing is a background reload failing since the last success.
+	reloadFailing atomic.Bool
 }
 
 // loading is one load of a merchant's configuration, which its callers wait
@@ -97,8 +99,7 @@ func NewCache(logger *slog.Logger, source Source) *Cache {
 func (c *Cache) Source() Source { return c.source }
 
 // Hold refuses every load and write with why until Release: the source is
-// not ready to serve (Vault has not answered, so neither the admission gate
-// nor the fingerprint key is set).
+// not ready to serve (Vault has not answered).
 func (c *Cache) Hold(why error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -195,7 +196,18 @@ func (c *Cache) Get(ctx context.Context, id billing.MerchantID) (Set, error) {
 
 // Reload reads the merchant's configuration from its source now.
 func (c *Cache) Reload(ctx context.Context, id billing.MerchantID) (Set, error) {
-	return c.load(ctx, id, c.entry(id), true)
+	wait, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	set, err := c.load(wait, id, c.entry(id), true)
+	if err != nil {
+		if ctx.Err() != nil {
+			return set, ctx.Err()
+		}
+		if wait.Err() != nil {
+			return set, ErrUnavailable
+		}
+	}
+	return set, err
 }
 
 // Invalidate reloads the merchant in the background: another replica
@@ -221,6 +233,43 @@ func (c *Cache) Expire() {
 		e.mu.Lock()
 		e.checked = time.Time{}
 		e.mu.Unlock()
+	}
+}
+
+// Serves reports whether the cache has loaded the merchant's configuration.
+func (c *Cache) Serves(id billing.MerchantID) bool {
+	c.mu.Lock()
+	e, ok := c.entries[id]
+	c.mu.Unlock()
+	if !ok {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.loaded
+}
+
+// Settled waits until the load of the merchant running now, if any, has
+// stored what it read: a hook's follow-up that must see the set it was
+// given served waits on it.
+func (c *Cache) Settled(ctx context.Context, id billing.MerchantID) error {
+	c.mu.Lock()
+	e, ok := c.entries[id]
+	c.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	e.mu.RLock()
+	l := e.loading
+	e.mu.RUnlock()
+	if l == nil {
+		return nil
+	}
+	select {
+	case <-l.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -311,11 +360,19 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 		return previous, err
 	}
 	set, err := c.source.Load(ctx, id)
+	revisions := set.Revisions()
+	maps.Copy(revisions, set.RefusedRevisions)
 	c.mu.Lock()
 	reconcile := c.reconcile
 	c.mu.Unlock()
 	if err == nil && reconcile != nil {
 		set, err = reconcile(ctx, id, previous, set)
+	}
+	set.RefusedRevisions = map[string]int64{}
+	for name := range set.Rejected {
+		if revision, ok := revisions[name]; ok {
+			set.RefusedRevisions[name] = revision
+		}
 	}
 	now := c.now()
 	e.mu.Lock()
@@ -367,19 +424,34 @@ func (c *Cache) refresh(id billing.MerchantID, e *entry) {
 			ctx, cancel := context.WithTimeout(c.base, loadTimeout)
 			_, err := c.load(ctx, id, e, true)
 			cancel()
-			if err != nil {
+			// The first failure warns, its repeats are debug, the next
+			// success says so once.
+			switch {
+			case err != nil && !e.reloadFailing.Swap(true):
 				c.Log.WarnContext(ctx, "merchant config: reload failed; serving the cached configuration", logx.Err(err), "merchant_id", id.String())
+			case err != nil:
+				c.Log.DebugContext(ctx, "merchant config: reload failed; serving the cached configuration", logx.Err(err), "merchant_id", id.String())
+			case e.reloadFailing.Swap(false):
+				c.Log.InfoContext(ctx, "merchant config: reloads again", "merchant_id", id.String())
 			}
 		}
 	}()
 }
 
 // write runs one document write, then reloads the merchant and announces it.
-func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() error) (Set, error) {
+func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func(context.Context) error) (Set, error) {
 	if err := c.held(); err != nil {
 		return Set{}, err
 	}
-	if err := put(); err != nil {
+	write, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if err := put(write); err != nil {
+		if ctx.Err() != nil {
+			return Set{}, ctx.Err()
+		}
+		if write.Err() != nil {
+			return Set{}, ErrUnavailable
+		}
 		return Set{}, err
 	}
 	set, err := c.Reload(ctx, id)
@@ -397,9 +469,22 @@ func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() err
 	return set, nil
 }
 
+// writeRevision replaces the served revision of a refused document with its
+// source revision. A refused document nothing serves keeps its check-and-set:
+// an edit would rebuild it from nothing.
+func (c *Cache) writeRevision(id billing.MerchantID, name string, cas int64) int64 {
+	e := c.entry(id)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if revision, refused := e.set.RefusedRevisions[name]; refused && cas > 0 && cas == e.set.Revisions()[name] {
+		return revision
+	}
+	return cas
+}
+
 // PutMerchant writes the merchant document at revision cas.
 func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func() (int64, error) {
+	return c.put(ctx, id, MerchantDoc, doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
 	})
@@ -407,7 +492,7 @@ func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merc
 
 // PutPSP writes one PSP document at revision cas.
 func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func() (int64, error) {
+	return c.put(ctx, id, PSPDoc(key), doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})
@@ -415,9 +500,28 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func() (int64, error) {
+	return c.put(ctx, id, CustodianDoc(key), doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err
+	})
+}
+
+// put writes document name, next, at revision cas through the history
+// recorder, then reloads the merchant and announces it.
+func (c *Cache) put(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context, int64) (int64, error)) (Set, error) {
+	if !c.Writable() {
+		return Set{}, ErrReadOnly
+	}
+	if err := c.held(); err != nil {
+		return Set{}, err
+	}
+	return c.write(ctx, id, func(ctx context.Context) error {
+		before, err := c.source.Load(ctx, id)
+		if err != nil {
+			return err
+		}
+		cas = c.writeRevision(id, name, cas)
+		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return write(ctx, cas) })
 	})
 }
 
@@ -443,7 +547,6 @@ func (c *Cache) MerchantMessages(ctx context.Context, id billing.MerchantID) (bi
 	return set.Messages.Value, nil
 }
 
-// MerchantSettings is the merchant document's display name and settings.
 // StoredCurrencies are the units the merchant's document declares in the
 // source now, read past the cache (db.MerchantConfig).
 func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error) {
@@ -454,6 +557,7 @@ func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]
 	return set.Merchant.Value.Currencies, nil
 }
 
+// MerchantSettings is the merchant document's display name and settings.
 func (c *Cache) MerchantSettings(ctx context.Context, id billing.MerchantID) (string, billing.MerchantSettings, error) {
 	set, err := c.Get(ctx, id)
 	if err != nil {

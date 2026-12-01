@@ -8,7 +8,7 @@ import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
 import { useAdminServices } from "#orck/admin/context"
 import { CUSTOMER_MATCHES } from "#orck/admin/lib/mutations"
-import { customerName, shortId } from "#orck/admin/lib/format"
+import { customerLabel } from "#orck/admin/lib/format"
 import type { Customer } from "#orck/client/generated/wire"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 
@@ -142,16 +142,14 @@ export function CustomerSearch({
                   className="flex min-h-10 w-full flex-col items-start rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
                   onClick={() => pick(customer)}
                 >
-                  <span className="font-medium">{customerName(customer)}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {[
-                      customer.contact?.email !== customerName(customer) &&
-                        customer.contact?.email,
-                      shortId(customer.id, 13),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
+                  <span className="font-medium">
+                    {customerLabel(customer.contact) || text("No contact")}
                   </span>
+                  {customer.contact?.username && customer.contact.email && (
+                    <span className="text-xs text-muted-foreground">
+                      {customer.contact.email}
+                    </span>
+                  )}
                 </button>
               </li>
             ))}

@@ -14,9 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 )
 
@@ -173,15 +172,12 @@ func (s *PriceMigrationService) raiseMigrationBlocked(ctx context.Context, d *db
 		return err
 	}
 	action := "The provider cannot move these subscriptions to the migration's price, and nothing retries it: they keep billing their old price. " + blockedRemedy(refused.Reason)
-	row, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
 		MerchantID: change.MerchantID, FindingType: MigrationBlockedFindingType, SubjectKey: billing.PriceMigrationID(*change.PriceMigrationID).String() + "/" + refused.Reason,
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	if err != nil {
 		return fmt.Errorf("raise %s: %w", MigrationBlockedFindingType, err)
-	}
-	if err := alertjob.Notify(ctx, d, alertjob.FindingOf(row), s.now()); err != nil && ctx.Err() == nil {
-		s.Log.WarnContext(ctx, "alerting the operator of a blocked price migration failed; the finding stays in the console", logx.Err(err), "price_migration_id", *change.PriceMigrationID)
 	}
 	return nil
 }

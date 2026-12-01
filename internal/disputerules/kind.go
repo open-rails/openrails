@@ -4,6 +4,8 @@
 package disputerules
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
@@ -48,8 +50,20 @@ func StripeStatus(status string) billing.DisputeStatus {
 	return billing.DisputeOpen
 }
 
-// Network is the card network a brand as a provider spells it belongs to;
-// billing.card_network in the schema is the same table.
+// networks are the spellings of each card network, as a brand's letters in
+// lower case.
+var networks = map[string]billing.CardNetwork{
+	"": billing.NetworkUnknown, "unknown": billing.NetworkUnknown,
+	"visa":       billing.NetworkVisa,
+	"mastercard": billing.NetworkMastercard, "mc": billing.NetworkMastercard,
+	"amex": billing.NetworkAmex, "americanexpress": billing.NetworkAmex,
+	"discover": billing.NetworkDiscover, "disc": billing.NetworkDiscover,
+	"jcb":    billing.NetworkJCB,
+	"diners": billing.NetworkDiners, "dinersclub": billing.NetworkDiners,
+	"unionpay": billing.NetworkUnionPay, "chinaunionpay": billing.NetworkUnionPay,
+}
+
+// Network is the card network a brand as a provider spells it belongs to.
 func Network(brand string) billing.CardNetwork {
 	var b strings.Builder
 	for _, r := range strings.ToLower(brand) {
@@ -57,23 +71,20 @@ func Network(brand string) billing.CardNetwork {
 			b.WriteRune(r)
 		}
 	}
-	switch b.String() {
-	case "", "unknown":
-		return billing.NetworkUnknown
-	case "visa":
-		return billing.NetworkVisa
-	case "mastercard", "mc":
-		return billing.NetworkMastercard
-	case "amex", "americanexpress":
-		return billing.NetworkAmex
-	case "discover", "disc":
-		return billing.NetworkDiscover
-	case "jcb":
-		return billing.NetworkJCB
-	case "diners", "dinersclub":
-		return billing.NetworkDiners
-	case "unionpay", "chinaunionpay":
-		return billing.NetworkUnionPay
+	if n, ok := networks[b.String()]; ok {
+		return n
 	}
 	return billing.NetworkOther
+}
+
+// NetworkSQL is Network over the SQL expression brand, for a read grouped by
+// network.
+func NetworkSQL(brand string) string {
+	var b strings.Builder
+	b.WriteString("CASE lower(regexp_replace(coalesce(" + brand + ", ''), '[^A-Za-z]', '', 'g'))")
+	for _, spelling := range slices.Sorted(maps.Keys(networks)) {
+		b.WriteString(" WHEN '" + spelling + "' THEN '" + string(networks[spelling]) + "'")
+	}
+	b.WriteString(" ELSE '" + string(billing.NetworkOther) + "' END")
+	return b.String()
 }

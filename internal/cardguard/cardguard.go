@@ -1,7 +1,7 @@
 // Package cardguard is the one card-number detector behind OpenRails' PAN
 // firewall (SAQ A): a card number in any request field is refused, never
-// stored or forwarded, with no per-field exemptions. The one exception is
-// Card, the typed `card` field of a PSP whose card_entry is server.
+// stored or forwarded. Only typed phone fields admit E.164 numbers. Card,
+// the typed `card` field of a PSP whose card_entry is server, admits card numbers.
 package cardguard
 
 const (
@@ -21,13 +21,22 @@ const (
 //     an identifier's digit groups always do.
 //  3. Luhn: the check digit passes.
 //  4. Range: its leading digits and length are an issued range (issuedRange).
-//  5. Not a phone: one unseparated run of at most 15 digits right after a +
-//     (E.164) is none; a longer or separated one still is.
 //
 // Rules 1 and 2 exclude UUIDs exactly; rule 4 excludes 13/16/19-digit epoch
 // keys starting with 1. An unseparated 13-19 digit run is a candidate wherever
 // it sits.
 func ContainsPAN(s string) bool {
+	return containsPAN(s, false)
+}
+
+// ContainsPhonePAN reports whether a phone value contains a payment card number.
+// One unseparated run of at most 15 digits right after a + is an E.164 phone
+// number; a longer or separated card number is still refused.
+func ContainsPhonePAN(s string) bool {
+	return containsPAN(s, true)
+}
+
+func containsPAN(s string, phone bool) bool {
 	if len(s) < minPANDigits {
 		return false
 	}
@@ -45,7 +54,7 @@ func ContainsPAN(s string) bool {
 			}
 			digits = append(digits, groups[j].digits...)
 			lens = append(lens, len(groups[j].digits))
-			if len(digits) < minPANDigits || j == i && groups[i].plusBefore && len(digits) <= maxE164Digits {
+			if len(digits) < minPANDigits || phone && j == i && groups[i].plusBefore && len(digits) <= maxE164Digits {
 				continue
 			}
 			// Rule 2 applies to separated candidates only: an unseparated run

@@ -33,9 +33,9 @@ type CaptureSubscriptionAccessBeforeImagesParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// Every live access window the transition is about to revoke or bound. Evidence
-// only: the reverse never replays these, Converge re-derives access from the
-// grant log. They show which windows a bad pass closed.
+// Every live access window the transition is about to revoke or bound. The
+// reverse gives a bounded window its end back; a revoked or removed one is a
+// recorded termination and stays. They show which windows a bad pass closed.
 func (q *Queries) CaptureSubscriptionAccessBeforeImages(ctx context.Context, arg CaptureSubscriptionAccessBeforeImagesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, captureSubscriptionAccessBeforeImages,
 		arg.RunID,
@@ -117,39 +117,6 @@ func (q *Queries) CountBeforeImagesForRun(ctx context.Context, arg CountBeforeIm
 	return i, err
 }
 
-const invalidateAccessFromBeforeImages = `-- name: InvalidateAccessFromBeforeImages :execrows
-UPDATE billing.product_access e
-SET deleted_at = $1::timestamptz,
-    destructive_run_id = $2::uuid,
-    updated_at = $1::timestamptz
-FROM billing.destructive_run_before_images b
-WHERE b.merchant_id = $3::uuid
-  AND b.destructive_run_id = $2::uuid
-  AND b.table_name = 'product_access'
-  AND e.merchant_id = b.merchant_id
-  AND e.id = b.row_id
-  AND e.deleted_at IS NULL
-`
-
-type InvalidateAccessFromBeforeImagesParams struct {
-	Now        time.Time
-	RunID      uuid.UUID
-	MerchantID uuid.UUID
-}
-
-// Soft-deletes and stamps the access windows this run captured; Converge then
-// rebuilds them from the grant log (a re-derived window cannot disagree with its
-// grant, a restored one can). Left in place, a bounded but unrevoked window
-// would read as already present and block the rebuild. Uniques ignore
-// soft-deleted rows, so the rebuilt window does not collide.
-func (q *Queries) InvalidateAccessFromBeforeImages(ctx context.Context, arg InvalidateAccessFromBeforeImagesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, invalidateAccessFromBeforeImages, arg.Now, arg.RunID, arg.MerchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listProviderIntentsForRun = `-- name: ListProviderIntentsForRun :many
 SELECT id, intent_type, status, subscription_id, rail, executed_at, last_failure_reason
 FROM billing.provider_intents
@@ -204,24 +171,104 @@ func (q *Queries) ListProviderIntentsForRun(ctx context.Context, arg ListProvide
 	return items, nil
 }
 
-const resetReconciliationStateUnproven = `-- name: ResetReconciliationStateUnproven :execrows
-UPDATE billing.reconciliation_state
-SET fully_reconciled = false, updated_at = now()
-WHERE merchant_id = $1::uuid
-  AND fully_reconciled = true
+const listRestorableSubscriptionIDs = `-- name: ListRestorableSubscriptionIDs :many
+SELECT b.row_id AS id
+FROM billing.destructive_run_before_images b
+JOIN billing.subscriptions s ON s.merchant_id = b.merchant_id AND s.id = b.row_id
+WHERE b.merchant_id = $1::uuid
+  AND b.destructive_run_id = $2::uuid
+  AND b.table_name = 'subscriptions'
+  AND b.restored_at IS NULL
+  AND s.lifecycle_rev = b.after_lifecycle_rev
+  AND s.deleted_at IS NULL
 `
 
-// After a rollback the book is incomplete: a stale fully_reconciled = true would
-// license mass retraction against it.
-func (q *Queries) ResetReconciliationStateUnproven(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, resetReconciliationStateUnproven, merchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type ListRestorableSubscriptionIDsParams struct {
+	MerchantID uuid.UUID
+	RunID      uuid.UUID
 }
 
-const restoreSubscriptionsFromBeforeImages = `-- name: RestoreSubscriptionsFromBeforeImages :execrows
+// The subscriptions RestoreSubscriptionsFromBeforeImages would restore.
+func (q *Queries) ListRestorableSubscriptionIDs(ctx context.Context, arg ListRestorableSubscriptionIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRestorableSubscriptionIDs, arg.MerchantID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const restoreAccessEndsFromBeforeImages = `-- name: RestoreAccessEndsFromBeforeImages :many
+WITH restorable AS (
+    SELECT b.id, b.row_id, (b.before->>'ends_at')::timestamptz AS ends_at
+    FROM billing.destructive_run_before_images b
+    JOIN billing.destructive_run_before_images sub ON sub.merchant_id = b.merchant_id
+      AND sub.destructive_run_id = b.destructive_run_id AND sub.table_name = 'subscriptions'
+      AND sub.row_id::text = b.before->>'source_id' AND sub.restored_at IS NOT NULL
+    JOIN billing.product_access e ON e.merchant_id = b.merchant_id AND e.id = b.row_id
+    WHERE b.merchant_id = $2::uuid
+      AND b.destructive_run_id = $3::uuid
+      AND b.table_name = 'product_access'
+      AND b.restored_at IS NULL
+      AND e.revoked_at IS NULL AND e.deleted_at IS NULL
+      AND e.ends_at IS NOT NULL
+      AND (b.before->>'ends_at' IS NULL OR e.ends_at < (b.before->>'ends_at')::timestamptz)
+    FOR UPDATE OF e
+), marked AS (
+    UPDATE billing.destructive_run_before_images i
+    SET restored_at = $1::timestamptz
+    FROM restorable r
+    WHERE i.merchant_id = $2::uuid AND i.id = r.id
+)
+UPDATE billing.product_access e
+SET ends_at = r.ends_at,
+    updated_at = $1::timestamptz
+FROM restorable r
+WHERE e.merchant_id = $2::uuid AND e.id = r.row_id
+RETURNING e.id
+`
+
+type RestoreAccessEndsFromBeforeImagesParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	RunID      uuid.UUID
+}
+
+// Gives the windows this run captured their end back, for the subscriptions
+// the reverse restored: only a window still live whose end the run shortened.
+// A revoked or removed window stays as it is.
+func (q *Queries) RestoreAccessEndsFromBeforeImages(ctx context.Context, arg RestoreAccessEndsFromBeforeImagesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, restoreAccessEndsFromBeforeImages, arg.Now, arg.MerchantID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const restoreSubscriptionsFromBeforeImages = `-- name: RestoreSubscriptionsFromBeforeImages :many
 WITH restorable AS (
     SELECT b.id, b.row_id, b.before
     FROM billing.destructive_run_before_images b
@@ -233,7 +280,8 @@ WITH restorable AS (
       AND s.lifecycle_rev = b.after_lifecycle_rev
       -- A row prune has since tombstoned is prune's to reverse.
       AND s.deleted_at IS NULL
-    FOR UPDATE OF s
+      AND s.id = ANY($4::uuid[])
+    FOR NO KEY UPDATE OF s
 ), marked AS (
     UPDATE billing.destructive_run_before_images i
     SET restored_at = $1::timestamptz
@@ -251,26 +299,35 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     retry_attempts           = (b.before->>'retry_attempts')::integer,
     next_retry_at            = (b.before->>'next_retry_at')::timestamptz,
     retry_advised_at         = (b.before->>'retry_advised_at')::timestamptz,
+    resumed_at               = (b.before->>'resumed_at')::timestamptz,
     canceled_at             = (b.before->>'canceled_at')::timestamptz,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',
     deletion_scheduled_at    = (b.before->>'deletion_scheduled_at')::timestamptz,
+    provider_ended_at        = (b.before->>'provider_ended_at')::timestamptz,
     -- A correction's price and start.
     price_id                 = (b.before->>'price_id')::uuid,
     product_id               = (b.before->>'product_id')::uuid,
     access_duration_hours_snapshot   = (b.before->>'access_duration_hours_snapshot')::integer,
     provider_access_default_snapshot = (b.before->>'provider_access_default_snapshot')::boolean,
-    started_at               = (b.before->>'started_at')::timestamptz,
+    -- A start a read has settled stays: a read row always has one.
+    started_at               = COALESCE((b.before->>'started_at')::timestamptz, CASE WHEN s.provider_read_at IS NOT NULL THEN s.started_at END),
+    unverified_reason        = CASE WHEN b.before->>'status' = 'unverified'
+        THEN COALESCE(CASE WHEN s.status = 'unverified' THEN s.unverified_reason END, 'awaiting_provider') END,
+    tier_group               = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = (b.before->>'product_id')::uuid FOR SHARE),
+    row_version              = s.row_version + 1,
     updated_at               = $1::timestamptz
 FROM restorable b
 WHERE s.merchant_id = $2::uuid
   AND s.id = b.row_id
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type RestoreSubscriptionsFromBeforeImagesParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	RunID      uuid.UUID
+	Ids        []uuid.UUID
 }
 
 // Re-asserts the columns an approval can move, only on rows
@@ -278,12 +335,74 @@ type RestoreSubscriptionsFromBeforeImagesParams struct {
 // later keeps its state (restoring could make a paid period due again) and its
 // image stays unrestored. Updates in place: identity, FK columns and
 // deleted_at/destructive_run_id (prune's) are never rewritten.
-func (q *Queries) RestoreSubscriptionsFromBeforeImages(ctx context.Context, arg RestoreSubscriptionsFromBeforeImagesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreSubscriptionsFromBeforeImages, arg.Now, arg.MerchantID, arg.RunID)
+func (q *Queries) RestoreSubscriptionsFromBeforeImages(ctx context.Context, arg RestoreSubscriptionsFromBeforeImagesParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, restoreSubscriptionsFromBeforeImages,
+		arg.Now,
+		arg.MerchantID,
+		arg.RunID,
+		arg.Ids,
+	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const stampProviderIntentsForRun = `-- name: StampProviderIntentsForRun :execrows

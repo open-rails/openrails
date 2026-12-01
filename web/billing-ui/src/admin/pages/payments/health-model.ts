@@ -67,45 +67,11 @@ const compared = (
   compare: "previous_period",
 })
 
-const CYCLE_MEASURES = [
-  "first_try_rebill_approval_rate",
-  "dunning_recovery_rate",
-  "rebill_rate",
-]
-const cycleTiles = (scope: Scope) => compared(CYCLE_MEASURES, scope)
-
+// TILES are the page's own figures. The overview's Payment health section
+// carries the headline ones (authorization, first-try and eventual renewal
+// payment, failed first payments, checkouts, card testing, dunning recovery)
+// and opens this page; none shows on both.
 export const TILES: Tile[] = [
-  {
-    id: "new-card-authorization",
-    title: "New-card authorization rate",
-    measure: "authorization_rate",
-    better: "higher",
-    query: (scope) => compared(["authorization_rate"], scope, NEW_CARD),
-    list: "attempts",
-    listFilters: { ...NEW_CARD, outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "purchase-failure",
-    title: "Failed new-card purchases",
-    measure: "purchases",
-    better: "lower",
-    query: (scope) =>
-      compared(["purchases"], scope, {
-        card_entry: ["new"],
-        outcome: ["failed"],
-      }),
-    list: "attempts",
-    listFilters: { card_entry: ["new"], outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "first-try-rebill",
-    title: "First-try rebill approval",
-    measure: "first_try_rebill_approval_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED },
-  },
   {
     id: "missed",
     title: "Missed rebills",
@@ -115,24 +81,6 @@ export const TILES: Tile[] = [
       compared(["rebills"], scope, { first_outcome: ["missed"] }),
     list: "cycles",
     listFilters: { first_outcome: ["missed"] },
-  },
-  {
-    id: "recovery",
-    title: "Dunning recovery rate",
-    measure: "dunning_recovery_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
-  },
-  {
-    id: "collection",
-    title: "Rebill rate",
-    measure: "rebill_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { outcome: ["collected", "lost"] },
   },
 ]
 
@@ -467,150 +415,27 @@ export function listURL(
   pspId?: string
 ): string {
   const p = new URLSearchParams()
-  for (const [key, values] of Object.entries(filters))
+  for (const [key, values] of Object.entries(
+    list === "cycles" ? renewalAttempts(filters) : filters
+  ))
     if (values.length) p.set(key, values.join(","))
   if (scope.owner && !p.has("owner")) p.set("owner", scope.owner)
   const psp = pspId ?? scope.psp?.id
   if (psp) p.set("psp_id", psp)
   if (range) {
-    p.set(list === "attempts" ? "since" : "due_since", range.from)
-    p.set(list === "attempts" ? "until" : "due_until", range.to)
+    p.set("since", range.from)
+    p.set("until", range.to)
   }
-  return `/payments/${list}?${p.toString()}`
+  return `/payments?${p.toString()}`
 }
 
-// NMI's own transaction history, read daily per NMI PSP and kept 25 months. It
-// has no owner, so only the PSP scopes it.
-export const NMI_KINDS = [
-  { value: "verification", label: "Card verifications" },
-  { value: "one_off_sale", label: "One-off sales" },
-  { value: "scheduled_rebill", label: "NMI-scheduled rebills" },
-] as const
-
-export const nmiHistoryQueries = (scope: Scope) => {
-  const psp: Filters = scope.psp ? { psp: [scope.psp.id] } : {}
-  const range = { last: "25m" }
-  const months: QueryMetricsParams = {
-    measures: ["nmi_history_authorizations"],
-    by: ["time", "nmi_kind", "outcome"],
-    grain: "month",
-    range,
-    filters: scope.psp ? psp : undefined,
-  }
-  const reasons: QueryMetricsParams = {
-    measures: ["nmi_history_authorizations"],
-    by: ["nmi_kind", "decline_cause", "reason"],
-    range,
-    filters: { ...psp, outcome: FAILED_OUTCOMES },
-  }
-  // OpenRails' own NMI attempts by month: the first marks where it began.
-  const recorded: QueryMetricsParams = {
-    measures: ["attempts"],
-    by: ["time"],
-    grain: "month",
-    range,
-    filters: { ...psp, rail: ["nmi"] },
-  }
-  return { months, reasons, recorded }
-}
-
-// recordingSince is the first month OpenRails recorded an NMI attempt in.
-export function recordingSince(
-  result: MetricsResult | undefined
-): string | null {
-  if (!result) return null
-  const idx = indexColumns(result.columns)
-  const count = idx.measures[0]?.index ?? -1
-  if (idx.time < 0 || count < 0) return null
-  const months = result.rows
-    .filter((r) => Number(r[count] ?? 0) > 0)
-    .map((r) => String(r[idx.time]))
-    .sort()
-  return months[0] ?? null
-}
-
-export interface NMIHistoryCell {
-  authorizations: number
-  refusalRate: number | null
-}
-
-export interface NMIHistoryMonth {
-  month: string
-  kinds: Record<string, NMIHistoryCell>
-  // recorded: OpenRails recorded its own attempts by this month.
-  recorded: boolean
-}
-
-// nmiHistoryMonths is newest first, only months NMI answered anything in.
-export function nmiHistoryMonths(
-  result: MetricsResult | undefined,
-  since: string | null
-): NMIHistoryMonth[] {
-  if (!result) return []
-  const idx = indexColumns(result.columns)
-  const kind = idx.dims.find((d) => d.name === "nmi_kind")?.index ?? -1
-  const outcome = idx.dims.find((d) => d.name === "outcome")?.index ?? -1
-  const count =
-    idx.measures.find((m) => m.name === "nmi_history_authorizations")?.index ??
-    -1
-  if ([idx.time, kind, outcome, count].includes(-1)) return []
-  const months = new Map<string, NMIHistoryMonth>()
-  const refused = new Map<NMIHistoryCell, number>()
-  for (const r of result.rows) {
-    const n = Number(r[count] ?? 0)
-    if (n === 0) continue
-    const month = String(r[idx.time])
-    let m = months.get(month)
-    if (!m) {
-      m = { month, kinds: {}, recorded: since !== null && month >= since }
-      months.set(month, m)
-    }
-    const cell = (m.kinds[String(r[kind])] ??= {
-      authorizations: 0,
-      refusalRate: null,
-    })
-    cell.authorizations += n
-    if (r[outcome] !== "approved")
-      refused.set(cell, (refused.get(cell) ?? 0) + n)
-  }
-  for (const m of months.values())
-    for (const cell of Object.values(m.kinds))
-      cell.refusalRate = (refused.get(cell) ?? 0) / cell.authorizations
-  return [...months.values()].sort((a, b) => b.month.localeCompare(a.month))
-}
-
-export interface NMIRefusal {
-  kind: string
-  cause: string
-  reason: string
-  count: number
-  // share is of every refusal in the range.
-  share: number
-}
-
-export function nmiRefusals(result: MetricsResult | undefined): NMIRefusal[] {
-  if (!result) return []
-  const idx = indexColumns(result.columns)
-  const col = (name: string) =>
-    idx.dims.find((d) => d.name === name)?.index ?? -1
-  const [kind, cat, rsn] = [
-    col("nmi_kind"),
-    col("decline_cause"),
-    col("reason"),
-  ]
-  const count = idx.measures[0]?.index ?? -1
-  if ([kind, cat, rsn, count].includes(-1)) return []
-  const rows = result.rows
-    .map((r) => ({
-      kind: String(r[kind] ?? ""),
-      cause: String(r[cat] ?? ""),
-      reason: String(r[rsn] ?? ""),
-      count: Number(r[count] ?? 0),
-      share: 0,
-    }))
-    .filter((r) => r.count > 0)
-  const total = rows.reduce((sum, r) => sum + r.count, 0)
-  return rows
-    .map((r) => ({ ...r, share: total ? r.count / total : 0 }))
-    .sort((a, b) => b.count - a.count)
+// renewalAttempts are the Payments list's filters for a renewal figure: its
+// renewals' charges, failed at the first try, or the retries that collected
+// them. A renewal nothing attempted has no charge to list.
+function renewalAttempts(filters: Filters): Filters {
+  const failedFirst = filters.first_outcome?.some((o) => o !== "missed")
+  if (failedFirst && filters.outcome?.includes("collected"))
+    return { kind: ["dunning_retry", "customer_retry"], outcome: ["approved"] }
+  if (failedFirst) return { kind: ["rebill"], outcome: FAILED_OUTCOMES }
+  return { kind: ["rebill"] }
 }

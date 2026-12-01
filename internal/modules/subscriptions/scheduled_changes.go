@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -119,9 +120,13 @@ func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c New
 		q := int32(*c.Quantity) // #nosec G115 -- bounded by the seat bounds
 		quantity = &q
 	}
+	unit, err := PriceUnitMRR(ctx, d.Gen(ctx), sub.MerchantID, c.PriceID)
+	if err != nil {
+		return nil, err
+	}
 	row, err := d.Gen(ctx).CreateScheduledChange(ctx, gen.CreateScheduledChangeParams{
 		MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: c.PriceID,
-		Quantity: quantity, EffectiveAt: effective.UTC(), Source: string(c.Source), PriceMigrationID: c.PriceMigrationID,
+		Quantity: quantity, UnitMrr: unit, EffectiveAt: effective.UTC(), Source: string(c.Source), PriceMigrationID: c.PriceMigrationID,
 		AcknowledgedShortNotice: c.AcknowledgedShortNotice,
 		Invoker:                 staffField(c.Staff, func(s *StaffChange) string { return s.Invoker }),
 		Reason:                  staffField(c.Staff, func(s *StaffChange) string { return s.Reason }),
@@ -134,6 +139,16 @@ func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c New
 		return nil, err
 	}
 	return models.ScheduledChangeFromGen(row), nil
+}
+
+// PriceUnitMRR is what one seat of the price adds to MRR, which a scheduled
+// change of it records.
+func PriceUnitMRR(ctx context.Context, q *gen.Queries, merchant, priceID uuid.UUID) (int64, error) {
+	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchant, ID: priceID})
+	if err != nil {
+		return 0, err
+	}
+	return mrrhistory.UnitMRR(&price), nil
 }
 
 func staffField(s *StaffChange, field func(*StaffChange) string) *string {

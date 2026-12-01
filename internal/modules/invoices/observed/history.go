@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -57,6 +59,13 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	} else if !db.IsNotFound(err) {
 		return History{}, err
 	}
+	if sub.PriceID == uuid.Nil {
+		if sub.Status.Live() {
+			// A live one's renewal is the provider's to state (ScheduleBill).
+			return History{}, nil
+		}
+		return History{}, ErrPriceUnknown
+	}
 	at := receipt.OccurredAt.UTC().Truncate(time.Microsecond)
 	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
 	if err != nil {
@@ -95,7 +104,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{Skip: true}, nil
 	}
 	currency := moneyutil.NormalizeCurrency(receipt.Currency)
-	if receipt.Amount <= 0 || currency != price.Currency {
+	if receipt.Amount <= 0 || price.Currency == nil || currency != *price.Currency {
 		return History{}, nil
 	}
 	rail := string(sub.Rail)
@@ -114,8 +123,14 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	} else if err != nil && !db.IsNotFound(err) {
 		return History{}, err
 	}
-	kind := "renewal"
-	if at.Truncate(24 * time.Hour).Equal(sub.StartedAt.UTC().Truncate(24 * time.Hour)) {
+	// A receipt is the initial bill only on its start's day. One of a
+	// subscription no read has dated, or before its start, may be the
+	// initial: its kind is unknown.
+	kind, day := "renewal", at.Truncate(24*time.Hour)
+	switch {
+	case sub.StartedAt == nil || day.Before(sub.StartedAt.UTC().Truncate(24*time.Hour)):
+		kind = KindUnknown
+	case day.Equal(sub.StartedAt.UTC().Truncate(24 * time.Hour)):
 		kind = "initial"
 	}
 	seats := int64(1)

@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -57,7 +56,7 @@ var ErrCCBillIdentityRequired = apperr.New(http.StatusBadRequest, billing.CodeCu
 
 // CCBillIdentityMissing is what a FlexForm still needs to name user:
 // "verified_email" and "username", each when absent. Empty when it can.
-func CCBillIdentityMissing(user *UserIdentity) []string {
+func CCBillIdentityMissing(user *CustomerIdentity) []string {
 	var missing []string
 	if user.Email == nil || strings.TrimSpace(*user.Email) == "" {
 		missing = append(missing, "verified_email")
@@ -131,6 +130,9 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 		Username: username, Email: strings.TrimSpace(*in.User.Email), FlexID: flex,
 		ReservationID: billing.InvoiceAttemptID(attemptID).String(), Currency: invoice.Currency,
 	})
+	if errors.Is(err, ccbill.ErrReadOnly) {
+		return ErrProviderWritesDisabled
+	}
 	if err != nil {
 		return err
 	}
@@ -248,9 +250,10 @@ func (s *InvoiceAttemptService) confirmInvoiceCCBill(ctx context.Context, attemp
 // with its access. A redelivered sale changes nothing. A sale for an invoice
 // another payment completed, or that closed while what it buys is held, is
 // recorded against the invoice and held for refund, with a repair to cancel
-// its subscription at CCBill. One the invoice otherwise no longer takes (the
-// membership held, or contradicting the attempt) answers
-// CCBillSaleUnhonored and writes nothing. An unresolved other payment on the
+// its subscription at CCBill. A sale for a membership the customer already
+// holds lands beside it, CCBill's subscription, a duplicate record to cancel.
+// One contradicting the attempt answers CCBillSaleUnhonored and writes
+// nothing. An unresolved other payment on the
 // invoice answers a retryable error.
 func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, sale payments.CCBillSale) error {
 	if s.invoices == nil {
@@ -327,6 +330,14 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_invoice_paid", attempt, invoice.ID, paymentID, sale)
+		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
+			// An earlier sale already landed on the closed invoice and is held
+			// for refund: this one is held beside it.
+			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
+			if err != nil || !recorded {
+				return err
+			}
+			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
 		case !ours && (invoice.Status == string(billing.InvoiceProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now):
@@ -338,9 +349,6 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 		}
 		charge.Enrolled = &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}
 		outcome, err := s.invoices.Paid(ctx, d, invoice.ID, charge)
-		if subscriptions.IsMembershipSlotTaken(err) {
-			return unhonored("membership_held", "the customer already holds the membership invoice %s buys", invoice.ID)
-		}
 		if err != nil || outcome != invoices.OutcomeRefunded {
 			return err
 		}
@@ -361,6 +369,7 @@ func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation 
 		Provider: string(models.RailCCBill), Operation: operation, TransactionID: sale.TransactionID,
 		CustomerID: attempt.CustomerID.String(), IdempotencyKey: operation + ":" + sale.TransactionID,
 		OriginalPaymentID: &paymentID, Err: errors.New("cancel the CCBill subscription and refund its sale"),
+		Action:   fmt.Sprintf("CCBill sale %s paid invoice %s after another payment settled it or after it closed: OpenRails recorded the sale and holds it for refund. Refund transaction %s and cancel subscription %s in CCBill's admin; CCBill keeps billing the subscription until you cancel it there.", sale.TransactionID, billing.InvoiceID(invoiceID), sale.TransactionID, sale.SubscriptionID),
 		Metadata: map[string]any{"rail_subscription_id": sale.SubscriptionID, "invoice_id": billing.InvoiceID(invoiceID).String(), "invoice_attempt_id": billing.InvoiceAttemptID(attempt.ID).String()},
 	})
 }

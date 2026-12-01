@@ -60,6 +60,10 @@ type Plan struct {
 	// ImplicitCurrency: currency was added as a group-by because a money measure
 	// is present without a single-currency filter.
 	ImplicitCurrency bool
+	// AsOf is the instant the query is answered at: a fact counts once it is
+	// dated by it (a scheduled movement waits for its date), and at-risk MRR
+	// from it on reads state.
+	AsOf time.Time
 }
 
 // zone is the plan's calendar, UTC when none was named.
@@ -162,7 +166,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	var from, to time.Time
 	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
 		add(FieldError{Code: "missing_range", Param: "range",
-			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nd|Nw|Nm|Ny, ending today) or {"next":"12w"} (starting today)`})
+			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nh ending now; Nd|Nw|Nm|Ny ending today) or {"next":"12w"} (starting today)`})
 	} else if q.Range.Last != "" || q.Range.Next != "" {
 		param, window := "range.last", q.Range.Last
 		if q.Range.Next != "" {
@@ -286,23 +290,31 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		filters[name] = vals
 	}
 
+	for _, m := range measures {
+		if m.Per != "" && !contains(dims, m.Per) && len(filters[m.Per]) != 1 {
+			add(FieldError{Code: "dimension_required", Param: "by",
+				Message: fmt.Sprintf("measure %q adds unlike things across %s: group by %q or filter it to one value", m.Name, m.Per, m.Per),
+				Valid:   m.values[m.Per]})
+		}
+	}
+
 	for i, o := range q.Order {
 		if (o.Measure == "") == (o.Dimension == "") {
-			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("invoice[%d]", i),
-				Message: `each invoice term needs exactly one of "measure" or "dimension"`})
+			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("order[%d]", i),
+				Message: `each order term needs exactly one of "measure" or "dimension"`})
 			continue
 		}
 		if o.Dir != "" && o.Dir != "asc" && o.Dir != "desc" {
-			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("invoice[%d].dir", i),
+			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("order[%d].dir", i),
 				Message: fmt.Sprintf("invalid dir %q", o.Dir), Valid: []string{"asc", "desc"}})
 		}
 		if o.Measure != "" && !seenMeasure[o.Measure] {
-			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("invoice[%d].measure", i),
-				Message: fmt.Sprintf("invoice measure %q is not in measures", o.Measure), Valid: q.Measures})
+			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("order[%d].measure", i),
+				Message: fmt.Sprintf("order measure %q is not in measures", o.Measure), Valid: q.Measures})
 		}
 		if o.Dimension != "" && o.Dimension != "time" && !seenDim[o.Dimension] {
-			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("invoice[%d].dimension", i),
-				Message: fmt.Sprintf("invoice dimension %q is not in by", o.Dimension), Valid: q.By})
+			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("order[%d].dimension", i),
+				Message: fmt.Sprintf("order dimension %q is not in by", o.Dimension), Valid: q.By})
 		}
 	}
 
@@ -350,7 +362,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		Measures: measures, Dims: dims, HasTime: hasTime, Grain: grain,
 		From: from, To: to, Zone: zone, Buckets: buckets, Filters: filters,
 		Order: q.Order, Limit: limit, Compare: q.Compare,
-		ImplicitCurrency: implicitCurrency,
+		ImplicitCurrency: implicitCurrency, AsOf: now.UTC(),
 	}
 	// History names no invoker: by invoker, usage is read from raw events.
 	if plan.ReadsUsage() && plan.byInvoker() && !from.IsZero() {
@@ -373,12 +385,13 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	return plan, nil
 }
 
-var lastRangeRe = regexp.MustCompile(`^([0-9]+)([dwmy])$`)
+var lastRangeRe = regexp.MustCompile(`^([0-9]+)([hdwmy])$`)
 
-// resolveLast turns a relative window ("7d", "12w", "6m", "1y") into an
-// inclusive day range in zone ending today: "7d" = the past 7 calendar days
-// including today. Returned bounds match date-form from/to semantics
-// (from = day start, to = day end exclusive), as UTC instants.
+// resolveLast turns a relative window ("24h", "7d", "12w", "6m", "1y") into
+// a range ending now: hours the instants before now, any other an inclusive
+// day range in zone ending today: "7d" = the past 7 calendar days including
+// today. Day bounds match date-form from/to semantics (from = day start, to =
+// day end exclusive), as UTC instants.
 func resolveLast(last string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
 	m := lastRangeRe.FindStringSubmatch(last)
 	if m == nil {
@@ -387,6 +400,9 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	n, err := strconv.Atoi(m[1])
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
+	}
+	if m[2] == "h" {
+		return now.Add(-time.Duration(n) * time.Hour).UTC(), now.UTC(), true
 	}
 	// Dates, not wall clocks: a day that starts at a transition stays whole.
 	y, mo, d := now.In(zone).Date()
@@ -405,8 +421,8 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	return from.UTC(), to.UTC(), true
 }
 
-// resolveNext is resolveLast forward: N days, weeks, months or years from
-// the start of today in zone.
+// resolveNext is resolveLast forward: N hours from now, or N days, weeks,
+// months or years from the start of today in zone.
 func resolveNext(next string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
 	m := lastRangeRe.FindStringSubmatch(next)
 	if m == nil {
@@ -415,6 +431,9 @@ func resolveNext(next string, now time.Time, zone *time.Location) (from, to time
 	n, err := strconv.Atoi(m[1])
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
+	}
+	if m[2] == "h" {
+		return now.UTC(), now.Add(time.Duration(n) * time.Hour).UTC(), true
 	}
 	y, mo, d := now.In(zone).Date()
 	from = calendarutil.DayStart(y, mo, d, zone)

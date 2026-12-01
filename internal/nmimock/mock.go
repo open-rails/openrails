@@ -44,26 +44,29 @@ type Mock struct {
 	opts   Options
 	server *httptest.Server
 
-	mu          sync.Mutex
-	seq         int
-	tokens      map[string]Card
-	issued      map[string]Card
-	numbers     map[string]*Card
-	vaults      map[string]*Vault
-	plans       map[string]*Plan
-	schedules   map[string]*Schedule
-	sales       []*Sale
-	refunds     []*refund
-	probes      map[string]bool
-	attempts    []url.Values
-	validations []*Validation
-	calls       []Call
-	reads       map[string]int
-	searches    []url.Values
-	odd         []string
-	recent      []recentCharge
-	partials    map[string]string
-	issuers     map[string]string
+	mu  sync.Mutex
+	seq int
+	// namesSchedules: the transaction report names each sale's schedule.
+	namesSchedules bool
+	tokens         map[string]Card
+	issued         map[string]Card
+	numbers        map[string]*Card
+	vaults         map[string]*Vault
+	plans          map[string]*Plan
+	schedules      map[string]*Schedule
+	sales          []*Sale
+	refunds        []*refund
+	probes         map[string]bool
+	attempts       []url.Values
+	validations    []*Validation
+	calls          []Call
+	reads          map[string]int
+	searches       []url.Values
+	odd            []string
+	recent         []recentCharge
+	partials       map[string]string
+	issuers        map[string]string
+	texts          map[string]string
 
 	refusedSaves              int
 	declineValid              int
@@ -80,6 +83,8 @@ type Mock struct {
 	unsupportedDuplicateCheck bool
 	failures                  []*failure
 	intercepts                []*intercept
+	inFlight                  int
+	arrivals                  []Arrival
 }
 
 // New starts a Mock on a loopback listener; see URL and Close.
@@ -96,7 +101,7 @@ func NewUnstarted(opts Options) *Mock {
 		opts.Clock = time.Now
 	}
 	return &Mock{opts: opts, tokens: map[string]Card{}, issued: map[string]Card{}, numbers: map[string]*Card{}, vaults: map[string]*Vault{}, plans: map[string]*Plan{},
-		schedules: map[string]*Schedule{}, reads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}}
+		schedules: map[string]*Schedule{}, reads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}, texts: map[string]string{}}
 }
 
 // URL is the loopback gateway root: Deps.ProviderEndpoints.NMIGatewayURL.
@@ -164,6 +169,14 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 	kind, _ := route(r.URL.Path, body)
 	directPost := kind == routeDirectPost && !strings.Contains(string(body), "type=validate")
 	m.mu.Lock()
+	m.inFlight++
+	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, Path: r.URL.Path, InFlight: m.inFlight})
+	arrival := len(m.arrivals) - 1
+	defer func() {
+		m.mu.Lock()
+		m.inFlight--
+		m.mu.Unlock()
+	}()
 	lost, dropped := m.lose > 0 && directPost, m.drop > 0 && directPost
 	switch {
 	case lost:
@@ -187,10 +200,11 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w before the gateway's answer arrived", errLost)
 	}
 	for _, f := range failures {
-		if f.match(r) && f.take() {
-			rec := httptest.NewRecorder()
-			rec.WriteHeader(f.status)
-			res := rec.Result()
+		if f.match(r, kind) && f.take() {
+			m.mu.Lock()
+			m.arrivals[arrival].Fault = true
+			m.mu.Unlock()
+			res := f.answer().Result()
 			res.Request = r
 			return res, nil
 		}
@@ -213,6 +227,18 @@ const (
 	routeQuery
 	routeUnknown
 )
+
+func apiName(kind int) string {
+	switch kind {
+	case routeV5:
+		return "v5"
+	case routeDirectPost:
+		return "direct"
+	case routeQuery:
+		return "query"
+	}
+	return "unknown"
+}
 
 // route places a request: at NMI's real paths (/api/v5/..., /api/transact.php,
 // /api/query.php) or, as OpenRails' single sandbox gateway URL sends them, v5

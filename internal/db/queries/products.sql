@@ -65,7 +65,7 @@ UPDATE billing.products SET
     ownership = CASE WHEN sqlc.arg(set_ownership)::boolean THEN sqlc.narg(ownership)::text ELSE ownership END,
     required_entitlements = CASE WHEN sqlc.arg(set_required_entitlements)::boolean THEN sqlc.arg(required_entitlements)::text[] ELSE required_entitlements END,
     archived = COALESCE(sqlc.narg(archived)::boolean, archived),
-    revision = CASE WHEN sqlc.arg(keys_changed)::boolean THEN revision + 1 ELSE revision END,
+    revision = revision + 1,
     updated_at = now()
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND (sqlc.arg(keys_changed)::boolean
@@ -92,6 +92,7 @@ UPDATE billing.products SET
     required_entitlements = sqlc.arg(required_entitlements)::text[],
     archived = sqlc.arg(archived)::boolean,
     deleted_at = NULL,
+    revision = revision + 1,
     created_at = now(),
     updated_at = now()
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NOT NULL;
@@ -102,19 +103,17 @@ WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::
 FOR UPDATE;
 
 -- name: ProductHoldsReferences :one
--- Whether a record refers to the product itself: a subscription, a grant,
--- a credit lot, product access, a price migration or a meter's rate card. Its prices'
+-- Whether a record refers to the product itself: a subscription, a credit
+-- lot, product access, a price migration or a meter's rate card. Its prices'
 -- references, purchase lines among them, are PricesHoldReferences'.
 SELECT (
     EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
-    OR EXISTS (SELECT 1 FROM billing.grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.credit_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_product_id = sqlc.arg(product_id)::uuid)
-    OR EXISTS (SELECT 1 FROM billing.catalog_rate_cards WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
 )::boolean AS referenced;
 
 -- name: DeleteProduct :execrows
 -- Deletes a product nothing refers to; deleted is always archived.
-UPDATE billing.products SET archived = true, deleted_at = now(), updated_at = now()
+UPDATE billing.products SET archived = true, deleted_at = now(), revision = revision + 1, updated_at = now()
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL;

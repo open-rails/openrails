@@ -90,10 +90,10 @@ LIMIT 2;
 -- import owns it and its park raises no finding. A failed import owns
 -- nothing.
 SELECT i.id AS import_id, i.status, COALESCE(r.state, '')::text AS staged_state
-FROM billing.psp_imports i
-LEFT JOIN billing.psp_import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
-    AND r.kind = 'subscription' AND r.ref = sqlc.arg(subscription_ref)::text
-WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.psp_id = sqlc.arg(psp_id)::uuid
+FROM billing.imports i
+LEFT JOIN billing.import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
+    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || sqlc.arg(subscription_ref)::text
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.psp_id = sqlc.arg(psp_id)::uuid AND i.kind = 'roster'
   AND i.status <> 'failed'
 ORDER BY i.created_at DESC, i.id DESC
 LIMIT 1;
@@ -101,17 +101,17 @@ LIMIT 1;
 -- name: GetProviderFinding :one
 SELECT * FROM billing.reconciliation_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id = sqlc.arg(psp_id)::uuid AND subject_key = sqlc.arg(subject_key)::text;
+  AND psp_id = sqlc.arg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text;
 
--- name: AutoResolveProviderFinding :execrows
--- AutoResolveFindingBySubject for a PSP-scoped finding: the same subject on
--- another PSP is another finding.
+-- name: AutoResolveProviderFinding :many
+-- ResolveFindingCause for a PSP-scoped cause: the same cause on another PSP
+-- is another finding.
 UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id = sqlc.arg(psp_id)::uuid AND subject_key = sqlc.arg(subject_key)::text
-  AND status IN ('reconcile_required', 'requires_review');
+  AND psp_id = sqlc.arg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
+  AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- name: ListParkedSubscriptions :many
 -- Newest first, with the subscription a park's landing created.
@@ -123,6 +123,7 @@ LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id 
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(psp_id)::uuid IS NULL OR p.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(reason)::text IS NULL OR p.reason = sqlc.narg(reason)::text)
+  AND (sqlc.narg(price_ref)::text IS NULL OR p.price_ref = sqlc.narg(price_ref)::text)
   AND (p.released_at IS NOT NULL) = sqlc.arg(released)::boolean
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (p.parked_at, p.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY p.parked_at DESC, p.id DESC

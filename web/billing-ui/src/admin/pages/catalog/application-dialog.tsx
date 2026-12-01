@@ -17,13 +17,8 @@ import { Label } from "#orck/admin/components/ui/label"
 import { Textarea } from "#orck/admin/components/ui/textarea"
 import { ApiError } from "#orck/admin/lib/api/client"
 import { type CatalogApplicationReceipt } from "#orck/admin/lib/api/endpoints"
-import type {
-  CatalogConflict,
-  CatalogFieldConflict,
-} from "#orck/client/generated/wire"
+import type { CatalogConflict } from "#orck/client/generated/wire"
 import { DIALOG_WIDE } from "#orck/admin/lib/dialog-width"
-import { formatHours } from "#orck/admin/lib/duration"
-import { formatDate, formatNativeAmount } from "#orck/admin/lib/format"
 
 export function CatalogApplicationDialog() {
   const { toast, toastApiError, selectedMerchant, adminMutations } =
@@ -47,7 +42,6 @@ export function CatalogApplicationDialog() {
       JSON.stringify(
         {
           schema_version: 1,
-          prune: false,
           products: {},
         },
         null,
@@ -61,7 +55,7 @@ export function CatalogApplicationDialog() {
     setMessage("")
   }
 
-  const run = async (force = false) => {
+  const run = async () => {
     if (selectedMerchant() !== draftMerchant) {
       setMessage(
         "This draft belongs to another selected merchant. Return to that merchant before applying it."
@@ -73,17 +67,18 @@ export function CatalogApplicationDialog() {
     setCanEdit(false)
     setMessage("")
     try {
-      const result = await apply.mutateAsync({ document: exactDocument, force })
+      const result = await apply.mutateAsync(exactDocument)
       setReceipt(result)
       const skipped = result.conflicts?.length ?? 0
       setMessage(
         result.replayed
           ? "This batch was already applied. No changes were repeated, and later catalog edits were preserved."
           : skipped > 0
-            ? `Applied everything no edit changed. ${skipped} ${skipped === 1 ? "object was" : "objects were"} skipped because an edit set ${skipped === 1 ? "its" : "their"} fields differently: change the batch to agree, remove those fields, or overwrite the edits.`
+            ? `${skipped} ${skipped === 1 ? "declaration was" : "declarations were"} skipped. Read the current catalog before reapplying those changes.`
             : "Batch applied. Review the current catalog before preparing another batch."
       )
       if (skipped > 0) {
+        setCanEdit(true)
         toast.warning(`Catalog batch applied; ${skipped} skipped`)
       } else {
         toast.success(
@@ -132,7 +127,7 @@ export function CatalogApplicationDialog() {
           <DialogDescription>
             <AdminMessage
               id={
-                "Paste a JSON or YAML catalog batch; products, prices and meters are maps keyed by their key. Each product, price and meter applies whole, unless a field it names was set differently by an edit: it is skipped and listed, and the rest applies. A batch that applied whole is remembered; retries preserve later catalog edits. Omitted records stay unchanged unless prune is true, which archives the omitted ones only batches set."
+                "Paste a JSON or YAML catalog document. To edit an existing product, price key, meter or limit, include the expected_revision from the current catalog. A stale change is skipped and listed. Omitted records stay unchanged."
               }
             />
           </DialogDescription>
@@ -184,21 +179,13 @@ export function CatalogApplicationDialog() {
               variant="outline"
               onClick={() => {
                 setSubmitted(undefined)
+                setReceipt(undefined)
                 setReviewed(false)
                 setCanEdit(false)
                 setMessage("")
               }}
             >
               <AdminMessage id={"Edit batch"} />
-            </Button>
-          )}
-          {receipt && receipt.conflicts.length > 0 && (
-            <Button
-              variant="destructive"
-              disabled={apply.isPending}
-              onClick={() => void run(true)}
-            >
-              <AdminMessage id={"Overwrite edits"} />
             </Button>
           )}
           {receipt ? (
@@ -230,14 +217,12 @@ export function CatalogApplicationDialog() {
   )
 }
 
-// CatalogConflicts lists each object a batch skipped and the fields an edit
-// set differently, money and durations in readable units.
 function CatalogConflicts({ conflicts }: { conflicts: CatalogConflict[] }) {
   const { text: adminText } = useAdminUI()
 
   return (
     <ul
-      aria-label={adminText("Skipped objects")}
+      aria-label={adminText("Skipped declarations")}
       className="grid gap-2 text-sm"
     >
       {conflicts.map((conflict) => (
@@ -248,42 +233,19 @@ function CatalogConflicts({ conflicts }: { conflicts: CatalogConflict[] }) {
           <p className="font-medium">
             {conflict.product_key
               ? `Price ${conflict.key} of product ${conflict.product_key}`
-              : `${{ meter: "Meter", limit: "Limit", product: "Product", price: "Price" }[conflict.object]} ${conflict.key}`}{" "}
-            <AdminMessage id={"skipped"} />
+              : conflict.object === "entitlement_replacements"
+                ? adminText("Entitlement replacements")
+                : `${{ meter: "Meter", limit: "Limit", product: "Product", price: "Price" }[conflict.object]} ${conflict.key}`}
           </p>
-          <ul className="mt-1 grid gap-1 text-xs text-muted-foreground">
-            {conflict.fields.map((field) => (
-              <li key={field.field}>
-                {field.field}
-                <AdminMessage id={": the batch says"} />{" "}
-                {readableValue(field, field.file_value, conflict.currency)}
-                <AdminMessage id={", an edit set"} />{" "}
-                {readableValue(field, field.live_value, conflict.currency)} (
-                {field.set_by}, {formatDate(field.set_at)})
-              </li>
-            ))}
-          </ul>
+          <p className="mt-1 text-xs text-muted-foreground">
+            <AdminMessage id={"Expected revision"} />{" "}
+            {conflict.expected_revision ?? adminText("Omitted")}
+            {" · "}
+            <AdminMessage id={"Current revision"} />{" "}
+            {conflict.current_revision ?? adminText("Absent")}
+          </p>
         </li>
       ))}
     </ul>
   )
-}
-
-function readableValue(
-  field: CatalogFieldConflict,
-  value: unknown,
-  currency: string | null
-): string {
-  if (value === null || value === undefined) return "none"
-  if (
-    (field.field === "unit_amount" || field.field === "trial_unit_amount") &&
-    typeof value === "string" &&
-    currency
-  ) {
-    return formatNativeAmount(value, currency)
-  }
-  if (field.field.endsWith("_hours") && typeof value === "number") {
-    return formatHours(value)
-  }
-  return JSON.stringify(value)
 }

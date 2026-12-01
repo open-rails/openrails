@@ -33,11 +33,30 @@ func accessEnd(start time.Time, hours *int) *time.Time {
 
 // subscriptionAccessEnd preserves the accepted distinction: provider DEFAULT
 // ends at its verified service boundary; an explicit duration remains hourly.
-func subscriptionAccessEnd(sub *models.Subscription, start time.Time) *time.Time {
-	if sub.ProviderAccessDefaultSnapshot {
+// A period whose start no source recorded runs to its end: a duration needs
+// a start.
+func subscriptionAccessEnd(sub *models.Subscription, start *time.Time) *time.Time {
+	if sub.ProviderAccessDefaultSnapshot || start == nil {
 		return sub.CurrentPeriodEndsAt
 	}
-	return accessEnd(start, sub.AccessDurationHoursSnapshot)
+	return accessEnd(*start, sub.AccessDurationHoursSnapshot)
+}
+
+// periodSpan is a period's length: its own when its start is recorded, else
+// its price's cycle; zero when neither is known.
+func periodSpan(sub *models.Subscription, start *time.Time, end time.Time) time.Duration {
+	if start != nil {
+		return end.Sub(*start)
+	}
+	if p := sub.Price; p != nil {
+		if p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0 {
+			return end.Sub(end.AddDate(0, -*p.BillingIntervalMonths, 0))
+		}
+		if p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0 {
+			return time.Duration(*p.BillingIntervalHours) * time.Hour
+		}
+	}
+	return 0
 }
 
 // subscriptionAccess grants the current accepted access window. A provider
@@ -62,6 +81,23 @@ func subscriptionAccessForPeriod(sub *models.Subscription, start time.Time, peri
 	}
 }
 
+// subscriptionAccessFrom is subscriptionAccessForPeriod for a period whose
+// start may be unknown (nil): it is held from when it is granted, an explicit
+// duration, which needs a start, running to the period's end.
+func subscriptionAccessFrom(sub *models.Subscription, start, periodEnd *time.Time) entitlements.PushAccessParams {
+	if start != nil {
+		return subscriptionAccessForPeriod(sub, *start, periodEnd)
+	}
+	p := entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, StartUnknown: true,
+		SourceType: models.AccessSourceSubscription, SourceID: sub.ID.String(), Quantity: sub.Quantity}
+	if sub.ProviderAccessDefaultSnapshot || sub.AccessDurationHoursSnapshot != nil {
+		p.EndsAt = periodEnd
+	} else {
+		p.Indefinite = true
+	}
+	return p
+}
+
 // paidPeriodAccess is the access a change inside a paid period opens at start
 // without paying for a new period: an explicit duration never runs past the
 // period's end. Provider-default and indefinite access keep their meaning.
@@ -76,7 +112,7 @@ func paidPeriodAccess(sub *models.Subscription, start, periodEnd time.Time) enti
 // Renewal grace applies to continuous membership access. A deliberately shorter
 // access window is not extended through an unpaid gap, and a longer or indefinite
 // purchase does not need a billing-boundary grace grant.
-func accessMatchesBillingPeriod(sub *models.Subscription, start, end time.Time) bool {
+func accessMatchesBillingPeriod(sub *models.Subscription, start *time.Time, end time.Time) bool {
 	if sub.ProviderAccessDefaultSnapshot {
 		return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
 	}
@@ -86,5 +122,5 @@ func accessMatchesBillingPeriod(sub *models.Subscription, start, end time.Time) 
 	if sub.CollectionPolicy != models.CollectionPolicyEngine && sub.Price != nil && sub.Price.BillingIntervalHours != nil {
 		return *sub.AccessDurationHoursSnapshot == *sub.Price.BillingIntervalHours
 	}
-	return end.Sub(start) == time.Duration(*sub.AccessDurationHoursSnapshot)*time.Hour
+	return start != nil && end.Sub(*start) == time.Duration(*sub.AccessDurationHoursSnapshot)*time.Hour
 }

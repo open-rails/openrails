@@ -1,0 +1,248 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/stripemock"
+)
+
+// A provider read records what the provider's record shows and leaves the
+// rest unknown: no read floor, cycle or instant stands in for a date the
+// record does not give.
+
+func TestProviderReads(t *testing.T) {
+	t.Run("OR-J60-S03/a-claimed-end-nmi-charged-after-on-a-deleted-schedule-is-not-revived", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-21*claimDay), c.now.Add(7*claimDay))
+		// NMI charged the schedule after the end the book records, then the
+		// schedule was deleted: nothing states a period it is live for.
+		c.p.core.AddScheduleSale(m.schedule, m.start)
+		c.p.core.AddScheduleSale(m.schedule, m.start.Add(14*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, c.now.Add(-claimDay))
+		c.p.core.DeleteSchedule(m.schedule)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, &billing.DeclaredEnd{At: m.end})}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.readAll(t, m)
+
+		kept := c.stored(t, m)
+		require.Equal(t, "canceled", kept.Status, "a deleted schedule is not made live on a computed period")
+		require.NotNil(t, kept.Ended)
+		require.WithinDuration(t, m.end, *kept.Ended, time.Second, "its end stands")
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+	})
+
+	t.Run("OR-J60-S11/a-ccbill-decline-states-no-amount-and-its-attempt-records-none", func(t *testing.T) {
+		a := ccbillWebhookWorld(t, func(w *world) {
+			now := w.clock.Now().UTC()
+			at := now.Truncate(24 * time.Hour).Add(time.Hour)
+			if at.After(now) {
+				at = at.Add(-24 * time.Hour)
+			}
+			w.clock.Advance(at.Sub(now))
+		})
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid := now.Add(24 * time.Hour)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", paid))
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, alice).Status)
+
+		// CCBill declines the rebill: its RenewalFailure names no amount or
+		// currency.
+		a.clock.Advance(ccbillPaidThrough(paid).Add(time.Hour).Sub(a.clock.Now()))
+		const declined = "0912233445566779911"
+		status, body := ccbillNotice(t, a, "RenewalFailure", map[string]any{"subscriptionId": ccbillStored, "transactionId": declined,
+			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionPastDue, onlySubscription(t, a.alpha, alice).Status)
+		var currency, cycleCurrency *string
+		var amount int64
+		var cycleAmount *int64
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.currency, a.amount, c.currency, c.amount FROM "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+" a JOIN "+
+			pgx.Identifier{a.schema, "rebill_cycles"}.Sanitize()+" c ON c.merchant_id = a.merchant_id AND c.id = a.cycle_id WHERE a.merchant_id = $1 AND a.transaction_id = $2",
+			a.alpha.MerchantID().UUID(), declined).Scan(&currency, &amount, &cycleCurrency, &cycleAmount))
+		require.Nil(t, currency, "CCBill states no currency for the decline, so the attempt records none")
+		require.Zero(t, amount, "nor the price's amount")
+		require.NotNil(t, cycleCurrency)
+		require.Equal(t, "USD", *cycleCurrency)
+		require.NotNil(t, cycleAmount)
+		require.EqualValues(t, 10_000_000, *cycleAmount, "the cycle it tried to collect bills the price")
+	})
+}
+
+func TestPSPImportReads(t *testing.T) {
+	only := func(t *testing.T, iw *importWorld, who billing.CustomerID) billing.Subscription {
+		t.Helper()
+		subs := iw.subscriptions(t, who)
+		require.Len(t, subs, 1)
+		return subs[0]
+	}
+
+	t.Run("OR-J60-S06/a-stripe-subscription-that-ended-before-the-history-read-ends-undated-not-at-its-start", func(t *testing.T) {
+		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-200 * 24 * time.Hour) }, "stripe")
+		iw.api = iw.alpha
+		iw.stripe.AddProduct("prod_basic", "Basic")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
+		day := 24 * time.Hour
+		t0 := iw.clock.Now().Truncate(time.Second)
+		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		// Carol paid two months, then went unpaid: Stripe states no end.
+		carol := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
+		at(30 * day)
+		iw.stripe.RenewSubscription(carol, true)
+		at(60 * day)
+		iw.stripe.RenewSubscription(carol, false)
+		at(65 * day)
+		iw.stripe.SetSubscriptionStatus(carol, "unpaid", false)
+		at(150 * day)
+		iw.start(t)
+
+		// The history read begins long after her last charge.
+		since := t0.Add(100 * day)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
+		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		require.NoError(t, err)
+		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		require.NoError(t, err)
+		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
+		requireLanded(t, iw.apply(t, imp.ID)[carol])
+
+		sub := only(t, iw, customerOf(iw.alice))
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.Nil(t, sub.EndedAt, "Stripe states no end: none is dated, least of all its start")
+		require.NotNil(t, sub.CancelType)
+		require.Equal(t, "expired", string(*sub.CancelType), "Stripe states why: its payment failed")
+		require.False(t, iw.entitled(t, customerOf(iw.alice), "member:basic"))
+	})
+
+	t.Run("OR-J60-S08/a-stripe-subscription-recorded-late-keeps-stripes-start-and-announces-nothing", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_gold", "Gold")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		product := tw.stripeProduct(t, "gold", "member:gold")
+		tw.mapStripe(t, product, "stripe-gold", "price_gold")
+		// Bob has paid Stripe for three months; OpenRails first records him
+		// once his customer is linked.
+		start := tw.clock.Now().Add(-61 * 24 * time.Hour).Truncate(time.Second)
+		customer := tw.stripe.AddCustomer(tw.bob.Email, "Bob", nil)
+		sub := tw.stripe.AddSubscription(customer, "pm_bob", "price_gold", 1500, start, start.Add(720*time.Hour))
+		tw.stripe.RenewSubscription(sub, true)
+		tw.stripe.RenewSubscription(sub, true)
+		tw.invoicePaid(t, sub)
+		completedOnce(t, tw.fleet, kindConverge)
+		require.Equal(t, billing.ParkCustomerUnlinked, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).Reason)
+
+		tw.send(t, "checkout.session.completed", stripemock.Object{"id": "cs_link_bob", "object": "checkout.session", "mode": "setup", "status": "complete",
+			"customer": customer, "metadata": map[string]string{"user_id": tw.bob.ID}})
+		completedOnce(t, tw.fleet, kindConverge)
+		subs := tw.subscriptions(t, customerOf(tw.bob))
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].StartedAt)
+		require.True(t, start.Equal(*subs[0].StartedAt), "Stripe's start, not its current period's: %s", subs[0].StartedAt)
+		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:gold"))
+		var started int
+		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+tw.table("eventlog_events")+" WHERE merchant_id = $1 AND source = 'notification' AND subject_id = $2 AND event_type = 'premium_started'",
+			tw.alpha.MerchantID().UUID(), customerOf(tw.bob).UUID().String()).Scan(&started))
+		require.Zero(t, started, "a membership that began months ago is not announced as started")
+	})
+
+	t.Run("OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods", func(t *testing.T) {
+		iw := bootImportWorld(t, "stripe")
+		iw.api = iw.alpha
+		day := 24 * time.Hour
+		iw.stripe.AddProduct("prod_gold", "Gold")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		// Alice has paid Stripe for three months; OpenRails holds her card,
+		// not the subscription.
+		start := iw.clock.Now().Add(-61 * day).Truncate(time.Second)
+		customer := iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil)
+		sub := iw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.Add(720*time.Hour))
+		iw.stripe.RenewSubscription(sub, true)
+		iw.stripe.RenewSubscription(sub, true)
+		iw.start(t)
+		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		require.NoError(t, err)
+		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "stripe-gold", PSP: "stripe", PriceID: "price_gold"})
+		require.NoError(t, err)
+		alice := customerOf(iw.alice)
+		res, err := iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
+			Customers:      []billing.DeclaredCustomer{{Customer: alice}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: alice, Rail: "stripe", RailCustomerRef: customer, RailMethodRef: "pm_alice"}}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Empty(t, iw.subscriptions(t, alice))
+
+		// An enforce pass creates the subscription Stripe bills her for.
+		rt := embedded.Graph(iw.engine).Runtime
+		database, err := producerDB(iw.pool, iw.schema)
+		require.NoError(t, err)
+		psps, err := iw.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		builder := reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
+			NMIClients: rt.NMIClients, Log: slog.Default()}
+		ctx := merchant.WithID(t.Context(), iw.alpha.MerchantID())
+		armed, provider, arming := builder.ArmPSP(ctx, iw.alpha.MerchantID(), psps.Items[0].ID.UUID())
+		require.Equal(t, reconcile.PSPArmed, arming)
+		require.Equal(t, reconcile.ProviderStripe, provider)
+		engine := reconcile.NewEngine(database, embedded.Graph(iw.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderStripe: armed.Fetchers[reconcile.ProviderStripe]}, nil)
+		engine.Now = iw.clock.Now
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			_, err := engine.Run(ctx, reconcile.RunParams{Mode: reconcile.ModeEnforce, Mutations: &reconcile.LocalMutationPolicy{Insert: true}, Providers: []reconcile.Provider{reconcile.ProviderStripe},
+				PSPs: map[reconcile.Provider]reconcile.PSPBinding{reconcile.ProviderStripe: armed.Coverage[reconcile.ProviderStripe].Binding}, Since: start.Add(-day), Until: iw.clock.Now()})
+			return err
+		}))
+		subs := iw.subscriptions(t, alice)
+		require.Len(t, subs, 1, "the pass creates the subscription")
+		require.Equal(t, sub, *subs[0].RailSubscriptionID)
+		require.NotNil(t, subs[0].StartedAt)
+		require.True(t, start.Equal(*subs[0].StartedAt), "Stripe's start, never its current period's: %s", subs[0].StartedAt)
+		require.True(t, iw.entitled(t, alice, "member:gold"))
+	})
+
+	t.Run("OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise", func(t *testing.T) {
+		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-60 * 24 * time.Hour) }, "stripe")
+		iw.api = iw.alpha
+		iw.stripe.AddProduct("prod_basic", "Basic")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
+		day := 24 * time.Hour
+		t0 := iw.clock.Now().Truncate(time.Second)
+		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		// Stripe paused Alice's subscription: a payment method resumes it.
+		paused := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
+		at(30 * day)
+		iw.stripe.SetSubscriptionStatus(paused, "paused", false)
+		at(40 * day)
+		iw.start(t)
+
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		require.NoError(t, err)
+		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		require.NoError(t, err)
+		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
+		requireLanded(t, iw.apply(t, imp.ID)[paused])
+
+		sub := only(t, iw, customerOf(iw.alice))
+		require.NotEqual(t, billing.SubscriptionCanceled, sub.Status, "a pause is not a cancel")
+		require.Nil(t, sub.EndedAt, "Stripe states no end")
+		require.Nil(t, sub.CancelType)
+		for _, m := range mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)) {
+			require.NotEqual(t, "churn", m.Kind, "no churn for a subscription Stripe holds")
+		}
+	})
+}

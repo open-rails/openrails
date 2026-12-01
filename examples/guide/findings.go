@@ -7,10 +7,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// ApproveImport approves what one PSP import proposed, after review.
-func ApproveImport(ctx context.Context, shop *openrails.Client, pull billing.PSPImportID, key string) error {
+// ApprovePSPProposals approves what a read of one PSP proposed, after review.
+func ApprovePSPProposals(ctx context.Context, shop *openrails.Client, psp billing.PSPID, key string) error {
 	// guide:proposals
-	page, err := shop.ListProposals(ctx, billing.ProposalListParams{Pull: pull})
+	page, err := shop.ListProposals(ctx, billing.ProposalListParams{PSPID: psp})
 	if err != nil {
 		return err
 	}

@@ -15,11 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-var (
-	ErrCreditGrantNotFound    = money.ErrCreditGrantNotFound
-	ErrCreditGrantUnavailable = money.ErrCreditGrantUnavailable
-	ErrCreditGrantHeld        = money.ErrCreditGrantHeld
-)
+var ErrCreditGrantNotFound = money.ErrCreditGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
 // maxInvokerBytes its invoker, as credit_grants does.
@@ -74,7 +70,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		}
 		key, err := money.NewIdempotencyKey(money.OpDeposit, item.Source, item.SourceID)
 		if err != nil {
-			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source_id"))
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
 		}
 		sourceID := key.SourceID()
 		if seen[[2]string{item.CustomerID.String(), sourceID}] {
@@ -104,6 +100,10 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 	var refused *money.DepositItemError
 	if errors.As(err, &refused) && errors.Is(refused.Err, money.ErrIdempotencyKeyReused) {
 		return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, refused.Err.Error()).WithParam(apperr.ItemParam(refused.Index, "source_id"))
+	}
+	var invalid *apperr.Error
+	if errors.As(err, &refused) && errors.As(refused.Err, &invalid) && invalid.Param != "" {
+		return nil, invalid.WithParam(apperr.ItemParam(refused.Index, invalid.Param))
 	}
 	if err != nil {
 		return nil, err
@@ -138,28 +138,6 @@ func (s *Service) GetCreditGrant(ctx context.Context, id billing.CreditGrantID) 
 	}
 	defer release()
 	return s.moneyService().GetCreditGrant(ctx, id.UUID())
-}
-
-// RevokeCreditGrant revokes a grant's unspent remainder on actor's behalf,
-// once per idempotencyKey when one is given.
-func (s *Service) RevokeCreditGrant(ctx context.Context, id billing.CreditGrantID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return s.moneyService().RevokeCreditGrant(ctx, id.UUID(), reason, idempotencyKey, actor)
-}
-
-// ReinstateCreditGrant reverses a grant's revocation on actor's behalf, once
-// per idempotencyKey when one is given.
-func (s *Service) ReinstateCreditGrant(ctx context.Context, id billing.CreditGrantID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return s.moneyService().ReinstateCreditGrant(ctx, id.UUID(), reason, idempotencyKey, actor)
 }
 
 // ListBalanceTransactions lists a customer's ledger in one currency, newest

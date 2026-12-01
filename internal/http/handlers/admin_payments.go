@@ -303,7 +303,7 @@ func prepareAdminRefund(ctx context.Context, r *httprequest.Request, txDB *db.DB
 	if err != nil {
 		return nil, err
 	}
-	intent, err := intents.NewStoreGated(txDB, r.State.RateCeiling()).Enqueue(ctx, intents.EnqueueParams{
+	intent, err := intents.NewStore(txDB).Enqueue(ctx, intents.EnqueueParams{
 		MerchantID: mid.UUID(), Provider: provider, IntentType: intentType,
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
@@ -465,7 +465,7 @@ type MyPaymentListQuery struct {
 // ListMyPayments (GET /me/payments) is one page of the caller's payments,
 // newest first.
 func ListMyPayments(r *httprequest.Request) {
-	customer, ok := selfAccountPayer(r)
+	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}

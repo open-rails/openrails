@@ -17,9 +17,7 @@ import (
 )
 
 // catalogMutation serializes catalog changes per merchant. Nested writes share
-// one local transaction and cannot commit early. Unless the write is a
-// document application, which records its own ownership, the edit manager
-// takes every field it changed.
+// one local transaction and cannot commit early. Catalog history shares the transaction.
 func catalogMutation[T any](ctx context.Context, s *Service, fn func(context.Context, *Service) (T, error)) (out T, err error) {
 	return catalogLocked(ctx, s, true, fn)
 }
@@ -121,7 +119,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		}
 		var revisions map[catalogObject]int64
 		if !scoped.catalogApplying {
-			if revisions, err = scoped.recordCatalogEdit(ctx, q, mid.UUID(), scoped.catalogBefore, after); err != nil {
+			if revisions, err = stepUnmovedRevisions(ctx, q, mid.UUID(), scoped.catalogBefore, after, diffCatalogState(scoped.catalogBefore, after)); err != nil {
 				return err
 			}
 		}

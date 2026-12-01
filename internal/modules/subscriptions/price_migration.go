@@ -53,9 +53,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -234,7 +233,7 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 
 func (s *PriceMigrationService) price(ctx context.Context, id billing.PriceID) (*models.Price, error) {
 	price, err := s.prices.GetByPublicID(ctx, id)
-	if db.IsNotFound(err) {
+	if db.IsNotFound(err) || err == nil && price.Metered != nil {
 		return nil, errMigrationPriceNotFound
 	}
 	return price, err
@@ -638,7 +637,7 @@ func (s *PriceMigrationService) Record(ctx context.Context, pending *PendingMigr
 			params.FromProductID, params.FromPriceKey = &plan.product.ID, &plan.key
 		}
 		if pending.Action != nil {
-			// The command's row invoices identical requests: the second finds
+			// The command's row orders identical requests: the second finds
 			// the first's migration. One already ended records nothing.
 			locked, err := q.LockDestructiveAction(ctx, gen.LockDestructiveActionParams{MerchantID: mid.UUID(), ID: pending.Action.ID})
 			if err != nil {
@@ -787,8 +786,12 @@ func (s *PriceMigrationService) reach(ctx context.Context, d *db.DB, run *migrat
 			return errChangeNotScheduled
 		}
 		if c.outcome.Disposition == billing.MigrationBlocked {
-			_, err := d.Gen(ctx).CreateBlockedScheduledChange(ctx, gen.CreateBlockedScheduledChangeParams{
-				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: target.ID,
+			unit, err := PriceUnitMRR(ctx, d.Gen(ctx), sub.MerchantID, target.ID)
+			if err != nil {
+				return err
+			}
+			_, err = d.Gen(ctx).CreateBlockedScheduledChange(ctx, gen.CreateBlockedScheduledChangeParams{
+				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: target.ID, UnitMrr: unit,
 				EffectiveAt: effectiveAt, PriceMigrationID: run.migration, BlockedReason: *c.outcome.Reason,
 			})
 			return err
@@ -920,13 +923,10 @@ func (s *PriceMigrationService) StopWalk(ctx context.Context, args PriceMigratio
 			return err
 		}
 		remedy := "A price migration stopped reaching its subscribers after its page failed every attempt; those it had not reached keep their price. Fix the cause, then migrate them again."
-		row, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
-			SubjectKey: public, Severity: "high", Status: "requires_review", RecommendedAction: &remedy, Evidence: evidence})
+		_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
+			SubjectKey: public, Status: "requires_review", RecommendedAction: &remedy, Evidence: evidence})
 		if err != nil {
 			return err
-		}
-		if err := alertjob.Notify(ctx, d, alertjob.FindingOf(row), s.now()); err != nil && ctx.Err() == nil {
-			s.Log.WarnContext(ctx, "alerting the operator of a stopped price migration failed; the finding stays in the console", logx.Err(err), "price_migration_id", m.ID)
 		}
 		return nil
 	})
@@ -1026,11 +1026,10 @@ func (s *PriceMigrationService) pushStripe(ctx context.Context, sub *models.Subs
 	if deferredPushRequired(change.EffectiveAt, sub) {
 		return fmt.Errorf("stripe_deferred_push_required: effective_at %s is beyond the current period end %s", change.EffectiveAt.UTC().Format(time.RFC3339), sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339))
 	}
-	periodStart := sub.StartedAt
-	if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.IsZero() {
-		periodStart = *sub.CurrentPeriodStartsAt
+	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
+		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
 	}
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, periodStart, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
 }
 
 // applyNow moves the subscription to the target now and marks the change

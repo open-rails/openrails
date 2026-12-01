@@ -2,8 +2,7 @@
 // credit_grants row; every movement of its units is a units-book transfer
 // naming it, and the ledger counts the legs on its balance account, so
 // remaining is units_credited - units_debited. A paid lot's money moves with
-// its units in the general ledger (books.MoveCredit). Revocations and
-// reinstatements are credit_grant_events.
+// its units in the general ledger (books.MoveCredit).
 package credits
 
 import (
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/money/books"
@@ -66,7 +64,7 @@ type Lots struct {
 // New binds a merchant's lots to a query handle and the caller's clock.
 func New(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Lots {
 	clock := func() time.Time { return now().UTC().Truncate(time.Microsecond) }
-	return &Lots{q: q, merchant: merchant, money: ledger.New(q, merchant).SetClock(clock), now: clock, books: books.New(q, merchant)}
+	return &Lots{q: q, merchant: merchant, money: ledger.New(q, merchant), now: clock, books: books.New(q, merchant)}
 }
 
 // DrawLiveAt makes Spend draw the lots that had not lapsed by t in place of
@@ -144,6 +142,11 @@ func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 	if err := l.Materialize(ctx, lot.ID); err != nil {
 		return lot, err
 	}
+	if lot.PaidAmount != nil {
+		if err := books.RequireBooked(ctx, l.q, l.merchant, lot.ID); err != nil {
+			return lot, err
+		}
+	}
 	return l.Get(ctx, lot.ID)
 }
 
@@ -155,17 +158,13 @@ func (l *Lots) Get(ctx context.Context, id uuid.UUID) (gen.BillingCreditGrant, e
 // Remaining is a lot's units left on its balance.
 func Remaining(lot gen.BillingCreditGrant) int64 { return lot.UnitsCredited - lot.UnitsDebited }
 
-// Materialize posts what a lot records and its ledger lacks: the deposit of
-// a lot none of whose units posted, with its price's deferral, or the
-// clawback of a revoked lot's units. Idempotent; run it under the customer's
+// Materialize posts what a lot records and its ledger lacks: the deposit and
+// price deferral of a lot none of whose units posted. Idempotent; run it under the customer's
 // lock.
 func (l *Lots) Materialize(ctx context.Context, id uuid.UUID) error {
 	lot, err := l.Get(ctx, id)
 	if err != nil {
 		return fmt.Errorf("credits: load lot %s: %w", id, err)
-	}
-	if lot.RevokedAt != nil {
-		return l.clawback(ctx, lot)
 	}
 	if lot.UnitsCredited > 0 {
 		return nil
@@ -181,12 +180,6 @@ func (l *Lots) Materialize(ctx context.Context, id uuid.UUID) error {
 	}
 	if err := l.deferPrice(ctx, lot); err != nil {
 		return err
-	}
-	// A lot that lapses is expired by its balance's watch.
-	if lot.ExpiresAt != nil {
-		if err := ledger.WatchLapsingCredit(ctx, l.q, gen.WatchLapsingCreditParams{MerchantID: l.merchant, CustomerID: lot.CustomerID, Currency: lot.Unit, Now: l.now()}); err != nil {
-			return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-		}
 	}
 	return nil
 }
@@ -215,7 +208,7 @@ func (l *Lots) deferPrice(ctx context.Context, lot gen.BillingCreditGrant) error
 
 // Fund defers a bought lot's price from the payment recorded after it: the
 // change a charge paid beyond its invoice. The commit refuses a bought lot left
-// undeferred.
+// undeferred (books.RequireBooked).
 func (l *Lots) Fund(ctx context.Context, id uuid.UUID, payment gen.BillingPayment) error {
 	lot, err := l.Get(ctx, id)
 	if err != nil {
@@ -236,128 +229,6 @@ func (l *Lots) move(ctx context.Context, lot uuid.UUID, kind books.CreditMoveKin
 	})
 }
 
-// Revoke records the lot's revocation, effective asOf (zero is now), and
-// moves its units left to units_revoked and their money to breakage: frozen
-// and reversible, not refunded. What the customer's running charges accrued
-// draws the lot first. actor is who revoked it, "" for none.
-func (l *Lots) Revoke(ctx context.Context, id uuid.UUID, reason, actor string, asOf time.Time) (gen.BillingCreditGrant, error) {
-	lot, err := l.Get(ctx, id)
-	if err != nil {
-		return lot, fmt.Errorf("credits: load lot %s: %w", id, err)
-	}
-	if _, err := l.SettleRunningCharges(ctx, lot.CustomerID, lot.Unit, l.now()); err != nil {
-		return lot, err
-	}
-	if _, err := l.event(ctx, id, "revoke", reason, actor, "", asOf); err != nil {
-		return lot, err
-	}
-	if err := l.Materialize(ctx, id); err != nil {
-		return lot, err
-	}
-	return l.Get(ctx, id)
-}
-
-// ErrLapsed refuses reinstating a lot past its expiry: it would only expire
-// again.
-var ErrLapsed = errors.New("credits: the lot has lapsed")
-
-// Reinstate reverses a lot's revocation: the units it froze return to the
-// balance from units_revoked (credit_reinstate) and their money from breakage
-// to deferral. A lapsed lot is refused (ErrLapsed). actor is who reinstated
-// it, "" for none; key the caller's idempotency key, "" for none.
-func (l *Lots) Reinstate(ctx context.Context, id uuid.UUID, reason, actor, key string) (gen.BillingCreditGrant, error) {
-	lot, err := l.Get(ctx, id)
-	if err != nil {
-		return lot, fmt.Errorf("credits: load lot %s: %w", id, err)
-	}
-	if lot.ExpiresAt != nil && !lot.ExpiresAt.After(l.now()) {
-		return lot, ErrLapsed
-	}
-	event, err := l.event(ctx, id, "reinstate", reason, actor, key, time.Time{})
-	if err != nil {
-		return lot, err
-	}
-	frozen, err := l.q.GetPurchasedCreditRetiredBalance(ctx, gen.GetPurchasedCreditRetiredBalanceParams{MerchantID: l.merchant, CreditGrantID: id})
-	if err != nil {
-		return lot, fmt.Errorf("credits: read lot %s's revoked units: %w", id, err)
-	}
-	if frozen.Revoked > 0 {
-		revoked, err := l.money.EnsureSystemAccount(ctx, ledger.UnitsRevoked, lot.Unit)
-		if err != nil {
-			return lot, err
-		}
-		lotID, customer := lot.ID, lot.CustomerID
-		leg, err := l.money.Apply(ctx, ledger.Transfer{
-			Debit: revoked, Credit: lot.AccountID, Amount: frozen.Revoked, Currency: lot.Unit, Type: ledger.CreditReinstate,
-			Coord:         ledger.Coord{Operation: ledger.OpCreditReinstate, Source: "grant_reinstate", SourceID: event.ID.String()},
-			CreditGrantID: &lotID, Customer: &customer,
-		})
-		if err != nil {
-			return lot, fmt.Errorf("credits: reinstate lot %s: %w", id, err)
-		}
-		if err := l.move(ctx, id, books.CreditReinstated, leg, nil); err != nil {
-			return lot, err
-		}
-	}
-	return l.Get(ctx, id)
-}
-
-// event appends a revocation or reinstatement, effective at (zero is now),
-// under the caller's key ("" for none).
-func (l *Lots) event(ctx context.Context, id uuid.UUID, kind, reason, actor, key string, at time.Time) (gen.BillingCreditGrantEvent, error) {
-	if at.IsZero() {
-		at = l.now()
-	}
-	params := gen.InsertCreditGrantEventParams{MerchantID: l.merchant, CreditGrantID: id, Event: kind, EffectiveAt: at}
-	if reason != "" {
-		params.Reason = &reason
-	}
-	if actor != "" {
-		params.Actor = &actor
-	}
-	if key != "" {
-		params.RequestKey = &key
-	}
-	event, err := l.q.InsertCreditGrantEvent(ctx, params)
-	if err != nil {
-		return event, fmt.Errorf("credits: %s lot %s: %w", kind, id, err)
-	}
-	return event, nil
-}
-
-// clawback moves a revoked lot's units left DR its balance / CR
-// units_revoked, once per revocation at (credit_revoke, grant_revoke, the
-// revocation), and their money to breakage.
-func (l *Lots) clawback(ctx context.Context, lot gen.BillingCreditGrant) error {
-	remaining := Remaining(lot)
-	if remaining <= 0 {
-		return nil
-	}
-	revocation, err := l.q.GetLatestCreditGrantEvent(ctx, gen.GetLatestCreditGrantEventParams{MerchantID: l.merchant, CreditGrantID: lot.ID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("credits: read lot %s's revocation: %w", lot.ID, err)
-	}
-	// A revocation from before the events names its lot.
-	source := lot.ID.String()
-	if err == nil && revocation.Event == "revoke" {
-		source = revocation.ID.String()
-	}
-	revoked, err := l.money.EnsureSystemAccount(ctx, ledger.UnitsRevoked, lot.Unit)
-	if err != nil {
-		return err
-	}
-	id, customer := lot.ID, lot.CustomerID
-	leg, err := l.money.Apply(ctx, ledger.Transfer{
-		Debit: lot.AccountID, Credit: revoked, Amount: remaining, Currency: lot.Unit, Type: ledger.CreditRevoke,
-		Coord:         ledger.Coord{Operation: ledger.OpCreditRevoke, Source: "grant_revoke", SourceID: source},
-		CreditGrantID: &id, Customer: &customer,
-	})
-	if err != nil {
-		return err
-	}
-	return l.move(ctx, lot.ID, books.CreditRevoked, leg, nil)
-}
-
 // SyncRefunding writes what the pending refunds of payment withdrew from the
 // lot it bought, if any: after a refund of it is reserved, released or
 // settled, in that transaction.
@@ -370,12 +241,6 @@ func (l *Lots) SyncRefunding(ctx context.Context, payment uuid.UUID) error {
 // Repair = Materialize.
 func (l *Lots) MissingDeposits(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
 	return l.q.ListCreditLotsMissingDeposit(ctx, gen.ListCreditLotsMissingDepositParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
-}
-
-// UnretractedRevocations are revoked lots with units still on the balance
-// (derive.grant_effect.excess). Repair = Materialize.
-func (l *Lots) UnretractedRevocations(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
-	return l.q.ListRevokedCreditLotsWithUnits(ctx, gen.ListRevokedCreditLotsWithUnitsParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
 }
 
 // RefundingDrifts are purchased lots whose refunding units disagree with

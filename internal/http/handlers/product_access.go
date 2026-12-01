@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -216,11 +215,11 @@ func CreateProductAccess(r *httprequest.Request) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, fmt.Sprintf("note must hold 1 to %d characters", maxGrantNote)).WithParam(param("note")))
 			return
 		}
-		reason := grants.ReasonStaff
+		reason := models.GrantReasonStaff
 		switch item.Reason {
 		case "":
 		case billing.GrantReasonComp, billing.GrantReasonStaff, billing.GrantReasonImport:
-			reason = grants.GrantReason(item.Reason)
+			reason = models.GrantReason(item.Reason)
 		default:
 			r.APIError(api.Coded(billing.CodeInvalidParam, "reason must be comp, staff or import").WithParam(param("reason")))
 			return
@@ -230,7 +229,7 @@ func CreateProductAccess(r *httprequest.Request) {
 		}
 		batch[i] = productaccess.Grant{
 			CustomerID: item.CustomerID.UUID(), ProductID: item.ProductID.UUID(), Hours: item.Hours,
-			Reason: reason, Note: item.Note, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("%s:%d", key, i),
+			Reason: reason, Note: item.Note, Actor: admin.Subject,
 		}
 		if item.EndsAt != nil {
 			end := item.EndsAt.UTC()
@@ -242,7 +241,7 @@ func CreateProductAccess(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInternalError, "product access service unavailable")
 		return
 	}
-	granted, err := svc.GrantProducts(r.Request.Context(), batch)
+	granted, err := svc.GrantProducts(r.Request.Context(), key, batch)
 	if err != nil {
 		writeRefusal(r, err, "failed to grant product access")
 		return
@@ -281,11 +280,7 @@ func RevokeProductAccess(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInternalError, "product access service unavailable")
 		return
 	}
-	var actor string
-	if admin, ok := r.Staff(); ok {
-		actor = admin.Subject
-	}
-	found, err := svc.RevokeProductAccess(r.Request.Context(), id.UUID(), models.AccessRevokeReason(params.Reason), actor)
+	found, err := svc.RevokeProductAccess(r.Request.Context(), id.UUID(), models.AccessRevokeReason(params.Reason))
 	if err != nil {
 		writeRefusal(r, err, "failed to revoke product access")
 		return

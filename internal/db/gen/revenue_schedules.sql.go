@@ -132,7 +132,7 @@ func (q *Queries) GetInvoiceNonCashSettlement(ctx context.Context, arg GetInvoic
 }
 
 const getPurchaseAccessByPayment = `-- name: GetPurchaseAccessByPayment :one
-SELECT id, merchant_id, customer_id, product_id, grant_id, source_type, source_id, payment_id, starts_at, ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND product_id = $3::uuid AND source_type = 'purchase' AND deleted_at IS NULL
 ORDER BY starts_at, id
@@ -154,12 +154,12 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 		&i.MerchantID,
 		&i.CustomerID,
 		&i.ProductID,
-		&i.GrantID,
 		&i.SourceType,
 		&i.SourceID,
 		&i.PaymentID,
 		&i.StartsAt,
 		&i.EndsAt,
+		&i.GrantedEndsAt,
 		&i.RevokedAt,
 		&i.RevokeReason,
 		&i.DeletedAt,
@@ -168,6 +168,10 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Quantity,
+		&i.Actor,
+		&i.GrantReason,
+		&i.Note,
+		&i.Provisional,
 	)
 	return i, err
 }
@@ -433,7 +437,7 @@ func (q *Queries) ListInvoiceApplications(ctx context.Context, arg ListInvoiceAp
 }
 
 const listInvoiceReceipts = `-- name: ListInvoiceReceipts :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.credit_grant_snapshot, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
@@ -490,7 +494,6 @@ func (q *Queries) ListInvoiceReceipts(ctx context.Context, arg ListInvoiceReceip
 			&i.DestructiveRunID,
 			&i.DestructiveRunClass,
 			&i.MoneyMovement,
-			&i.CreditGrantSnapshot,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
 			&i.Quantity,
@@ -546,6 +549,50 @@ func (q *Queries) ListOverappliedPayments(ctx context.Context, merchantID uuid.U
 			&i.Currency,
 			&i.Received,
 			&i.Applied,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProductAccessEnds = `-- name: ListProductAccessEnds :many
+SELECT id, revoked_at, deleted_at, ends_at FROM billing.product_access
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+ORDER BY id
+`
+
+type ListProductAccessEndsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+type ListProductAccessEndsRow struct {
+	ID        uuid.UUID
+	RevokedAt *time.Time
+	DeletedAt *time.Time
+	EndsAt    *time.Time
+}
+
+// Access windows' ends, deleted ones included: what their schedules follow.
+func (q *Queries) ListProductAccessEnds(ctx context.Context, arg ListProductAccessEndsParams) ([]ListProductAccessEndsRow, error) {
+	rows, err := q.db.Query(ctx, listProductAccessEnds, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProductAccessEndsRow
+	for rows.Next() {
+		var i ListProductAccessEndsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RevokedAt,
+			&i.DeletedAt,
+			&i.EndsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -693,15 +740,10 @@ func (q *Queries) ListUnscheduledCreditReleases(ctx context.Context, merchantID 
 }
 
 const listUnscheduledInvoiceLines = `-- name: ListUnscheduledInvoiceLines :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT l.invoice_id, l.id AS invoice_line_id, o.currency, l.amount,
-       (l.source IS NOT DISTINCT FROM 'provider_adjustment')::boolean AS adjustment,
-       COALESCE(o.created_at < s.at AND o.completed_at < s.at, true)::boolean AS before_books
+       (l.source IS NOT DISTINCT FROM 'provider_adjustment')::boolean AS adjustment
 FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
-CROSS JOIN started s
 LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 WHERE l.merchant_id = $1::uuid AND o.status = 'complete' AND o.origin <> 'usage' AND o.total > 0 AND l.amount > 0
   AND (l.credit_grant IS NULL OR l.credit_grant = 'null'::jsonb)
@@ -716,13 +758,10 @@ type ListUnscheduledInvoiceLinesRow struct {
 	Currency      string
 	Amount        int64
 	Adjustment    bool
-	BeforeBooks   bool
 }
 
-// A completed bill's line that sells revenue (not credit or usage) but has no
-// revenue schedule: a provider's tax and shipping line among them, which is
-// never scheduled. before_books is a line whose invoice was made and completed
-// before the merchant's books started.
+// A completed revenue line with no revenue schedule. A provider's tax and
+// shipping line is included for the caller to report as an adjustment.
 func (q *Queries) ListUnscheduledInvoiceLines(ctx context.Context, merchantID uuid.UUID) ([]ListUnscheduledInvoiceLinesRow, error) {
 	rows, err := q.db.Query(ctx, listUnscheduledInvoiceLines, merchantID)
 	if err != nil {
@@ -738,7 +777,6 @@ func (q *Queries) ListUnscheduledInvoiceLines(ctx context.Context, merchantID uu
 			&i.Currency,
 			&i.Amount,
 			&i.Adjustment,
-			&i.BeforeBooks,
 		); err != nil {
 			return nil, err
 		}
@@ -825,13 +863,14 @@ func (q *Queries) PaymentBookedCash(ctx context.Context, arg PaymentBookedCashPa
 	return booked, err
 }
 
-const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :execrows
+const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :many
 UPDATE billing.reconciliation_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = $1::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND evidence->>'run_id' = $2::text
+   AND cause_key = $2::text
    AND status IN ('reconcile_required', 'requires_review')
+RETURNING id
 `
 
 type ResolvePrunedBooksFindingsParams struct {
@@ -840,12 +879,24 @@ type ResolvePrunedBooksFindingsParams struct {
 }
 
 // A prune undone: the books' findings it raised close.
-func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
+func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const revenueRecognitionDueBefore = `-- name: RevenueRecognitionDueBefore :one
@@ -919,4 +970,60 @@ func (q *Queries) SubscriptionHasLiveSchedules(ctx context.Context, arg Subscrip
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const syncAccessScheduleEnds = `-- name: SyncAccessScheduleEnds :exec
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN CASE WHEN $1::timestamptz < s.service_ends_at THEN GREATEST($1::timestamptz, s.service_starts_at) END
+        ELSE GREATEST($1::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST($1::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = $2::uuid AND s.product_access_id = $3::uuid
+  AND (s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND $1::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR $1::timestamptz < s.ended_at))
+`
+
+type SyncAccessScheduleEndsParams struct {
+	Ended           *time.Time
+	MerchantID      uuid.UUID
+	ProductAccessID uuid.UUID
+}
+
+// SyncSubscriptionScheduleEnds for a product access's schedules.
+func (q *Queries) SyncAccessScheduleEnds(ctx context.Context, arg SyncAccessScheduleEndsParams) error {
+	_, err := q.db.Exec(ctx, syncAccessScheduleEnds, arg.Ended, arg.MerchantID, arg.ProductAccessID)
+	return err
+}
+
+const syncSubscriptionScheduleEnds = `-- name: SyncSubscriptionScheduleEnds :exec
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN CASE WHEN $1::timestamptz < s.service_ends_at THEN GREATEST($1::timestamptz, s.service_starts_at) END
+        ELSE GREATEST($1::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST($1::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = $2::uuid AND s.subscription_id = $3::uuid
+  AND (s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND $1::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR $1::timestamptz < s.ended_at))
+`
+
+type SyncSubscriptionScheduleEndsParams struct {
+	Ended          *time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A subscription's schedules follow its end (books.SyncSubscriptionEnds): one
+// ended later or not at all is reopened, due at its old end; one it ends
+// before its service's end ends there, due then.
+func (q *Queries) SyncSubscriptionScheduleEnds(ctx context.Context, arg SyncSubscriptionScheduleEndsParams) error {
+	_, err := q.db.Exec(ctx, syncSubscriptionScheduleEnds, arg.Ended, arg.MerchantID, arg.SubscriptionID)
+	return err
 }

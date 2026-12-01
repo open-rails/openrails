@@ -36,8 +36,13 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 		cancel()
 		return nil, nil, nil, err
 	}
-	// Mapping a provider price wakes the subscriptions parked on it.
-	bindParkWakes(ctx, cfg, database)
+	// A mapped provider price wakes the subscriptions parked on it, and a
+	// billing fact queues its customer message, each in the change's
+	// transaction.
+	if err := bindRiverProducer(ctx, cfg, database); err != nil {
+		cancel()
+		return nil, nil, nil, err
+	}
 	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), MoneyService: money.NewMoneyService(database), EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
 	rt.StripeClients = stripeapi.NewFactory(nil, controls.View{DB: database})
 	cleanup := func() {
@@ -69,7 +74,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	// first cranker only when the merchant's write posture is full; otherwise
 	// it can resolve the crankers but never sign. It never builds a
 	// subscription lifecycle, poller or workers.
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(cfg), opened.SolanaTransit, app.CrankerPins{DB: database})
+	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(cfg), opened.SolanaTransit, app.CrankerPins{DB: database}, controls.View{DB: database})
 	if err != nil {
 		return fail(err)
 	}

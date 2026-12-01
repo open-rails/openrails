@@ -182,7 +182,7 @@ type ClickHouseConnection struct {
 
 // SMTPConfig is the email_smtp section (EMAIL_SMTP_HOST, …), the same names
 // every app uses; an empty host sends no email. From is one RFC 5322
-// mailbox: "Shop <noreply@shop.example>".
+// mailbox: "Shop <support@shop.example>".
 type SMTPConfig struct {
 	// Host is the SMTP server; empty sends no email.
 	Host string `yaml:"host"`

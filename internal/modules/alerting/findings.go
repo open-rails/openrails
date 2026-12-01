@@ -1,72 +1,55 @@
-// Reconciliation findings produce durable, deduplicated alert deliveries.
+// A finding's episode alerts once, with a digest of the records its cause
+// affects; the alert sweep (alertjob.SettleDue) queues it.
 package alerting
 
 import (
-	"context"
 	"fmt"
-	"time"
+	"strings"
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
-var _ reconcile.FindingNotifier = (*Service)(nil)
-
-// NotifyFinding is called by both reconcile engines after persisting a finding.
-// Only requires_review findings notify: one the engine can enforce stays
-// reconcile_required and self-heals, so notifying on severity alone would page
-// for problems already fixed. Low-severity findings stay in the console.
-//
-// A set NotifiedAt blocks re-firing unless severity strictly escalates; every
-// resolution clears it, so a reopened finding notifies again.
-func (s *Service) NotifyFinding(ctx context.Context, rec reconcile.FindingRecord) error {
-	return notifyFinding(ctx, s.db, rec, s.now())
-}
-
-// notifyFinding claims rec's notification episode at now and queues its alert
-// in one transaction.
-func notifyFinding(ctx context.Context, database *db.DB, rec reconcile.FindingRecord, now time.Time) error {
-	return alertjob.Notify(ctx, database, alertjob.Finding{ID: rec.ID, Status: string(rec.Status), Severity: string(rec.Severity), Quiet: rec.Quiet(),
-		NotifiedAt: rec.NotifiedAt, NotifiedSeverity: rec.NotifiedSeverity}, now)
-}
-
-// findingAlert is rec's alert, fired when its episode was claimed.
-func (s *Service) findingAlert(rec reconcile.FindingRecord, firedAt time.Time) Alert {
+// findingAlert is the alert of row's episode, naming the first of the records
+// its cause affects.
+func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest findingDigest) Alert {
 	return Alert{
-		Severity:      findingAlertSeverity(rec.Severity),
-		Title:         findingTitle(rec),
-		Summary:       findingSummary(rec),
-		DashboardLink: s.findingLink(rec.ID),
-		FiredAt:       firedAt,
+		Severity:      Severity(row.Severity),
+		Title:         findingTitle(row, digest),
+		Summary:       findingSummary(row, digest),
+		DashboardLink: s.findingLink(row.ID),
+		FiredAt:       row.OpenedAt,
 	}
 }
 
-// findingAlertSeverity maps a reconcile finding severity onto the coarser
-// alerting channel-routing severity (critical/high -> critical fans out to
-// email; medium/low -> warning).
-func findingAlertSeverity(sev reconcile.Severity) Severity {
-	if sev == reconcile.SeverityCritical || sev == reconcile.SeverityHigh {
-		return SeverityCritical
+func findingTitle(row gen.BillingReconciliationFinding, digest findingDigest) string {
+	label := findings.LabelOf(row.FindingType)
+	if digest.total > 1 {
+		return fmt.Sprintf("%s: %d affected", label, digest.total)
 	}
-	return SeverityWarning
+	return label
 }
 
-func findingTitle(rec reconcile.FindingRecord) string {
-	return fmt.Sprintf("Reconciliation review needed: %s", rec.Type)
-}
-
-func findingSummary(rec reconcile.FindingRecord) string {
-	msg := fmt.Sprintf("%s finding on %s requires review", rec.Type, rec.SubjectKey)
-	if rec.RecommendedAction != "" {
-		msg += ": " + rec.RecommendedAction
+func findingSummary(row gen.BillingReconciliationFinding, digest findingDigest) string {
+	var b strings.Builder
+	b.WriteString(findings.LabelOf(row.FindingType))
+	if row.RecommendedAction != nil && *row.RecommendedAction != "" {
+		b.WriteString(". ")
+		b.WriteString(*row.RecommendedAction)
 	}
-	return msg
+	if len(digest.first) > 0 {
+		fmt.Fprintf(&b, "\nAffected (%d): %s", digest.total, strings.Join(digest.first, ", "))
+		if more := digest.total - int64(len(digest.first)); more > 0 {
+			fmt.Fprintf(&b, " and %d more", more)
+		}
+	}
+	fmt.Fprintf(&b, "\nFinding type: %s", row.FindingType)
+	return b.String()
 }
 
-// findingLink links to the retained console findings view.
+// findingLink links to the finding on the console's issues page.
 func (s *Service) findingLink(id uuid.UUID) string {
 	return s.opsLink("finding=" + id.String())
 }

@@ -27,9 +27,6 @@ type localIndex struct {
 	pmByRailCustomerRef map[string]*LocalPaymentMethod
 	pmByID              map[uuid.UUID]*LocalPaymentMethod
 	prices              []LocalPrice
-	// attributed: provider transaction to the subscription a declared book
-	// named for it.
-	attributed map[string]uuid.UUID
 }
 
 func buildLocalIndex(local *LocalState) *localIndex {
@@ -40,7 +37,6 @@ func buildLocalIndex(local *LocalState) *localIndex {
 		bySubject:           map[uuid.UUID][]*LocalSubscription{},
 		pmByRailCustomerRef: map[string]*LocalPaymentMethod{},
 		pmByID:              map[uuid.UUID]*LocalPaymentMethod{},
-		attributed:          local.Attributions,
 	}
 	for i := range local.Subscriptions {
 		s := &local.Subscriptions[i]
@@ -222,12 +218,6 @@ func (c *correlator) subForTxn(provider Provider, t *RemoteTransaction) (sub *Lo
 	if t.StripeBill != nil {
 		if s := c.local.byPSID[t.StripeBill.SubscriptionID]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
 			return s, "verified_invoice", false
-		}
-	}
-	// A declared book named this exact provider transaction's subscription.
-	if id, ok := c.local.attributed[t.TransactionID]; ok {
-		if s := c.local.byID[id]; s != nil && s.CollectionPolicy != models.CollectionPolicyEngine && s.RailSubscriptionID != "" {
-			return s, "declared_attribution", false
 		}
 	}
 	if provider == ProviderNMI {
@@ -456,6 +446,9 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 	if t.Currency != "" {
 		ev["currency"] = t.Currency
 	}
+	if t.AccountingCurrency != "" {
+		ev["accounting_currency"] = t.AccountingCurrency
+	}
 	if t.DeclineReason != "" {
 		ev["decline_reason"] = t.DeclineReason
 	}
@@ -463,8 +456,8 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 }
 
 // txnCurrency is the currency a remote transaction is recorded in: the
-// provider's when it reports one, else the matched local record's (CCBill
-// DataLink reports none). inherited marks the borrow for the row's provenance.
+// provider's when it reports one, else the matched local record's. minorIn
+// checks any accounting currency before an inherited amount can be recorded.
 func txnCurrency(t *RemoteTransaction, local string) (currency string, inherited bool) {
 	if c := moneyutil.NormalizeCurrency(t.Currency); c != "" {
 		return c, false
@@ -541,7 +534,7 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 		findings = append(findings, diffDuplicates(provider, idx, ridx)...)
 	}
 	if caps.Transactions {
-		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.changes)...)
+		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.changes, opts.Materialize)...)
 	}
 	if caps.Vault {
 		findings = append(findings, diffPaymentMethods(provider, local, ridx, traits)...)
@@ -745,12 +738,16 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		CustomerEmail:      strings.TrimSpace(r.Email),
 		IdentityVia:        identityVia,
 	}
-	if r.LastBilledAt != nil {
-		action.StartedAt = r.LastBilledAt
-		// subscriptions_valid_period_check: only carry the period start when it precedes the end.
-		if r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt) {
-			action.PeriodStartsAt = r.LastBilledAt
-		}
+	// The start is the provider's own statement of it; the current period's
+	// start (Stripe's) is no start. Without one it is the earliest evidence.
+	if r.StartedAt != nil {
+		action.StartedAt, action.StartStated = r.StartedAt.UTC(), true
+	} else {
+		action.StartedAt = remoteEarliest(snap, r)
+	}
+	// subscriptions_valid_period_check: only carry the period start when it precedes the end.
+	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {
+		action.PeriodStartsAt = r.LastBilledAt
 	}
 	if t := latestChargeForRemoteSub(snap, r); t != nil {
 		currency, inherited := txnCurrency(t, link.price.Currency)
@@ -773,9 +770,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 					"provider":              string(provider),
 				},
 			}
-			if inherited {
-				action.Backfill.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-			}
+			t.recordCurrencyProvenance(action.Backfill.Metadata, inherited, "inherited_from_subscription_price")
 		}
 	}
 
@@ -854,6 +849,30 @@ func resolvePS1Plan(r *RemoteSubscription, planIdx map[string][]planLink) (planL
 // matching vault/customer breadcrumb).
 func latestChargeForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) *RemoteTransaction {
 	var best *RemoteTransaction
+	for _, t := range chargesForRemoteSub(snap, r) {
+		if best == nil || t.OccurredAt.After(best.OccurredAt) {
+			best = t
+		}
+	}
+	return best
+}
+
+// remoteEarliest is the earliest evidence a remote subscription had begun:
+// its earliest approved charge in the read, else the read itself.
+func remoteEarliest(snap *RemoteSnapshot, r *RemoteSubscription) time.Time {
+	at := snap.FetchedAt.UTC()
+	for _, t := range chargesForRemoteSub(snap, r) {
+		if t.OccurredAt.Before(at) {
+			at = t.OccurredAt.UTC()
+		}
+	}
+	return at
+}
+
+// chargesForRemoteSub are the read's approved charges of a remote
+// subscription: those naming it, else those of its sole customer.
+func chargesForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) []*RemoteTransaction {
+	var out []*RemoteTransaction
 	for i := range snap.Transactions {
 		t := &snap.Transactions[i]
 		if t.Type != TransactionTypeSale || !t.Success || t.TransactionID == "" || !t.positive() {
@@ -878,14 +897,11 @@ func latestChargeForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) *Remo
 			bc := decodeBreadcrumbs(t.Raw)
 			matched = bc.CustomerVaultID == r.CustomerID || bc.Customer == r.CustomerID
 		}
-		if !matched {
-			continue
-		}
-		if best == nil || t.OccurredAt.After(best.OccurredAt) {
-			best = t
+		if matched {
+			out = append(out, t)
 		}
 	}
-	return best
+	return out
 }
 
 // perSubscriptionSnapshot narrows a bulk snapshot to one subscription's
@@ -944,6 +960,15 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 
 	localLive := opts.live(s)
 	remoteDead := r.Status == SubscriptionStatusCanceled || r.Status == SubscriptionStatusExpired
+	if !localLive && s.Status == string(models.StatusUnverified) {
+		// An unverified row awaits its provider and is never ended: the
+		// provider's own end decides it, as a read of it does; a live record
+		// leaves it to its read.
+		if !remoteDead {
+			return nil
+		}
+		localLive = true
+	}
 
 	switch {
 	case localLive && remoteDead:
@@ -1225,7 +1250,7 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
-func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, changes *changeBuilder) []Finding {
+func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, changes *changeBuilder, materialize bool) []Finding {
 	caps := snap.Capabilities
 	var findings []Finding
 
@@ -1286,7 +1311,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !t.positive() {
 				continue
 			}
-			findings = append(findings, makePS4(provider, t, corr, now, changes)...)
+			findings = append(findings, makePS4(provider, t, corr, now, changes, materialize)...)
 
 		case TransactionTypeRefund:
 			if !caps.Refunds || !t.Success || t.TransactionID == "" {
@@ -1322,7 +1347,7 @@ func chargedAfterCancel(status, cancelType string, canceledAt *time.Time, at tim
 	return false
 }
 
-func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, changes *changeBuilder) []Finding {
+func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, changes *changeBuilder, materialize bool) []Finding {
 	sub, how, ambiguous := corr.subForTxn(provider, t)
 	f := Finding{
 		Provider:       provider,
@@ -1384,33 +1409,28 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		if remote := corr.remote.subByPSID[sub.RailSubscriptionID]; action.NextBillingAt == nil && remote != nil {
 			action.NextBillingAt = remote.NextBillingAt
 		}
-		if inherited {
-			action.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-		}
-		var afterCancel *Finding
+		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
 		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
-			f.RecommendedAction += "; the charge landed after the subscription was canceled: its refund is a proposal of its own"
-			afterCancel = &Finding{
-				Provider: provider, Type: FindingChargeAfterCancel, SubjectKey: t.TransactionID,
-				Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true,
-				LocalEvidence: localSubEvidence(sub), RemoteEvidence: remoteTxnEvidence(t),
-				RecommendedAction: "the rail charged this subscription after it was canceled; approving queues the charge's full refund once the charge is recorded",
+			// A charge this pass does not record waits for a person, and
+			// alerts; a recorded one raises its refund proposal (BackfillPayment).
+			if !materialize {
+				f.Status = FindingStatusRequiresReview
 			}
-			if changes != nil {
-				afterCancel.Change = changes.refundAfterCancel(afterCancel, sub, action)
-			}
+			f.RecommendedAction += "; the charge landed after the subscription was canceled: its refund is a proposal of its own once it is recorded"
 		}
 		// Restore the paid access promise independently of its billing cadence;
 		// a provider default without its verified service end grants nothing.
 		if sub.IsLive() && (!sub.ProviderAccessDefaultSnapshot || sub.CurrentPeriodEndsAt != nil) {
-			start := sub.StartedAt
-			if start.IsZero() {
-				start = t.OccurredAt
-			}
-			if sub.CurrentPeriodStartsAt != nil {
+			// From the period's start; a period of unknown start, from the
+			// charge that paid it, never from the subscription's start.
+			start := t.OccurredAt
+			switch {
+			case sub.CurrentPeriodStartsAt != nil:
 				start = *sub.CurrentPeriodStartsAt
+			case sub.CurrentPeriodEndsAt == nil && sub.StartedAt != nil:
+				start = *sub.StartedAt
 			}
 			var accessEnd *time.Time
 			if sub.ProviderAccessDefaultSnapshot {
@@ -1423,15 +1443,12 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 				SubscriptionID: sub.ID,
 				CustomerID:     sub.CustomerID,
 				ProductID:      sub.ProductID,
-				StartsAt:       start,
+				StartsAt:       &start,
 				EndsAt:         accessEnd,
 			}
 			f.RecommendedAction += "; missing subscription access is restored from the accepted access duration"
 		}
 		f.Apply = &ApplyAction{BackfillPayment: action}
-		if afterCancel != nil {
-			return []Finding{f, *afterCancel}
-		}
 	}
 	return []Finding{f}
 }
@@ -1638,9 +1655,7 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 			"provider":                  string(provider),
 		},
 	}
-	if inherited {
-		action.Metadata["currency_provenance"] = "inherited_from_refunded_payment"
-	}
+	t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_refunded_payment")
 	if sub := original.SubscriptionID; sub != nil {
 		if s, ok := corr.local.byID[*sub]; ok && s.PriceID != nil {
 			action.PriceID = *s.PriceID

@@ -28,8 +28,9 @@ import (
 // root. A merchant IS a merchant group; a customer group is explicit hosted
 // portal membership, keyed by the customer's user id. Every permission the
 // server checks is registered here, because AuthKit refuses a check on an
-// unregistered one. A merchant defines its own roles from its persona's
-// permissions (CustomRoles): least privilege for a program's API key.
+// unregistered one. A person holds one of the preset roles
+// (billing.TeamRoles) or the owner's; a restricted API key may hold a custom
+// role made from the persona's permissions (CustomRoles) over the API.
 var (
 	Roles           = authkit.NewRoles()
 	merchantPersona = Roles.Persona(billing.MerchantGroupPersona, authkit.APIKeys, authkit.RemoteApplications, authkit.CustomRoles, authkit.OAuthClients)
@@ -42,17 +43,20 @@ var (
 	MerchantOwner = merchantPersona.Owner
 	CustomerOwner = customerPersona.Owner
 
-	// MerchantSupport reads and acts on customers' billing; the merchant's
-	// configuration is the owner's.
-	MerchantSupport = merchantRole("support", supportGrants...)
-	// MerchantViewer is read-only: finance, audit, analysts and LLM agents.
-	MerchantViewer = merchantRole("viewer", viewerGrants...)
+	// merchantPresets are the preset roles, most access first.
+	merchantPresets = func() []iam.Role {
+		var out []iam.Role
+		for _, preset := range billing.TeamRoles() {
+			out = append(out, teamRole(preset))
+		}
+		return out
+	}()
 
 	// Bounded platform-operator roles (#721) for the cross-merchant directory.
 	// The root owner holds root:* and covers both.
 	RootMerchantDirectoryViewer = Roles.Root.Role("merchant-directory-viewer", declared(billing.RootMerchantsRead))
 	RootMerchantDirectoryAdmin  = Roles.Root.Role("merchant-directory-admin",
-		declared(billing.RootMerchantsRead), declared(billing.RootMerchantsDelete), declared(billing.RootMerchantsRestore))
+		declared(billing.RootMerchantsRead), declared(billing.RootMerchantsCreate), declared(billing.RootMerchantsDelete), declared(billing.RootMerchantsRestore))
 )
 
 // catalogPerms registers every OpenRails permission, each on its persona:
@@ -62,7 +66,7 @@ var (
 var catalogPerms = func() map[billing.Permission]iam.Perm {
 	out := map[billing.Permission]iam.Perm{}
 	for _, perm := range append(billing.Permissions(),
-		billing.RootMerchantsRead, billing.RootMerchantsDelete, billing.RootMerchantsRestore,
+		billing.RootMerchantsRead, billing.RootMerchantsCreate, billing.RootMerchantsDelete, billing.RootMerchantsRestore,
 		billing.RootWorkerHealthRead) {
 		persona := Roles.Root.PersonaDef
 		if perm.Persona() == billing.MerchantGroupPersona {
@@ -78,27 +82,29 @@ func declared(perm billing.Permission) iam.Perm { return catalogPerms[perm] }
 // APIKeyPrefix is the fixed OpenRails API-key marker.
 const APIKeyPrefix = "openrails"
 
-var (
-	supportGrants = []billing.Permission{billing.MerchantCustomerRead, billing.MerchantCustomerManage}
-	viewerGrants  = []billing.Permission{billing.MerchantCustomerRead, billing.MerchantCatalogRead, billing.MerchantConfigRead, billing.MerchantMetricsRead, billing.MerchantUsageRead}
-)
-
-func merchantRole(name string, perms ...billing.Permission) iam.Role {
-	grants := make([]iam.Grant, 0, len(perms))
-	for _, perm := range perms {
+// teamRole declares a preset: its OpenRails permissions and AuthKit's own
+// team permissions (merchant:members:read, …).
+func teamRole(preset billing.TeamRole) iam.Role {
+	grants := make([]iam.Grant, 0, len(preset.Permissions)+len(preset.Team))
+	for _, perm := range preset.Permissions {
 		grants = append(grants, declared(perm))
 	}
-	return merchantPersona.Role(name, grants...)
+	for _, perm := range preset.Team {
+		for _, builtIn := range merchantPersona.Declare(MerchantType.String() + ":" + perm) {
+			grants = append(grants, builtIn)
+		}
+	}
+	return merchantPersona.Role(preset.Name, grants...)
 }
 
-// MerchantRoles are the roles a teammate or merchant API key may hold, least
-// privilege first.
+// MerchantRoles are the roles a teammate or merchant API key may hold: the
+// owner, then the presets, most access first.
 func MerchantRoles() []iam.Role {
-	return []iam.Role{MerchantViewer, MerchantSupport, MerchantOwner}
+	return append([]iam.Role{MerchantOwner}, merchantPresets...)
 }
 
 // MerchantRole resolves a bare merchant role name from the wire: a declared
-// role ("viewer") or a merchant's custom role ("custom-storefront"), which
+// role ("analyst") or a merchant's custom role ("custom-storefront"), which
 // AuthKit finds in the merchant's group where it is used.
 func MerchantRole(name string) (iam.Role, bool) {
 	name = strings.ToLower(strings.TrimSpace(name))

@@ -101,15 +101,18 @@ func catalogHistory(before, after catalogState, revisions map[catalogObject]int6
 
 // priceMove is a price key's move when the mutation moved it: to another of
 // its versions, to one after naming none, or to none after naming one, which
-// the move names. A key names its current version unless that version or its
-// product is archived, or the version is deleted.
+// the move names. A key names its live version. The product must also be live
+// for its fixed prices to be available for sale.
 func priceMove(obj catalogObject, before, after catalogState) (history.Move, bool) {
 	if obj.kind != billing.CatalogObjectPrice {
 		return history.Move{}, false
 	}
 	named := func(state catalogState) *catalogObjectState {
 		s, product := state[obj], state[productObject(obj.key)]
-		if s == nil || string(s.fields["archived"]) != "false" || product == nil || string(product.fields["archived"]) != "false" {
+		if s == nil || string(s.fields["archived"]) != "false" || product == nil {
+			return nil
+		}
+		if string(s.fields["kind"]) == `"fixed"` && string(product.fields["archived"]) != "false" {
 			return nil
 		}
 		return s

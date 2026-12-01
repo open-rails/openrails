@@ -29,12 +29,18 @@ UPDATE billing.merchants
 RETURNING id, slug, status, created_at, updated_at, deleted_at;
 
 -- name: RestorePlatformMerchant :one
-UPDATE billing.merchants
+-- A retired merchant, or one whose rows a purge removed, stays deleted.
+UPDATE billing.merchants m
    SET status     = 'active',
        deleted_at = NULL,
        updated_at = current_timestamp
- WHERE id = $1
-RETURNING id, slug, status, created_at, updated_at, deleted_at;
+ WHERE m.id = $1 AND m.retired_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
+                   WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
+RETURNING m.id, m.slug, m.status, m.created_at, m.updated_at, m.deleted_at;
+
+-- name: MerchantExists :one
+SELECT EXISTS (SELECT 1 FROM billing.merchants WHERE id = $1);
 
 -- Per-merchant list-view enrichment. Runs under a MerchantTx per directory
 -- row: psps + payments are merchant-owned, so the directory page loops cheap

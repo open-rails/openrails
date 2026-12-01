@@ -38,9 +38,8 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/fx"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -80,9 +79,6 @@ const (
 	// riverPSPImportQueueMaxWorkers bounds the PSP pulls one fleet runs at
 	// once: after an upgrade every PSP of every merchant pulls.
 	riverPSPImportQueueMaxWorkers = 2
-	// riverNMIHistoryQueueMaxWorkers: one hourly history job, which reads its
-	// due PSPs in turn.
-	riverNMIHistoryQueueMaxWorkers = 1
 	// leaseConns sizes the separate pool that renews leases, copied from
 	// Deps.Postgres's configuration: count it in max_connections.
 	leaseConns = 4
@@ -261,11 +257,13 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		return nil, err
 	}
 
-	// Who customers are: the host's directory in process, else the kept copy.
-	var directory identity.Directory = identity.Kept{DB: database}
+	// Who customers are: the host's directory in process, with the kept copy
+	// behind it for the customers it does not name; else the kept copy alone.
+	kept := identity.Kept{DB: database}
+	var directory identity.Directory = kept
 	hostUserInfo := overrides != nil && overrides.UserInfo != nil
 	if hostUserInfo {
-		directory = identity.Live{Lookup: overrides.UserInfo, DB: database}
+		directory = identity.Layered{Live: identity.Live{Lookup: overrides.UserInfo, DB: database}, Kept: kept}
 	}
 	customers := &identity.Customers{Directory: directory}
 	// Leases renew on their own connections (idempotency claims, the billing
@@ -288,6 +286,13 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	serviceInstances, err := createServices(database, leaseDB, cfg, railConfigs, collectionResolver, solanaRPCResolver, fxRates, clock, solanaPriceProvider, customers, stripeClients)
 	if err != nil {
 		return nil, err
+	}
+	// MRR and revenue-runoff reads are cached for a minute, in Redis when
+	// configured.
+	if nilRedis(redisClient) {
+		serviceInstances.MetricsService.Cache(nil, clock.Now)
+	} else {
+		serviceInstances.MetricsService.Cache(redisClient, clock.Now)
 	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
 
@@ -355,7 +360,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		FXProvider:               serviceInstances.FXProvider,
 		FXRates:                  serviceInstances.FXRates,
 
-		UserSubscriptionService:      serviceInstances.UserSubscriptionService,
+		CustomerSubscriptionService:  serviceInstances.CustomerSubscriptionService,
 		AdminSubscriptionService:     serviceInstances.AdminSubscriptionService,
 		PriceMigrationService:        serviceInstances.PriceMigrationService,
 		EmailSender:                  sender,
@@ -381,7 +386,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 
 	runtime.Disputes = disputes.New(database, clock)
-	runtime.Disputes.Notifier, runtime.Disputes.Log = alertService, logger
+	runtime.Disputes.Log = logger
 	runtime.Disputes.Limits = runtime.disputeRatioLimit
 	if serviceInstances.WebhookDispatcher != nil {
 		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes
@@ -461,7 +466,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// nmi_delete_subscription intent and its River job in one transaction; the
 	// job runs it. Two instances of the one mechanism, differing only in
 	// origin:
-	//   - user-origin for user-asked cancellations (UserSubscriptionService):
+	//   - user-origin for user-asked cancellations (CustomerSubscriptionService):
 	//     reactive completion, executes under a limited write posture;
 	//   - system-origin for dunning exhaustion (the lifecycle service shared
 	//     by the webhook handlers, and Runtime.DeferredDeletes threaded into
@@ -469,29 +474,25 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	//     full write posture. The window-expiry path no longer deletes inline — every
 	//     terminal cancellation funnels through the one ledger, so no
 	//     double-delete is possible.
-	// #732: every destructive cancel passes the rate ceiling before its
-	// write-ahead intent is created — user/admin on the deployment-wide
-	// anti-credential-compromise ceilings, system on the per-merchant automation
-	// ceiling (or#842: the system scheduler used to pass nil, so the paths that
-	// queue the most irreversible work were the only ungated ones).
-	rateCeiling := runtime.RateCeiling()
-	userDeferredDeletes := newProviderCancelScheduler(database, rateCeiling, intents.OriginUser,
+	// Every irreversible provider write passes the destructive-action breaker
+	// at execution.
+	userDeferredDeletes := newProviderCancelScheduler(database, intents.OriginUser,
 		"user cancellation; the provider schedule must stop billing")
-	systemDeferredDeletes := newProviderCancelScheduler(database, rateCeiling, intents.OriginSystem,
+	systemDeferredDeletes := newProviderCancelScheduler(database, intents.OriginSystem,
 		"terminal lifecycle outcome; the provider schedule must stop billing")
 	runtime.DeferredDeletes = systemDeferredDeletes
-	if runtime.UserSubscriptionService != nil {
-		runtime.UserSubscriptionService.SetProviderCancelScheduler(userDeferredDeletes)
+	if runtime.CustomerSubscriptionService != nil {
+		runtime.CustomerSubscriptionService.SetProviderCancelScheduler(userDeferredDeletes)
+		runtime.CustomerSubscriptionService.Breaker = runtime.DestructiveAdmissions
 	}
 	if runtime.SubscriptionLifecycleService != nil {
 		runtime.SubscriptionLifecycleService.SetProviderCancelScheduler(systemDeferredDeletes)
 	}
-	// or#896: a merchant-initiated cancel goes through the same durable
-	// intents as the user path — admin-origin (a human asked for it, so it
-	// executes under a limited write posture like the user cancel) and
-	// rate-ceiling gated.
+	// A merchant-initiated cancel goes through the same durable intents as the
+	// user path, admin-origin: a human asked for it, so it executes under a
+	// limited write posture like the user cancel.
 	if runtime.AdminSubscriptionService != nil {
-		runtime.AdminSubscriptionService.SetProviderCancelScheduler(newProviderCancelScheduler(database, rateCeiling, intents.OriginAdmin,
+		runtime.AdminSubscriptionService.SetProviderCancelScheduler(newProviderCancelScheduler(database, intents.OriginAdmin,
 			"merchant-initiated cancellation; the provider schedule must stop billing"))
 	}
 
@@ -522,11 +523,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// User card removals execute only in the explicit request. The retained
 	// operation supplies idempotency and fences, without a background retry.
 	if runtime.RailPaymentMethodService != nil {
-		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner,
-			BeforeUserDelete: func(ctx context.Context, pm *models.PaymentMethod) error {
-				return destructive.NewUserActionLimiter(runtime.DB).Reserve(ctx, destructive.DeletePaymentMethod, "method-delete:"+pm.ID.String(), pm.CustomerID)
-			},
-		}
+		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
+		runtime.RailPaymentMethodService.Discards = intents.VaultDiscardThrough{DB: database}
 		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
 	}
 	// #674: user/admin payment-method swaps route through the durable
@@ -536,7 +534,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.Contacts, runtime.HostUserInfo = directory, hostUserInfo
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
-	runtime.MRRRisk = &subscriptions.MRRRisk{DB: database, Log: logger}
+
+	// Every instance paces each NMI account on one schedule, in Redis.
+	if abuseState.UsesRedis() {
+		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
+	}
 
 	return runtime, nil
 }
@@ -580,8 +582,8 @@ type servicesInstances struct {
 	FXProvider               *fx.Rates
 	FXRates                  *fx.Rates
 
-	UserSubscriptionService  *subscriptions.UserSubscriptionService
-	AdminSubscriptionService *subscriptions.AdminSubscriptionService
+	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
+	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
 	// PriceMigrationService moves subscribers to another price at their
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService
@@ -664,7 +666,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	}
 
 	postures := controls.View{DB: database}
-	userSubscriptionService := subscriptions.NewUserSubscriptionService(database.Log,
+	userSubscriptionService := subscriptions.NewCustomerSubscriptionService(database.Log,
 		subscriptionService,
 		productService,
 		priceService,
@@ -767,7 +769,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		SolanaPriceProvider:          solanaPriceProvider,
 		FXProvider:                   fxProvider,
 		FXRates:                      fxRates,
-		UserSubscriptionService:      userSubscriptionService,
+		CustomerSubscriptionService:  userSubscriptionService,
 		AdminSubscriptionService:     adminSubscriptionService,
 		PriceMigrationService:        priceMigrationService,
 		SubscriptionLifecycleService: subscriptionLifecycleService,

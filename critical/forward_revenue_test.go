@@ -1,0 +1,215 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/open-rails/authkit/authtest"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/stripemock"
+)
+
+// Forward revenue: committed MRR as known at each instant, and the renewals
+// expected in the next 30 days with the rates they assume.
+func TestForwardRevenue(t *testing.T) {
+	t.Run("OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant", committedMRR)
+	t.Run("OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before", expectedRenewals)
+}
+
+// Alice holds plans A and High, Bob plan B, $10 a month each. An hour apart:
+// Alice cancels A at its period's end, Bob cancels B, the merchant schedules
+// High down to $4 at its renewal, Bob resumes B. MRR stays $30 throughout;
+// committed MRR read at each instant is what was committed then: Bob's
+// cancel counts while it stood, though he took it back later.
+func committedMRR(t *testing.T) {
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+	monthly := func(key string, amount int64) billing.PriceID {
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	}
+	planA, planB, high := monthly("cmrr-a", 10_000_000), monthly("cmrr-b", 10_000_000), monthly("cmrr-high", 10_000_000)
+	a1 := buyAs(t, a, p, a.aliceToken, planA, 10_000_000, "cmrr-alice-a")
+	h := buyAs(t, a, p, a.aliceToken, high, 10_000_000, "cmrr-alice-high")
+	b := buyAs(t, a, p, a.bobToken, planB, 10_000_000, "cmrr-bob-b")
+	_, err := a.alpha.UpdateProduct(t.Context(), h.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("cmrr-level"), TierRank: catalog.Value(2)})
+	require.NoError(t, err)
+	lower, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "cmrr-low", DisplayName: "Low", TierGroup: ptr("cmrr-level"), TierRank: 1, Entitlements: []string{"cmrr-low:paid"}})
+	require.NoError(t, err)
+	low, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	require.NoError(t, err)
+
+	var instants []time.Time
+	mark := func() {
+		a.clock.Advance(30 * time.Minute)
+		instants = append(instants, a.clock.Now())
+		a.clock.Advance(30 * time.Minute)
+	}
+	mark()
+	customerCancel(t, a, a1.ID)
+	mark()
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+b.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Bob stops renewing"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	mark()
+	changed, err := a.alpha.ChangeSubscription(t.Context(), "cmrr-downgrade", h.ID, billing.ChangeSubscriptionParams{PriceID: &low.ID, Reason: "Customer asked for the smaller plan"})
+	require.NoError(t, err)
+	require.Equal(t, "period_end", changed.Effective)
+	mark()
+	_, err = a.alpha.ResumeSubscription(t.Context(), b.ID)
+	require.NoError(t, err)
+	mark()
+
+	at := func(when time.Time) map[string]any {
+		return only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr", "cmrr"}, Filters: map[string][]string{"currency": {"USD"}},
+			Range: &billing.MetricsRange{From: when.Add(-time.Hour).Format(time.RFC3339), To: when.Format(time.RFC3339)}}))
+	}
+	var mrr, cmrr []int64
+	for _, when := range instants {
+		row := at(when)
+		mrr, cmrr = append(mrr, whole(t, row["mrr"])), append(cmrr, whole(t, row["cmrr"]))
+	}
+	require.Equal(t, []int64{30_000_000, 30_000_000, 30_000_000, 30_000_000, 30_000_000}, mrr, "nothing has ended")
+	require.Equal(t, []int64{30_000_000, 20_000_000, 10_000_000, 4_000_000, 14_000_000}, cmrr,
+		"A's cancel, then B's, then High's $6 downgrade; B's resume takes its cancel back from then on only")
+
+	// By currency, the committed MRR of each.
+	byCurrency := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cmrr"}, By: []string{"currency"},
+		Range: &billing.MetricsRange{From: instants[3].Format(time.RFC3339), To: instants[4].Format(time.RFC3339)}}), "currency", "cmrr")
+	require.Equal(t, map[string]int64{"USD": 14_000_000}, byCurrency)
+}
+
+// Alice, Bob, Carol and Erin subscribe at $10 every 30 days two days before
+// the three calendar months that end at the start of last month's first day.
+// Erin cancels at once, before those months: her renewal was taken off as
+// scheduled as they began, so her churn counts in no rate. Alice cancels
+// three days into them: the one voluntary churn of a base of three, a monthly
+// rate of 1 - (2/3)^(1/3). Bob renews three times in those months; Carol's
+// card declines at her first renewal and its dunning closes it lost: a
+// rebill rate of 3/4; her subscription has not ended, so no churn.
+// Dave subscribes five days before the range and cancels at his period's
+// end, so his renewal is due but scheduled off. Bob's next renewal falls in
+// the 30 days from the range's start.
+func expectedRenewals(t *testing.T) {
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, time.UTC)
+	window := start.AddDate(0, -3, 0)
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(window.Add(-36 * time.Hour).Sub(w.clock.Now())) })
+	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	carol, dave, erin := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
+	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
+	cancel := func(token string, sub *billing.Subscription) {
+		t.Helper()
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{"reason": "stops renewing"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	}
+	alice := buyCard(t, a, p, a.aliceToken, plan, "forecast-alice", "1111")
+	bob := buyCard(t, a, p, a.bobToken, plan, "forecast-bob", "2222")
+	buyCard(t, a, p, carolToken, plan, "forecast-carol", "3333")
+	erins := buyCard(t, a, p, erinToken, plan, "forecast-erin", "5555")
+	a.clock.Advance(time.Hour)
+	cancel(erinToken, erins)
+	a.clock.Advance(window.Add(3 * 24 * time.Hour).Sub(a.clock.Now()))
+	customerCancel(t, a, alice.ID)
+
+	p.core.SetDecline("3333", "insufficient_funds")
+	fleet := startFleet(t, a.world)
+	renew := func() {
+		t.Helper()
+		current, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+		require.NoError(t, err)
+		due := *current.CurrentPeriodEndsAt
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Eventually(t, func() bool {
+			renewed, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond, "Bob's renewal settles")
+	}
+	renew()
+	renew()
+	a.clock.Advance(start.AddDate(0, 0, -5).Sub(a.clock.Now()))
+	daves := buyCard(t, a, p, daveToken, plan, "forecast-dave", "4444")
+	cancel(daveToken, daves)
+	renew()
+	a.clock.Advance(start.Add(12 * time.Hour).Sub(a.clock.Now()))
+	next, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+	require.NoError(t, err)
+	require.True(t, next.CurrentPeriodEndsAt.After(a.clock.Now()) && next.CurrentPeriodEndsAt.Before(start.AddDate(0, 0, 30)), "Bob renews in the 30 days")
+
+	usd := map[string][]string{"currency": {"USD"}}
+	query := billing.QueryMetricsParams{Measures: append([]string{"mrr", "cmrr"}, forecastMeasures...), Range: &billing.MetricsRange{Next: "30d"}, Filters: usd}
+	result, err := a.alpha.QueryMetrics(t.Context(), query)
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+	cells, periods := map[string]any{}, map[string]string{}
+	for i, c := range result.Columns {
+		cells[c.Name] = result.Rows[0][i]
+	}
+	// The columns as the wire carries them.
+	columnsJSON, err := json.Marshal(result.Columns)
+	require.NoError(t, err)
+	var columns []struct {
+		Name   string `json:"name"`
+		Period *struct {
+			From time.Time `json:"from"`
+			To   time.Time `json:"to"`
+		} `json:"period"`
+	}
+	require.NoError(t, json.Unmarshal(columnsJSON, &columns))
+	for _, c := range columns {
+		if c.Period != nil {
+			periods[c.Name] = c.Period.From.UTC().Format(time.RFC3339) + "/" + c.Period.To.UTC().Format(time.RFC3339)
+		}
+	}
+	rates := window.Format(time.RFC3339) + "/" + start.Format(time.RFC3339)
+	require.Equal(t, map[string]string{"expected_renewal_revenue": rates, "expected_renewal_loss": rates, "expected_cancel_rate": rates, "expected_rebill_rate": rates,
+		"expected_involuntary_rate": rates}, periods, "the rates name the three months before the range")
+	require.EqualValues(t, 20_000_000, whole(t, cells["renewals_due"]), "Bob's renewal and Dave's at their price")
+	require.EqualValues(t, 10_000_000, whole(t, cells["scheduled_renewal_loss"]), "Dave's is canceled")
+	require.InDelta(t, 0.75, fraction(t, cells["expected_rebill_rate"]), 1e-12)
+	cancel1 := -math.Expm1(math.Log1p(-1.0/3) / 3)
+	require.InDelta(t, cancel1, fraction(t, cells["expected_cancel_rate"]), 1e-12, "Alice of Alice, Bob and Carol: Erin's cancel was scheduled before")
+	require.InDelta(t, 0, fraction(t, cells["expected_involuntary_rate"]), 1e-12, "Carol's renewal was lost, her subscription not yet ended: no churn")
+	months := next.CurrentPeriodEndsAt.Sub(a.clock.Now()).Seconds() / 2629800
+	expected := 10_000_000 * math.Pow(1-cancel1, months) * 0.75
+	require.InDelta(t, expected, float64(whole(t, cells["expected_renewal_revenue"])), 2, "$10 × (2/3)^(months to Bob's renewal / 3) × 3/4: the rebill rate, known, is what fails")
+	require.Equal(t, 10_000_000-whole(t, cells["expected_renewal_revenue"]), whole(t, cells["expected_renewal_loss"]))
+	held := mrrTotals(t, a.world, a.alpha, "USD", a.clock.Now())[0]
+	require.EqualValues(t, held, whole(t, cells["mrr"]))
+	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
+
+	// The overview leads with the same query, read the same, then MRR.
+	board, err := a.alpha.GetDashboard(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "kpi-expected-renewals", board.Widgets[0].ID)
+	require.Equal(t, "forecast", board.Widgets[0].Viz)
+	require.Equal(t, "kpi-mrr", board.Widgets[1].ID)
+	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
+	require.Equal(t, cells["expected_renewal_revenue"], only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"])
+	for _, id := range []string{"kpi-voluntary-churn", "kpi-involuntary-churn"} {
+		require.NotEmpty(t, answers[id], id)
+	}
+	require.EqualValues(t, held, whole(t, only(t, answers["kpi-mrr"])["mrr"]), "MRR has its own tile beside the forecast")
+}
+
+// buyCard is the customer signed in with token buying price with a new card
+// ending last4.
+func buyCard(t *testing.T, a *authorityWorld, provider *providerLedger, token string, price billing.PriceID, key, last4 string) *billing.Subscription {
+	t.Helper()
+	card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})
+	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: card}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", token, input, map[string]string{"Idempotency-Key": key})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var invoice billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &invoice))
+	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	return sub
+}

@@ -94,8 +94,8 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 // meters and limits are maps keyed by their key. Its canonical content hash is its
 // permanent replay identity; omitted records and fields are preserved.
 type Application struct {
-	SchemaVersion int  `json:"schema_version"`
-	Prune         bool `json:"prune,omitempty"`
+	SchemaVersion           int    `json:"schema_version"`
+	ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
@@ -148,21 +148,22 @@ func validateReplacements(pairs []EntitlementReplacement) error {
 // ApplyMeter declares the meter its map key names; omitted fields keep their
 // values.
 type ApplyMeter struct {
-	EventType     Field[string]            `json:"event_type,omitzero"`
-	ValueProperty Field[string]            `json:"value_property,omitzero"`
-	Aggregation   Field[Aggregation]       `json:"aggregation,omitzero"`
-	Unit          Field[string]            `json:"unit,omitzero"`
-	GroupBy       Field[map[string]string] `json:"group_by,omitzero"`
+	ExpectedRevision *int64                   `json:"expected_revision,omitempty"`
+	EventType        Field[string]            `json:"event_type,omitzero"`
+	ValueProperty    Field[string]            `json:"value_property,omitzero"`
+	Aggregation      Field[Aggregation]       `json:"aggregation,omitzero"`
+	Unit             Field[string]            `json:"unit,omitzero"`
+	GroupBy          Field[map[string]string] `json:"group_by,omitzero"`
 }
 
-// ApplyProduct declares the product its map key names, with its prices and
-// rate cards; omitted fields keep their values.
+// ApplyProduct declares the product its map key names and its prices.
 type ApplyProduct struct {
-	DisplayName Field[string] `json:"display_name,omitzero"`
-	Description Field[string] `json:"description,omitzero"`
-	TierGroup   Field[string] `json:"tier_group,omitzero"`
-	TierRank    Field[int]    `json:"tier_rank,omitzero"`
-	Archived    Field[bool]   `json:"archived,omitzero"`
+	ExpectedRevision *int64        `json:"expected_revision,omitempty"`
+	DisplayName      Field[string] `json:"display_name,omitzero"`
+	Description      Field[string] `json:"description,omitzero"`
+	TierGroup        Field[string] `json:"tier_group,omitzero"`
+	TierRank         Field[int]    `json:"tier_rank,omitzero"`
+	Archived         Field[bool]   `json:"archived,omitzero"`
 	// Ownership declares the product's rule; null derives it.
 	Ownership    Field[Ownership] `json:"ownership,omitzero"`
 	Entitlements Field[[]string]  `json:"entitlements,omitzero"`
@@ -175,11 +176,6 @@ type ApplyProduct struct {
 	// ProviderPrices are prices a provider owns and runs. A key names one
 	// price of the product, ours or a provider's.
 	ProviderPrices map[string]ApplyProviderPrice `json:"provider_prices,omitempty"`
-	RateCards      Field[[]RateCard]             `json:"rate_cards,omitzero"`
-	// Limits is the capacity the product gives each limit it names, per
-	// window; a customer's capacity is the sum over its live products. It
-	// replaces the product's whole set; {} gives none.
-	Limits Field[map[string]Capacity] `json:"limits,omitzero"`
 }
 
 // ApplyPrice declares the price its map key names: OpenRails vaults the card
@@ -188,13 +184,21 @@ type ApplyProduct struct {
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.
 type ApplyPrice struct {
-	ID                    string                `json:"id,omitempty"`
-	Currency              Field[Currency]       `json:"currency,omitzero"`
+	ExpectedRevision *int64          `json:"expected_revision,omitempty"`
+	ID               string          `json:"id,omitempty"`
+	Kind             PriceKind       `json:"kind"`
+	Currency         Field[Currency] `json:"currency,omitzero"`
+	Archived         Field[bool]     `json:"archived,omitzero"`
+	*ApplyFixedPrice `json:"fixed,omitempty"`
+	Metered          *MeteredPrice `json:"metered,omitempty"`
+}
+
+// ApplyFixedPrice declares checkout or renewal terms.
+type ApplyFixedPrice struct {
 	UnitAmount            Field[int64]          `json:"unit_amount,omitzero"`
 	AccessDurationHours   Field[int]            `json:"access_duration_hours,omitzero"`
 	BillingIntervalHours  Field[int]            `json:"billing_interval_hours,omitzero"`
 	BillingIntervalMonths Field[int]            `json:"billing_interval_months,omitzero"`
-	Archived              Field[bool]           `json:"archived,omitzero"`
 	TrialUnitAmount       Field[int64]          `json:"trial_unit_amount,omitzero"`
 	TrialDurationHours    Field[int]            `json:"trial_duration_hours,omitzero"`
 	CustomerAmount        Field[CustomerAmount] `json:"customer_amount,omitzero"`
@@ -210,6 +214,9 @@ type ApplyPrice struct {
 func (a Application) Validate() error {
 	if a.SchemaVersion != ApplicationSchemaVersion {
 		return fmt.Errorf("unsupported catalog application schema_version %d", a.SchemaVersion)
+	}
+	if a.ExpectedCatalogRevision != nil && *a.ExpectedCatalogRevision < 0 {
+		return fmt.Errorf("expected_catalog_revision cannot be negative")
 	}
 	if err := validateReplacements(a.EntitlementReplacements); err != nil {
 		return err
@@ -244,10 +251,7 @@ func (a Application) Validate() error {
 		if len(p.DisplayName.Value) > 1024 || len(p.Description.Value) > 16384 {
 			return fmt.Errorf("product %q: text exceeds catalog limit", key)
 		}
-		if err := validateProductLimits(p.Limits); err != nil {
-			return fmt.Errorf("product %q: %w", key, err)
-		}
-		count += len(p.Prices) + len(p.ProviderPrices) + len(p.RateCards.Value) + len(p.Limits.Value)
+		count += len(p.Prices) + len(p.ProviderPrices)
 		for _, priceKey := range slices.Sorted(maps.Keys(p.ProviderPrices)) {
 			if err := syntax.ValidateApplicationKey(priceKey, "provider price"); err != nil {
 				return fmt.Errorf("product %q: %w", key, err)
@@ -267,7 +271,34 @@ func (a Application) Validate() error {
 			if err := validateApplicationFields(price); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)
 			}
-			if price.Currency.Null || price.UnitAmount.Null || price.Archived.Null {
+			if price.Archived.Null {
+				return fmt.Errorf("price %q: archived cannot be null", priceKey)
+			}
+			switch price.Kind {
+			case PriceMetered:
+				if price.ApplyFixedPrice != nil {
+					return fmt.Errorf("price %q: metered price cannot have fixed terms", priceKey)
+				}
+				if price.Metered != nil {
+					if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
+						return fmt.Errorf("price %q: %w", priceKey, err)
+					}
+				}
+				continue
+			case PriceFixed:
+				if price.Metered != nil {
+					return fmt.Errorf("price %q: fixed price cannot have metered terms", priceKey)
+				}
+			default:
+				return fmt.Errorf("price %q: kind must be fixed or metered", priceKey)
+			}
+			if price.ApplyFixedPrice == nil {
+				continue
+			}
+			if err := validateApplicationFields(*price.ApplyFixedPrice); err != nil {
+				return fmt.Errorf("price %q: %w", priceKey, err)
+			}
+			if price.Currency.Null || price.UnitAmount.Null {
 				return fmt.Errorf("price %q: nonnullable field is null", priceKey)
 			}
 			if price.Currency.Set && !currency.IsUnitCode(string(price.Currency.Value)) {
@@ -314,7 +345,6 @@ func (a Application) Validate() error {
 		if err := limit.validate(); err != nil {
 			return fmt.Errorf("limit %q: %w", key, err)
 		}
-		count += len(limit.Counts.Value)
 	}
 	if count > MaxApplicationItems {
 		return fmt.Errorf("catalog application exceeds %d items", MaxApplicationItems)
@@ -334,11 +364,23 @@ func (a Application) Validate() error {
 func validateApplicationFields(value any) error {
 	v := reflect.ValueOf(value)
 	for i := 0; i < v.NumField(); i++ {
+		if v.Type().Field(i).Name == "ExpectedRevision" {
+			if err := validateExpectedRevision(v.Field(i).Interface().(*int64)); err != nil {
+				return err
+			}
+		}
 		if f, ok := v.Field(i).Interface().(interface{ validateField() error }); ok {
 			if err := f.validateField(); err != nil {
 				return fmt.Errorf("%s: %w", v.Type().Field(i).Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+func validateExpectedRevision(expected *int64) error {
+	if expected != nil && *expected < 0 {
+		return fmt.Errorf("expected_revision cannot be negative")
 	}
 	return nil
 }

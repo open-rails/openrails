@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -78,6 +79,8 @@ type Runtime struct {
 	background backgroundTasks
 	// refusals are what the engine serves without (Refuse).
 	refusals refusals
+	// heldWatch starts the held PSP watch once (WatchHeldPSPs).
+	heldWatch sync.Once
 	// postureWait is what StartProviderPosture's last pass left unknown; Ready
 	// counts a waiting PSP only while the registry holds no verdict for it.
 	postureWait atomic.Pointer[postureWait]
@@ -137,15 +140,12 @@ type Runtime struct {
 	// composition root alongside the other write-through producers.
 	PaymentSourceUpdateIntents *intents.PaymentSourceUpdateThrough
 
-	UserSubscriptionService  *subscriptions.UserSubscriptionService
-	AdminSubscriptionService *subscriptions.AdminSubscriptionService
+	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
+	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
 	// EmailSender delivers all of OpenRails' email; nil sends none.
 	EmailSender config.EmailSender
 	// Messages sends customers their billing messages.
 	Messages *messages.Service
-	// MRRRisk re-evaluates the risk of the customers a change outside their
-	// subscriptions queued.
-	MRRRisk *subscriptions.MRRRisk
 
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
@@ -259,6 +259,8 @@ type Runtime struct {
 	// CardFailureLedger is the card-testing ledger (SEC-30), counted in
 	// AbuseState.
 	CardFailureLedger *abuse.FailureLedger
+	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
+	unshareNMIPacing func()
 
 	riverCompositionMu     sync.Mutex
 	riverCompositionSealed bool
@@ -276,7 +278,7 @@ type Runtime struct {
 	// job runs. The dunning worker threads it into its per-run lifecycle so terminal
 	// cancellations schedule the rail-side delete through the ONE
 	// mechanism (no inline deletes). User-asked cancellations use a separate
-	// user-origin instance wired into UserSubscriptionService.
+	// user-origin instance wired into CustomerSubscriptionService.
 	DeferredDeletes subscriptions.ProviderCancelScheduler
 	// Verifier reads unverified subscriptions from their provider as soon as
 	// they become unverified; started with the billing workers.
@@ -407,7 +409,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 
 	// Stop Solana Pay poller
 	if r.SolanaPayPoller != nil {
-		r.Log.InfoContext(ctx, "Stopping Solana Pay poller...")
+		r.Log.DebugContext(ctx, "Stopping Solana Pay poller...")
 		r.SolanaPayPoller.Stop()
 	}
 
@@ -428,6 +430,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 			}
 		}
 		r.riverStarted = false
+	}
+	if r.unshareNMIPacing != nil {
+		r.unshareNMIPacing()
 	}
 	if r.leaseDB != nil {
 		_ = r.leaseDB.Close()
@@ -491,7 +496,7 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	// on a direct session.
 	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), &river.Config{
 		Schema: r.riverSchemaOrDefault(),
-		Logger: r.Log,
+		Logger: logx.River(r.Log),
 	}, r.riverJobs(false))
 	return err
 }
@@ -541,28 +546,19 @@ func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx])
 		return nil, err
 	}
 	loopCtx, stopLoops := context.WithCancel(ctx)
-	var pollerDone, dispatchDone chan struct{}
+	var pollerDone chan struct{}
 	if r.SolanaPayPoller != nil {
 		pollerDone = make(chan struct{})
 		go func() { defer close(pollerDone); r.SolanaPayPoller.Start(loopCtx) }()
-	}
-	if r.Messages != nil {
-		dispatchDone = make(chan struct{})
-		go func() { defer close(dispatchDone); r.Messages.Run(loopCtx) }()
 	}
 	var wakeDone chan struct{}
 	if r.Disputes != nil {
 		wakeDone = make(chan struct{})
 		go func() { defer close(wakeDone); r.Disputes.Run(loopCtx) }()
 	}
-	var riskDone chan struct{}
-	if r.MRRRisk != nil {
-		riskDone = make(chan struct{})
-		go func() { defer close(riskDone); r.MRRRisk.Run(loopCtx) }()
-	}
 	joinLoops := func() {
 		stopLoops()
-		for _, done := range []chan struct{}{pollerDone, dispatchDone, wakeDone, riskDone} {
+		for _, done := range []chan struct{}{pollerDone, wakeDone} {
 			if done != nil {
 				<-done
 			}
@@ -642,7 +638,7 @@ func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 // them. Runtime construction created River's tables there.
 func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	schema := r.riverSchemaOrDefault()
-	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: r.Log})
+	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log)})
 	if err != nil {
 		return fmt.Errorf("River producer: %w", err)
 	}

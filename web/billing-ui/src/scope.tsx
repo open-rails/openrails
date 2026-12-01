@@ -2,7 +2,7 @@ import type { ComponentProps } from "react"
 
 import type { BillingAppearance } from "./appearance"
 import { cn } from "cn"
-import { useScopeProps } from "./scope-context"
+import { useScopeProps } from "./scope-props"
 
 /** Styling root for in-page billing surfaces. */
 export function BillingUiRoot({

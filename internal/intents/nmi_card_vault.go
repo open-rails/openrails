@@ -142,7 +142,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		if !attended {
 			return reenterCard("the request that carried the card ended before it was sent")
 		}
-		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, Origin(intent.Origin)); blocked {
+		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, ActingOrigin(intent)); blocked {
 			return Parked(reason)
 		}
 		if client.ReadOnly {
@@ -166,7 +166,9 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		case err == nil:
 			// The gateway named the vault itself, so a lost answer could never
 			// be settled by a read: server card entry is unsafe on it.
-			_ = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: created.CustomerVaultID})
+			if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), created.CustomerVaultID, "", h.now()); err != nil {
+				return Ambiguous("queue the removal of the vault the gateway named itself: " + err.Error())
+			}
 			return Terminal("the gateway did not keep the requested customer vault id; server card entry cannot be used with it")
 		case errors.Is(err, nmi.ErrProviderReadOnly):
 			return Parked("nmi provider writes blocked (readonly write posture)")
@@ -196,11 +198,8 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		if saved {
 			return Succeeded(map[string]any{"vault_id": vault, "billing_id": billingEntry, "confirmation": "payment_method_saved", "intent_id": intent.ID})
 		}
-		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, Origin(intent.Origin)); blocked {
-			return Parked(reason)
-		}
-		if err := client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: vault}); err != nil {
-			return Ambiguous("remove the unreferenced card vault: " + err.Error())
+		if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), vault, "", h.now()); err != nil {
+			return Ambiguous("queue the unreferenced card vault's removal: " + err.Error())
 		}
 		return reenterCard("the card was vaulted after its request ended; the vault was removed and the card is entered again")
 	case uncertain, h.now().Before(progress.SubmittedAt.Add(cardVaultSettle)):

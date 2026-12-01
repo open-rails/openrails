@@ -61,7 +61,7 @@ const (
 	// can say whether an imported record is true, and a withheld action must
 	// be visible.
 	//
-	// Not in stateRosterFindingTypes: the unknown-cohort and webhook planes
+	// Not in stateRosterFindingTypes: the Verifier and webhook planes
 	// write it too, so auto-resolving it on absence from a pull run would
 	// erase their open findings.
 	FindingEvidenceStale FindingType = "pull.subscription.evidence_stale"
@@ -155,10 +155,10 @@ type Finding struct {
 
 	// Change is the proposal approving the finding applies; nil when only
 	// dismissing resolves it. Source is what raised a pull.* finding, and
-	// PullID the PSP import whose pull did.
-	Change *Change
-	Source billing.ProposalSource
-	PullID uuid.UUID
+	// ImportID the import that did.
+	Change   *Change
+	Source   billing.ProposalSource
+	ImportID uuid.UUID
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a
@@ -206,8 +206,12 @@ type MaterializeSubscriptionAction struct {
 	Status         models.SubscriptionStatus
 	PeriodStartsAt *time.Time
 	PeriodEndsAt   *time.Time
-	StartedAt      *time.Time
-	CustomerEmail  string
+	// StartedAt is the subscription's start: as its provider states it
+	// (StartStated), else the earliest evidence it had begun, its earliest
+	// charge in the read, else the read itself.
+	StartedAt     time.Time
+	StartStated   bool
+	CustomerEmail string
 	// IdentityVia documents how identity resolved (vault_id | email) for the
 	// resolution evidence.
 	IdentityVia string
@@ -282,11 +286,13 @@ type AdoptPaymentMethodAction struct {
 
 // GrantAccessAction grants a subscription's product for one window (PS-4
 // current-period grant / PS-1 materialization).
+// GrantAccessAction grants a subscription's window of its product; StartsAt
+// nil is a start no source recorded, held from when it is granted.
 type GrantAccessAction struct {
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
 	ProductID      uuid.UUID
-	StartsAt       time.Time
+	StartsAt       *time.Time
 	EndsAt         *time.Time
 }
 
@@ -311,7 +317,7 @@ var stateRosterFindingTypes = []FindingType{
 func StateRosterFindingTypes() []FindingType { return slices.Clone(stateRosterFindingTypes) }
 
 // SeverityRank orders severities worst-first (critical=0 .. low=3) for sorting
-// and escalation (a FindingNotifier re-fires only when the rank strictly
+// and escalation (an alert re-fires only when the rank strictly
 // decreases).
 func SeverityRank(s Severity) int {
 	switch s {

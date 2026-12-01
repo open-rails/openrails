@@ -11,8 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 )
 
-// Severity routes an alert to channels and colors the notification. warning is
-// the low bar (in_app by default); critical (VAMP / dunning spike) fans out.
+// Severity states the finding's severity; PSP stale alerts also use warning.
 type Severity string
 
 const (

@@ -12,90 +12,157 @@ import (
 	"github.com/google/uuid"
 )
 
-const effectDueMRRRisk = `-- name: EffectDueMRRRisk :one
-SELECT billing.effect_due_mrr_risk($1::uuid, $2::int, $3::uuid)::int AS claimed
+const closeMRRRiskCase = `-- name: CloseMRRRiskCase :exec
+UPDATE billing.mrr_risk_cases
+SET closed_at = greatest($1::timestamptz, opened_at), outcome = $2::text,
+    mrr_at_exit = $3::bigint, voluntary = $4::boolean
+WHERE merchant_id = $5::uuid AND id = $6::uuid
 `
 
-type EffectDueMRRRiskParams struct {
+type CloseMRRRiskCaseParams struct {
+	At         time.Time
+	Outcome    string
+	MrrAtExit  int64
+	Voluntary  *bool
 	MerchantID uuid.UUID
-	Batch      int32
-	CustomerID *uuid.UUID
+	ID         uuid.UUID
 }
 
-// Claims up to batch of the merchant's queued risk changes (customer_id's
-// alone, when named) that no other worker holds and none set aside, and
-// re-evaluates their customers; returns how many it claimed.
-func (q *Queries) EffectDueMRRRisk(ctx context.Context, arg EffectDueMRRRiskParams) (int32, error) {
-	row := q.db.QueryRow(ctx, effectDueMRRRisk, arg.MerchantID, arg.Batch, arg.CustomerID)
-	var claimed int32
-	err := row.Scan(&claimed)
-	return claimed, err
+func (q *Queries) CloseMRRRiskCase(ctx context.Context, arg CloseMRRRiskCaseParams) error {
+	_, err := q.db.Exec(ctx, closeMRRRiskCase,
+		arg.At,
+		arg.Outcome,
+		arg.MrrAtExit,
+		arg.Voluntary,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
 }
 
-const effectDueSubscriptionMRR = `-- name: EffectDueSubscriptionMRR :one
-SELECT billing.effect_due_mrr($1::uuid, $2::uuid, $3::timestamptz)::boolean AS effected
+const closeMRRRiskEpisodes = `-- name: CloseMRRRiskEpisodes :exec
+UPDATE billing.mrr_risk_episodes SET left_at = greatest($1::timestamptz, entered_at), mrr_at_exit = $2::bigint
+WHERE merchant_id = $3::uuid AND case_id = $4::uuid AND left_at IS NULL
+  AND ($5::boolean OR reason <> 'any' AND reason <> ALL ($6::text[]))
 `
 
-type EffectDueSubscriptionMRRParams struct {
+type CloseMRRRiskEpisodesParams struct {
+	At         time.Time
+	MrrAtExit  int64
+	MerchantID uuid.UUID
+	CaseID     uuid.UUID
+	AllReasons bool
+	Kept       []string
+}
+
+// A case's open episodes end at at (never before they began) at
+// mrr_at_exit: all of them, or the reasons left (not any, not kept).
+func (q *Queries) CloseMRRRiskEpisodes(ctx context.Context, arg CloseMRRRiskEpisodesParams) error {
+	_, err := q.db.Exec(ctx, closeMRRRiskEpisodes,
+		arg.At,
+		arg.MrrAtExit,
+		arg.MerchantID,
+		arg.CaseID,
+		arg.AllReasons,
+		arg.Kept,
+	)
+	return err
+}
+
+const deleteRewrittenMRRLines = `-- name: DeleteRewrittenMRRLines :exec
+DELETE FROM billing.mrr_movement_lines l
+WHERE l.merchant_id = $1::uuid
+  AND (l.movement_id IN (SELECT v.id FROM billing.mrr_movements v
+                         WHERE v.merchant_id = $1::uuid AND v.customer_id = ANY($2::uuid[])
+                           AND (v.scheduled AND v.occurred_at > $3::timestamptz OR $4::boolean AND v.imported))
+       OR $4::boolean AND l.movement_id IS NULL AND l.imported
+          AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
+                                    WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])))
+`
+
+type DeleteRewrittenMRRLinesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	At          time.Time
+	Imported    bool
+}
+
+// The lines of the customers' movements their writer writes again: the
+// scheduled ones dated after at and, with imported, those a history wrote,
+// with its lines that moved no MRR.
+func (q *Queries) DeleteRewrittenMRRLines(ctx context.Context, arg DeleteRewrittenMRRLinesParams) error {
+	_, err := q.db.Exec(ctx, deleteRewrittenMRRLines,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.At,
+		arg.Imported,
+	)
+	return err
+}
+
+const deleteRewrittenMRRMovements = `-- name: DeleteRewrittenMRRMovements :exec
+DELETE FROM billing.mrr_movements v
+WHERE v.merchant_id = $1::uuid AND v.customer_id = ANY($2::uuid[])
+  AND (v.scheduled AND v.occurred_at > $3::timestamptz OR $4::boolean AND v.imported)
+`
+
+type DeleteRewrittenMRRMovementsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	At          time.Time
+	Imported    bool
+}
+
+// The movements whose lines DeleteRewrittenMRRLines deleted.
+func (q *Queries) DeleteRewrittenMRRMovements(ctx context.Context, arg DeleteRewrittenMRRMovementsParams) error {
+	_, err := q.db.Exec(ctx, deleteRewrittenMRRMovements,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.At,
+		arg.Imported,
+	)
+	return err
+}
+
+const getMRRRiskCaseAt = `-- name: GetMRRRiskCaseAt :many
+SELECT merchant_id, id, subscription_id, customer_id, currency, entry_reason, opened_at, mrr_at_entry, closed_at, outcome, mrr_at_exit, voluntary FROM billing.mrr_risk_cases
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND (closed_at IS NULL OR closed_at > $3::timestamptz)
+ORDER BY opened_at DESC
+LIMIT 1
+`
+
+type GetMRRRiskCaseAtParams struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 	At             time.Time
 }
 
-// One due subscription leaves MRR at its end; false when it is no longer due.
-func (q *Queries) EffectDueSubscriptionMRR(ctx context.Context, arg EffectDueSubscriptionMRRParams) (bool, error) {
-	row := q.db.QueryRow(ctx, effectDueSubscriptionMRR, arg.MerchantID, arg.SubscriptionID, arg.At)
-	var effected bool
-	err := row.Scan(&effected)
-	return effected, err
-}
-
-const listDueSubscriptionMRR = `-- name: ListDueSubscriptionMRR :many
-
-SELECT m.next_change_at::timestamptz AS next_change_at, m.merchant_id, m.subscription_id
-FROM billing.subscription_mrr m
-WHERE m.next_change_at <= $1::timestamptz
-  AND ($2::timestamptz IS NULL
-       OR (m.next_change_at, m.merchant_id, m.subscription_id) > ($2::timestamptz, $3::uuid, $4::uuid))
-ORDER BY m.next_change_at, m.merchant_id, m.subscription_id
-LIMIT $5::int
-`
-
-type ListDueSubscriptionMRRParams struct {
-	At                  time.Time
-	AfterAt             *time.Time
-	AfterMerchantID     *uuid.UUID
-	AfterSubscriptionID *uuid.UUID
-	RowLimit            int32
-}
-
-type ListDueSubscriptionMRRRow struct {
-	NextChangeAt   time.Time
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// billing.subscription_mrr, its movements and rollups. Triggers write them;
-// these are the reads and the due work.
-// CROSS-MERCHANT: subscriptions whose MRR time alone changes at or before
-// at, in due order. The read is indexed on next_change_at, so an idle pass
-// reads no row.
-func (q *Queries) ListDueSubscriptionMRR(ctx context.Context, arg ListDueSubscriptionMRRParams) ([]ListDueSubscriptionMRRRow, error) {
-	rows, err := q.db.Query(ctx, listDueSubscriptionMRR,
-		arg.At,
-		arg.AfterAt,
-		arg.AfterMerchantID,
-		arg.AfterSubscriptionID,
-		arg.RowLimit,
-	)
+// A subscription's case at at: open, or closed at an end still ahead, which
+// a change before that end reopens.
+func (q *Queries) GetMRRRiskCaseAt(ctx context.Context, arg GetMRRRiskCaseAtParams) ([]BillingMrrRiskCase, error) {
+	rows, err := q.db.Query(ctx, getMRRRiskCaseAt, arg.MerchantID, arg.SubscriptionID, arg.At)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueSubscriptionMRRRow
+	var items []BillingMrrRiskCase
 	for rows.Next() {
-		var i ListDueSubscriptionMRRRow
-		if err := rows.Scan(&i.NextChangeAt, &i.MerchantID, &i.SubscriptionID); err != nil {
+		var i BillingMrrRiskCase
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.SubscriptionID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.EntryReason,
+			&i.OpenedAt,
+			&i.MrrAtEntry,
+			&i.ClosedAt,
+			&i.Outcome,
+			&i.MrrAtExit,
+			&i.Voluntary,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -106,33 +173,100 @@ func (q *Queries) ListDueSubscriptionMRR(ctx context.Context, arg ListDueSubscri
 	return items, nil
 }
 
-const listMRRRiskDueCustomers = `-- name: ListMRRRiskDueCustomers :many
-SELECT DISTINCT d.customer_id
-FROM billing.mrr_risk_due d
-WHERE d.merchant_id = $1::uuid AND (d.held_until IS NULL OR d.held_until <= now())
-ORDER BY d.customer_id
-LIMIT $2::int
+const insertMRRMovementLines = `-- name: InsertMRRMovementLines :exec
+INSERT INTO billing.mrr_movement_lines (merchant_id, id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
+    subscriber_delta, cause, occurred_at, currency, imported)
+SELECT $1::uuid, r.id, r.movement_id, r.subscription_id, r.product_id, r.price_id, r.mrr_after - r.mrr_before,
+    r.mrr_before, r.mrr_after, (r.mrr_after > 0)::integer - (r.mrr_before > 0)::integer, r.cause, r.occurred_at, r.currency, r.imported
+FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, movement_id uuid, subscription_id uuid, product_id uuid, price_id uuid,
+    mrr_before bigint, mrr_after bigint, cause text, occurred_at timestamptz, currency text, imported boolean)
 `
 
-type ListMRRRiskDueCustomersParams struct {
+type InsertMRRMovementLinesParams struct {
 	MerchantID uuid.UUID
-	RowLimit   int32
+	Rows       []byte
 }
 
-// The merchant's customers with queued risk changes not set aside.
-func (q *Queries) ListMRRRiskDueCustomers(ctx context.Context, arg ListMRRRiskDueCustomersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listMRRRiskDueCustomers, arg.MerchantID, arg.RowLimit)
+func (q *Queries) InsertMRRMovementLines(ctx context.Context, arg InsertMRRMovementLinesParams) error {
+	_, err := q.db.Exec(ctx, insertMRRMovementLines, arg.MerchantID, arg.Rows)
+	return err
+}
+
+const insertMRRMovements = `-- name: InsertMRRMovements :exec
+INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
+    customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
+SELECT $1::uuid, r.id, r.customer_id, r.currency, r.kind, r.delta, r.mrr_before, r.mrr_after, r.logo_delta,
+    r.customer_logo_delta, r.cohort_at, r.cause, r.voluntary, r.occurred_at, r.scheduled, r.imported
+FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, customer_id uuid, currency text, kind text, delta bigint, mrr_before bigint,
+    mrr_after bigint, logo_delta integer, customer_logo_delta integer, cohort_at timestamptz, cause text, voluntary boolean,
+    occurred_at timestamptz, scheduled boolean, imported boolean)
+`
+
+type InsertMRRMovementsParams struct {
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+func (q *Queries) InsertMRRMovements(ctx context.Context, arg InsertMRRMovementsParams) error {
+	_, err := q.db.Exec(ctx, insertMRRMovements, arg.MerchantID, arg.Rows)
+	return err
+}
+
+const listCustomersMRR = `-- name: ListCustomersMRR :many
+SELECT m.merchant_id, m.subscription_id, m.customer_id, m.currency, m.product_id, m.price_id, m.mrr, m.ends_at, m.changed_at, m.cause, m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.risk, m.recorded_risk, m.risk_changed_at, m.recorded_ends_at, s.cancel_type AS subscription_cancel_type, s.deleted_at AS subscription_deleted_at
+FROM billing.subscription_mrr m
+JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+WHERE m.merchant_id = $1::uuid AND m.customer_id = ANY($2::uuid[])
+ORDER BY m.customer_id, m.subscription_id
+`
+
+type ListCustomersMRRParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersMRRRow struct {
+	BillingSubscriptionMrr BillingSubscriptionMrr
+	SubscriptionCancelType *string
+	SubscriptionDeletedAt  *time.Time
+}
+
+// The customers' MRR rows, each with its subscription's cancel type and
+// prune.
+func (q *Queries) ListCustomersMRR(ctx context.Context, arg ListCustomersMRRParams) ([]ListCustomersMRRRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersMRR, arg.MerchantID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListCustomersMRRRow
 	for rows.Next() {
-		var customer_id uuid.UUID
-		if err := rows.Scan(&customer_id); err != nil {
+		var i ListCustomersMRRRow
+		if err := rows.Scan(
+			&i.BillingSubscriptionMrr.MerchantID,
+			&i.BillingSubscriptionMrr.SubscriptionID,
+			&i.BillingSubscriptionMrr.CustomerID,
+			&i.BillingSubscriptionMrr.Currency,
+			&i.BillingSubscriptionMrr.ProductID,
+			&i.BillingSubscriptionMrr.PriceID,
+			&i.BillingSubscriptionMrr.Mrr,
+			&i.BillingSubscriptionMrr.EndsAt,
+			&i.BillingSubscriptionMrr.ChangedAt,
+			&i.BillingSubscriptionMrr.Cause,
+			&i.BillingSubscriptionMrr.RecordedCurrency,
+			&i.BillingSubscriptionMrr.RecordedProductID,
+			&i.BillingSubscriptionMrr.RecordedPriceID,
+			&i.BillingSubscriptionMrr.RecordedMrr,
+			&i.BillingSubscriptionMrr.Risk,
+			&i.BillingSubscriptionMrr.RecordedRisk,
+			&i.BillingSubscriptionMrr.RiskChangedAt,
+			&i.BillingSubscriptionMrr.RecordedEndsAt,
+			&i.SubscriptionCancelType,
+			&i.SubscriptionDeletedAt,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, customer_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -140,27 +274,470 @@ func (q *Queries) ListMRRRiskDueCustomers(ctx context.Context, arg ListMRRRiskDu
 	return items, nil
 }
 
-const listMRRRiskDueMerchants = `-- name: ListMRRRiskDueMerchants :many
-SELECT DISTINCT d.merchant_id
-FROM billing.mrr_risk_due d
-ORDER BY d.merchant_id
+const listCustomersMRRMovements = `-- name: ListCustomersMRRMovements :many
+SELECT id, customer_id, currency, occurred_at, delta, cohort_at, scheduled, imported
+FROM billing.mrr_movements
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+ORDER BY customer_id, occurred_at, id
 `
 
-// CROSS-MERCHANT: the merchants with queued risk changes, ids only. The queue
-// holds only changes not yet claimed.
-func (q *Queries) ListMRRRiskDueMerchants(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listMRRRiskDueMerchants)
+type ListCustomersMRRMovementsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersMRRMovementsRow struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	OccurredAt time.Time
+	Delta      int64
+	CohortAt   time.Time
+	Scheduled  bool
+	Imported   bool
+}
+
+// The customers' movements, in time order.
+func (q *Queries) ListCustomersMRRMovements(ctx context.Context, arg ListCustomersMRRMovementsParams) ([]ListCustomersMRRMovementsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersMRRMovements, arg.MerchantID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListCustomersMRRMovementsRow
 	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
+		var i ListCustomersMRRMovementsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.OccurredAt,
+			&i.Delta,
+			&i.CohortAt,
+			&i.Scheduled,
+			&i.Imported,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, merchant_id)
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFirstLiveMRRLines = `-- name: ListFirstLiveMRRLines :many
+SELECT DISTINCT ON (x.subscription_id) x.subscription_id, x.occurred_at, x.currency, x.product_id, x.price_id, x.mrr_before
+FROM billing.mrr_movement_lines x
+WHERE x.merchant_id = $1::uuid AND x.subscription_id = ANY($2::uuid[]) AND NOT x.imported
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = x.merchant_id AND v.id = x.movement_id
+                    AND v.scheduled AND v.occurred_at > $3::timestamptz)
+ORDER BY x.subscription_id, x.occurred_at, (x.mrr_before > 0) DESC, x.id
+`
+
+type ListFirstLiveMRRLinesParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+	AsOf            time.Time
+}
+
+type ListFirstLiveMRRLinesRow struct {
+	SubscriptionID uuid.UUID
+	OccurredAt     time.Time
+	Currency       string
+	ProductID      uuid.UUID
+	PriceID        uuid.UUID
+	MrrBefore      int64
+}
+
+// Each named subscription's first change a settlement wrote (not a
+// history), a scheduled end after as_of left out: where its history runs to.
+func (q *Queries) ListFirstLiveMRRLines(ctx context.Context, arg ListFirstLiveMRRLinesParams) ([]ListFirstLiveMRRLinesRow, error) {
+	rows, err := q.db.Query(ctx, listFirstLiveMRRLines, arg.MerchantID, arg.SubscriptionIds, arg.AsOf)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFirstLiveMRRLinesRow
+	for rows.Next() {
+		var i ListFirstLiveMRRLinesRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.OccurredAt,
+			&i.Currency,
+			&i.ProductID,
+			&i.PriceID,
+			&i.MrrBefore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImportedMRRLines = `-- name: ListImportedMRRLines :many
+SELECT s.customer_id, l.subscription_id, l.occurred_at, l.currency, l.product_id, l.price_id, l.mrr_before, l.mrr_after, l.cause
+FROM billing.subscriptions s
+JOIN billing.mrr_movement_lines l ON l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.imported
+WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])
+ORDER BY s.customer_id, l.occurred_at, l.subscription_id
+`
+
+type ListImportedMRRLinesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListImportedMRRLinesRow struct {
+	CustomerID     uuid.UUID
+	SubscriptionID uuid.UUID
+	OccurredAt     time.Time
+	Currency       string
+	ProductID      uuid.UUID
+	PriceID        uuid.UUID
+	MrrBefore      int64
+	MrrAfter       int64
+	Cause          string
+}
+
+// The lines histories wrote of the customers' subscriptions.
+func (q *Queries) ListImportedMRRLines(ctx context.Context, arg ListImportedMRRLinesParams) ([]ListImportedMRRLinesRow, error) {
+	rows, err := q.db.Query(ctx, listImportedMRRLines, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImportedMRRLinesRow
+	for rows.Next() {
+		var i ListImportedMRRLinesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.SubscriptionID,
+			&i.OccurredAt,
+			&i.Currency,
+			&i.ProductID,
+			&i.PriceID,
+			&i.MrrBefore,
+			&i.MrrAfter,
+			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMRRPrices = `-- name: ListMRRPrices :many
+SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, trial_unit_amount, trial_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms FROM billing.prices
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+`
+
+type ListMRRPricesParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The prices MRR values, deleted ones too: a subscription keeps its price.
+func (q *Queries) ListMRRPrices(ctx context.Context, arg ListMRRPricesParams) ([]BillingPrice, error) {
+	rows, err := q.db.Query(ctx, listMRRPrices, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPrice
+	for rows.Next() {
+		var i BillingPrice
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Kind,
+			&i.Amount,
+			&i.Currency,
+			&i.Archived,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.MerchantID,
+			&i.AccessDurationHours,
+			&i.TrialUnitAmount,
+			&i.TrialDurationHours,
+			&i.Key,
+			&i.Revision,
+			&i.CustomerAmount,
+			&i.BillingIntervalHours,
+			&i.Quantity,
+			&i.DeletedAt,
+			&i.PublicID,
+			&i.ProviderOwned,
+			&i.ProviderPspID,
+			&i.ProviderSnapshot,
+			&i.BillingIntervalMonths,
+			&i.ProviderAccessDefault,
+			&i.SellVia,
+			&i.MeterKey,
+			&i.MeteredTerms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMRRRiskNow = `-- name: ListMRRRiskNow :many
+SELECT m.subscription_id, r.reasons::text[] AS reasons,
+       COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.since), m.risk_changed_at, s.started_at)::timestamptz AS since
+FROM billing.subscription_mrr m
+JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
+    AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+    AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+LEFT JOIN unnest($1::uuid[], $2::text[], $3::timestamptz[])
+    AS d (customer_id, currency, since) ON d.customer_id = m.customer_id AND d.currency = m.currency
+CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+                           AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) AS expiring) c
+CROSS JOIN LATERAL (SELECT m.risk || CASE WHEN c.expiring THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
+                           || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
+WHERE m.merchant_id = $4::uuid AND m.subscription_id = ANY($5::uuid[])
+  AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $6::timestamptz) AND s.deleted_at IS NULL AND r.reasons <> '{}'
+`
+
+type ListMRRRiskNowParams struct {
+	DelinquentCustomerIds []uuid.UUID
+	DelinquentCurrencies  []string
+	DelinquentSince       []time.Time
+	MerchantID            uuid.UUID
+	SubscriptionIds       []uuid.UUID
+	At                    time.Time
+}
+
+type ListMRRRiskNowRow struct {
+	SubscriptionID uuid.UUID
+	Reasons        []string
+	Since          time.Time
+}
+
+// A page of subscriptions' reasons at risk at at, as state says, and since
+// when state says they hold: the status reasons, card_expiring (the card
+// OpenRails charges expires by the period's end; an unverified provider-run
+// subscription's end is its source's claim and dates none) and delinquent
+// (the delinquency module's customers and currencies, since their onsets).
+func (q *Queries) ListMRRRiskNow(ctx context.Context, arg ListMRRRiskNowParams) ([]ListMRRRiskNowRow, error) {
+	rows, err := q.db.Query(ctx, listMRRRiskNow,
+		arg.DelinquentCustomerIds,
+		arg.DelinquentCurrencies,
+		arg.DelinquentSince,
+		arg.MerchantID,
+		arg.SubscriptionIds,
+		arg.At,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMRRRiskNowRow
+	for rows.Next() {
+		var i ListMRRRiskNowRow
+		if err := rows.Scan(&i.SubscriptionID, &i.Reasons, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMRRSubscriptions = `-- name: ListMRRSubscriptions :many
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+ORDER BY id
+`
+
+type ListMRRSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The named subscriptions as their MRR writer reads them, pruned ones too.
+func (q *Queries) ListMRRSubscriptions(ctx context.Context, arg ListMRRSubscriptionsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listMRRSubscriptions, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPaidSubscriptionBills = `-- name: ListPaidSubscriptionBills :many
+SELECT inv.subscription_id::uuid AS subscription_id, inv.id, inv.period_starts_at::timestamptz AS period_starts_at,
+       l.price_id::uuid AS price_id, l.quantity, l.amount, l.billing_interval_months, l.billing_interval_hours
+FROM billing.invoices inv
+JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months, x.billing_interval_hours
+              FROM billing.invoice_lines x
+              WHERE x.merchant_id = inv.merchant_id AND x.invoice_id = inv.id AND x.price_id IS NOT NULL
+              ORDER BY x.position LIMIT 1) l ON true
+WHERE inv.merchant_id = $1::uuid AND inv.subscription_id = ANY($2::uuid[])
+  AND inv.origin = 'subscription' AND inv.status = 'complete' AND inv.period_starts_at IS NOT NULL
+ORDER BY inv.subscription_id, inv.period_starts_at, inv.id
+`
+
+type ListPaidSubscriptionBillsParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListPaidSubscriptionBillsRow struct {
+	SubscriptionID        uuid.UUID
+	ID                    uuid.UUID
+	PeriodStartsAt        time.Time
+	PriceID               uuid.UUID
+	Quantity              *int32
+	Amount                int64
+	BillingIntervalMonths *int32
+	BillingIntervalHours  *int32
+}
+
+// The named subscriptions' paid bills by period start, each with its first
+// priced line: what it paid, for how many seats, over what cycle.
+func (q *Queries) ListPaidSubscriptionBills(ctx context.Context, arg ListPaidSubscriptionBillsParams) ([]ListPaidSubscriptionBillsRow, error) {
+	rows, err := q.db.Query(ctx, listPaidSubscriptionBills, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPaidSubscriptionBillsRow
+	for rows.Next() {
+		var i ListPaidSubscriptionBillsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.ID,
+			&i.PeriodStartsAt,
+			&i.PriceID,
+			&i.Quantity,
+			&i.Amount,
+			&i.BillingIntervalMonths,
+			&i.BillingIntervalHours,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScheduledMRRChanges = `-- name: ListScheduledMRRChanges :many
+SELECT x.subscription_id, x.effective_at::timestamptz AS effective_at, (x.target - x.mrr)::bigint AS amount
+FROM (SELECT m.subscription_id, m.mrr, greatest(s.current_period_ends_at, c.effective_at) AS effective_at,
+             least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000)::bigint AS target
+      FROM billing.scheduled_changes c
+      JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
+      JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
+      JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
+      WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[])
+        AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency) x
+WHERE x.target <> x.mrr
+`
+
+type ListScheduledMRRChangesParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListScheduledMRRChangesRow struct {
+	SubscriptionID uuid.UUID
+	EffectiveAt    time.Time
+	Amount         int64
+}
+
+// A page of subscriptions' scheduled changes that move MRR, priced now: the
+// target's MRR for its seats less the subscription's, from the renewal on or
+// after the change's date.
+func (q *Queries) ListScheduledMRRChanges(ctx context.Context, arg ListScheduledMRRChangesParams) ([]ListScheduledMRRChangesRow, error) {
+	rows, err := q.db.Query(ctx, listScheduledMRRChanges, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListScheduledMRRChangesRow
+	for rows.Next() {
+		var i ListScheduledMRRChangesRow
+		if err := rows.Scan(&i.SubscriptionID, &i.EffectiveAt, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -169,36 +746,36 @@ func (q *Queries) ListMRRRiskDueMerchants(ctx context.Context) ([]uuid.UUID, err
 }
 
 const listSubscriptionMRR = `-- name: ListSubscriptionMRR :many
-SELECT m.subscription_id, m.currency, m.mrr, m.recorded_risk::text[] AS risk,
-       e.kind AS scheduled_kind, e.mrr_delta AS scheduled_amount, e.effective_at AS scheduled_effective_at,
-       c.entry_reason AS risk_entry_reason, c.opened_at AS risk_since
+
+SELECT m.subscription_id, m.customer_id, m.currency, m.mrr, m.ends_at, c.entry_reason AS risk_entry_reason, c.opened_at AS risk_since
 FROM billing.subscription_mrr m
-LEFT JOIN billing.mrr_scheduled e ON e.merchant_id = m.merchant_id AND e.subscription_id = m.subscription_id AND e.status = 'scheduled'
-LEFT JOIN billing.mrr_risk_cases c ON c.merchant_id = m.merchant_id AND c.subscription_id = m.subscription_id AND c.closed_at IS NULL
-WHERE m.merchant_id = $1::uuid AND m.subscription_id = ANY($2::uuid[])
+LEFT JOIN billing.mrr_risk_cases c ON c.merchant_id = m.merchant_id AND c.subscription_id = m.subscription_id
+    AND (c.closed_at IS NULL OR c.closed_at > $1::timestamptz)
+WHERE m.merchant_id = $2::uuid AND m.subscription_id = ANY($3::uuid[])
 `
 
 type ListSubscriptionMRRParams struct {
+	At              time.Time
 	MerchantID      uuid.UUID
 	SubscriptionIds []uuid.UUID
 }
 
 type ListSubscriptionMRRRow struct {
-	SubscriptionID       uuid.UUID
-	Currency             string
-	Mrr                  int64
-	Risk                 []string
-	ScheduledKind        *string
-	ScheduledAmount      *int64
-	ScheduledEffectiveAt *time.Time
-	RiskEntryReason      *string
-	RiskSince            *time.Time
+	SubscriptionID  uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	Mrr             int64
+	EndsAt          *time.Time
+	RiskEntryReason *string
+	RiskSince       *time.Time
 }
 
-// The MRR of a page of subscriptions, each with its scheduled change and its
-// open risk case.
+// MRR facts: subscription_mrr, movements and their lines, risk cases and
+// episodes. internal/modules/mrrhistory alone writes them.
+// A page of subscriptions' MRR rows, each with its risk case at at: open, or
+// closed at an end still ahead.
 func (q *Queries) ListSubscriptionMRR(ctx context.Context, arg ListSubscriptionMRRParams) ([]ListSubscriptionMRRRow, error) {
-	rows, err := q.db.Query(ctx, listSubscriptionMRR, arg.MerchantID, arg.SubscriptionIds)
+	rows, err := q.db.Query(ctx, listSubscriptionMRR, arg.At, arg.MerchantID, arg.SubscriptionIds)
 	if err != nil {
 		return nil, err
 	}
@@ -208,12 +785,10 @@ func (q *Queries) ListSubscriptionMRR(ctx context.Context, arg ListSubscriptionM
 		var i ListSubscriptionMRRRow
 		if err := rows.Scan(
 			&i.SubscriptionID,
+			&i.CustomerID,
 			&i.Currency,
 			&i.Mrr,
-			&i.Risk,
-			&i.ScheduledKind,
-			&i.ScheduledAmount,
-			&i.ScheduledEffectiveAt,
+			&i.EndsAt,
 			&i.RiskEntryReason,
 			&i.RiskSince,
 		); err != nil {
@@ -227,46 +802,271 @@ func (q *Queries) ListSubscriptionMRR(ctx context.Context, arg ListSubscriptionM
 	return items, nil
 }
 
-const queueRestoredMRRRisk = `-- name: QueueRestoredMRRRisk :exec
-INSERT INTO billing.mrr_risk_due (merchant_id, customer_id, changed_at)
-SELECT DISTINCT m.merchant_id, m.customer_id, $1::timestamptz
-FROM billing.subscription_mrr m
-WHERE m.merchant_id = $2::uuid AND m.mrr > 0
+const listSubscriptionMRRForUpdate = `-- name: ListSubscriptionMRRForUpdate :many
+SELECT merchant_id, subscription_id, customer_id, currency, product_id, price_id, mrr, ends_at, changed_at, cause, recorded_currency, recorded_product_id, recorded_price_id, recorded_mrr, risk, recorded_risk, risk_changed_at, recorded_ends_at FROM billing.subscription_mrr
+WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[])
+ORDER BY subscription_id
+FOR UPDATE
 `
 
-type QueueRestoredMRRRiskParams struct {
-	At         time.Time
-	MerchantID uuid.UUID
+type ListSubscriptionMRRForUpdateParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
 }
 
-// A restore re-evaluates every customer with a subscription adding MRR: the
-// changes the source had queued stay at the source.
-func (q *Queries) QueueRestoredMRRRisk(ctx context.Context, arg QueueRestoredMRRRiskParams) error {
-	_, err := q.db.Exec(ctx, queueRestoredMRRRisk, arg.At, arg.MerchantID)
-	return err
+// The named subscriptions' MRR rows, locked for their writer.
+func (q *Queries) ListSubscriptionMRRForUpdate(ctx context.Context, arg ListSubscriptionMRRForUpdateParams) ([]BillingSubscriptionMrr, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionMRRForUpdate, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscriptionMrr
+	for rows.Next() {
+		var i BillingSubscriptionMrr
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.SubscriptionID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.ProductID,
+			&i.PriceID,
+			&i.Mrr,
+			&i.EndsAt,
+			&i.ChangedAt,
+			&i.Cause,
+			&i.RecordedCurrency,
+			&i.RecordedProductID,
+			&i.RecordedPriceID,
+			&i.RecordedMrr,
+			&i.Risk,
+			&i.RecordedRisk,
+			&i.RiskChangedAt,
+			&i.RecordedEndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const setAsideMRRRiskCustomer = `-- name: SetAsideMRRRiskCustomer :execrows
-UPDATE billing.mrr_risk_due d
-SET held_until = now() + interval '1 hour'
-FROM (SELECT q.id FROM billing.mrr_risk_due q
-      WHERE q.merchant_id = $1::uuid AND q.customer_id = $2::uuid
-        AND (q.held_until IS NULL OR q.held_until <= now())
-      FOR UPDATE SKIP LOCKED) h
-WHERE d.merchant_id = $1::uuid AND d.id = h.id
+const lockCustomerMRR = `-- name: LockCustomerMRR :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('openrails.mrr:' || $1::uuid::text, 0)),
+       pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || $1::uuid::text || ':' || $2::uuid::text, 0))
 `
 
-type SetAsideMRRRiskCustomerParams struct {
+type LockCustomerMRRParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 }
 
-// Sets aside a customer whose evaluation failed alone: drains skip its
-// queued changes for an hour, then try it again.
-func (q *Queries) SetAsideMRRRiskCustomer(ctx context.Context, arg SetAsideMRRRiskCustomerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setAsideMRRRiskCustomer, arg.MerchantID, arg.CustomerID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// One writer of a customer's MRR at a time; the merchant's lock is shared.
+func (q *Queries) LockCustomerMRR(ctx context.Context, arg LockCustomerMRRParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerMRR, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const markMRRRecorded = `-- name: MarkMRRRecorded :exec
+UPDATE billing.subscription_mrr
+SET recorded_currency = currency, recorded_product_id = product_id, recorded_price_id = price_id, recorded_mrr = mrr,
+    recorded_ends_at = ends_at, recorded_risk = CASE WHEN $1::boolean THEN risk ELSE recorded_risk END
+WHERE merchant_id = $2::uuid AND subscription_id = ANY($3::uuid[])
+`
+
+type MarkMRRRecordedParams struct {
+	Risk            bool
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+// The named rows' MRR as their movements now count it, and with risk their
+// reasons as their episodes record them.
+func (q *Queries) MarkMRRRecorded(ctx context.Context, arg MarkMRRRecordedParams) error {
+	_, err := q.db.Exec(ctx, markMRRRecorded, arg.Risk, arg.MerchantID, arg.SubscriptionIds)
+	return err
+}
+
+const openMRRRiskCase = `-- name: OpenMRRRiskCase :one
+INSERT INTO billing.mrr_risk_cases (merchant_id, subscription_id, customer_id, currency, entry_reason, opened_at, mrr_at_entry)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
+    $5::text, $6::timestamptz, $7::bigint)
+RETURNING id
+`
+
+type OpenMRRRiskCaseParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
+	EntryReason    string
+	At             time.Time
+	Mrr            int64
+}
+
+func (q *Queries) OpenMRRRiskCase(ctx context.Context, arg OpenMRRRiskCaseParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, openMRRRiskCase,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.EntryReason,
+		arg.At,
+		arg.Mrr,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const openMRRRiskEpisodes = `-- name: OpenMRRRiskEpisodes :exec
+INSERT INTO billing.mrr_risk_episodes (merchant_id, case_id, subscription_id, currency, reason, entered_at, mrr_at_entry)
+SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, r.reason,
+    $5::timestamptz, $6::bigint
+FROM unnest($7::text[]) AS r(reason)
+WHERE NOT EXISTS (SELECT 1 FROM billing.mrr_risk_episodes e
+                  WHERE e.merchant_id = $1::uuid AND e.subscription_id = $3::uuid
+                    AND e.reason = r.reason AND e.left_at IS NULL)
+`
+
+type OpenMRRRiskEpisodesParams struct {
+	MerchantID     uuid.UUID
+	CaseID         uuid.UUID
+	SubscriptionID uuid.UUID
+	Currency       string
+	At             time.Time
+	Mrr            int64
+	Reasons        []string
+}
+
+// The reasons a case enters at at, each that has no open episode.
+func (q *Queries) OpenMRRRiskEpisodes(ctx context.Context, arg OpenMRRRiskEpisodesParams) error {
+	_, err := q.db.Exec(ctx, openMRRRiskEpisodes,
+		arg.MerchantID,
+		arg.CaseID,
+		arg.SubscriptionID,
+		arg.Currency,
+		arg.At,
+		arg.Mrr,
+		arg.Reasons,
+	)
+	return err
+}
+
+const paidBefore = `-- name: PaidBefore :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid AND s.deleted_at IS NULL
+      AND s.started_at < $3::timestamptz AND s.id <> ALL ($4::uuid[])
+      AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription'
+                      AND b.status = 'complete' AND b.total > 0)
+           OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.id = s.checkout_invoice_id
+                      AND b.status = 'complete' AND b.total > 0)
+           OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
+                      AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
+           OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))
+)::boolean
+`
+
+type PaidBeforeParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	At         time.Time
+	Moving     []uuid.UUID
+}
+
+// Whether the customer paid for a subscription, other than those moving,
+// before at: a paid bill, its paid checkout, a payment or an approved charge.
+func (q *Queries) PaidBefore(ctx context.Context, arg PaidBeforeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, paidBefore,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.At,
+		arg.Moving,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const putSubscriptionMRR = `-- name: PutSubscriptionMRR :exec
+INSERT INTO billing.subscription_mrr (merchant_id, subscription_id, customer_id, currency, product_id, price_id, mrr, ends_at, changed_at, cause,
+    recorded_currency, recorded_product_id, recorded_price_id, recorded_mrr, recorded_ends_at, risk, recorded_risk, risk_changed_at)
+SELECT $1::uuid, r.subscription_id, r.customer_id, r.currency, r.product_id, r.price_id, r.mrr, r.ends_at, r.changed_at, r.cause,
+    r.recorded_currency, r.recorded_product_id, r.recorded_price_id, r.recorded_mrr, r.recorded_ends_at, r.risk, r.recorded_risk, r.risk_changed_at
+FROM jsonb_to_recordset($2::jsonb) AS r(subscription_id uuid, customer_id uuid, currency text, product_id uuid, price_id uuid,
+    mrr bigint, ends_at timestamptz, changed_at timestamptz, cause text, recorded_currency text, recorded_product_id uuid,
+    recorded_price_id uuid, recorded_mrr bigint, recorded_ends_at timestamptz, risk text[], recorded_risk text[], risk_changed_at timestamptz)
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE SET
+    currency = EXCLUDED.currency, product_id = EXCLUDED.product_id, price_id = EXCLUDED.price_id, mrr = EXCLUDED.mrr,
+    ends_at = EXCLUDED.ends_at, changed_at = EXCLUDED.changed_at, cause = EXCLUDED.cause,
+    recorded_currency = EXCLUDED.recorded_currency, recorded_product_id = EXCLUDED.recorded_product_id,
+    recorded_price_id = EXCLUDED.recorded_price_id, recorded_mrr = EXCLUDED.recorded_mrr, recorded_ends_at = EXCLUDED.recorded_ends_at,
+    risk = EXCLUDED.risk, recorded_risk = EXCLUDED.recorded_risk, risk_changed_at = EXCLUDED.risk_changed_at
+`
+
+type PutSubscriptionMRRParams struct {
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// The rows' MRR as their writer computed it.
+func (q *Queries) PutSubscriptionMRR(ctx context.Context, arg PutSubscriptionMRRParams) error {
+	_, err := q.db.Exec(ctx, putSubscriptionMRR, arg.MerchantID, arg.Rows)
+	return err
+}
+
+const recoverMRRCause = `-- name: RecoverMRRCause :exec
+WITH row_cause AS (
+    UPDATE billing.subscription_mrr m SET cause = $1::text
+     WHERE m.merchant_id = $2::uuid AND m.subscription_id = $3::uuid AND m.cause = 'unknown'
+    RETURNING m.subscription_id
+), lines AS (
+    UPDATE billing.mrr_movement_lines l SET cause = $1::text
+     WHERE l.merchant_id = $2::uuid AND l.subscription_id = $3::uuid AND l.cause = 'unknown'
+    RETURNING l.movement_id
+)
+UPDATE billing.mrr_movements v
+SET cause = $1::text, voluntary = CASE WHEN v.kind = 'churn' THEN $1::text IN ('canceled', 'merchant_canceled') END
+WHERE v.merchant_id = $2::uuid AND v.cause = 'unknown'
+  AND v.id IN (SELECT l.movement_id FROM lines l WHERE l.movement_id IS NOT NULL)
+`
+
+type RecoverMRRCauseParams struct {
+	Cause          string
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The subscription's MRR row and the movements its end wrote take the
+// recovered cause where it was unknown; nothing else of them changes.
+func (q *Queries) RecoverMRRCause(ctx context.Context, arg RecoverMRRCauseParams) error {
+	_, err := q.db.Exec(ctx, recoverMRRCause, arg.Cause, arg.MerchantID, arg.SubscriptionID)
+	return err
+}
+
+const reopenMRRRiskCase = `-- name: ReopenMRRRiskCase :exec
+WITH episodes AS (
+    UPDATE billing.mrr_risk_episodes SET left_at = NULL, mrr_at_exit = NULL
+    WHERE merchant_id = $1::uuid AND case_id = $2::uuid AND left_at = $3::timestamptz
+    RETURNING id
+)
+UPDATE billing.mrr_risk_cases SET closed_at = NULL, outcome = NULL, mrr_at_exit = NULL, voluntary = NULL
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type ReopenMRRRiskCaseParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	ClosedAt   time.Time
+}
+
+// A case closed at an end still ahead opens again, with the episodes that
+// ended with it.
+func (q *Queries) ReopenMRRRiskCase(ctx context.Context, arg ReopenMRRRiskCaseParams) error {
+	_, err := q.db.Exec(ctx, reopenMRRRiskCase, arg.MerchantID, arg.ID, arg.ClosedAt)
+	return err
 }

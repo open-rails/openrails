@@ -5,10 +5,12 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/findings"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -16,11 +18,12 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// The reconciliation_findings ledger is the operator queue: these endpoints
-// list it, show one item and resolve one at a time (approve runs the
-// structured recommendation; ignore silences the subject for good). There is
-// no bulk endpoint: bulk destructive operations are what the volume breaker
-// guards against.
+// Findings are the operator queue, one per cause: these endpoints list them
+// and the records each affects, count what the bell shows, acknowledge or
+// snooze episodes in bulk, and resolve one at a time (approve runs a
+// structured recommendation; resolve closes the episode). Approving in bulk
+// is not offered: bulk destructive operations are what the destructive-action
+// breaker guards against.
 
 func findingsStore(r *httprequest.Request) (*reconcile.PGStore, bool) {
 	if r.State == nil || r.State.DB == nil {
@@ -52,9 +55,22 @@ func AdminListFindings(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	items, err := store.ListQueueFindings(r.Request.Context(), reconcile.QueueFilter{
-		IDs: uuidutil.Of(ids), Severity: strings.TrimSpace(q.Severity), Type: strings.TrimSpace(q.Type), Status: strings.TrimSpace(string(q.Status)), Page: q.PageRequest,
-	})
+	class := findings.Class(strings.TrimSpace(string(q.Class)))
+	switch class {
+	case "", findings.ClassIssue, findings.ClassInfo, findings.ClassProposal:
+	default:
+		r.APIError(api.Coded(billing.CodeInvalidParam, `class must be "issue", "info" or "proposal"`).WithParam("class"))
+		return
+	}
+	filter := reconcile.QueueFilter{
+		IDs: uuidutil.Of(ids), Class: class, Severity: strings.TrimSpace(q.Severity), Type: strings.TrimSpace(q.Type),
+		Status: strings.TrimSpace(string(q.Status)), IncludeSnoozed: q.IncludeSnoozed, Page: q.PageRequest,
+	}
+	if !q.PSPID.IsZero() {
+		psp := q.PSPID.UUID()
+		filter.PSPID = &psp
+	}
+	items, err := store.ListQueueFindings(r.Request.Context(), filter)
 	if err != nil {
 		writeRefusal(r, err, "list findings failed")
 		return
@@ -84,6 +100,119 @@ func AdminGetFinding(r *httprequest.Request) {
 	r.SuccessJSON(findingView(finding))
 }
 
+// AdminListFindingSubjects handles GET /v1/merchant/findings/{id}/subjects:
+// the records a finding's cause affects, the open ones unless
+// include_cleared, in key order.
+func AdminListFindingSubjects(r *httprequest.Request) {
+	store, ok := findingsStore(r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, billing.ParseFindingID)
+	if !ok {
+		return
+	}
+	var q billing.FindingSubjectListParams
+	if !bindList(r, &q, &q.PageRequest) {
+		return
+	}
+	if _, err := store.GetFinding(r.Request.Context(), id.UUID()); errors.Is(err, pgx.ErrNoRows) {
+		r.ErrorCode(billing.CodeResourceNotFound, "")
+		return
+	} else if err != nil {
+		r.InternalError("load finding failed", err)
+		return
+	}
+	page, err := store.ListFindingSubjects(r.Request.Context(), id.UUID(), q.IncludeCleared, q.PageRequest)
+	if err != nil {
+		writeRefusal(r, err, "list finding subjects failed")
+		return
+	}
+	r.SuccessJSON(pagination.Map(page, reconcile.FindingSubject.View))
+}
+
+// AdminFindingSummary handles GET /v1/merchant/findings/summary: what the
+// bell counts.
+func AdminFindingSummary(r *httprequest.Request) {
+	store, ok := findingsStore(r)
+	if !ok {
+		return
+	}
+	total, urgent, err := store.FindingsNeedingAttention(r.Request.Context())
+	if err != nil {
+		r.InternalError("count findings failed", err)
+		return
+	}
+	r.SuccessJSON(billing.FindingSummary{NeedsAttention: total, Urgent: urgent})
+}
+
+// AdminAcknowledgeFindings handles POST /v1/merchant/findings/acknowledge:
+// the current episode of each open finding named, all its records.
+func AdminAcknowledgeFindings(r *httprequest.Request) {
+	store, ok := findingsStore(r)
+	if !ok {
+		return
+	}
+	var req billing.AcknowledgeFindingsParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	ids, ok := findingBatch(r, req.IDs)
+	if !ok {
+		return
+	}
+	recs, err := store.AcknowledgeFindings(r.Request.Context(), ids, resolveActorIdentity(r))
+	if err != nil {
+		r.InternalError("acknowledge findings failed", err)
+		return
+	}
+	r.SuccessJSON(findingResults(recs))
+}
+
+// AdminSnoozeFindings handles POST /v1/merchant/findings/snooze: the current
+// episode of each open finding named, until a time (null wakes them).
+func AdminSnoozeFindings(r *httprequest.Request) {
+	store, ok := findingsStore(r)
+	if !ok {
+		return
+	}
+	var req billing.SnoozeFindingsParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	ids, ok := findingBatch(r, req.IDs)
+	if !ok {
+		return
+	}
+	if req.Until != nil && !req.Until.After(store.Clock()) {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "until must be in the future, or null to wake them").WithParam("until"))
+		return
+	}
+	recs, err := store.SnoozeFindings(r.Request.Context(), ids, req.Until, resolveActorIdentity(r))
+	if err != nil {
+		r.InternalError("snooze findings failed", err)
+		return
+	}
+	r.SuccessJSON(findingResults(recs))
+}
+
+// findingBatch is a bulk action's 1 to billing.MaxBatchItems findings.
+func findingBatch(r *httprequest.Request, ids []billing.FindingID) ([]uuid.UUID, bool) {
+	if !batchItems(r, len(ids), billing.MaxBatchItems) {
+		return nil, false
+	}
+	unique, ok := uniqueIDs(r, "ids", ids)
+	return uuidutil.Of(unique), ok
+}
+
+func findingResults(recs []reconcile.FindingRecord) billing.FindingResults {
+	out := billing.FindingResults{Findings: make([]billing.Finding, 0, len(recs))}
+	for _, rec := range recs {
+		out.Findings = append(out.Findings, findingView(rec))
+	}
+	return out
+}
+
 func findingIsOpen(f reconcile.FindingRecord) bool {
 	return f.Status == reconcile.FindingStatusRequiresReview ||
 		f.Status == reconcile.FindingStatusReconcileRequired
@@ -98,14 +227,16 @@ func resolveActorIdentity(r *httprequest.Request) string {
 	return "unknown"
 }
 
-// AdminResolveFinding resolves one finding: approve runs its recommendation
-// (params merged with override_params) and marks it fixed; ignore silences
-// the subject for good (notes required). A failed run leaves the finding open
-// with the error in its notes; the next sweep re-measures, so a fix that did
-// not take reopens by re-detection. A pull.* finding is a proposal, resolved
-// only through internal/proposals. Approving a recommendation that acts on a
-// customer's money or access also needs what its own staff routes need
-// (FindingActionRoutes), asked of can.
+// AdminResolveFinding resolves one finding: approve runs the recommendation
+// of the finding, or of one record of it (subject_key), with params merged
+// with override_params, and marks it fixed or clears the record; resolve
+// closes the episode (a person handled its cause); dismiss closes one record
+// as the person's, never raised again. A failed run leaves the
+// finding open with the error in its notes; the next sweep re-measures, so a
+// fix that did not take reopens by re-detection. A pull.* finding is a
+// proposal, resolved only through internal/proposals. Approving a
+// recommendation that acts on a customer's money or access also needs what
+// its own staff routes need (FindingActionRoutes), asked of can.
 //
 //	POST /v1/merchant/findings/{id}/resolve
 func AdminResolveFinding(can StaffCan) func(r *httprequest.Request) {
@@ -127,8 +258,12 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 		return
 	}
 	outcome := billing.FindingOutcome(strings.ToLower(strings.TrimSpace(string(req.Outcome))))
-	if outcome != billing.FindingApprove && outcome != billing.FindingIgnore {
-		r.APIError(api.Coded(billing.CodeInvalidParam, `outcome must be "approve" or "ignore"`).WithParam("outcome"))
+	if outcome != billing.FindingApprove && outcome != billing.FindingResolve && outcome != billing.FindingDismiss {
+		r.APIError(api.Coded(billing.CodeInvalidParam, `outcome must be "approve", "resolve" or "dismiss"`).WithParam("outcome"))
+		return
+	}
+	if outcome == billing.FindingDismiss && strings.TrimSpace(req.SubjectKey) == "" {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "dismiss names the record it closes").WithParam("subject_key"))
 		return
 	}
 	notes := strings.TrimSpace(req.Notes)
@@ -154,11 +289,7 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 		r.ErrorCode(billing.CodeResourceConflict, "finding already resolved (status="+string(finding.Status)+", resolution="+finding.Resolution+")")
 		return
 	}
-	if outcome == billing.FindingIgnore && notes == "" {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "notes are required to ignore a finding (permanent silence for this subject)").WithParam("notes"))
-		return
-	}
-	execution, ok := resolveFindingOutcome(r, store, finding, string(outcome), notes, req.OverrideParams, can)
+	execution, ok := resolveFindingOutcome(r, store, finding, string(outcome), strings.TrimSpace(req.SubjectKey), notes, req.OverrideParams, can)
 	if !ok {
 		return
 	}
@@ -173,16 +304,29 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 	r.SuccessJSON(billing.FindingResolution{Finding: findingView(updated), Execution: execution})
 }
 
-// resolveFindingOutcome ignores (notes required) or approves one open finding,
-// returning the completed execution effects; on a refusal it has answered.
-func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, finding reconcile.FindingRecord, outcome, notes string, overrideParams json.RawMessage, can StaffCan) (map[string]any, bool) {
+// resolveFindingOutcome resolves one open finding's episode, or approves the
+// recommendation of the finding or of one of its records (subject), returning
+// the completed execution effects; on a refusal it has answered.
+func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, finding reconcile.FindingRecord, outcome, subject, notes string, overrideParams json.RawMessage, can StaffCan) (map[string]any, bool) {
 	ctx := r.Request.Context()
 	id := finding.ID
 	actor := resolveActorIdentity(r)
-	if outcome == "ignore" {
-		okRow, err := store.IgnoreFindingWithActor(ctx, id, notes, actor)
+	if outcome == string(billing.FindingDismiss) {
+		dismissed, err := store.DismissFindingSubject(ctx, finding, subject, actor, notes)
 		if err != nil {
-			r.InternalError("failed to ignore finding", err)
+			r.InternalError("failed to dismiss the finding's record", err)
+			return nil, false
+		}
+		if !dismissed {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the finding holds no open record "+subject).WithParam("subject_key"))
+			return nil, false
+		}
+		return nil, true
+	}
+	if outcome == string(billing.FindingResolve) {
+		okRow, err := store.ResolveFindingFixed(ctx, id, notes, actor, nil)
+		if err != nil {
+			r.InternalError("failed to resolve finding", err)
 			return nil, false
 		}
 		if !okRow {
@@ -192,8 +336,22 @@ func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, fin
 		return nil, true
 	}
 
-	// approve: mechanical execution requires a structured recommendation.
-	rec, hasRec := recommend.FromEvidence(finding.Evidence)
+	// approve: mechanical execution requires a structured recommendation, the
+	// finding's or the named record's.
+	evidence := finding.Evidence
+	if subject != "" {
+		record, err := store.FindingSubjectEvidence(ctx, id, subject)
+		if errors.Is(err, pgx.ErrNoRows) {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the finding holds no open record "+subject).WithParam("subject_key"))
+			return nil, false
+		}
+		if err != nil {
+			r.InternalError("load finding record failed", err)
+			return nil, false
+		}
+		evidence = record
+	}
+	rec, hasRec := recommend.FromEvidence(evidence)
 	if !hasRec {
 		r.ErrorCode(billing.CodeFindingNotActionable, "")
 		return nil, false
@@ -231,6 +389,14 @@ func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, fin
 		setRetryAfter(r, execErr)
 		r.APIError(findingActionRefusal(execErr))
 		return nil, false
+	}
+	if subject != "" {
+		// One record approved: it clears; the finding closes with its last.
+		if err := store.ClearFindingSubject(ctx, finding, subject, actor, notes); err != nil {
+			r.InternalError("recommendation executed but its record could not be cleared", err)
+			return nil, false
+		}
+		return execution, true
 	}
 	okRow, err := store.ResolveFindingFixed(ctx, id, notes, actor, execution)
 	if err != nil {

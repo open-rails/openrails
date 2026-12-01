@@ -12,6 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const countRecentConfigurationEdits = `-- name: CountRecentConfigurationEdits :one
+SELECT count(*) AS edits, COALESCE(min(occurred_at), $1::timestamptz)::timestamptz AS oldest_at
+FROM billing.change_log
+WHERE merchant_id = $2::uuid
+  AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
+  AND source IN ('api', 'console')
+  AND occurred_at > $3::timestamptz AND occurred_at <= $1::timestamptz
+`
+
+type CountRecentConfigurationEditsParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	Since      time.Time
+}
+
+type CountRecentConfigurationEditsRow struct {
+	Edits    int64
+	OldestAt time.Time
+}
+
+func (q *Queries) CountRecentConfigurationEdits(ctx context.Context, arg CountRecentConfigurationEditsParams) (CountRecentConfigurationEditsRow, error) {
+	row := q.db.QueryRow(ctx, countRecentConfigurationEdits, arg.Now, arg.MerchantID, arg.Since)
+	var i CountRecentConfigurationEditsRow
+	err := row.Scan(&i.Edits, &i.OldestAt)
+	return i, err
+}
+
 const insertChangeLogEntry = `-- name: InsertChangeLogEntry :exec
 INSERT INTO billing.change_log (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id)
 VALUES ($1::uuid, COALESCE($2::timestamptz, clock_timestamp()), $3::text, $4::text,

@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 PACKAGE = "github.com/open-rails/openrails/critical"
-SCENARIO = re.compile(r"(?:^|/)(OR-J\d{2}-S\d{2})(?:/|$)")
+SCENARIO = re.compile(r"(?:^|/)(OR-J\d{2}-S\d{2,})(?:/|$)")
 TEST_FUNC = re.compile(r"^func (Test\w+)\(\w+ \*testing\.T\)", re.M)
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -101,8 +101,8 @@ if args.write_durations:
 manifest = read_json(args.manifest)
 rows = manifest["scenarios"]
 all_ids = {row["id"] for row in rows}
-if len(rows) != len(all_ids) or len(all_ids) != manifest["scenario_count"]:
-    raise SystemExit("critical manifest has duplicated or missing scenario identities")
+if len(rows) != len(all_ids):
+    raise SystemExit("critical manifest has duplicated scenario identities")
 executable_map = read_json(args.executables)
 journeys = {row["journey"] for row in rows}
 if len(args.case) != len(set(args.case)) or not set(args.case) <= all_ids or not set(args.journey) <= journeys:

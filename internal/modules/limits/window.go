@@ -53,6 +53,12 @@ func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.
 	now = now.UTC()
 	width := time.Duration(reset.WindowSeconds) * time.Second
 	switch reset.Kind {
+	case catalog.ResetWeek:
+		day := now.Truncate(24 * time.Hour)
+		return span(day.AddDate(0, 0, -(int(day.Weekday())+6)%7), 7*24*time.Hour), nil
+	case catalog.ResetMonth:
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return Window{StartsAt: start, EndsAt: ptr(start.AddDate(0, 1, 0)), Open: true}, nil
 	case catalog.ResetLifetime, catalog.ResetRate:
 		return Window{StartsAt: Epoch, Open: true}, nil
 	case catalog.ResetFixed:

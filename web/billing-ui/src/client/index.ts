@@ -70,6 +70,7 @@ export type {
   PaymentMethod,
   PaymentRecovery,
   Price,
+  FixedPrice,
   Product,
   Subscription,
   SubscriptionDunning,

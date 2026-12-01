@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -35,7 +36,7 @@ func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *
 	case life.Change.NeedsCustomer():
 		return s.AskForCard(ctx, d, life.Method.MerchantID, life.Method.ID, now)
 	case life.Reissued:
-		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now)
+		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now, s.providerCancel)
 	}
 	return nil, nil
 }
@@ -61,4 +62,26 @@ func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB,
 		out = append(out, queued...)
 	}
 	return out, nil
+}
+
+// CardExpiringNotice is how long before a renewal its member is asked for a
+// card that expires before it: the account updater, which asks the card's
+// holder ahead of that, has had its turn by then.
+const CardExpiringNotice = 7 * 24 * time.Hour
+
+// AskForExpiringCard queues the update-your-card notice of an active
+// subscription whose card expires before its renewal, which no updater
+// renewed by CardExpiringNotice before it: once per paid period, as every ask
+// for a card.
+func (s *SubscriptionLifecycleService) AskForExpiringCard(ctx context.Context, d *db.DB, id uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
+	sub, err := NewSubscriptionRepo(d).GetByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("ask for an expiring card on %s: %w", id, err)
+	}
+	if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil {
+		return nil, nil
+	}
+	renewal := sub.CurrentPeriodEndsAt.UTC()
+	notice := billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
+	return s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{Notice: notice})
 }

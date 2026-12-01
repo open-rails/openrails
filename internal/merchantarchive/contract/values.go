@@ -4,11 +4,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,6 +24,22 @@ func ValidateValues(p Profile, values []*string) error {
 	if len(values) != len(p.Columns) {
 		return fmt.Errorf("invalid row width for %s", p.Name)
 	}
+	if p.Name == "prices" {
+		raw, key, revision := value(p, values, "public_id"), value(p, values, "key"), value(p, values, "revision")
+		if raw == nil || key == nil || revision == nil {
+			return fmt.Errorf("price lacks its canonical identity")
+		}
+		id, err := billing.ParsePriceID(*raw)
+		if err != nil || id.IsZero() {
+			return fmt.Errorf("invalid canonical price identity")
+		}
+		productKey, _ := url.PathUnescape(strings.SplitN(id.String(), ":", 2)[0])
+		n, err := strconv.ParseInt(*revision, 10, 64)
+		expected, idErr := billing.NewPriceID(productKey, *key, n+1)
+		if err != nil || idErr != nil || expected != id {
+			return fmt.Errorf("price identifier disagrees with its key or version")
+		}
+	}
 	if p.Name == "provider_bills" || p.Name == "provider_schedules" {
 		if err := validateProviderBillValues(p, values); err != nil {
 			return err
@@ -31,6 +49,16 @@ func ValidateValues(p Profile, values []*string) error {
 		invoice := value(p, values, "invoice_id")
 		if invoice == nil || strings.TrimSpace(*invoice) == "" {
 			return fmt.Errorf("payments without invoice identity are incompatible with this archive contract; historical invoices are not reconstructed")
+		}
+	}
+	if p.Name == "prices" {
+		publicID := value(p, values, "public_id")
+		if publicID == nil {
+			return fmt.Errorf("price requires its immutable public ID")
+		}
+		parsed, err := billing.ParsePriceID(*publicID)
+		if err != nil || parsed.IsZero() {
+			return fmt.Errorf("price has an invalid public ID")
 		}
 	}
 	if p.Name == "catalog_applications" {
@@ -71,16 +99,6 @@ func ValidateValues(p Profile, values []*string) error {
 			return fmt.Errorf("invalid catalog application digest")
 		}
 	}
-	if p.Name == "payments" {
-		if raw := value(p, values, "credit_grant_snapshot"); raw != nil && *raw != "null" {
-			var benefit models.CreditGrantSnapshot
-			currency := value(p, values, "currency")
-			status := value(p, values, "status")
-			if json.Unmarshal([]byte(*raw), &benefit) != nil || benefit.Validate() != nil || currency == nil || benefit.Currency != *currency || status != nil && *status == "succeeded" && benefit.StartsAt.IsZero() {
-				return fmt.Errorf("invalid purchased credit payment snapshot")
-			}
-		}
-	}
 	if p.Name == "subscriptions" {
 		policy, rail, binding := value(p, values, "collection_policy"), value(p, values, "rail"), value(p, values, "rail_subscription_id")
 		if policy == nil || !models.CollectionPolicy(*policy).Valid() || rail == nil {
@@ -100,23 +118,23 @@ func ValidateValues(p Profile, values []*string) error {
 		}
 	}
 	// Canonical collection operations carry typed engine-encoded keys.
-	// Validate the accepted payer/authority/payload and retained custody before
+	// Validate the accepted customer/authority/payload and retained custody before
 	// treating that one coordinate as an identity rather than arbitrary text.
 	encodedKey, err := validateRetainedPayment(p, values)
 	if err != nil {
 		return err
 	}
 	if p.Name == "ledger_transfers" {
-		key, payer, invoice := value(p, values, "source_id"), value(p, values, "customer_id"), value(p, values, "invoice_id")
+		key, customer, invoice := value(p, values, "source_id"), value(p, values, "customer_id"), value(p, values, "invoice_id")
 		if key != nil && intents.IsInvoiceCollectionKey(*key) {
-			payerID, invoiceID := uuid.Nil, uuid.Nil
-			if payer != nil {
-				payerID, _ = uuid.Parse(*payer)
+			customerID, invoiceID := uuid.Nil, uuid.Nil
+			if customer != nil {
+				customerID, _ = uuid.Parse(*customer)
 			}
 			if invoice != nil {
 				invoiceID, _ = uuid.Parse(*invoice)
 			}
-			encodedKey = invoiceID != uuid.Nil && intents.InvoiceCollectionKeyValid(payerID, invoiceID, *key)
+			encodedKey = invoiceID != uuid.Nil && intents.InvoiceCollectionKeyValid(customerID, invoiceID, *key)
 			if encodedKey && p.Name == "ledger_transfers" {
 				for field, expected := range map[string]string{"source": "invoice_charge", "operation": "invoice_payment", "transfer_type": "owed_payment"} {
 					if actual := value(p, values, field); actual == nil || *actual != expected {
@@ -139,20 +157,6 @@ func ValidateValues(p Profile, values []*string) error {
 				p.Name == "price_psp_bindings" && c.Name == "plan_id" && solanaPlanBinding(p, values) && solanaPlanID(v)
 			if !identifier && !safeText(v) {
 				return fmt.Errorf("sensitive text in %s.%s", p.Name, c.Name)
-			}
-		}
-		// The settlement trigger derives this key from the payment row, and the
-		// archive restores it verbatim, so it must still name its own payment on
-		// its own event. This is a coordinate check, not a card exemption: the
-		// card scan above runs on it like on any other text.
-		if p.Name == "host_outbox" && c.Name == "dedupe_key" {
-			event := value(p, values, "event_type")
-			settlement := event != nil && *event == "payment.settled"
-			if settlement || strings.HasPrefix(v, "payment:") {
-				payment := value(p, values, "payment_id")
-				if !settlement || payment == nil || !uuidPattern.MatchString(*payment) || v != "payment:"+*payment {
-					return fmt.Errorf("invalid payment settlement dedupe key")
-				}
 			}
 		}
 		bad := func() error { return fmt.Errorf("unsupported or invalid value in %s.%s", p.Name, c.Name) }
@@ -179,7 +183,7 @@ func ValidateValues(p Profile, values []*string) error {
 				if x < 1 || x > 1200 {
 					return bad()
 				}
-			case "subscriptions.quantity", "payments.quantity", "grants.quantity", "product_access.quantity":
+			case "subscriptions.quantity", "payments.quantity", "product_access.quantity":
 				if x < 1 {
 					return bad()
 				}
@@ -378,6 +382,9 @@ func solanaPlanBinding(p Profile, values []*string) bool {
 	_, ok := cfg["merchant_address"]
 	return ok
 }
+
+// Value is the row's value of the named column, nil when absent or NULL.
+func (p Profile) Value(values []*string, name string) *string { return value(p, values, name) }
 
 func value(p Profile, values []*string, name string) *string {
 	for i, c := range p.Columns {

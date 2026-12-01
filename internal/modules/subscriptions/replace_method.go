@@ -64,8 +64,10 @@ func ForgetAdvice(ctx context.Context, d *db.DB, sub *models.Subscription) error
 
 // WakeForReplacedMethod applies ReplaceMethod to every delinquent membership
 // OpenRails collects (engine or NMI-owned) charged to paymentMethodID whose
-// card was replaced in place, by the customer or an account updater.
-func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethodID uuid.UUID, now time.Time) error {
+// card was replaced in place, by the customer or an account updater. An NMI
+// schedule it wakes is resumed at NMI through schedules (nil: none), in d's
+// transaction: NMI or OpenRails may have paused it on the old card.
+func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethodID uuid.UUID, now time.Time, schedules ProviderCancelScheduler) error {
 	ids, err := d.Gen(ctx).ListSubscriptionsToWake(ctx, gen.ListSubscriptionsToWakeParams{MerchantID: merchantID, PaymentMethodID: paymentMethodID, Now: now})
 	if err != nil {
 		return fmt.Errorf("list memberships to wake: %w", err)
@@ -90,6 +92,15 @@ func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMet
 		}
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
+		}
+		if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && schedules != nil {
+			resume := schedules
+			if tx := d.Tx(); tx != nil {
+				resume = schedules.WithTx(tx)
+			}
+			if err := resume.HoldNMISchedule(ctx, sub, false, paymentMethodID.String()+":"+now.UTC().Format(time.RFC3339Nano), now); err != nil {
+				return fmt.Errorf("resume the NMI schedule of %s: %w", sub.ID, err)
+			}
 		}
 	}
 	// Active subscriptions can also have an update-method notice (for example

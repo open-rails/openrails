@@ -13,6 +13,7 @@ type GetAccessTenureParams struct {
 // entitlement. Each value unions product-access windows with the key's own
 // valid-time history. Overlaps count once, future time never counts, and
 // revocation, expiration and key retirement end their respective windows.
+// A window no source dated counts from when OpenRails recorded it.
 type AccessTenure struct {
 	AsOf    time.Time        `json:"as_of"`
 	Seconds map[string]int64 `json:"seconds"`

@@ -5,7 +5,9 @@ package critical_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,8 +17,10 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // operator runs one controls command for the merchant (or --all-merchants)
@@ -57,6 +61,104 @@ func changedField(t *testing.T, entry billing.LogEntry, field string) (before, a
 	change, ok := changes.Fields[field]
 	require.True(t, ok, "entry %s changes %s: %s", entry.ID, field, entry.Changes)
 	return change.Before, change.After
+}
+
+// heldDelete is one NMI delete as its ledger row stands.
+type heldDelete struct {
+	Status        string
+	Attempts      int
+	NextAttemptAt time.Time
+	Reason        *string
+	UpdatedAt     time.Time
+}
+
+// nmiDeletes is the world's NMI deletes, oldest first.
+func nmiDeletes(t *testing.T, w *world) []heldDelete {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE intent_type = 'nmi_delete_subscription' ORDER BY id")
+	require.NoError(t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldDelete])
+	require.NoError(t, err)
+	return out
+}
+
+// heldUntil reports n deletes parked at until for the write posture.
+func heldUntil(t *testing.T, w *world, n int, until time.Time, reason string) bool {
+	t.Helper()
+	held := nmiDeletes(t, w)
+	if len(held) != n {
+		return false
+	}
+	for _, d := range held {
+		if d.Status != "pending" || !d.NextAttemptAt.Equal(until) || d.Reason == nil || !strings.HasPrefix(*d.Reason, "write posture readonly") || !strings.Contains(*d.Reason, reason) {
+			return false
+		}
+	}
+	return true
+}
+
+// canceledNMIMemberships imports alice's and bob's weekly NMI memberships
+// and cancels both as their customers: two NMI deletes, due at the period
+// end's safety margin. It returns that instant and their schedules.
+func canceledNMIMemberships(t *testing.T, a *authorityWorld, p *nmiJournal) (time.Time, []string) {
+	t.Helper()
+	bob := customerOf(a.bob)
+	sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
+		nmiMember(t, p, book, book.Subscriptions[0].Price, bob, "bob-nmi-membership")
+	})
+	bobs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: bob})
+	require.NoError(t, err)
+	require.Len(t, bobs.Items, 1)
+	for _, cancel := range []struct {
+		sub   billing.SubscriptionID
+		token string
+	}{{sub.ID, a.aliceToken}, {bobs.Items[0].ID, a.bobToken}} {
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+cancel.sub.String()+"/cancel", cancel.token, map[string]any{"reason": "Stop renewing"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	}
+	return sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin), []string{*sub.RailSubscriptionID, *bobs.Items[0].RailSubscriptionID}
+}
+
+// logged is the records of msg logs holds.
+func logged(t *testing.T, logs *capturedLogs, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, record := range logs.records(t) {
+		if record["msg"] == msg {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// schedulesLive requires every one of schedules still billing at NMI.
+func schedulesLive(t *testing.T, p *nmiJournal, schedules []string) {
+	t.Helper()
+	for _, schedule := range schedules {
+		require.True(t, p.core.ScheduleLive(schedule), "readonly reaches no provider")
+	}
+}
+
+// parkedUntil reports a pending operation of alpha's parked with a reason
+// beginning prefix until at least until.
+func parkedUntil(t *testing.T, w *world, until time.Time, prefix string) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND status = 'pending' AND next_attempt_at >= $2 AND starts_with(last_failure_reason, $3)",
+		w.alpha.MerchantID().UUID(), until, prefix).Scan(&n))
+	return n > 0
+}
+
+// schedulesDeleted reports every one of schedules deleted at NMI.
+func schedulesDeleted(p *nmiJournal, schedules []string) bool {
+	for _, schedule := range schedules {
+		if p.core.ScheduleLive(schedule) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestMerchantControls(t *testing.T) {
@@ -244,9 +346,9 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, target, "destructive", "disarm", ref, "disarmed for the restore")
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Regexp(t, `restored-source\s+readonly\s+released\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "a restore lands readonly and disarmed")
+		require.Regexp(t, `restored-source\s+readonly\s+held\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "a restore lands readonly, rebills held and disarmed")
 		operator(t, target, "writes", "full", ref, "the source is stopped")
-		require.Regexp(t, `restored-source\s+full\s+released\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref))
+		require.Regexp(t, `restored-source\s+full\s+held\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "its rebills wait for their own release")
 		entries := controlsHistory(t, client)
 		require.NotEmpty(t, entries)
 		_, after := changedField(t, entries[len(entries)-1], "writes")
@@ -270,5 +372,118 @@ func TestMerchantControls(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unreadable-controls"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
 		require.Empty(t, p.effects(t), "nothing reaches the provider")
+	})
+	t.Run("OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it", func(t *testing.T) {
+		const waiting = "provider operations wait for the merchant's writes; a change of writes wakes them"
+		for _, c := range []struct{ name, raise, held string }{
+			{"full", "full", "(processor review)"},
+			{"limited", "limited", "(processor review)"},
+			// No controls of its own: readonly as OpenRails creates a merchant.
+			{"as-created", "full", "the merchant's writes are readonly: "},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				raise := c.raise
+				logs := &capturedLogs{}
+				a, p := newNMIWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
+				deleteAt, schedules := canceledNMIMemberships(t, a, p)
+				if c.name == "as-created" {
+					_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "merchant_controls"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+					require.NoError(t, err)
+					require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
+				} else {
+					operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+				}
+				fleet := quietFleet(t, a.world)
+				advanceTo(a.world, deleteAt.Add(time.Minute))
+				heldAt := a.clock.Now()
+				require.Eventually(t, func() bool {
+					wakeJobs(t, fleet, "openrails.provider_operation")
+					return heldUntil(t, a.world, 2, heldAt.Add(24*time.Hour), c.held)
+				}, 20*time.Second, 100*time.Millisecond, "each held delete waits a day for the writes, not a retry")
+				settleOperations(t, fleet)
+				schedulesLive(t, p, schedules)
+
+				// Hours on, its wakes and the overdue scan leave it as it is.
+				held := nmiDeletes(t, a.world)
+				advanceTo(a.world, heldAt.Add(2*time.Hour))
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				settleOperations(t, fleet)
+				wakeJobs(t, fleet, "openrails.provider_operation")
+				settleOperations(t, fleet)
+				require.Equal(t, held, nmiDeletes(t, a.world), "nothing retries a held delete before the writes change")
+				schedulesLive(t, p, schedules)
+				waits := logged(t, logs, waiting)
+				require.Len(t, waits, 1, "the merchant's held operations log once: %s", logs.text())
+				require.Equal(t, a.alpha.MerchantID().String(), waits[0]["merchant_id"])
+				require.GreaterOrEqual(t, waits[0]["pending"], float64(1))
+				for _, record := range logged(t, logs, "intent parked (stays pending)") {
+					require.NotEqual(t, "nmi_delete_subscription", record["intent_type"], "a held delete logs no park of its own")
+				}
+				require.Empty(t, logged(t, logs, "provider operation an hour past due; its wake is queued again"))
+
+				// The change of writes wakes them; nothing else does.
+				operator(t, a.world, "writes", raise, "alpha", "processor review done")
+				require.Eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 100*time.Millisecond,
+					"raising the writes to %s runs the customers' deletes", raise)
+				for _, schedule := range schedules {
+					require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+				}
+				// NMI answers before the ledger records it.
+				require.Eventually(t, func() bool {
+					for _, done := range nmiDeletes(t, a.world) {
+						if done.Status != "succeeded" {
+							return false
+						}
+					}
+					return true
+				}, 20*time.Second, 100*time.Millisecond, "each delete is recorded as succeeded")
+			})
+		}
+	})
+	t.Run("OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Value(168))
+		schedule := *sub.RailSubscriptionID
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Moving on from it"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		// The book was armed in another schema: this one is a copy.
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
+		require.NoError(t, err)
+		fleet := quietFleet(t, a.world)
+		advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin+time.Minute))
+		heldAt := a.clock.Now()
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return heldUntil(t, a.world, 1, heldAt.Add(24*time.Hour), "copy of the billing book")
+		}, 20*time.Second, 100*time.Millisecond, "the copy holds the delete a day")
+		settleOperations(t, fleet)
+		require.True(t, p.core.ScheduleLive(schedule))
+		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
+		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
+		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+	})
+	t.Run("OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-a-day-and-arming-runs-it", func(t *testing.T) {
+		n := newNMIEnds(t)
+		fleet := startFleet(t, n.a.world)
+		n.declineRenewal(t, fleet, "202")
+		n.dunToEnd(t, fleet)
+		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "ending it queues the NMI schedule's delete")
+		operator(t, n.a.world, "destructive", "disarm", "alpha", "review the deletes")
+		n.a.clock.Advance(8 * 24 * time.Hour)
+		heldAt := n.a.clock.Now()
+		wakeOperations(t, fleet)
+		require.Eventually(t, func() bool {
+			return parkedUntil(t, n.a.world, heldAt.Add(23*time.Hour), "destructive actions are not armed for merchant ")
+		}, 20*time.Second, 50*time.Millisecond,
+			"the delete waits a day for the arming, not a retry")
+		// Woken before the arming, it stays held.
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.True(t, n.p.core.ScheduleLive(n.schedule), "disarmed: nothing is sent")
+
+		// Arming runs it; nothing else is asked to.
+		operator(t, n.a.world, "destructive", "arm", "alpha", "deletes reviewed")
+		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
+		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 }

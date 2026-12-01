@@ -174,18 +174,11 @@ func LinkPSPImport(r *httprequest.Request) {
 	r.JSON(http.StatusAccepted, out)
 }
 
-// ApplyPSPImport handles POST /v1/merchant/psp-imports/{id}/apply: a person
-// queues the landing of the linked records and the approval, in their name,
-// of the import's corrections of the kinds they may approve, as proposal
-// approval asks (ProposalChangeRoutes): one of the import's open corrections
-// they may not approve refuses the request. A subscription whose plan no
-// provider price maps stays blocked until a person maps it, links and
-// applies again.
-func ApplyPSPImport(can StaffCan) func(r *httprequest.Request) {
-	return func(r *httprequest.Request) { applyPSPImport(r, can) }
-}
-
-func applyPSPImport(r *httprequest.Request, can StaffCan) {
+// ApplyPSPImport handles POST /v1/merchant/psp-imports/{id}/apply: the
+// import's linked records land in the background, in the name of the person
+// who asked. A subscription whose plan no provider price maps stays blocked
+// until a person maps it, links and applies again.
+func ApplyPSPImport(r *httprequest.Request) {
 	id, ok := pathID(r, billing.ParsePSPImportID)
 	if !ok {
 		return
@@ -194,34 +187,12 @@ func applyPSPImport(r *httprequest.Request, can StaffCan) {
 	if !ok {
 		return
 	}
-	out, err := im.RequestApply(r.Request.Context(), id, personActor(r), changeAuthorizer(r, can))
-	var refused staffCanRefusal
-	switch {
-	case errors.As(err, &refused):
-		refuseStaffCan(r, refused.err)
-		return
-	case err != nil:
+	out, err := im.RequestApply(r.Request.Context(), id, personActor(r))
+	if err != nil {
 		writePSPImportRefusal(r, err, "PSP import apply failed")
 		return
 	}
 	r.JSON(http.StatusAccepted, out)
-}
-
-func SetPSPImportMappings(r *httprequest.Request) {
-	var params billing.SetPSPImportMappingsParams
-	if !r.BindJSON(&params) {
-		return
-	}
-	im, ok := pspImporter(r)
-	if !ok {
-		return
-	}
-	out, err := im.SetMappings(r.Request.Context(), params)
-	if err != nil {
-		writeRefusal(r, err, "PSP import mappings failed")
-		return
-	}
-	r.SuccessJSON(out)
 }
 
 // ListProviderCatalog handles GET /v1/merchant/provider-catalog: one PSP's

@@ -77,12 +77,15 @@ func (r schemaRewriter) wrapDBTX(inner gen.DBTX) gen.DBTX {
 // ---- pgx.Tx wrapper (covers raw queries inside RunInTx / MerchantTx / Pool.Begin) ----
 
 // schemaTx wraps a pgx.Tx so hand-written SQL executed on it is relocated.
-// It embeds the underlying Tx, so Commit/Rollback/CopyFrom/SendBatch/LargeObjects/
-// Conn delegate unchanged; only the SQL-carrying methods are intercepted.
+// It embeds the underlying Tx, so CopyFrom/SendBatch/LargeObjects/Conn
+// delegate unchanged; the SQL-carrying methods are intercepted, and Commit and
+// Rollback keep its commit work. work is nil on a transaction OpenRails does
+// not commit.
 type schemaTx struct {
 	pgx.Tx
 	rw    schemaRewriter
 	river *runtimeBinding
+	work  *commitWork
 }
 
 func (t schemaTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -105,12 +108,42 @@ func (t schemaTx) Prepare(ctx context.Context, name, sql string) (*pgconn.Statem
 	return t.Tx.Prepare(ctx, name, sql)
 }
 
+// Begin opens a savepoint with commit work of its own.
 func (t schemaTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	inner, err := t.Tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return schemaTx{Tx: inner, rw: t.rw, river: t.river}, nil
+	var work *commitWork
+	if t.work != nil {
+		work = newCommitWork(t.work)
+	}
+	return schemaTx{Tx: inner, rw: t.rw, river: t.river, work: work}, nil
+}
+
+// Commit settles a transaction's commit work before it commits; a released
+// savepoint's moves to its parent.
+func (t schemaTx) Commit(ctx context.Context) error {
+	if err := t.work.settle(ctx, t); err != nil {
+		return err
+	}
+	if err := t.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	t.work.release()
+	return nil
+}
+
+// Rollback drops the commit work with the transaction or savepoint.
+func (t schemaTx) Rollback(ctx context.Context) error {
+	err := t.Tx.Rollback(ctx)
+	t.work.discard()
+	return err
+}
+
+// ownedTx wraps a transaction this package began and commits.
+func (r schemaRewriter) ownedTx(tx pgx.Tx, river *runtimeBinding) schemaTx {
+	return schemaTx{Tx: tx, rw: r, river: river, work: newCommitWork(nil)}
 }
 
 // wrapTx retains the configured schema even when it is the default and needs
@@ -121,7 +154,7 @@ func (r schemaRewriter) wrapTx(tx pgx.Tx) pgx.Tx {
 		return tx
 	}
 	if existing, ok := tx.(schemaTx); ok {
-		return schemaTx{Tx: tx, rw: r, river: existing.river}
+		return schemaTx{Tx: tx, rw: r, river: existing.river, work: existing.work}
 	}
 	return schemaTx{Tx: tx, rw: r}
 }
@@ -191,7 +224,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return schemaTx{Tx: tx, rw: p.rw, river: p.river}, nil
+	return p.rw.ownedTx(tx, p.river), nil
 }
 
 // MerchantTx runs hand-written pool queries inside a transaction whose

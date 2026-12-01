@@ -8,76 +8,36 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 
 import { CursorPager } from "#orck/admin/components/cursor-pager"
-import { useCursorPages } from "#orck/admin/lib/cursor-pages"
+import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import { DataTable } from "#orck/admin/components/data-table"
 import { Button } from "#orck/admin/components/ui/button"
 import { Input } from "#orck/admin/components/ui/input"
+import { Tabs, TabsList, TabsTrigger } from "#orck/admin/components/ui/tabs"
+import type { CustomerFilter } from "#orck/admin/lib/api/endpoints"
 import type { Customer } from "#orck/client/generated/wire"
 import { downloadCsv } from "#orck/admin/lib/csv"
-import {
-  formatBalanceAmount,
-  formatDate,
-  shortId,
-} from "#orck/admin/lib/format"
+import { formatDate, totalSpent } from "#orck/admin/lib/format"
+import { TotalSpent } from "#orck/admin/components/total-spent"
+
+const dash = <span className="text-muted-foreground">—</span>
 
 const columns: ColumnDef<Customer, unknown>[] = [
-  {
-    header: "Contact",
-    cell: ({ row }) => {
-      const contact = row.original.contact
-      if (!contact) return <span className="text-muted-foreground">—</span>
-      return (
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate font-medium">
-            {contact.name || contact.email || contact.username}
-          </span>
-          {contact.name && contact.email && (
-            <span className="truncate text-xs text-muted-foreground">
-              {contact.email}
-            </span>
-          )}
-        </div>
-      )
-    },
-  },
   {
     header: "Username",
     cell: ({ row }) =>
       row.original.contact?.username ? (
-        <span>{row.original.contact.username}</span>
+        <span className="font-medium">{row.original.contact.username}</span>
       ) : (
-        <span className="text-muted-foreground">—</span>
+        dash
       ),
   },
   {
-    header: "Balance",
-    cell: ({ row }) => {
-      const balances = row.original.balances
-      if (!balances.length)
-        return <span className="text-muted-foreground">—</span>
-      return (
-        <div className="flex flex-col gap-0.5 tabular-nums">
-          {balances.map((b) => (
-            <span key={b.currency}>
-              {formatBalanceAmount(b.balance_amount, b)}
-              {BigInt(b.owed_amount) > 0n && (
-                <span className="text-muted-foreground">
-                  {" "}
-                  <AdminMessage id={"· owed "} />
-                  {formatBalanceAmount(b.owed_amount, b)}
-                </span>
-              )}
-            </span>
-          ))}
-        </div>
-      )
-    },
+    header: "Email",
+    cell: ({ row }) => row.original.contact?.email || dash,
   },
   {
-    header: "Customer",
-    cell: ({ row }) => (
-      <span className="font-mono text-xs">{shortId(row.original.id, 13)}</span>
-    ),
+    header: "Total spent",
+    cell: ({ row }) => <TotalSpent customer={row.original} />,
   },
   {
     header: "Created",
@@ -87,15 +47,12 @@ const columns: ColumnDef<Customer, unknown>[] = [
       </span>
     ),
   },
-  {
-    header: "Last active",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.last_seen_at)}
-      </span>
-    ),
-  },
 ]
+
+const VIEWS = [
+  ["", "All customers"],
+  ["members", "Members"],
+] as const
 
 export function CustomersPage() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
@@ -104,31 +61,43 @@ export function CustomersPage() {
 
   const [params, setParams] = useSearchParams()
   const search = params.get("search") ?? ""
-  const pages = useCursorPages(search)
+  const members = params.get("members") === "true"
+  const filter: CustomerFilter = { search, members }
+  const pages = useUrlCursor()
   const [input, setInput] = React.useState(search)
   const navigate = useNavigate()
   const exportCustomers = useMutation(adminMutations.exportCustomers())
+
+  // A new search or view starts at the first page.
+  const show = (next: CustomerFilter) => {
+    const p = new URLSearchParams()
+    if (next.search) p.set("search", next.search)
+    if (next.members) p.set("members", "true")
+    setParams(p)
+  }
 
   const {
     data,
     isPending: loading,
     isFetching,
-  } = useQuery(adminQueries.customers(search, pages.size, pages.cursor))
+  } = useQuery(adminQueries.customers(filter, pages.size, pages.cursor))
 
   // Export walks every page of the current filter, not just the visible one.
   const exportCsv = async () => {
     try {
-      const rows = await exportCustomers.mutateAsync(search)
+      const rows = await exportCustomers.mutateAsync(filter)
       downloadCsv(
         `customers-${new Date().toISOString().slice(0, 10)}.csv`,
-        ["id", "email", "name", "username", "created_at", "last_seen_at"],
+        ["id", "username", "email", "name", "total_spent", "created_at"],
         rows.map((r) => [
           r.id,
+          r.contact?.username,
           r.contact?.email,
           r.contact?.name,
-          r.contact?.username,
+          totalSpent(r)
+            .map((s) => `${s.amount} ${s.currency}`)
+            .join("; "),
           r.created_at,
-          r.last_seen_at,
         ])
       )
     } catch (err) {
@@ -147,7 +116,7 @@ export function CustomersPage() {
             className="relative min-w-0 flex-1 sm:flex-none"
             onSubmit={(e) => {
               e.preventDefault()
-              setParams(input ? { search: input } : {})
+              show({ search: input.trim(), members })
             }}
           >
             <HugeiconsIcon
@@ -155,8 +124,9 @@ export function CustomersPage() {
               className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
             />
             <Input
-              className="w-full pl-8 sm:w-64"
-              placeholder={adminText("Search email, username, name or id…")}
+              className="w-full pl-8 sm:w-72"
+              placeholder={adminText("Search username, email or id")}
+              aria-label={adminText("Search customers")}
               value={input}
               onChange={(e) => setInput(e.target.value)}
             />
@@ -174,12 +144,37 @@ export function CustomersPage() {
           </Button>
         </div>
       </div>
+      <Tabs
+        value={members ? "members" : ""}
+        onValueChange={(v) => show({ search, members: v === "members" })}
+      >
+        <TabsList
+          variant="line"
+          className="w-full justify-start gap-6 overflow-x-auto rounded-none p-0"
+        >
+          {VIEWS.map(([value, label]) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
+            >
+              <AdminMessage id={label} />
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
       <DataTable
         columns={columns}
         data={data?.data ?? []}
         loading={loading}
         onRowClick={(row) => navigate(`/customers/${row.id}`)}
-        emptyMessage={search ? "No customers match." : "No customers yet."}
+        emptyMessage={
+          search
+            ? "No customers match."
+            : members
+              ? "No customer holds access now."
+              : "No customers yet."
+        }
       />
       <CursorPager
         pages={pages}

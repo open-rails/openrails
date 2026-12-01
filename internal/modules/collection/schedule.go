@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
 // Default retry schedule, as offsets from the initial failure:
@@ -59,9 +60,9 @@ const FindingUnknownCycle = "life.cadence.unknown"
 func RecordUnknownCycle(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subject, consumer string, cause error) error {
 	evidence, _ := json.Marshal(map[string]any{"subject": subject, "consumer": consumer, "error": cause.Error()})
 	action := fmt.Sprintf("%s %s has no billing cycle, so collection refuses to charge, retry or end it (%v). Give its price a recurring cadence or resolve it by hand", consumer, subject, cause)
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchantID, FindingType: FindingUnknownCycle, SubjectKey: subject,
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	return err
 }

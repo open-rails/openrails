@@ -58,9 +58,9 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 		}
 	}}, configure...)...)
 	v := &vaultCards{authorityWorld: a, vendor: vendor, journal: journal, platform: platform, vault: vault}
-	custody, cardVault := "owned", "nmi"
+	custody := "owned"
 	if platform {
-		custody, cardVault = "", "platform"
+		custody = billing.PlatformCustodian
 		v.armPlatform(t, armed)
 	} else {
 		_, err := a.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
@@ -69,12 +69,12 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 	}
 	_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
 	require.NoError(t, err)
-	_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: cardVault}})
-	require.NoError(t, err)
 	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	v.psp = psps.Items[0].ID
+	_, err = a.alphaRemote.UpdatePSP(t.Context(), v.psp, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+	require.NoError(t, err)
 	return v
 }
 
@@ -126,7 +126,7 @@ func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amou
 	t.Helper()
 	product, err := v.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := v.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(hours)})
+	price, err := v.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
 	require.NoError(t, err)
 	buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
 	status, raw := v.request(t, http.MethodPost, "/v1/me/invoices", bearer, buy, map[string]string{"Idempotency-Key": "buy-" + key})
@@ -208,16 +208,29 @@ func startVaultFleet(t *testing.T, v *vaultCards) *river.Client[pgx.Tx] {
 
 // operationsIdle reports no provider operation running or queued to run: each
 // woken attempt has recorded its outcome. One snoozing is waiting, not working.
+// River keeps a wake inserted at a time already past scheduled until its
+// leader's scheduler releases it on a tick of its own; a scenario's clock runs
+// behind the wall, so its wakes are such ones. Each is released here, so no
+// tick runs it later on a clock the scenario has moved since.
 func operationsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	t.Helper()
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateAvailable, rivertype.JobStateRunning).First(200))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(200))
 	require.NoError(t, err)
+	idle := true
 	for _, job := range jobs.Jobs {
-		if !jobAsleep(job) {
-			return false
+		switch {
+		case job.State == rivertype.JobStateScheduled:
+			if job.ScheduledAt.After(time.Now()) {
+				continue
+			}
+			_, err := fleet.JobRetry(t.Context(), job.ID)
+			require.NoError(t, err)
+			idle = false
+		case !jobAsleep(job):
+			idle = false
 		}
 	}
-	return true
+	return idle
 }
 
 // driveOperations runs provider operations waiting on their backoff; the
@@ -316,16 +329,16 @@ func TestStoredCardRefresh(t *testing.T) {
 		v := newVaultCards(t, false, true)
 		method, sub, fleet, _ := expiredRenewal(t, v, btReissue{})
 		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
-		require.Eventually(t, func() bool { return noticeCount(t, v.authorityWorld, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
-			"no new card at the vault: the customer is asked")
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"))
+		require.Eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "no new card at the vault: the case's failure notice asks the customer")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "and nothing more in the same case")
 		require.Len(t, v.vendor.updaterAsked(), 2, "asked again at the decline")
 		require.Equal(t, "1111", *v.card(t, method).Card.Last4)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
 		v.journal.money(t, 1, 2300)
 		require.Len(t, v.vendor.updaterAsked(), 2)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
 	})
 
 	t.Run("OR-J12-S10/ahead-of-renewal-pass-picks-due-cards-of-armed-vaults", func(t *testing.T) {
@@ -334,7 +347,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		// checkout working.
 		v.writePlatform(t, map[string]any{"account_updater": "true", "account_updater_lookahead_days": 200})
 		renewing := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
-		v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, renewing)
+		daily := v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, renewing)
 		v.saveCard(t, v.aliceToken, "4000056655665556", "visa", "5556")
 		waiting := v.saveCard(t, v.bobToken, "4012888888881881", "visa", "1881")
 		declined := v.subscribe(t, v.bobToken, "bob-daily", 24, 17_000_000, waiting)
@@ -348,9 +361,16 @@ func TestStoredCardRefresh(t *testing.T) {
 		v.clock.Advance(declined.CurrentPeriodEndsAt.Sub(v.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, declined.ID, "awaiting_method")
-		require.Eventually(t, func() bool { return noticeCount(t, v.authorityWorld, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"))
+		require.Eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "the case's failure notice asks the customer")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
 		require.Empty(t, v.vendor.updaterAsked())
+		// Alice's renewal is paced behind Bob's on the one NMI account, so it
+		// may land after his decline.
+		require.Eventually(t, func() bool {
+			current, err := v.alpha.GetSubscription(t.Context(), daily.ID)
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*daily.CurrentPeriodEndsAt)
+		}, 20*time.Second, 20*time.Millisecond, "alice's renewal is collected")
 		v.journal.money(t, 3, 6300)
 
 		v.armPlatform(t, true)
@@ -371,7 +391,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 2, refreshJobs(t, fleet), "a card checked for its renewal is not checked again")
 		require.Len(t, v.vendor.updaterAsked(), 2)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "a refresh ahead of renewal asks nobody")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "a refresh ahead of renewal asks nobody")
 	})
 
 	t.Run("OR-J12-S10/throttled-vault-is-retried-without-checking-the-card", func(t *testing.T) {

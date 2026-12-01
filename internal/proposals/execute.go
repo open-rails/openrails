@@ -169,9 +169,10 @@ func (x *execution) decide(ctx context.Context, d *reconcile.DecideAction) (map[
 		if err != nil {
 			return nil, err
 		}
-		// Approval already checked the switch and reserved the cancel budget.
+		// Approval already checked the switch and reserved the cancel budget;
+		// the person decides on the evidence it showed them.
 		if d.Decision.Kind == reconcile.TransitionCancel {
-			ctx = reconcile.WithAdmittedCancels(ctx)
+			ctx = subscriptions.WithProviderRead(reconcile.WithAdmittedCancels(ctx), sub.PspID, x.now)
 		}
 		applied, err := reconcile.ApplyDecision(ctx, x.d, x.lifecycle(), sub, d.Decision, x.now)
 		if err != nil {
@@ -247,7 +248,7 @@ func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[st
 			return nil, superseded{"subscription_moved: the subscription is live again"}
 		}
 		reason := "approved proposal " + billing.FindingID(x.finding.ID).String()
-		if err := intents.NewProviderCancelScheduler(x.d, nil, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
+		if err := intents.NewProviderCancelScheduler(x.d, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
 			return nil, err
 		}
 		return map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "provider_cancel": "queued"}, nil
@@ -274,8 +275,9 @@ func (x *execution) collectRenewal(ctx context.Context, subID uuid.UUID) (map[st
 
 // correct adopts the provider's facts on the held subscription: its mapped
 // price (a move to another product ends the old one's grace), its start date,
-// its recurring record as the accepted schedule and an ended row's cancel
-// kind and date (its access stands).
+// its recurring record as the accepted schedule, an ended row's cancel kind
+// and date (its access stands), and what its provider's record covers
+// (access beyond it ends).
 func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptionAction) (map[string]any, error) {
 	return x.capture(ctx, c.SubscriptionID, func() (map[string]any, error) {
 		repo := subscriptions.NewSubscriptionRepo(x.d)
@@ -324,8 +326,20 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 			out["price_id"] = row.PublicID
 		}
 		if c.StartedAt != nil {
-			if err := x.q.CorrectSubscriptionStart(ctx, gen.CorrectSubscriptionStartParams{MerchantID: x.mid, ID: sub.ID, StartedAt: c.StartedAt.UTC(), Now: x.now}); err != nil {
+			// A start no source recorded is filled as a recovery read fills
+			// it: never after its evidence, its MRR history restated from it.
+			// A recorded start stands.
+			if sub.StartedAt != nil {
+				return nil, superseded{"start_recorded"}
+			}
+			if _, err := reconcile.FillSubscriptionUnknowns(ctx, x.d, sub.ID, nil, c.StartedAt, x.now, x.clock()); err != nil {
 				return nil, err
+			}
+			if sub, err = repo.GetByIDForUpdate(ctx, sub.ID); err != nil {
+				return nil, err
+			}
+			if sub.StartedAt == nil {
+				return nil, superseded{"start_after_evidence"}
 			}
 			out["started_at"] = c.StartedAt.UTC().Format(time.RFC3339)
 		}
@@ -346,8 +360,43 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 			}
 			out["schedule"] = source
 		}
+		if c.PaidThrough != nil {
+			return x.correctPaidThrough(ctx, sub, c, out)
+		}
 		return out, nil
 	})
+}
+
+// correctPaidThrough moves the subscription's paid-through to what its
+// provider's record covers, ending access beyond it, then ends a live row
+// its provider ended, as the decider read it.
+func (x *execution) correctPaidThrough(ctx context.Context, sub *models.Subscription, c *reconcile.CorrectSubscriptionAction, out map[string]any) (map[string]any, error) {
+	lc := x.lifecycle()
+	corrected, err := reconcile.CorrectPaidThrough(ctx, x.d, lc, sub, c.PaidFrom, *c.PaidThrough, x.now)
+	if errors.Is(err, reconcile.ErrNothingPaid) {
+		return nil, superseded{"nothing_paid: " + err.Error()}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if corrected == nil {
+		return nil, superseded{"subscription_moved: it no longer holds access"}
+	}
+	out["paid_through"] = c.PaidThrough.UTC().Format(time.RFC3339)
+	if c.End != nil && corrected.Status.Live() {
+		end := *c.End
+		end.DecidedStatus, end.DecidedPeriodEnd = string(corrected.Status), corrected.CurrentPeriodEndsAt
+		ended := subscriptions.WithProviderRead(reconcile.WithAdmittedCancels(ctx), corrected.PspID, x.now)
+		if _, err := reconcile.ApplyDecision(ended, x.d, lc, corrected, end, x.now); err != nil {
+			return nil, err
+		}
+	}
+	after, err := subscriptions.NewSubscriptionRepo(x.d).GetByID(ctx, sub.ID)
+	if err != nil {
+		return nil, err
+	}
+	out["status"] = string(after.Status)
+	return out, nil
 }
 
 func (x *execution) recordedPayment(ctx context.Context, transactionID, key string) (map[string]any, error) {

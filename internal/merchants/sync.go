@@ -33,7 +33,24 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		return loaded, nil
 	}
 	if versioned(previous) && maps.Equal(previous.Revisions(), loaded.Revisions()) {
-		loaded.Rejected, loaded.Undeclared = previous.Rejected, previous.Undeclared
+		rejected := map[string]string{}
+		revisions := loaded.Revisions()
+		for path, why := range previous.Rejected {
+			psp, custodian := merchantdocs.ParseDoc(path)
+			if path == merchantdocs.MerchantDoc || path == merchantdocs.MessagesDoc || psp != "" || custodian != "" {
+				_, served := revisions[path]
+				_, refused := loaded.Rejected[path]
+				if !served && !refused {
+					continue
+				}
+			}
+			rejected[path] = why
+		}
+		maps.Copy(rejected, loaded.Rejected)
+		if len(rejected) == 0 {
+			rejected = nil
+		}
+		loaded.Rejected, loaded.Undeclared = rejected, previous.Undeclared
 		return keepServed(previous, loaded), nil
 	}
 	set := loaded.Clone()
@@ -61,7 +78,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				reject(merchantdocs.CustodianDoc(key), why)
 			}
 		}
-		if err := s.syncCardVault(ctx, q, id, previous, set, reject); err != nil {
+		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
 			return err
 		}
 		rows, err := q.ListPSPsForMerchant(ctx, id.UUID())
@@ -122,12 +139,6 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 			}
 			if err := s.fingerprint(ctx, tx, id, row, p, previous); err != nil {
 				return err
-			}
-			// A declared NMI account's history is due work for the hourly job.
-			if row.Rail == string(models.RailNMI) && !p.Archived {
-				if err := q.QueueNMIHistoryRead(ctx, gen.QueueNMIHistoryReadParams{MerchantID: id.UUID(), PspID: row.ID, DueAt: s.now()}); err != nil {
-					return err
-				}
 			}
 			if s.fingerprints == nil && !p.Archived {
 				declared = append(declared, DeclaredCredential{PSPID: row.ID, Rail: p.Rail, Credential: strings.TrimSpace(p.Secrets[AccountCredentialKey(p.Rail)])})
@@ -423,7 +434,7 @@ func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) e
 			}
 		}
 	}
-	if custodian != "" {
+	if custodian != "" && custodian != config.PlatformCustodianKey {
 		held, ok := set.Custodians[custodian]
 		if !ok {
 			return fmt.Errorf("custodian %q is not declared (declared: %s)", custodian, strings.Join(set.CustodianKeys(), ", "))

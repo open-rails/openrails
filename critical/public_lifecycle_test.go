@@ -42,7 +42,7 @@ func TestPublicLifecycle(t *testing.T) {
 		}
 		var count int
 		var owed int64
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(sum(amount), 0)::bigint FROM "+pgx.Identifier{a.schema, "owed_items"}.Sanitize()+" WHERE merchant_id=$1 AND customer_id=$2 AND invoice_id=$3 AND status='billed'", a.alpha.MerchantID().UUID(), customer.UUID(), usage.UUID()).Scan(&count, &owed))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(sum(amount), 0)::bigint FROM "+pgx.Identifier{a.schema, "owed_items"}.Sanitize()+" WHERE merchant_id=$1 AND customer_id=$2 AND invoice_id=$3", a.alpha.MerchantID().UUID(), customer.UUID(), usage.UUID()).Scan(&count, &owed))
 		require.Positive(t, count)
 		require.EqualValues(t, 30_000_000, owed)
 		owedIsReceivable(t, a, customer, owed)

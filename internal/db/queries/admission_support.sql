@@ -7,7 +7,7 @@
 
 -- name: SetCustomerBillingPolicy :execrows
 -- The customer's own billing policy, by its name in the merchant's settings:
--- staff's lever for one payer, beating the tier and the default. NULL clears it.
+-- staff's lever for one customer, beating the tier and the default. NULL clears it.
 UPDATE billing.customers SET billing_policy = sqlc.narg(policy)::text
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(customer_id);
 
@@ -34,7 +34,6 @@ FROM (
     SELECT a.currency AS code FROM billing.ledger_accounts a WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id IS NULL
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.credit_grant IS NOT NULL
-    UNION ALL SELECT c.price ->> 'currency' FROM billing.catalog_rate_cards c WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT l.unit FROM billing.ledger_units l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL(sqlc.arg(registry)::text[])
@@ -47,7 +46,6 @@ SELECT DISTINCT u.code::text AS code
 FROM (
     SELECT p.currency AS code FROM billing.prices p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.credit_grant IS NOT NULL
-    UNION ALL SELECT c.price ->> 'currency' FROM billing.catalog_rate_cards c WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL(sqlc.arg(registry)::text[])
   AND NOT EXISTS (SELECT 1 FROM billing.ledger_units l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.unit = u.code)

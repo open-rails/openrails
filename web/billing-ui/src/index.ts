@@ -2,10 +2,8 @@
 // `BuyButton`/`ProductList` are the purchase; the account panels manage what was
 // bought. `BillingProvider` (also in `./react`, without styles) gives them the
 // client, appearance and words; the client and money formatting are here too,
-// so a React app imports from one place. The entry installs its isolated
-// stylesheet once in browser environments.
-import "./styles.css"
-
+// so a React app imports from one place. Its isolated stylesheet is
+// installed when the first component mounts (src/styles.ts).
 export {
   createBillingClient,
   type BillingClient,

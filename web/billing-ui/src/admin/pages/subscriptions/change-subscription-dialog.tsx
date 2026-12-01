@@ -104,7 +104,7 @@ function ChangeSubscriptionForm({
     targets: targets.data?.data ?? [],
   })
   const selected = options.find((option) => option.price.id === selectedPriceId)
-  const bounds = selected?.price.quantity
+  const bounds = selected?.price.fixed?.quantity
   const seatCount = Number(seats)
   const seatsValid =
     !bounds ||
@@ -186,7 +186,9 @@ function ChangeSubscriptionForm({
           </DialogTitle>
           <DialogDescription>
             <AdminMessage
-              id={"Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told."}
+              id={
+                "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told."
+              }
             />
           </DialogDescription>
         </DialogHeader>

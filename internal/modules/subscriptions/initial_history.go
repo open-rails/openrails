@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
@@ -69,28 +68,23 @@ func ValidateInitialMembershipPayment(t InitialMembershipTerms, p *models.Paymen
 // access grant, plus per-key grants from before product access.
 const InitialMembershipGrantLimit = 10002
 
-// ValidateInitialMembershipHistory reads immutable source grants. It deliberately
-// ignores mutable current periods and later revoke records, and never restores
-// a projection merely because an old accepted operation is replayed. The
+// ValidateInitialMembershipHistory reads the source's grants as granted. It
+// deliberately ignores mutable current periods, later revocations and bounds,
+// and never restores access merely because an old accepted operation is
+// replayed. The
 // initial period grants its product once; per-key grants from before product
 // access are superseded history.
-func ValidateInitialMembershipHistory(merchant uuid.UUID, t InitialMembershipTerms, rows []gen.BillingGrant) error {
+func ValidateInitialMembershipHistory(merchant uuid.UUID, t InitialMembershipTerms, rows []gen.BillingProductAccess) error {
 	acceptedEnd := accessEnd(t.PeriodStart, t.AccessDurationHours)
 	if t.ProviderAccessDefault {
 		acceptedEnd = &t.PeriodEnd
 	}
 	access := 0
 	for _, g := range rows {
-		if g.MerchantID != merchant || g.CustomerID != t.CustomerID || g.SourceType != string(grants.Subscription) || models.DerefStr(g.SourceID) != t.SubscriptionID.String() || g.Event != "grant" || g.SupersedesID != nil || g.ProductID != nil && *g.ProductID != t.ProductID || g.PaymentID != nil && *g.PaymentID != t.PaymentID || !g.StartsAt.Equal(t.PeriodStart) || !sameAccessEnd(g.EndsAt, acceptedEnd) {
+		if g.MerchantID != merchant || g.CustomerID != t.CustomerID || g.SourceType != string(models.AccessSourceSubscription) || g.SourceID != t.SubscriptionID.String() || g.ProductID != t.ProductID || g.PaymentID != nil && *g.PaymentID != t.PaymentID || !g.StartsAt.Equal(t.PeriodStart) || !sameAccessEnd(g.GrantedEndsAt, acceptedEnd) {
 			return errors.New("initial membership grant has another owner or interval")
 		}
-		switch g.Kind {
-		case string(grants.Access):
-			access++
-		case string(grants.Entitlement):
-		default:
-			return errors.New("initial membership grant has another benefit kind")
-		}
+		access++
 	}
 	if access > 1 {
 		return errors.New("initial membership granted its product twice")

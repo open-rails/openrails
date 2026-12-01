@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/decline"
@@ -35,28 +36,38 @@ type rebillDecline struct {
 	IssuerCode        string         `json:"issuer_code,omitempty"`
 	IssuerText        string         `json:"issuer_text,omitempty"`
 	CardBIN           string         `json:"card_bin,omitempty"`
+	ResponseText      string         `json:"response_text,omitempty"`
 	DeclinedAt        *time.Time     `json:"declined_at,omitempty"`
 }
 
 // RecurringDecline is an NMI refusal of an accepted recurring charge: NMI's
-// code, its transaction, and the issuer's answer the Query API reported (empty
-// when that read failed).
+// code and response text, its transaction, and the issuer's answer the Query
+// API reported (empty when that read failed).
 type RecurringDecline struct {
 	ResponseCode int
-	Reference    string
-	Issuer       decline.Evidence
+	// Text is the gateway's response text; empty takes the Query API's.
+	Text      string
+	Reference string
+	Issuer    decline.Evidence
 	// At is when the charge was declined: when NMI answered, or the time an
-	// invoice read reports.
+	// order read reports.
 	At time.Time
 }
 
 // Evidence is the refusal as the classifier reads it.
 func (d RecurringDecline) Evidence() decline.Evidence {
-	return decline.Evidence{Rail: string(models.RailNMI), Code: strconv.Itoa(d.ResponseCode), IssuerCode: d.Issuer.IssuerCode, IssuerText: d.Issuer.IssuerText, CardBIN: d.Issuer.CardBIN}
+	return decline.Evidence{Rail: string(models.RailNMI), Code: strconv.Itoa(d.ResponseCode), Text: d.text(), IssuerCode: d.Issuer.IssuerCode, IssuerText: d.Issuer.IssuerText, CardBIN: d.Issuer.CardBIN}
+}
+
+func (d RecurringDecline) text() string {
+	if t := strings.TrimSpace(d.Text); t != "" {
+		return t
+	}
+	return strings.TrimSpace(d.Issuer.Text)
 }
 
 func (f rebillDecline) decline() RecurringDecline {
-	d := RecurringDecline{ResponseCode: f.ResponseCode, Reference: f.ProviderReference, Issuer: decline.Evidence{IssuerCode: f.IssuerCode, IssuerText: f.IssuerText, CardBIN: f.CardBIN}}
+	d := RecurringDecline{ResponseCode: f.ResponseCode, Text: f.ResponseText, Reference: f.ProviderReference, Issuer: decline.Evidence{IssuerCode: f.IssuerCode, IssuerText: f.IssuerText, CardBIN: f.CardBIN}}
 	if f.DeclinedAt != nil {
 		d.At = f.DeclinedAt.UTC()
 	}
@@ -166,7 +177,7 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingProvid
 		return errors.New("ambiguous response cannot be retained as a decline")
 	}
 	fact := rebillDecline{Binding: binding, ResponseCode: refusal.ResponseCode, ProviderReference: refusal.Reference,
-		IssuerCode: refusal.Issuer.IssuerCode, IssuerText: refusal.Issuer.IssuerText, CardBIN: refusal.Issuer.CardBIN}
+		IssuerCode: refusal.Issuer.IssuerCode, IssuerText: refusal.Issuer.IssuerText, CardBIN: refusal.Issuer.CardBIN, ResponseText: refusal.text()}
 	if !refusal.At.IsZero() {
 		at := refusal.At.UTC()
 		fact.DeclinedAt = &at
@@ -192,6 +203,7 @@ func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLif
 	lifecycle.SetProviderCancelScheduler(h.DeferDelete)
 	return lifecycle
 }
+
 func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, receipt CollectedReceipt) Outcome {
 	ctx = pinIntentAddress(ctx, in)
 	retained, err := NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)
@@ -320,7 +332,7 @@ func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
 	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerOf(sub.CollectionPolicy), at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Cycle = &attempts.Cycle{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart, Quantity: p.Renewal.Quantity}
+	a.Cycle = &attempts.Cycle{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
 	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
 	return attempts.Record(ctx, d.Gen(ctx), a)

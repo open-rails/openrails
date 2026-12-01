@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -229,15 +227,54 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		}
 	})
 
+	t.Run("OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		declined := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, declined.Dunning)
+
+		var transition, retry *billing.SubscriptionHistoryEntry
+		for page := (billing.PageRequest{Limit: 1}); ; {
+			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			require.NoError(t, err)
+			for _, e := range history.Events.Items {
+				switch {
+				case e.Transition != nil && e.Transition.ToStatus == billing.SubscriptionPastDue:
+					require.Nil(t, transition, "one transition to past_due")
+					transition = &e
+				case e.Change != nil && e.Change.Kind == "retry_schedule":
+					require.Nil(t, retry, "one retry schedule change")
+					retry = &e
+				}
+			}
+			if history.Events.Next == "" {
+				break
+			}
+			page.Cursor = history.Events.Next
+		}
+		require.NotNil(t, transition, "the decline's status change")
+		require.NotNil(t, retry, "and the retry schedule it set")
+		require.Equal(t, "subscription_transition", transition.Kind)
+		require.Equal(t, "subscription_billing_change", retry.Kind)
+		require.NotNil(t, retry.Change.To.NextRetryAt)
+		require.True(t, retry.Change.To.NextRetryAt.Equal(*declined.Dunning.NextRetryAt), "the schedule the subscription reads")
+		require.Nil(t, retry.Change.From.NextRetryAt, "set by the decline")
+		require.True(t, retry.At.Equal(transition.At), "one write, dated once by its writer")
+	})
+
 	t.Run("OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
 		require.NoError(t, err)
-		first, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		first, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
 		// New terms on the key: a new version, which the key moves to.
-		second, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 7_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		second, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		a.clock.Advance(time.Hour)
@@ -393,7 +430,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			a.alpha.MerchantID().UUID()).Scan(&revision))
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.alphaRemote.CreatePriceMigration(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+			_, err := a.alphaRemote.CreatePriceMigration(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			done <- err
 		}()
 		select {
@@ -401,7 +438,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			t.Fatalf("the migration archived its source under another writer's catalog lock: %v", err)
 		case <-time.After(2 * time.Second):
 		}
-		source, err := a.alpha.GetPrice(t.Context(), sub.PriceID)
+		source, err := a.alpha.GetPrice(t.Context(), *sub.PriceID)
 		require.NoError(t, err)
 		require.False(t, source.Archived, "the source sells until the lock is free")
 		require.NoError(t, holder.Rollback(t.Context()))
@@ -411,7 +448,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		case <-time.After(20 * time.Second):
 			t.Fatal("the migration never finished once the lock was free")
 		}
-		source, err = a.alpha.GetPrice(t.Context(), sub.PriceID)
+		source, err = a.alpha.GetPrice(t.Context(), *sub.PriceID)
 		require.NoError(t, err)
 		require.True(t, source.Archived)
 
@@ -434,6 +471,42 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			require.EqualValues(t, source.Revision, *changeOf(t, e).Revision)
 		}
 		require.Equal(t, source.ID, changeOf(t, retired[0]).Move.PriceID)
+	})
+
+	t.Run("OR-J43-S14/the-operations-history-refuses-a-delete-retention-did-not-make", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		merchant := a.alpha.MerchantID().UUID()
+		log := pgx.Identifier{a.schema, "operation_log"}.Sanitize()
+		entry := func(object string, at time.Time) {
+			_, err := a.pool.Exec(t.Context(), "INSERT INTO "+log+` (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, rail, psp_id)
+				VALUES ($1, $2, 'system', 'intent', 'provider_intent', $3, 'attempting', '{"version": 1}', 'stripe', $4)`, merchant, at, object, psp.ID.UUID())
+			require.NoError(t, err)
+		}
+		kept := func() []string {
+			rows, err := a.pool.Query(t.Context(), "SELECT object_id FROM "+log+" WHERE merchant_id = $1 ORDER BY object_id", merchant)
+			require.NoError(t, err)
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			require.NoError(t, err)
+			return ids
+		}
+		entry("op_old", time.Now().Add(-800*24*time.Hour))
+		entry("op_recent", time.Now().Add(-24*time.Hour))
+		for _, object := range []string{"op_old", "op_recent"} {
+			_, err := a.pool.Exec(t.Context(), "DELETE FROM "+log+" WHERE merchant_id = $1 AND object_id = $2", merchant, object)
+			require.ErrorContains(t, err, "operation_log rows are deleted only by retention", object)
+		}
+		require.Equal(t, []string{"op_old", "op_recent"}, kept(), "a plain delete removes nothing")
+		// A purge's run lets only the purge's own transaction delete: a run left
+		// running after it committed opens nothing.
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "maintenance_runs"}.Sanitize()+" (merchant_id, kind, actor) VALUES ($1, 'merchant_purge', 'critical operator')", merchant)
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "DELETE FROM "+log+" WHERE merchant_id = $1 AND object_id = 'op_recent'", merchant)
+		require.ErrorContains(t, err, "operation_log rows are deleted only by retention", "another transaction's purge run")
+
+		runRegistered(t, startFleet(t, a.world), "openrails.cleanup_expired_data", 1)
+		require.Equal(t, []string{"op_recent"}, kept(), "retention deletes only what is past its period")
 	})
 
 	t.Run("OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent", func(t *testing.T) {
@@ -483,7 +556,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		// The queries the breaker and the runner run: an executor whose claim
 		// is gone marks nothing, and a park of the admitted attempt, as the
 		// runner parks one whose operation log is unavailable, clears the mark.
-		store, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		store, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		q := store.Gen(ctx)

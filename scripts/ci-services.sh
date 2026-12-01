@@ -24,7 +24,7 @@ start_postgres() {
   timeout 60 bash -c 'until docker exec critical-postgres pg_isready -h 127.0.0.1 -U postgres -d openrails_test; do sleep 1; done'
 }
 
-# Valkey, the BSD-licensed Redis fork docker-compose.yaml runs.
+# Redis, the same image docker-compose.yaml runs.
 start_redis() {
   local image
   image="$(scripts/ci-pull-image.sh valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc)" # 8-alpine (8.1.12)

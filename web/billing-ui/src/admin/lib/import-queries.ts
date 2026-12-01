@@ -10,7 +10,6 @@ import {
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
   ParkedFilters,
-  ProposalFilters,
   ProviderCatalogFilters,
   PSPImportFilters,
   PSPImportRecordFilters,
@@ -20,23 +19,45 @@ import type {
   CreateProviderPriceParams,
   LinkPSPImportParams,
   PSPImport,
-  PSPImportMapping,
+  CreateProviderReadParams,
 } from "#orck/client/generated/wire"
 
 // An import's job is running: its page polls.
 export const importBusy = (status?: PSPImport["status"]) =>
   status === "pulling" || status === "applying"
 
-const POLL_MS = 2_000
+// A busy job is read every 2 s at first, then less often the longer it has
+// been busy here (a tenth of that time), up to every 30 s. A read that failed,
+// its retries spent, stops the polling until something reads it again.
+const POLL_MIN_MS = 2_000
+const POLL_MAX_MS = 30_000
+const busySince = new WeakMap<object, number>()
+function pollWhileBusy(
+  query: { state: { status: string } },
+  imports: PSPImport[] = []
+): number | false {
+  if (!imports.some((i) => importBusy(i.status))) {
+    busySince.delete(query)
+    return false
+  }
+  if (query.state.status === "error") return false
+  const since = busySince.get(query) ?? Date.now()
+  busySince.set(query, since)
+  return Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, (Date.now() - since) / 10))
+}
+// A poll that failed reads again when the person comes back to the page.
+const refetchFailed = (query: { state: { status: string } }) =>
+  query.state.status === "error" ? ("always" as const) : true
 
 const keysOf = (root: () => readonly string[]) => ({
   imports: () => [...root(), "psp-imports"] as const,
   import: (id: string) => [...root(), "psp-imports", id] as const,
   providerCatalog: () => [...root(), "provider-catalog"] as const,
+  providerReads: () => [...root(), "provider-reads"] as const,
   parked: () => [...root(), "parked"] as const,
-  proposals: () => [...root(), "proposals"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
+  notifications: () => [...root(), "notifications"] as const,
 })
 
 export function createImportQueries(client: AdminClient, api: AdminAPI) {
@@ -49,6 +70,15 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const importQueries = {
+    // providerReads polls each PSP's catch-up and daily read.
+    providerReads: () =>
+      queryOptions({
+        queryKey: importKeys.providerReads(),
+        queryFn: ({ signal }) => api.listProviderReads(signal),
+        refetchInterval: 30_000,
+        refetchOnWindowFocus: refetchFailed,
+        meta: { errorAction: "Load provider reads" },
+      }),
     list: (filters: PSPImportFilters, limit: number, cursor?: string) =>
       queryOptions({
         queryKey: [...importKeys.imports(), "list", filters, limit, cursor],
@@ -56,9 +86,8 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           api.listPSPImports(filters, { limit, cursor }, signal),
         placeholderData: keepPreviousData,
         refetchInterval: (query) =>
-          query.state.data?.data.some((i) => importBusy(i.status))
-            ? POLL_MS
-            : false,
+          pollWhileBusy(query, query.state.data?.data),
+        refetchOnWindowFocus: refetchFailed,
         meta: { errorAction: "Load PSP imports" },
       }),
     // The PSP's newest import: whose rules a pull copies.
@@ -76,29 +105,23 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => api.getPSPImport(id, signal),
         enabled: Boolean(id),
         refetchInterval: (query) =>
-          importBusy(query.state.data?.status) ? POLL_MS : false,
+          pollWhileBusy(query, query.state.data && [query.state.data]),
+        refetchOnWindowFocus: refetchFailed,
         meta: { errorAction: "Load PSP import" },
       }),
-    // version is the import's state: a re-link that finishes reloads them.
+    // A change of the import's status reloads them: the records page
+    // invalidates them when it sees one.
     records: (
       id: string,
       filters: PSPImportRecordFilters,
       limit: number,
-      cursor?: string,
-      version?: string
+      cursor?: string
     ) =>
       queryOptions({
-        queryKey: [
-          ...importKeys.import(id),
-          "records",
-          filters,
-          limit,
-          cursor,
-          version,
-        ],
+        queryKey: [...importKeys.import(id), "records", filters, limit, cursor],
         queryFn: ({ signal }) =>
           api.listPSPImportRecords(id, filters, { limit, cursor }, signal),
-        enabled: Boolean(id && version),
+        enabled: Boolean(id),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load import records" },
       }),
@@ -143,22 +166,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load parked subscriptions" },
       }),
-    // Every listed proposal: the inbox groups and selects across pages.
-    proposals: (filters: ProposalFilters) =>
-      queryOptions({
-        queryKey: [...importKeys.proposals(), filters],
-        queryFn: ({ signal }) =>
-          collectCursorPages(
-            (cursor) =>
-              api.listProposals(
-                filters,
-                filters.ids ? {} : { limit: 500, cursor },
-                signal
-              ),
-            signal
-          ),
-        meta: { errorAction: "Load proposals" },
-      }),
     customers: (ids: string[]) =>
       queryOptions({
         queryKey: [...queryRoot(), "customers", "ids", ids],
@@ -168,6 +175,14 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const importMutations = {
+    createProviderRead: (queryClient: QueryClient) => {
+      const keys = pinnedKeys()
+      return mutationOptions({
+        mutationFn: (params: CreateProviderReadParams) => api.createProviderRead(params),
+        onSuccess: () =>
+          queryClient.invalidateQueries({ queryKey: keys.providerReads() }),
+      })
+    },
     create: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({
@@ -199,11 +214,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           queryClient.invalidateQueries({ queryKey: keys.imports() }),
       })
     },
-    setMappings: () =>
-      mutationOptions({
-        mutationFn: (mappings: PSPImportMapping[]) =>
-          api.setPSPImportMappings(mappings),
-      }),
     // Mapping releases parks and resolves findings on the server.
     mapPrice: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
@@ -218,47 +228,22 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
               keys.imports(),
               keys.catalog(),
               keys.ops(),
+              keys.notifications(),
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
           ),
       })
     },
-    // One approve or dismiss call; the inbox runs a listed set in batches
-    // and reloads only when asked, so each row keeps its outcome.
-    decide: (queryClient: QueryClient) => {
-      const keys = pinnedKeys()
-      return mutationOptions({
-        mutationFn: ({
-          action,
-          ids,
-          notes,
-          key,
-        }: {
-          action: "approve" | "dismiss"
-          ids: string[]
-          notes: string
-          key: string
-        }) =>
-          action === "approve"
-            ? api.approveProposals(ids, notes, key)
-            : api.dismissProposals(ids, notes),
-        onSettled: () =>
-          Promise.all(
-            [keys.imports(), keys.ops()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
-            )
-          ),
-      })
-    },
-    // dismissPrice ignores an unmapped price's finding: not ours.
+    // dismissPrice acknowledges an unmapped price's finding: not ours. It
+    // stays open while the price is unmapped, and alerts no more.
     dismissPrice: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({
-        mutationFn: ({ finding, notes }: { finding: string; notes: string }) =>
-          api.resolveFinding(finding, "ignore", notes),
+        mutationFn: ({ finding }: { finding: string; notes: string }) =>
+          api.acknowledgeFindings([finding]),
         onSuccess: () =>
           Promise.all(
-            [keys.providerCatalog(), keys.ops()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
+            [keys.providerCatalog(), keys.ops(), keys.notifications()].map(
+              (queryKey) => queryClient.invalidateQueries({ queryKey })
             )
           ),
       })

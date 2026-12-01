@@ -31,17 +31,31 @@ type RPCEndpoint struct {
 // RPCClient is a Solana PSP's RPC chain: its endpoints in priority order,
 // with automatic failover between them.
 type RPCClient struct {
-	endpoints []RPCEndpoint
-	clients   []*rpc.Client
-	network   string
-	mu        sync.RWMutex
-
-	failures map[int]time.Time // endpoint index -> next retry time
+	*rpcChain
 	// readOnly blocks SendTransaction/SendTransactionSkipPreflight (the only
 	// chain mutations) with ErrProviderReadOnly; reads always pass.
 	readOnly bool
 	Log      *slog.Logger
 }
+
+// rpcChain is one chain's endpoints, their connections and cooldowns. These
+// are facts about the endpoints, not about one caller: the process builds each
+// chain once and every client of it shares them.
+type rpcChain struct {
+	endpoints []RPCEndpoint
+	clients   []*rpc.Client
+	network   string
+	mu        sync.RWMutex
+	failures  map[int]time.Time // endpoint index -> next retry time
+}
+
+// chainKey names a chain: its network, the PSP's endpoint and the public one.
+type chainKey struct{ network, url, public string }
+
+var chains = struct {
+	sync.Mutex
+	m map[chainKey]*rpcChain
+}{m: map[chainKey]*rpcChain{}}
 
 // RPCClientConfig is a Solana PSP's RPC chain.
 type RPCClientConfig struct {
@@ -69,38 +83,43 @@ func PublicEndpoint(network string) string {
 	}
 }
 
-// NewRPCClientWithConfig builds the RPC chain cfg declares.
-func NewRPCClientWithConfig(logger *slog.Logger, cfg RPCClientConfig) *RPCClient {
-	network := strings.ToLower(strings.TrimSpace(cfg.Network))
-	if network == "" {
-		network = "mainnet"
+// RPCClientFor is the client of the chain cfg declares. The chain is built on
+// first use and shared by the process, so its calls reuse one transport per
+// endpoint and see its cooldowns; a rotated rpc_url names a new chain.
+func RPCClientFor(logger *slog.Logger, cfg RPCClientConfig) *RPCClient {
+	key := chainKey{network: strings.ToLower(strings.TrimSpace(cfg.Network)), url: strings.TrimSpace(cfg.URL), public: strings.TrimSpace(cfg.PublicURL)}
+	if key.network == "" {
+		key.network = "mainnet"
 	}
-	var endpoints []RPCEndpoint
-	if strings.TrimSpace(cfg.URL) != "" {
-		endpoints = append(endpoints, newSecretEndpoint("rpc_url", cfg.URL, len(endpoints)))
+	if key.public == "" {
+		key.public = PublicEndpoint(key.network)
 	}
-	public := strings.TrimSpace(cfg.PublicURL)
-	if public == "" {
-		public = PublicEndpoint(network)
+	chains.Lock()
+	chain := chains.m[key]
+	if chain == nil {
+		chain = newRPCChain(key)
+		chains.m[key] = chain
+		names := make([]string, len(chain.endpoints))
+		for i, ep := range chain.endpoints {
+			names[i] = ep.Name
+		}
+		logger.Debug("Solana RPC chain", "chain", strings.Join(names, " → "), "network", key.network)
 	}
-	endpoints = append(endpoints, newSecretEndpoint("Solana "+network+" public", public, len(endpoints)))
+	chains.Unlock()
+	return &RPCClient{rpcChain: chain, readOnly: cfg.ReadOnly, Log: logger}
+}
 
-	names := make([]string, len(endpoints))
+func newRPCChain(key chainKey) *rpcChain {
+	var endpoints []RPCEndpoint
+	if key.url != "" {
+		endpoints = append(endpoints, newSecretEndpoint("rpc_url", key.url, len(endpoints)))
+	}
+	endpoints = append(endpoints, newSecretEndpoint("Solana "+key.network+" public", key.public, len(endpoints)))
 	clients := make([]*rpc.Client, len(endpoints))
 	for i, ep := range endpoints {
-		names[i] = ep.Name
 		clients[i] = newEndpointClient(ep)
 	}
-	logger.Debug("Solana RPC chain", "chain", strings.Join(names, " → "), "network", network)
-
-	return &RPCClient{
-		readOnly:  cfg.ReadOnly,
-		endpoints: endpoints,
-		clients:   clients,
-		network:   network,
-		failures:  make(map[int]time.Time),
-		Log:       logger,
-	}
+	return &rpcChain{endpoints: endpoints, clients: clients, network: key.network, failures: make(map[int]time.Time)}
 }
 
 // failureCooldown is how long we wait before retrying a failed endpoint.
@@ -136,16 +155,19 @@ func (c *RPCClient) getActiveEndpoints() []int {
 	return active
 }
 
-// markFailed records a failure for an endpoint.
+// markFailed records a failure for an endpoint, logging when it starts
+// cooling: one still cooling (every endpoint is tried then) logs nothing.
 func (c *RPCClient) markFailed(idx int, cooldown time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cooldown <= 0 {
 		cooldown = failureCooldown
 	}
+	retryAt, cooling := c.failures[idx]
 	c.failures[idx] = time.Now().Add(cooldown)
-
-	c.Log.Warn("RPC endpoint failed, entering cooldown", "endpoint", c.endpoints[idx].Name, "url", c.endpoints[idx].URL)
+	if !cooling || time.Now().After(retryAt) {
+		c.Log.Warn("RPC endpoint failed, entering cooldown", "endpoint", c.endpoints[idx].Name, "url", c.endpoints[idx].URL, "cooldown", cooldown)
+	}
 }
 
 // markSuccess clears the failure status for an endpoint.
@@ -174,7 +196,9 @@ func isRateLimitError(err error) bool {
 }
 
 // withFallback executes a function against RPC endpoints with automatic failover.
-// It tries endpoints in priority order, skipping those in cooldown.
+// It tries endpoints in priority order, skipping those in cooldown. A not-found
+// answer (say, a transaction the node has not finalized) is the endpoint
+// working: it cools nothing, and the next endpoint is asked.
 func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(*rpc.Client) error) error {
 	activeEndpoints := c.getActiveEndpoints()
 
@@ -190,6 +214,10 @@ func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(
 		}
 
 		lastErr = err
+		if errors.Is(err, rpc.ErrNotFound) {
+			c.markSuccess(idx)
+			continue
+		}
 		cooldown := failureCooldown
 		if isRateLimitError(err) {
 			cooldown = rateLimitCooldown
@@ -199,7 +227,7 @@ func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(
 
 		// Belt-and-braces over the credential-free endpoint URL: upstream error
 		// text is third-party-formatted and must never be logged verbatim.
-		c.Log.InfoContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", redact.Secrets(err.Error()))
+		c.Log.DebugContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", redact.Secrets(rpcErrorText(err)))
 	}
 
 	return &allEndpointsFailedError{operation: operation, err: lastErr}
@@ -219,7 +247,17 @@ type allEndpointsFailedError struct {
 }
 
 func (e *allEndpointsFailedError) Error() string {
-	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, redact.Secrets(e.err.Error()))
+	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, redact.Secrets(rpcErrorText(e.err)))
+}
+
+// rpcErrorText is err as one line: a JSON-RPC error by its code and message,
+// not the multi-line dump its own Error prints.
+func rpcErrorText(err error) string {
+	var rpcErr *jsonrpc.RPCError
+	if errors.As(err, &rpcErr) {
+		return fmt.Sprintf("rpc error %d: %s", rpcErr.Code, rpcErr.Message)
+	}
+	return err.Error()
 }
 
 func (e *allEndpointsFailedError) Unwrap() []error { return []error{ErrAllRPCEndpointsFailed, e.err} }
@@ -560,7 +598,7 @@ func (c *RPCClient) SendTransaction(ctx context.Context, tx *solanago.Transactio
 		return nil
 	})
 	if err == nil {
-		c.Log.InfoContext(ctx, "Transaction sent to Solana", "network", c.network)
+		c.Log.DebugContext(ctx, "Transaction sent to Solana", "network", c.network)
 	}
 	return sig, err
 }

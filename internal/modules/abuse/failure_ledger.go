@@ -2,7 +2,6 @@ package abuse
 
 import (
 	"context"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -52,10 +52,7 @@ func CustomerSubject(id string) string {
 	return subject(customerPrefix, id)
 }
 func AddressSubject(ip string) string {
-	if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil && addr.Is6() && !addr.Is4In6() {
-		ip = netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
-	}
-	return subject(addressPrefix, ip)
+	return subject(addressPrefix, iputil.Subscriber(ip))
 }
 
 func subject(prefix, v string) string {
@@ -101,6 +98,15 @@ func (l *FailureLedger) Record(ctx context.Context, merchantID uuid.UUID, subjec
 		}
 	}
 	l.state.Mark(ctx, l.clock.Now(), marks...)
+}
+
+// HasFailures reports whether the subject has a decline in either window.
+func (l *FailureLedger) HasFailures(ctx context.Context, merchantID uuid.UUID, subject string) bool {
+	if l == nil || merchantID == uuid.Nil || subject == "" {
+		return false
+	}
+	counts := l.state.Marked(ctx, l.clock.Now(), subjectKey(merchantID, subject, "burst"), subjectKey(merchantID, subject, "day"))
+	return counts[0] > 0 || counts[1] > 0
 }
 
 // Blocked reports whether any subject may not attempt another card now, and

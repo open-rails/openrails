@@ -26,27 +26,30 @@
     "price_migration_id": null,
     "created_at": "2026-09-16T00:00:00.123456789Z",
     "price": {
-      "quantity": null,
       "revision": 0,
       "version": 1,
       "id": "pro:monthly:v2",
       "key": "pro-annual",
       "product_id": "prod_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       "archived": false,
-      "unit_amount": "9223372036854775807",
       "currency": "USD",
-      "access_duration_hours": 720,
-      "billing_interval_hours": 720,
-      "billing_interval_months": null,
-      "trial_unit_amount": null,
-      "trial_duration_hours": null,
-      "sell_via": [
-        "card"
-      ],
       "provider": null,
       "solana_plan": null,
       "created_at": "2026-09-16T00:00:00.123456789Z",
-      "updated_at": "2026-09-16T00:00:00.123456789Z"
+      "updated_at": "2026-09-16T00:00:00.123456789Z",
+      "kind": "fixed",
+      "fixed": {
+        "quantity": null,
+        "unit_amount": "9223372036854775807",
+        "access_duration_hours": 720,
+        "billing_interval_hours": 720,
+        "billing_interval_months": null,
+        "trial_unit_amount": null,
+        "trial_duration_hours": null,
+        "sell_via": [
+          "card"
+        ]
+      }
     },
     "product": {
       "id": "prod_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -71,27 +74,30 @@
   "cancel_scheduled": false,
   "cancel_mode": "reversible",
   "price": {
-    "quantity": null,
     "revision": 0,
     "version": 1,
     "id": "pro:monthly:v1",
     "key": "monthly",
     "product_id": "prod_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "archived": false,
-    "unit_amount": "9223372036854775807",
     "currency": "USD",
-    "access_duration_hours": 720,
-    "billing_interval_hours": 720,
-    "billing_interval_months": null,
-    "trial_unit_amount": null,
-    "trial_duration_hours": null,
-    "sell_via": [
-      "card"
-    ],
     "provider": null,
     "solana_plan": null,
     "created_at": "2026-09-16T00:00:00.123456789Z",
-    "updated_at": "2026-09-16T00:00:00.123456789Z"
+    "updated_at": "2026-09-16T00:00:00.123456789Z",
+    "kind": "fixed",
+    "fixed": {
+      "quantity": null,
+      "unit_amount": "9223372036854775807",
+      "access_duration_hours": 720,
+      "billing_interval_hours": 720,
+      "billing_interval_months": null,
+      "trial_unit_amount": null,
+      "trial_duration_hours": null,
+      "sell_via": [
+        "card"
+      ]
+    }
   },
   "product": {
     "id": "prod_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,7 +22,6 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
@@ -31,7 +31,10 @@ import (
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
+	merchantctx "github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/server"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,8 @@ type merchant struct {
 	CustomerToken                               string
 	OAuth                                       iam.OAuthClientCreated
 	DirectoryKey, DirectoryKeyID, ApplicationID string
+	// RoleKeys are an API key per role the server declares, by its name.
+	RoleKeys map[string]string
 }
 type ready struct {
 	URL, ControlURL                      string
@@ -214,6 +219,12 @@ func TestServerFixture(t *testing.T) {
 		require.True(t, ok)
 		apiKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical backend", Role: owner})
 		require.NoError(t, err)
+		roleKeys := map[string]string{}
+		for _, role := range server.MerchantRoles() {
+			key, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical " + role.Name(), Role: role})
+			require.NoError(t, err)
+			roleKeys[role.Name()] = key.Secret
+		}
 		_, assertionKey, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		der, err := x509.MarshalPKIXPublicKey(assertionKey.Public())
@@ -236,7 +247,7 @@ func TestServerFixture(t *testing.T) {
 		require.NoError(t, err)
 		directoryKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
 		require.NoError(t, err)
-		out.Merchants[slug] = merchant{DirectoryKey: directoryKey.Secret, DirectoryKeyID: directoryKey.APIKey.ID, ApplicationID: app.ID, ID: created.MerchantID, Key: apiKey.Secret, CustomerID: customer, CustomerToken: token.AccessToken, OAuth: registered}
+		out.Merchants[slug] = merchant{DirectoryKey: directoryKey.Secret, DirectoryKeyID: directoryKey.APIKey.ID, ApplicationID: app.ID, ID: created.MerchantID, Key: apiKey.Secret, CustomerID: customer, CustomerToken: token.AccessToken, OAuth: registered, RoleKeys: roleKeys}
 		clients[slug] = client
 	}
 	if cfg.MappedCustomers {
@@ -307,14 +318,17 @@ func TestServerFixture(t *testing.T) {
 				require.NoError(t, err)
 				result.Result = map[string]bool{"granted": true}
 			case "legacy-account-fact":
-				tx, err := pool.Begin(t.Context())
+				// A host fact goes through its writer, which logs its event.
+				database, err := db.NewWithPGXPool(slog.Default(), pool, cfg.Schema)
 				require.NoError(t, err)
 				mid := out.Merchants[cmd.Merchant].ID
-				_, err = tx.Exec(t.Context(), "SELECT set_config('openrails.merchant_id',$1,true)", mid.String())
-				require.NoError(t, err)
-				_, err = tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{cfg.Schema, "host_outbox"}.Sanitize()+"(merchant_id,event_type,subject_type,subject_id,occurred_at,data,dedupe_key) VALUES($1,'customer.network_linked','customer',$2,now(),'{\"legacy\":true}'::jsonb,'legacy:read')", mid.UUID(), uuid.MustParse(users[cmd.Account].ID))
-				require.NoError(t, err)
-				require.NoError(t, tx.Commit(t.Context()))
+				require.NoError(t, database.RunInMerchantConn(merchantctx.WithID(t.Context(), mid), func(ctx context.Context) error {
+					err := hostevents.Record(ctx, database.Gen(ctx), hostevents.Fact{
+						MerchantID: mid.UUID(), EventType: "customer.network_linked", SubjectType: "customer",
+						SubjectID: uuid.MustParse(users[cmd.Account].ID), OccurredAt: time.Now().UTC(), Data: []byte(`{"legacy":true}`), DedupeKey: "legacy:read",
+					})
+					return err
+				}))
 				result.Result = map[string]bool{"inserted": true}
 			case "authorize":
 				shop, ok := out.Merchants[cmd.Merchant]

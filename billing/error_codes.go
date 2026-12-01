@@ -44,7 +44,7 @@ const (
 	CodeInternalError          ErrorCode = "internal_error"
 	CodeServiceUnavailable     ErrorCode = "service_unavailable"
 	// CodeProviderWritesDisabled: the merchant's write posture holds its
-	// provider writes; the message names why.
+	// provider writes.
 	CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
 	CodeIdempotencyKeyReused   ErrorCode = "idempotency_key_reused"
 	CodeIdempotencyKeyInUse    ErrorCode = "idempotency_key_in_use"
@@ -119,7 +119,7 @@ const CodePSPProbeLimited ErrorCode = "psp_probe_limited"
 
 // CodeProductInUse: a record refers to the product or one of its prices (a
 // purchase, subscription, grant, access, pay URL, migration, provider write,
-// PSP link or rate card), so it is never deleted; archive it instead.
+// or PSP link), so it is never deleted; archive it instead.
 const CodeProductInUse ErrorCode = "product_in_use"
 
 // Request-shape codes: the request never reached its operation.
@@ -224,8 +224,6 @@ const (
 // Credit and customer codes.
 const (
 	CodeCreditGrantNotFound            ErrorCode = "credit_grant_not_found"
-	CodeCreditGrantHeld                ErrorCode = "credit_grant_held"
-	CodeCreditGrantUnavailable         ErrorCode = "credit_grant_unavailable"
 	CodeCurrencyUnsupported            ErrorCode = "currency_unsupported"
 	CodeMerchantUnitUnsupported        ErrorCode = "merchant_unit_unsupported"
 	CodeRunningChargeNotFound          ErrorCode = "running_charge_not_found"
@@ -249,12 +247,9 @@ const (
 	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
 	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
 	CodeUsageMeterNotFound       ErrorCode = "usage_meter_not_found"
-	CodeDefaultRateCardNotFound  ErrorCode = "default_rate_card_not_found"
-	CodeRateCardProductNotFound  ErrorCode = "rate_card_product_not_found"
-	CodeUsageRateCardInvalid     ErrorCode = "usage_rate_card_invalid"
 	CodeUsageMeterInvalid        ErrorCode = "usage_meter_invalid"
 	CodeMeterInUse               ErrorCode = "meter_in_use"
-	CodeMeterRateCardConflict    ErrorCode = "meter_rate_card_conflict"
+	CodeMeterPriceConflict       ErrorCode = "meter_price_conflict"
 	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
 )
 
@@ -273,10 +268,6 @@ const (
 	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
 	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
 	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
-	CodePlatformVaultUnreachable ErrorCode = "platform_vault_unreachable"
-	CodeCardVaultUnknown         ErrorCode = "card_vault_unknown"
-	CodeChargePSPUnknown         ErrorCode = "charge_psp_unknown"
-	CodeChargePSPIncompatible    ErrorCode = "charge_psp_incompatible"
 	CodeWebhookInvalid           ErrorCode = "webhook_invalid"
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
 	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
@@ -320,7 +311,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRateLimitExceeded, 429, limit, "Too many requests; Retry-After says when to try again."},
 	{CodeInternalError, 500, fault, "OpenRails failed; request_id identifies the failure in its logs."},
 	{CodeServiceUnavailable, 503, fault, "A dependency is temporarily unavailable; retry."},
-	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."},
+	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment."},
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
 	{CodeInsufficientCredits, 402, card, "The customer's credit balance does not cover the operation."},
@@ -425,7 +416,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSubscriptionNotFound, 404, invalid, "The subscription does not exist."},
 	{CodeSubscriptionNotActive, 409, invalid, "The subscription is not active."},
 	{CodeCancelUnsupportedOnRail, 400, invalid, "This rail has no cancel operation."},
-	{CodeProviderCancelHeld, 409, invalid, "Cancelling needs a destructive provider action that is not armed for this merchant."},
+	{CodeProviderCancelHeld, 409, invalid, "Canceling needs a destructive provider action that is not armed for this merchant."},
 	{CodeSubscriptionResumable, 409, invalid, "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again."},
 	{CodeSubscriptionPaidThrough, 409, invalid, "A canceled subscription to this product is still paid; buy again once its paid period ends."},
 	{CodeRebillTermsCommitted, 409, invalid, "An accepted recurring payment owns the pending price terms."},
@@ -460,8 +451,6 @@ var errorCodes = []ErrorCodeInfo{
 
 	// Credits and admission.
 	{CodeCreditGrantNotFound, 404, invalid, "The credit grant does not exist."},
-	{CodeCreditGrantHeld, 409, invalid, "A refund of the grant's payment is in flight: retry once it settles."},
-	{CodeCreditGrantUnavailable, 409, invalid, "The credit grant expired, ended or has no remaining credit."},
 	{CodeCurrencyUnsupported, 400, invalid, "The currency is not in OpenRails' registry."},
 	{CodeMerchantUnitUnsupported, 400, invalid, "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry."},
 	{CodeRunningChargeNotFound, 404, invalid, "No running charge was started under this reference."},
@@ -487,14 +476,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
 	{CodeCatalogRevisionConflict, 409, invalid, "The catalog changed during the application; retry."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
-	{CodeDefaultRateCardNotFound, 404, invalid, "The meter has no default rate card."},
-	{CodeRateCardProductNotFound, 404, invalid, "The rate card names a product that does not exist."},
-	{CodeUsageRateCardInvalid, 400, invalid, "The usage rate card is invalid."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
-	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off."},
-	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field."},
+	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off."},
+	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
-	{CodeMeterRateCardConflict, 409, invalid, "The meter and its rate card disagree."},
+	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
 	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
 	{CodeLeaseNotFound, 404, invalid, "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number the lease has not settled; send the items in order."},
@@ -506,6 +492,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
 	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
+	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
 
 	// Merchant configuration and PSPs.
 	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},
@@ -519,12 +506,8 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPProbeLimited, 429, limit, "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."},
 	{CodeInvalidPSPReference, 400, invalid, "The PSP reference is invalid."},
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
-	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no platform vault for its posture, or its identity for this merchant names another vault tenant; save cards at a PSP's vault."},
-	{CodePlatformVaultMixedClass, 409, invalid, "The platform vault's charge PSPs mix live and test; one platform identity holds one money class."},
-	{CodePlatformVaultUnreachable, 409, invalid, "A charge PSP cannot charge cards from the platform vault (Stripe, or card_entry server); leave it out of charge_psps or save cards at a PSP's vault."},
-	{CodeCardVaultUnknown, 409, invalid, "settings.card_vault names no live card PSP of the merchant, nor platform."},
-	{CodeChargePSPUnknown, 409, invalid, "settings.charge_psps names a PSP that is not a live card PSP of the merchant."},
-	{CodeChargePSPIncompatible, 409, invalid, "A charge PSP cannot charge cards from the card vault: a PSP-vaulted card charges only through its own account, a custodian's card through the PSPs naming that custodian."},
+	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian."},
+	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
 	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},
@@ -543,7 +526,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeBillingArchivePlatformCards, 409, invalid, "The merchant holds cards in the platform vault; export or remove them first."},
 	{CodeBillingArchiveIntegrity, 422, invalid, "The billing archive failed integrity validation."},
 
-	// Customer links (openrails.dev).
+	// Customer links (openrails.app).
 }
 
 var errorCodeIndex = func() map[ErrorCode]ErrorCodeInfo {

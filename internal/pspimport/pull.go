@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -117,9 +115,8 @@ const stageBatch = 500
 // Pull reads the import's PSP: what OpenRails holds of it (the basis), its
 // catalog and roster once, then its transaction history window by window,
 // each committed with how far it reached, so a retried job resumes. It then
-// links what it staged, marks what OpenRails holds held and proposes every
-// difference in that; it lands nothing. A relink reads nothing: it links and
-// proposes from what the pull read. A provider refusing the credentials is
+// links what it staged; it lands nothing. A relink reads nothing: it links
+// what the pull read. A provider refusing the credentials is
 // permanent, ErrCredentialsRejected; so is a PSP or credential the
 // configuration no longer declares.
 func (im *Importer) Pull(ctx context.Context, id billing.PSPImportID, relink bool) error {
@@ -128,7 +125,7 @@ func (im *Importer) Pull(ctx context.Context, id billing.PSPImportID, relink boo
 		return err
 	}
 	mid := billing.MerchantID(row.MerchantID)
-	scope, found, err := im.Merchants.PSPScopeByID(ctx, mid, row.PspID)
+	scope, found, err := im.Merchants.PSPScopeByID(ctx, mid, pspOf(row))
 	if err != nil {
 		return err
 	}
@@ -142,11 +139,11 @@ func (im *Importer) Pull(ctx context.Context, id billing.PSPImportID, relink boo
 	return PermanentError{Err: fmt.Errorf("%w: %w", ErrCredentialsRejected, err), Code: billing.PSPImportCredentialsRejected}
 }
 
-func (im *Importer) pull(ctx context.Context, row gen.BillingPspImport, scope merchants.PSPScope, relink bool) error {
+func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merchants.PSPScope, relink bool) error {
 	mid := billing.MerchantID(row.MerchantID)
 	var src source
 	// A read that finished (a relink) reads the provider no more.
-	if row.PulledAt == nil || row.HistoryThrough == nil || row.HistoryThrough.Before(*row.PulledAt) {
+	if row.AsOf == nil || row.HistoryThrough == nil || row.HistoryThrough.Before(*row.AsOf) {
 		build, ok := sources[scope.Rail]
 		if !ok {
 			return notReadable(fmt.Errorf("%s has no import", scope.Rail))
@@ -157,12 +154,7 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingPspImport, scope me
 		}
 	}
 	q := im.DB.Gen(ctx)
-	if row.PulledAt == nil {
-		// What OpenRails holds before the roster read is the basis of every
-		// state change the pull proposes.
-		if err := q.RecordPSPImportBasis(ctx, gen.RecordPSPImportBasisParams{MerchantID: row.MerchantID, ImportID: row.ID, PspID: row.PspID}); err != nil {
-			return err
-		}
+	if row.AsOf == nil {
 		observed := im.now()
 		cat, err := im.listCatalog(ctx, scope)
 		if err != nil {
@@ -200,7 +192,7 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingPspImport, scope me
 		if err := q.SetPSPImportRoster(ctx, gen.SetPSPImportRosterParams{MerchantID: row.MerchantID, ID: row.ID, PulledAt: observed, HistorySince: since}); err != nil {
 			return err
 		}
-		row.PulledAt, row.HistoryThrough = &observed, since
+		row.AsOf, row.HistoryThrough = &observed, since
 	}
 	attrib, err := im.attribution(ctx, row)
 	if err != nil {
@@ -210,13 +202,12 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingPspImport, scope me
 	if w, ok := src.(interface{ window() time.Duration }); ok {
 		window = w.window()
 	}
-	chargebacks := map[string]reconcile.RemoteTransaction{}
-	for through := *row.HistoryThrough; through.Before(*row.PulledAt); {
+	for through := *row.HistoryThrough; through.Before(*row.AsOf); {
 		until := through.Add(window)
-		if until.After(*row.PulledAt) {
-			until = *row.PulledAt
+		if until.After(*row.AsOf) {
+			until = *row.AsOf
 		}
-		recs, err := src.history(ctx, through, until, !until.Before(*row.PulledAt))
+		recs, err := src.history(ctx, through, until, !until.Before(*row.AsOf))
 		if err != nil {
 			return err
 		}
@@ -226,27 +217,13 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingPspImport, scope me
 		if err := im.stage(ctx, row, recs); err != nil {
 			return err
 		}
-		for _, t := range im.recordDisputes(ctx, src, scope, through, until) {
-			chargebacks[t.TransactionID] = t
-		}
+		im.recordDisputes(ctx, src, scope, through, until)
 		if err := q.SetPSPImportHistoryThrough(ctx, gen.SetPSPImportHistoryThroughParams{MerchantID: row.MerchantID, ID: row.ID, HistoryThrough: until}); err != nil {
 			return err
 		}
 		through = until
 	}
-	newly, err := im.link(ctx, row)
-	if err != nil {
-		return err
-	}
-	// A host book's row first held at a relink is diffed at its current
-	// version; the pull's basis stands for the rest.
-	if relink {
-		if err := im.basisAdded(ctx, row, newly); err != nil {
-			return err
-		}
-	}
-	// Only a read of the roster resolves what it no longer raises.
-	if err := im.propose(ctx, row, scope, nil, !relink, slices.Collect(maps.Values(chargebacks))); err != nil {
+	if err := im.link(ctx, row); err != nil {
 		return err
 	}
 	_, err = q.SetPSPImportStatus(ctx, gen.SetPSPImportStatusParams{MerchantID: row.MerchantID, ID: row.ID, Status: string(billing.PSPImportPulled)})
@@ -261,22 +238,20 @@ type disputeSource interface {
 }
 
 // recordDisputes records the disputes filed in [since, until] as their
-// webhooks would have: a case whose webhook was missed is the pull's. It
-// answers their chargebacks, which the pull proposes. A failure is the next
-// pull's to record.
-func (im *Importer) recordDisputes(ctx context.Context, src source, scope merchants.PSPScope, since, until time.Time) []reconcile.RemoteTransaction {
+// webhooks would have: a case whose webhook was missed is the pull's. A
+// failure is the next pull's to record.
+func (im *Importer) recordDisputes(ctx context.Context, src source, scope merchants.PSPScope, since, until time.Time) {
 	read, ok := src.(disputeSource)
 	if !ok || im.Disputes == nil {
-		return nil
+		return
 	}
-	cases, chargebacks, err := read.disputes(ctx, since, until)
+	cases, _, err := read.disputes(ctx, since, until)
 	if err == nil && len(cases) > 0 {
 		err = im.Disputes.RecordPulledDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), cases)
 	}
 	if err != nil {
 		im.Log.WarnContext(ctx, "psp import: recording pulled disputes failed; the next pull records them", logx.Err(err), "psp_id", scope.ID)
 	}
-	return chargebacks
 }
 
 // catalogPull is a pull's read of the PSP's catalog: what its lists held,
@@ -347,6 +322,13 @@ func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
 		return nil
 	}
 	read := map[string]bool{}
+	// One line for the objects not read, with a count and an example each.
+	unread := failures.New("provider catalog objects")
+	defer func() {
+		if err := unread.Err(); err != nil {
+			c.Log.WarnContext(ctx, "psp import: provider catalog object not read; left for the next read", logx.Err(err), "psp", c.scope.Key)
+		}
+	}()
 	observe := func(kind providerobjects.Kind, ref string, stated *providerobjects.Object) error {
 		key := catalogKey(kind, ref)
 		if ref == "" || c.listed[key] || c.absent[key] || read[key] {
@@ -357,7 +339,7 @@ func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			c.Log.WarnContext(ctx, "psp import: provider catalog object not read; left for the next read", logx.Err(err), "psp", c.scope.Key, "kind", kind, "ref", ref)
+			unread.Add(string(kind)+" "+ref, err)
 		}
 		return nil
 	}
@@ -394,9 +376,9 @@ func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
 }
 
 // attribution indexes the import's staged subscriptions.
-func (im *Importer) attribution(ctx context.Context, row gen.BillingPspImport) (*attribution, error) {
+func (im *Importer) attribution(ctx context.Context, row gen.BillingImport) (*attribution, error) {
 	out := newAttribution()
-	err := im.eachRecord(ctx, row, billing.PSPImportSubscription, func(r gen.BillingPspImportRecord) error {
+	err := im.eachRecord(ctx, row, billing.PSPImportSubscription, func(r gen.BillingImportRecord) error {
 		var f facts
 		if err := json.Unmarshal(r.Facts, &f); err != nil {
 			return err
@@ -405,14 +387,14 @@ func (im *Importer) attribution(ctx context.Context, row gen.BillingPspImport) (
 		if r.OccurredAt != nil {
 			started = *r.OccurredAt
 		}
-		out.addSubscription(r.Ref, deref(r.CustomerRef), f, started)
+		out.addSubscription(refOf(r), deref(r.CustomerRef), f, started)
 		return nil
 	})
 	return out, err
 }
 
 // eachRecord walks one kind of the import's records in id order.
-func (im *Importer) eachRecord(ctx context.Context, row gen.BillingPspImport, kind billing.PSPImportRecordKind, fn func(gen.BillingPspImportRecord) error) error {
+func (im *Importer) eachRecord(ctx context.Context, row gen.BillingImport, kind billing.PSPImportRecordKind, fn func(gen.BillingImportRecord) error) error {
 	after := uuid.Nil
 	for {
 		page, err := im.DB.Gen(ctx).ListPSPImportRecordsByKind(ctx, gen.ListPSPImportRecordsByKindParams{MerchantID: row.MerchantID, ImportID: row.ID, Kind: string(kind), AfterID: after, RowLimit: stageBatch})
@@ -431,15 +413,31 @@ func (im *Importer) eachRecord(ctx context.Context, row gen.BillingPspImport, ki
 	}
 }
 
-// stage upserts what a source read.
-func (im *Importer) stage(ctx context.Context, row gen.BillingPspImport, recs []staged) error {
+// stage upserts what a source read; merged records fill in after the rest.
+func (im *Importer) stage(ctx context.Context, row gen.BillingImport, recs []staged) error {
+	whole, partial := make([]staged, 0, len(recs)), []staged(nil)
+	for _, r := range recs {
+		if r.merge {
+			partial = append(partial, r)
+		} else {
+			whole = append(whole, r)
+		}
+	}
+	if err := im.stageBatches(ctx, row, whole, false); err != nil {
+		return err
+	}
+	return im.stageBatches(ctx, row, partial, true)
+}
+
+func (im *Importer) stageBatches(ctx context.Context, row gen.BillingImport, recs []staged, merge bool) error {
 	for start := 0; start < len(recs); start += stageBatch {
 		chunk := recs[start:min(start+stageBatch, len(recs))]
-		p := gen.UpsertPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID}
+		p := gen.UpsertPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID, PspID: pspOf(row)}
 		seen := map[string]bool{}
 		for _, r := range chunk {
 			key := string(r.kind) + "\x1f" + r.ref
-			if r.ref == "" || seen[key] {
+			// A merged record may take several reads in one batch.
+			if r.ref == "" || seen[key] && !merge {
 				continue
 			}
 			seen[key] = true
@@ -458,9 +456,38 @@ func (im *Importer) stage(ctx context.Context, row gen.BillingPspImport, recs []
 		if len(p.Refs) == 0 {
 			continue
 		}
-		if err := im.DB.Gen(ctx).UpsertPSPImportRecords(ctx, p); err != nil {
+		var err error
+		if merge {
+			err = im.mergeRecords(ctx, gen.MergePSPImportRecordsParams(p))
+		} else {
+			err = im.DB.Gen(ctx).UpsertPSPImportRecords(ctx, p)
+		}
+		if err != nil {
 			return fmt.Errorf("stage records: %w", err)
 		}
+	}
+	return nil
+}
+
+// mergeRecords merges partial reads one at a time where a batch names a
+// record twice: one INSERT cannot touch a row twice.
+func (im *Importer) mergeRecords(ctx context.Context, p gen.MergePSPImportRecordsParams) error {
+	for from := 0; from < len(p.Refs); {
+		seen, to := map[string]bool{}, from
+		for ; to < len(p.Refs); to++ {
+			key := p.Kinds[to] + "\x1f" + p.Refs[to]
+			if seen[key] {
+				break
+			}
+			seen[key] = true
+		}
+		batch := gen.MergePSPImportRecordsParams{MerchantID: p.MerchantID, ImportID: p.ImportID, PspID: p.PspID, Kinds: p.Kinds[from:to], Refs: p.Refs[from:to],
+			CustomerRefs: p.CustomerRefs[from:to], SubscriptionRefs: p.SubscriptionRefs[from:to], OccurredAts: p.OccurredAts[from:to],
+			Facts: p.Facts[from:to], Data: p.Data[from:to]}
+		if err := im.DB.Gen(ctx).MergePSPImportRecords(ctx, batch); err != nil {
+			return err
+		}
+		from = to
 	}
 	return nil
 }
@@ -485,7 +512,7 @@ func notReadable(err error) error {
 }
 
 // Run runs one step of the import in ctx's merchant scope.
-func (im *Importer) Run(ctx context.Context, mid billing.MerchantID, id billing.PSPImportID, step Step, approvalActor *destructive.Actor, approved []billing.ChangeKind) error {
+func (im *Importer) Run(ctx context.Context, mid billing.MerchantID, id billing.PSPImportID, step Step) error {
 	return im.DB.RunInMerchantScope(ctx, mid, "psp import "+string(step), func(ctx context.Context) error {
 		if _, err := merchant.Require(ctx); err != nil {
 			return err
@@ -496,7 +523,7 @@ func (im *Importer) Run(ctx context.Context, mid billing.MerchantID, id billing.
 		case StepRelink:
 			return im.Pull(ctx, id, true)
 		case StepApply:
-			return im.Apply(ctx, id, approvalActor, approved)
+			return im.Apply(ctx, id)
 		}
 		return Permanent(fmt.Errorf("unknown step %q", step))
 	})
@@ -507,4 +534,41 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// refOf is a staged record's provider ref.
+func refOf(r gen.BillingImportRecord) string { return deref(r.ProviderRef) }
+
+// pspOf is a roster import's PSP.
+func pspOf(row gen.BillingImport) uuid.UUID {
+	if row.PspID == nil {
+		return uuid.Nil
+	}
+	return *row.PspID
+}
+
+// railOf is a roster import's rail.
+func railOf(row gen.BillingImport) string { return deref(row.Rail) }
+
+// plausibleRoster is whether a pull's roster may prove absence: it lists a
+// subscription and, from NMI, is not implausibly small against the local live
+// book. One the breaker refuses fails the import before anything is recorded.
+func (im *Importer) plausibleRoster(ctx context.Context, row gen.BillingImport, scope merchants.PSPScope, recs []staged) (bool, error) {
+	roster := 0
+	for _, r := range recs {
+		if r.kind == billing.PSPImportSubscription {
+			roster++
+		}
+	}
+	if roster == 0 || reconcile.Provider(scope.Rail) != reconcile.ProviderNMI {
+		return roster > 0, nil
+	}
+	live, err := im.DB.Gen(ctx).CountLiveLinkedSubscriptionsForPSP(ctx, gen.CountLiveLinkedSubscriptionsForPSPParams{MerchantID: row.MerchantID, PspID: pspOf(row)})
+	if err != nil {
+		return false, err
+	}
+	if tripped, reason := (reconcile.RosterBreaker{}).Implausible(reconcile.ProviderNMI, roster, int(live)); tripped {
+		return false, PermanentError{Err: errors.New(reason), Code: billing.PSPImportRosterImplausible}
+	}
+	return true, nil
 }

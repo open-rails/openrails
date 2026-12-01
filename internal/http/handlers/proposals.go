@@ -33,8 +33,8 @@ func personActor(r *httprequest.Request) string {
 	return "unknown"
 }
 
-// ListProposals handles GET /v1/merchant/proposals: open pull.* proposals
-// unless a status is named, most severe first.
+// ListProposals handles GET /v1/merchant/pending-actions/proposals: open
+// proposals unless a status is named, most severe first.
 func ListProposals(r *httprequest.Request) {
 	var p billing.ProposalListParams
 	if !bindList(r, &p, &p.PageRequest) {
@@ -64,8 +64,8 @@ const approveOperation = "proposals.approve"
 
 // ProposalChangeRoutes are the staff routes whose effect each change kind
 // runs: approving a proposal needs what calling them needs, besides the
-// approve route's merchant:config:manage. Every kind is listed; one missing
-// here is refused. A kind that charges a customer or changes a
+// approve route's merchant:pending-actions:manage. Every kind is listed; one
+// missing here is refused. A kind that charges a customer or changes a
 // subscription's price, billing or access names customer support's route. The
 // kinds with none only record what the provider already did and billed: a
 // subscription, charge, refund, renewal or card it holds, none of them a
@@ -85,10 +85,10 @@ var ProposalChangeRoutes = map[billing.ChangeKind][]string{
 	billing.ChangeRefundChargeAfterCancel: {"POST /v1/admin/payments/{id}/refunds"},
 	billing.ChangeCancelProviderSchedule:  {"POST /v1/admin/subscriptions/{id}/cancel"},
 	// Collecting a skipped renewal charges the customer; a correction moves
-	// the price, schedule and start a subscription bills on, and can end a
-	// product's access.
+	// the price, schedule, start and paid-through a subscription bills on,
+	// and can end a product's access or the subscription.
 	billing.ChangeCollectSkippedRenewal: {"POST /v1/admin/subscriptions/{id}/change"},
-	billing.ChangeCorrectSubscription:   {"POST /v1/admin/subscriptions/{id}/change"},
+	billing.ChangeCorrectSubscription:   {"POST /v1/admin/subscriptions/{id}/change", "POST /v1/admin/subscriptions/{id}/cancel"},
 }
 
 // changeAuthorizer asks can for each change kind's routes, spending each
@@ -122,7 +122,8 @@ type staffCanRefusal struct{ err error }
 
 func (e staffCanRefusal) Error() string { return e.err.Error() }
 
-// ApproveProposals handles POST /v1/merchant/proposals/approve: a person
+// ApproveProposals handles POST /v1/merchant/pending-actions/proposals/approve:
+// a person
 // approves 1 to 100 proposals, each in its own transaction, under one
 // approval run. The Idempotency-Key replays the first answer; the same key
 // with another body is refused. A change that refunds, revokes or cancels
@@ -219,8 +220,8 @@ func replayApproval(r *httprequest.Request, rec *idempotency.Record, digest stri
 	r.JSON(http.StatusOK, first.Results)
 }
 
-// DismissProposals handles POST /v1/merchant/proposals/dismiss: a person
-// closes 1 to 100 proposals without applying them; notes are required.
+// DismissProposals handles POST /v1/merchant/pending-actions/proposals/dismiss:
+// a person closes 1 to 100 proposals without applying them; notes are required.
 func DismissProposals(r *httprequest.Request) {
 	var params billing.DismissProposalsParams
 	if !r.BindJSON(&params) {

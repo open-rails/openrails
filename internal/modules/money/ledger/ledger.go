@@ -12,11 +12,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	unit "github.com/open-rails/openrails/internal/currency"
@@ -35,11 +33,7 @@ const (
 	UnitsSold     = books.UnitsSold
 	CustomerOwed  = books.CustomerOwed
 	UnitsExpired  = books.UnitsExpired
-	// UnitsRevoked holds the unspent remainder clawed back when a credit grant
-	// is revoked (UnitsExpired is time-lapse): frozen and reversible, not
-	// refunded; a refund moves it out to UnitsSold.
-	UnitsRevoked = books.UnitsRevoked
-	UnitsGranted = books.UnitsGranted
+	UnitsGranted  = books.UnitsGranted
 	// UnitsRefunded is where a refunded lot's units go.
 	UnitsRefunded = books.UnitsRefunded
 )
@@ -60,11 +54,8 @@ const (
 	Deposit             TransferType = "deposit"       // units_sold -> customer_units
 	CreditSpend         TransferType = "credit_spend"  // customer_units -> units_redeemed
 	CreditExpire        TransferType = "credit_expire" // unspent lot remainder, time-lapsed
-	CreditRevoke        TransferType = "credit_revoke" // unspent lot remainder, clawed back
-	// CreditReinstate reverses a clawback (units_revoked -> customer_units).
-	CreditReinstate TransferType = "credit_reinstate"
-	OwedAccrual     TransferType = "owed_accrual" // postpaid usage -> customer_owed
-	OwedPayment     TransferType = "owed_payment" // arrears settled by an external charge
+	OwedAccrual         TransferType = "owed_accrual"  // postpaid usage -> customer_owed
+	OwedPayment         TransferType = "owed_payment"  // arrears settled by an external charge
 	// OwedWriteoff cancels accrued debt without money moving when a usage invoice
 	// is voided: the inverse of OwedAccrual. OwedPayment means a rail collected.
 	OwedWriteoff TransferType = "owed_writeoff"
@@ -83,15 +74,14 @@ const (
 
 // AllTransferTypes is the units book's whole vocabulary (OR-J40-S01 checks it
 // against ledger_transfers_type_check).
-var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditRefundRestore, CreditRefundFunding, CreditSpend, CreditExpire, CreditRevoke, CreditReinstate, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
+var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditRefundRestore, CreditRefundFunding, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
 
 // fundingTransfers re-arm a customer's balance notices: money added to its
 // balance, and debt it paid.
-var fundingTransfers = map[TransferType]bool{Deposit: true, CreditReinstate: true, OwedPayment: true}
+var fundingTransfers = map[TransferType]bool{Deposit: true, CreditRefundRestore: true, OwedPayment: true}
 
 // LotOnceTransferTypes are the at-most-once-per-lot movements enforced by
-// ledger_transfers_credit_grant_id_transfer_type_key. A reinstated lot can be
-// revoked again.
+// ledger_transfers_credit_grant_id_transfer_type_key.
 var LotOnceTransferTypes = []TransferType{Deposit, CreditExpire}
 
 // Operation is the kind of money write that posted a transfer, part of the
@@ -110,9 +100,7 @@ const (
 	// under the name its earlier transfers carry.
 	OpInvoice Operation = "order"
 
-	OpCreditExpire    Operation = "credit_expire"
-	OpCreditRevoke    Operation = "credit_revoke"
-	OpCreditReinstate Operation = "credit_reinstate"
+	OpCreditExpire Operation = "credit_expire"
 
 	OpArrearsAccrual Operation = "arrears_accrual" // MoneyService.AccrueOwed
 	OpUsagePosting   Operation = "usage_posting"   // one posting of a customer's usage in a period
@@ -152,8 +140,8 @@ var ErrUndeclaredUnit = errors.New("ledger: the merchant does not declare the un
 func UnitsLock(merchant uuid.UUID) string { return "merchant-units:" + merchant.String() }
 
 // ErrInsufficientFunds is returned when a posting transfer would push the debit
-// account below its sign-constraint floor.
-var ErrInsufficientFunds = errors.New("ledger: transfer breaches the debit account's sign constraint")
+// account below its sign rule.
+var ErrInsufficientFunds = books.ErrInsufficientFunds
 
 // Ledger applies transfers and derives balances for one merchant. It operates
 // over a gen.Queries bound to a (merchant-scoped) connection or transaction;
@@ -161,21 +149,11 @@ var ErrInsufficientFunds = errors.New("ledger: transfer breaches the debit accou
 type Ledger struct {
 	q        *gen.Queries
 	merchant uuid.UUID
-	now      func() time.Time
 }
 
 // New binds a Ledger to a query handle and the merchant whose ledgers it serves.
 func New(q *gen.Queries, merchant uuid.UUID) *Ledger {
-	return &Ledger{q: q, merchant: merchant, now: func() time.Time { return time.Now().UTC() }}
-}
-
-// SetClock sets the time a balance watch reads holds at; nil keeps the real
-// clock.
-func (l *Ledger) SetClock(now func() time.Time) *Ledger {
-	if now != nil {
-		l.now = now
-	}
-	return l
+	return &Ledger{q: q, merchant: merchant}
 }
 
 // EnsureSystemAccount get-or-creates the merchant's system account of the given
@@ -187,18 +165,10 @@ func (l *Ledger) EnsureSystemAccount(ctx context.Context, t AccountType, currenc
 
 // EnsureCustomerBalance get-or-creates a customer's balance account, flagged
 // debits_must_not_exceed_credits so it cannot be overdrawn beyond an
-// applier-supplied arrears floor. A new account of a customer not billed in
-// arrears is watched.
+// applier-supplied arrears floor.
 func (l *Ledger) EnsureCustomerBalance(ctx context.Context, customer uuid.UUID, currency string) (uuid.UUID, error) {
-	c := customer
-	id, created, err := l.ensureAccount(ctx, CustomerUnits, currency, &c)
-	if err != nil || !created {
-		return id, err
-	}
-	if err := l.q.InsertPrepaidBalanceWatch(ctx, gen.InsertPrepaidBalanceWatchParams{MerchantID: l.merchant, CustomerID: customer, Currency: currency}); err != nil {
-		return uuid.Nil, fmt.Errorf("ledger: watch the balance: %w", err)
-	}
-	return id, nil
+	id, _, err := l.ensureAccount(ctx, CustomerUnits, currency, &customer)
+	return id, err
 }
 
 // CustomerCurrency names one customer's account in a currency.
@@ -314,7 +284,7 @@ func (l *Ledger) ensureAccount(ctx context.Context, t AccountType, currency stri
 	if err := l.CountUnits(ctx, currency); err != nil {
 		return uuid.Nil, false, err
 	}
-	return books.EnsureAccount(ctx, l.q, l.merchant, t, currency, customer, nil)
+	return books.EnsureAccount(ctx, l.q, l.merchant, books.Ref{Type: t, Customer: customer}, currency)
 }
 
 // CountUnits records each of codes that is one of the merchant's units and
@@ -385,9 +355,10 @@ func (l *Ledger) Apply(ctx context.Context, t Transfer) (gen.BillingLedgerTransf
 	return tr, err
 }
 
-// ApplyIdempotent is the durable money write every ledger movement funnels
-// through. The database enforces once-only: ON CONFLICT DO NOTHING on
-// ledger_transfers_operation_once_key, whatever the caller's lock order.
+// ApplyIdempotent is the durable money write every units-book movement
+// funnels through (books.Write). The database enforces once-only: ON CONFLICT
+// DO NOTHING on ledger_transfers_operation_once_key, whatever the caller's
+// lock order.
 //
 // applied is true when this call posted the transfer and moved the counters;
 // false when the coordinate was already committed: nothing moved and the
@@ -399,8 +370,9 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 	if err := t.Coord.Validate(); err != nil {
 		return gen.BillingLedgerTransfer{}, false, err
 	}
-	tr, err = l.q.InsertLedgerTransfer(ctx, gen.InsertLedgerTransferParams{
+	tr, applied, err = books.Write(ctx, l.q, gen.InsertLedgerTransferParams{
 		MerchantID:      l.merchant,
+		Book:            string(books.Units),
 		DebitAccountID:  t.Debit,
 		CreditAccountID: t.Credit,
 		Amount:          t.Amount,
@@ -415,35 +387,30 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 		Resource:        t.Resource,
 		InvoiceID:       t.Invoice,
 	})
-	if err == nil {
-		// A transfer that names a customer changes what it may spend: one
-		// that crosses a line of its balance watch queues a look, and a
-		// funding re-arms its notices.
+	if err != nil {
+		return gen.BillingLedgerTransfer{}, false, err
+	}
+	if applied {
 		if t.Customer != nil {
-			if err := WatchChange(ctx, l.q, l.merchant, *t.Customer, t.Currency, fundingTransfers[t.Type], l.now()); err != nil {
-				return gen.BillingLedgerTransfer{}, false, fmt.Errorf("ledger: balance watch: %w", err)
+			err := db.RecordBalanceChange(ctx, l.q, db.BalanceChange{
+				MerchantID: l.merchant, CustomerID: *t.Customer, Currency: t.Currency,
+				Funded: fundingTransfers[t.Type], Expired: t.Type == CreditExpire,
+			})
+			if err != nil {
+				return gen.BillingLedgerTransfer{}, false, err
 			}
 		}
 		return tr, true, nil
 	}
-	// Zero rows = ON CONFLICT DO NOTHING fired. Read the committed receipt;
-	// the database, not the caller's lock order, enforces once-only posting.
-	if errors.Is(err, pgx.ErrNoRows) {
-		existing, found, gerr := l.transferAt(ctx, t)
-		if gerr != nil {
-			return gen.BillingLedgerTransfer{}, false, gerr
-		}
-		if !found {
-			return gen.BillingLedgerTransfer{}, false, fmt.Errorf(
-				"ledger: insert at %s conflicted but no committed row is visible", t.Coord)
-		}
-		return existing, false, nil
+	// The coordinate already holds a transfer: read the committed receipt.
+	existing, found, err := l.transferAt(ctx, t)
+	if err != nil {
+		return gen.BillingLedgerTransfer{}, false, err
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "ledger_insufficient_funds") {
-		return gen.BillingLedgerTransfer{}, false, fmt.Errorf("%w: %s", ErrInsufficientFunds, pgErr.Message)
+	if !found {
+		return gen.BillingLedgerTransfer{}, false, fmt.Errorf("ledger: insert at %s conflicted but no committed row is visible", t.Coord)
 	}
-	return gen.BillingLedgerTransfer{}, false, err
+	return existing, false, nil
 }
 
 // transferAt resolves the units-book row already committed at a transfer's

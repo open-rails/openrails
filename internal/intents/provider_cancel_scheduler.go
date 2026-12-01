@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ProviderCancelScheduler implements subscriptions.ProviderCancelScheduler on
@@ -38,16 +39,13 @@ type ProviderCancelScheduler struct {
 	reason string
 }
 
-// NewProviderCancelScheduler builds the scheduler. ceiling (may be nil) is the
-// rate ceiling; user/admin-origin schedulers must pass it so self-service and
-// admin cancels are gated.
-func NewProviderCancelScheduler(d *db.DB, ceiling *RateCeiling, origin Origin, reason string) *ProviderCancelScheduler {
-	return &ProviderCancelScheduler{db: d, store: NewStoreGated(d, ceiling), origin: origin, reason: reason}
+// NewProviderCancelScheduler builds the scheduler.
+func NewProviderCancelScheduler(d *db.DB, origin Origin, reason string) *ProviderCancelScheduler {
+	return &ProviderCancelScheduler{db: d, store: NewStore(d), origin: origin, reason: reason}
 }
 
 // WithTx rebinds the scheduler onto the caller's transaction: the intent
 // enqueue and the caller's subscription update commit or roll back together.
-// The rate ceiling (its own pool-backed DB) is preserved across the rebind.
 func (s *ProviderCancelScheduler) WithTx(tx pgx.Tx) subscriptions.ProviderCancelScheduler {
 	if s == nil {
 		return s
@@ -65,11 +63,8 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if s == nil || s.db == nil {
 		return fmt.Errorf("intent ledger unavailable for provider cancel scheduling")
 	}
-	if sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "" {
-		return nil
-	}
-	nmi := rails.RemoteDeleteOnTerminalCancel(sub.Rail)
-	if !nmi && sub.Rail != models.RailCCBill && !StripeOwned(sub) {
+	intentType, ok := ProviderCancelType(sub)
+	if !ok {
 		return nil
 	}
 	at := now
@@ -77,13 +72,15 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 		at = *sub.DeletionScheduledAt
 	}
 	sub.DeletionScheduledAt = &at
-	if err := s.db.Gen(ctx).MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at}); err != nil {
+	if _, err := subscriptionlog.Write(ctx, s.db.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at})
+	}); err != nil {
 		return fmt.Errorf("hold slot for provider stop: %w", err)
 	}
-	switch {
-	case nmi:
+	switch intentType {
+	case TypeNMIDeleteSubscription:
 		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, at)
-	case sub.Rail == models.RailCCBill:
+	case TypeCCBillCancelSubscription:
 		return s.enqueue(ctx, sub, TypeCCBillCancelSubscription, CCBillCancelIdempotencyKey(sub.ID),
 			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
 	default:
@@ -94,6 +91,23 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 		return s.enqueue(ctx, sub, TypeStripeCancelSubscription, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
 			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
 	}
+}
+
+// ProviderCancelType is the intent ScheduleProviderCancel queues to stop
+// sub's provider schedule: an NMI delete, a CCBill cancel or a Stripe cancel;
+// ok is false when no provider schedule bills it.
+func ProviderCancelType(sub *models.Subscription) (string, bool) {
+	switch {
+	case sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "":
+		return "", false
+	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
+		return TypeNMIDeleteSubscription, true
+	case sub.Rail == models.RailCCBill:
+		return TypeCCBillCancelSubscription, true
+	case StripeOwned(sub):
+		return TypeStripeCancelSubscription, true
+	}
+	return "", false
 }
 
 // enqueue writes one remote-cancel intent, addressed to the PSP account that
@@ -182,7 +196,14 @@ func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProvid
 	if intent.SubscriptionID == nil || intent.PspID == nil || railSubscriptionID == "" {
 		return nil
 	}
-	_, err := d.Gen(ctx).ClearSubscriptionDeletionMarker(ctx, gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: railSubscriptionID, Now: now})
+	return clearDeletionMarker(ctx, d.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: railSubscriptionID, Now: now})
+}
+
+// clearDeletionMarker clears a verified provider stop's marker.
+func clearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
+	_, err := subscriptionlog.Write(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.ClearSubscriptionDeletionMarker(ctx, p)
+	})
 	return err
 }
 

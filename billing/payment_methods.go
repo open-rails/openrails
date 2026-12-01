@@ -60,6 +60,8 @@ type PaymentMethod struct {
 	// Reusable: the customer keeps the card for one-click buys (an active
 	// card_on_file mandate).
 	Reusable bool `json:"reusable"`
+	// DefaultEligible: the card carries an agreement a new default can cite.
+	DefaultEligible bool `json:"default_eligible"`
 	// Mandates are the agreements the card carries, newest first: on the
 	// admin read every one, ended included (evidence for disputes); on the
 	// customer's own, those that can still authorize a charge. One that
@@ -167,6 +169,25 @@ type UpdatePaymentMethodParams struct {
 	BillingDetails *BillingDetails `json:"billing_details,omitempty"`
 	Reusable       *bool           `json:"reusable,omitempty"`
 }
+
+// PaymentMethodRemoval is a card removal OpenRails accepted but its provider
+// has not confirmed: error.metadata.removal of a 503 service_unavailable
+// answer to a payment-method DELETE. The card stays listed and unusable.
+// Reference is the operation, the id support resolves.
+type PaymentMethodRemoval struct {
+	Status    PaymentMethodRemovalStatus `json:"status"`
+	Reference ProviderIntentID           `json:"reference"`
+}
+
+// PaymentMethodRemovalStatus is who finishes an unconfirmed card removal.
+type PaymentMethodRemovalStatus string
+
+const (
+	// PaymentMethodRemovalPending: retrying the removal may confirm it.
+	PaymentMethodRemovalPending PaymentMethodRemovalStatus = "pending"
+	// PaymentMethodRemovalNeedsSupport: a retry cannot; support finishes it.
+	PaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = "needs_support"
+)
 
 // Default payment method codes.
 const (

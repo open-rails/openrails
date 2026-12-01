@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *p
 func purchasedNMISale(t *testing.T) (*authorityWorld, *nmiJournal, billing.PaymentID) {
 	t.Helper()
 	a, p := newNMIWorld(t)
-	invoice := nmiCheckoutInvoice(t, a, "refund-sale", false, 48*time.Hour)
+	invoice := nmiCheckoutInvoice(t, a, "refund-sale", false)
 	invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 	require.Equal(t, billing.InvoiceComplete, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
@@ -50,7 +51,7 @@ func nmiRefundRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/refund")
 }
 
-func nmiRefundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
+func refundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
 	t.Helper()
 	rt := embedded.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
@@ -119,9 +120,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.EqualValues(t, 30_000_000, read.AmountRefunded)
 	})
 	t.Run("OR-J20-S03/lost-refund-response-resolves-original-provider-refund", func(t *testing.T) {
-		// Begun an hour ago: the refund settles when the retry finds it,
-		// twenty minutes on, and a payment is never dated in the future.
-		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-time.Hour) })
+		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
 		payment := *invoice.Payment.PaymentID
 		p.mu.Lock()
 		p.lostRefundResponse = true
@@ -143,8 +142,38 @@ func TestRefundRecovery(t *testing.T) {
 		require.Zero(t, before.AmountRefunded, "the fault must leave local refund receipt unresolved")
 		p.mu.Lock()
 		p.lostRefundResponse = false
+		p.refundListResponse = func(*http.Request) string {
+			return `{"object":"list","has_more":false,"data":[]}`
+		}
 		p.mu.Unlock()
+		operation := refundOperation(t, a, payment, "refund-response-lost", false)
+		// Age the journal entry while keeping the fixture's business clock
+		// behind PostgreSQL's wall clock for the payment-date constraint.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" SET created_at = now() - interval '30 hours' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), operation.ID)
+		require.NoError(t, err)
 		a.clock.Advance(20 * time.Minute)
+		operation = refundOperation(t, a, payment, "refund-response-lost", true)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, operation.Status)
+		require.NotNil(t, operation.LastFailureReason)
+		require.Contains(t, *operation.LastFailureReason, "safe Stripe replay window has closed")
+		require.Len(t, p.effects(t), 2)
+
+		// The original receipt can still settle after the replay window. Have
+		// Stripe put it after an unrelated item so verification has to page.
+		p.mu.Lock()
+		p.refundListResponse = func(r *http.Request) string {
+			switch r.URL.Query().Get("starting_after") {
+			case "":
+				return `{"object":"list","has_more":true,"data":[{"id":"re_newer"}]}`
+			case "re_newer":
+				return fmt.Sprintf(`{"object":"list","has_more":false,"data":[{"id":%q,"status":"succeeded","metadata":{"openrails_idempotency_key":%q}}]}`, refundID, operation.IdempotencyKey)
+			default:
+				return `{"object":"list","has_more":false,"data":[]}`
+			}
+		}
+		p.mu.Unlock()
+		a.clock.Advance(intents.DefaultBackoff.Cap)
 		fleet := startFleet(t, a.world)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
@@ -191,7 +220,7 @@ func TestRefundRecovery(t *testing.T) {
 					})
 				}
 				refund, err := a.alpha.RefundPayment(t.Context(), "refused", payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
-				row := nmiRefundOperation(t, a, payment, "refused", false)
+				row := refundOperation(t, a, payment, "refused", false)
 				require.NotNil(t, row.LastFailureReason)
 				reason := *row.LastFailureReason
 				read, readErr := a.alpha.GetPayment(t.Context(), payment)
@@ -207,7 +236,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, billing.PaymentPending, reservation.Status)
 					a.clock.Advance(time.Hour)
-					row = nmiRefundOperation(t, a, payment, "refused", true)
+					row = refundOperation(t, a, payment, "refused", true)
 					require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 					require.Equal(t, reason, *row.LastFailureReason)
 					return
@@ -253,7 +282,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.EqualValues(t, -5_000_000, refund.Amount)
 					require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				}
-				row = nmiRefundOperation(t, a, payment, "refused", false)
+				row = refundOperation(t, a, payment, "refused", false)
 				require.Equal(t, reason, *row.LastFailureReason)
 			})
 		}
@@ -281,12 +310,12 @@ func TestRefundRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentPending, refund.Status)
 				p.core.ClearIntercepts()
-				row := nmiRefundOperation(t, a, payment, "unknown", false)
+				row := refundOperation(t, a, payment, "unknown", false)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.NotNil(t, row.LastFailureReason)
 				reason := *row.LastFailureReason
 				a.clock.Advance(time.Hour)
-				row = nmiRefundOperation(t, a, payment, "unknown", true)
+				row = refundOperation(t, a, payment, "unknown", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Equal(t, reason, *row.LastFailureReason)
 				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
@@ -414,7 +443,7 @@ func TestRefundRecovery(t *testing.T) {
 				notifications := func() int {
 					t.Helper()
 					var count int
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notification_events"}.Sanitize()+" WHERE merchant_id=$1 AND customer_id=$2", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID()).Scan(&count))
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "eventlog_events"}.Sanitize()+" WHERE merchant_id=$1 AND source='notification' AND subject_id=$2", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID().String()).Scan(&count))
 					return count
 				}
 				before := notifications()
@@ -434,6 +463,77 @@ func TestRefundRecovery(t *testing.T) {
 				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 				require.Equal(t, ledger, p.core.Ledger(""), "the refunded membership must never charge again")
 				access(false)
+			})
+		}
+	})
+
+	t.Run("OR-J20-S10/a-late-nmi-void-revokes-only-the-period-its-sale-paid-for", func(t *testing.T) {
+		for _, name := range []string{"late", "latest"} {
+			t.Run(name, func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				access := func(want bool) {
+					t.Helper()
+					check, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+					require.NoError(t, err)
+					require.Equal(t, want, check.Entitlements["nmi:engine"])
+				}
+				access(true)
+				paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+				require.NoError(t, err)
+				require.Len(t, paid.Items, 1)
+				first := paid.Items[0]
+				sale := p.core.LastSale()
+				require.Equal(t, sale.TransactionID, first.TransactionID)
+				if name == "late" {
+					due := *sub.CurrentPeriodEndsAt
+					a.clock.Advance(due.Sub(a.clock.Now()))
+					runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+					require.Eventually(t, func() bool {
+						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						return err == nil && current.CurrentPeriodStartsAt.Equal(due)
+					}, 20*time.Second, 20*time.Millisecond)
+					paid, err = a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+					require.NoError(t, err)
+					require.Len(t, paid.Items, 2)
+					sub, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+					require.NoError(t, err)
+				}
+				p.core.Void(sale.TransactionID)
+				event := map[string]any{
+					"event_id": "dashboard-void", "event_type": "transaction.void.success",
+					"event_body": map[string]any{
+						"transaction_id": sale.TransactionID, "amount": "10.00", "currency": "USD",
+						"merchant": map[string]string{"id": "critical-gateway"},
+					},
+				}
+				status, raw := nmiSignedDelivery(t, a, event, "dashboard-void")
+				require.Equal(t, http.StatusOK, status, raw)
+				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				require.NoError(t, err)
+				access(name == "late")
+				if name == "late" {
+					require.Equal(t, billing.SubscriptionCanceled, current.Status)
+					require.NotNil(t, current.EndedAt)
+					require.Equal(t, sub.CurrentPeriodEndsAt, current.EndedAt)
+					require.True(t, current.EndedAt.After(a.clock.Now()))
+				} else {
+					require.Equal(t, billing.SubscriptionCanceled, current.Status)
+					require.NotNil(t, current.EndedAt)
+					require.False(t, current.EndedAt.After(a.clock.Now()))
+				}
+				payment, err := a.alpha.GetPayment(t.Context(), first.ID)
+				require.NoError(t, err)
+				require.Len(t, payment.Refunds, 1)
+				require.Equal(t, first.Amount, payment.AmountRefunded)
+				for _, other := range paid.Items {
+					if other.ID == first.ID {
+						continue
+					}
+					payment, err := a.alpha.GetPayment(t.Context(), other.ID)
+					require.NoError(t, err)
+					require.Empty(t, payment.Refunds)
+					require.Zero(t, payment.AmountRefunded)
+				}
 			})
 		}
 	})

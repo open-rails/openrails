@@ -19,15 +19,13 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 var (
-	ErrUsageMeterNotFound      = errors.New("usage meter not found")
-	ErrMeterInUse              = errors.New("usage meter is in use")
-	ErrDefaultRateCardNotFound = errors.New("default usage rate card not found")
-	ErrRateCardProductNotFound = errors.New("usage rate card product not found")
-	ErrMeterRateCardConflict   = errors.New("usage meter change conflicts with its rate cards")
-	ErrUsageRateCardInvalid    = errors.New("usage rate card is invalid")
+	ErrUsageMeterNotFound = errors.New("usage meter not found")
+	ErrMeterInUse         = errors.New("usage meter is in use")
+	ErrMeterPriceConflict = errors.New("usage meter change conflicts with its metered price")
 )
 
 // meterKeyPosition is the keyset position of a list ordered by one key.
@@ -139,14 +137,7 @@ type usageMeterRecord struct {
 	revision           int64
 	createdAt          time.Time
 	updatedAt          time.Time
-	cardID             *uuid.UUID
-	productID          *uuid.UUID
-	productKey         *string
-	filter             []byte
-	price              []byte
-	allowance          []byte
-	cardCreatedAt      *time.Time
-	cardUpdatedAt      *time.Time
+	priceID            *string
 }
 
 func usageMeterFromListRow(row gen.ListUsageMetersWithCatalogRow) (billing.Meter, error) {
@@ -154,9 +145,7 @@ func usageMeterFromListRow(row gen.ListUsageMetersWithCatalogRow) (billing.Meter
 		key: row.Key, eventType: row.EventType, effectiveEventType: row.EffectiveEventType,
 		valueProperty: row.ValueProperty, aggregation: row.Aggregation, unit: row.Unit,
 		groupBy: row.GroupBy, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
-		cardID: row.CardID, productID: row.ProductID, productKey: row.ProductKey,
-		filter: row.Filter, price: row.Price, allowance: row.Allowance,
-		cardCreatedAt: row.CardCreatedAt, cardUpdatedAt: row.CardUpdatedAt,
+		priceID: row.PriceID,
 	})
 }
 
@@ -165,9 +154,7 @@ func usageMeterFromGetRow(row gen.GetUsageMeterWithCatalogRow) (billing.Meter, e
 		key: row.Key, eventType: row.EventType, effectiveEventType: row.EffectiveEventType,
 		valueProperty: row.ValueProperty, aggregation: row.Aggregation, unit: row.Unit,
 		groupBy: row.GroupBy, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
-		cardID: row.CardID, productID: row.ProductID, productKey: row.ProductKey,
-		filter: row.Filter, price: row.Price, allowance: row.Allowance,
-		cardCreatedAt: row.CardCreatedAt, cardUpdatedAt: row.CardUpdatedAt,
+		priceID: row.PriceID,
 	})
 }
 
@@ -186,49 +173,10 @@ func usageMeterFromRecord(row usageMeterRecord) (billing.Meter, error) {
 		meter.GroupBy = map[string]string{}
 	}
 	meter.BillingSupported = catalogrules.BillingSupported(meter.Aggregation)
-	if row.cardID == nil {
-		return meter, nil
+	if row.priceID != nil {
+		meter.PriceID = new(billing.PriceID(*row.priceID))
 	}
-	if row.productID == nil || row.productKey == nil || row.cardCreatedAt == nil || row.cardUpdatedAt == nil {
-		return meter, fmt.Errorf("meter %q rate card is incomplete", meter.Key)
-	}
-	card := billing.MeterRateCard{
-		ProductID:  billing.ProductID(*row.productID),
-		ProductKey: *row.productKey,
-		CreatedAt:  *row.cardCreatedAt,
-		UpdatedAt:  *row.cardUpdatedAt,
-	}
-	if err := json.Unmarshal(row.filter, &card.Filter); err != nil {
-		return meter, fmt.Errorf("decode meter %q rate card filter: %w", meter.Key, err)
-	}
-	if card.Filter == nil {
-		card.Filter = map[string][]string{}
-	}
-	if err := decodeRateCard(row.price, row.allowance, &card.Price, &card.Allowance); err != nil {
-		return meter, fmt.Errorf("decode meter %q rate card: %w", meter.Key, err)
-	}
-	meter.RateCard = &card
 	return meter, nil
-}
-
-func decodeRateCard(
-	priceJSON []byte,
-	allowanceJSON []byte,
-	price *catalog.RatePrice,
-	allowance **catalog.Allowance,
-) error {
-	if err := json.Unmarshal(priceJSON, price); err != nil {
-		return fmt.Errorf("decode price: %w", err)
-	}
-	if len(allowanceJSON) == 0 {
-		return nil
-	}
-	var value catalog.Allowance
-	if err := json.Unmarshal(allowanceJSON, &value); err != nil {
-		return fmt.Errorf("decode allowance: %w", err)
-	}
-	*allowance = &value
-	return nil
 }
 
 func usageMeterSemanticsEqual(left, right catalogrules.Meter) bool {
@@ -290,6 +238,13 @@ func usageMeterHasActivity(
 	if store == nil {
 		return false, nil
 	}
+	pending, err := queries.HasPendingUsageDeliveries(ctx, merchantID)
+	if err != nil {
+		return false, err
+	}
+	if pending {
+		return false, usagedelivery.ErrPending
+	}
 	hasActivity, err := store.UsageExists(ctx, eventTypes)
 	if err != nil {
 		return false, fmt.Errorf("check usage meter activity: %w", err)
@@ -308,99 +263,24 @@ func effectiveMeterEventType(meter catalogrules.Meter) string {
 	return meter.Key
 }
 
-func loadUsageMeterForRateCard(
-	ctx context.Context,
-	tx pgx.Tx,
-	merchantID uuid.UUID,
-	meterKey string,
-) (catalogrules.Meter, error) {
-	var meter catalogrules.Meter
-	row, err := gen.New(tx).GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{
-		MerchantID: merchantID,
-		MeterKey:   meterKey,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return meter, ErrUsageMeterNotFound
-	}
-	if err != nil {
-		return meter, fmt.Errorf("load usage meter: %w", err)
-	}
-	meter.Key = row.Key
-	meter.EventType = row.EventType
-	meter.ValueProperty = row.ValueProperty
-	meter.Aggregation = catalog.Aggregation(row.Aggregation)
-	meter.Unit = row.Unit
-	if err := json.Unmarshal(row.GroupBy, &meter.GroupBy); err != nil {
-		return meter, fmt.Errorf("decode usage meter group_by: %w", err)
-	}
-	if meter.GroupBy == nil {
-		meter.GroupBy = map[string]string{}
-	}
-	if err := catalogrules.ValidateMeter("usage meter", &meter); err != nil {
-		return meter, err
-	}
-	return meter, nil
-}
-
-func validateUsageMeterRateCardContracts(
-	ctx context.Context,
-	queries *gen.Queries,
-	merchantID uuid.UUID,
-	replacement catalogrules.Meter,
-) error {
-	state, err := queries.GetDefaultUsageRateCardStateForUpdate(
-		ctx,
-		gen.GetDefaultUsageRateCardStateForUpdateParams{
-			MerchantID: merchantID,
-			MeterKey:   replacement.Key,
-		},
-	)
+// ValidateMeteredPriceForMeter checks the currently active Price against the meter definition.
+func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.UUID, replacement catalogrules.Meter) error {
+	price, err := q.GetActivePriceForMeter(ctx, gen.GetActivePriceForMeterParams{MerchantID: mid, MeterKey: replacement.Key})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("load usage meter rate card: %w", err)
+		return err
 	}
-	var filter map[string][]string
-	if err := json.Unmarshal(state.Filter, &filter); err != nil {
-		return fmt.Errorf("decode usage meter rate card filter: %w", err)
+	var terms catalog.MeteredTerms
+	if err := json.Unmarshal(price.MeteredTerms, &terms); err != nil {
+		return fmt.Errorf("decode metered price: %w", err)
 	}
-	var price catalog.RatePrice
-	if err := json.Unmarshal(state.Price, &price); err != nil {
-		return fmt.Errorf("decode usage meter rate card price: %w", err)
+	if err := catalogrules.ValidateMeterPrice("metered price", replacement.Aggregation, terms.Pricing); err != nil {
+		return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
 	}
-	if err := catalogrules.ValidateMeterPrice("usage rate card", replacement.Aggregation, price); err != nil {
-		return meterRateCardConflict(err)
-	}
-	if err := catalogrules.ValidateDimensions("usage rate card", replacement.GroupBy, filter, &price); err != nil {
-		return meterRateCardConflict(err)
-	}
-	return nil
-}
-
-func invalidUsageRateCard(err error) error {
-	return fmt.Errorf("%w: %v", ErrUsageRateCardInvalid, err)
-}
-
-func meterRateCardConflict(err error) error {
-	return fmt.Errorf("%w: %v", ErrMeterRateCardConflict, err)
-}
-
-func ensureActiveProduct(
-	ctx context.Context,
-	tx pgx.Tx,
-	merchantID uuid.UUID,
-	productID uuid.UUID,
-) error {
-	_, err := gen.New(tx).GetActiveMeteringProductForShare(ctx, gen.GetActiveMeteringProductForShareParams{
-		MerchantID: merchantID,
-		ProductID:  productID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRateCardProductNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("check rate card product: %w", err)
+	if err := catalogrules.ValidateDimensions("metered price", replacement.GroupBy, terms.Filter, &terms.Pricing); err != nil {
+		return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
 	}
 	return nil
 }

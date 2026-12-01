@@ -69,6 +69,9 @@ type NMIPaymentSourceUpdatePayload struct {
 // name one provider account. Terminal, never retried, zero provider writes.
 const EvidenceCodePSPMismatch = "psp_mismatch"
 
+// EvidenceCodeProviderRefused marks a clean refusal from NMI.
+const EvidenceCodeProviderRefused = "provider_refused"
+
 // NMIPaymentSourceUpdateHandler implements the effectively-once swap:
 //
 //   - relevance: applicable while the subscription still rebills (active/
@@ -225,14 +228,39 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
 			return Parked("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, nmi.ErrNotDispatched):
+			return Retryable("payment-source update not dispatched: " + err.Error())
 		case nmi.IsTransportAmbiguous(err):
 			// The update MAY have landed; the verifier resolves via reads.
 			return Ambiguous("payment-source update outcome unknown: " + err.Error())
 		default:
-			// Parsed clean rejection (bad vault id, dead subscription): it will
-			// not fix itself, so the user gets an immediate terminal error, never a
-			// background re-push. Only ambiguity earns system-driven repair.
-			return Terminal("payment-source update rejected cleanly: " + err.Error())
+			// A clean rejection leaves the schedule on the old card NMI was
+			// just read billing. While the subscription still follows this
+			// swap's default, that card becomes its own before the terminal
+			// error is reported.
+			old := strings.TrimSpace(p.OldRailCustomerRef)
+			if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(remote.CustomerVaultID) == old {
+				if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					d := h.DB.NewWithPgxTx(tx)
+					repo := subscriptions.NewSubscriptionRepo(d)
+					sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
+					if err != nil {
+						return err
+					}
+					if sub.PaymentMethodID != nil {
+						return nil
+					}
+					def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+					if err != nil || def == nil || *def != p.NewPaymentMethodID {
+						return err
+					}
+					sub.PaymentMethodID = p.OldPaymentMethodID
+					return repo.UpdateAt(ctx, sub, h.now())
+				}); err != nil {
+					return Retryable("keep subscription on its old payment method: " + err.Error())
+				}
+			}
+			return TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": EvidenceCodeProviderRefused})
 		}
 	}
 
@@ -444,7 +472,12 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		} else if err := subscriptions.ForgetAdvice(ctx, h.DB.NewWithPgxTx(tx), sub); err != nil {
 			return err
 		}
-		return repo.UpdateAt(ctx, sub, now)
+		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The new card is on the schedule: whoever paused it on the old one,
+		// NMI or OpenRails, it may bill again. The resume reads first.
+		return NewProviderCancelScheduler(h.DB.NewWithPgxTx(tx), Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
 	})
 }
 
@@ -532,9 +565,11 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 
 // ExecuteSwap runs a committed swap inline; what does not settle is the
 // executor's.
-func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) error {
-	_, err := t.Runner.ExecuteFirstByID(ctx, intentID)
-	return err
+func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused, failed bool, err error) {
+	row, err := t.Runner.ExecuteFirstByID(ctx, intentID)
+	terminal := row.Status == StatusFailedTerminal
+	refused = terminal && EvidenceString(row, "code") == EvidenceCodeProviderRefused
+	return refused, terminal && !refused, err
 }
 
 // swapParams is the durable swap of sub's schedule onto target, validated

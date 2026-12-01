@@ -95,10 +95,14 @@ func UndoRun(ctx context.Context, logger *slog.Logger, opts UndoRunOptions) erro
 		return nil
 	}
 
+	// The re-derivation records billing facts, each queueing its customer
+	// message in the fact's transaction.
+	if err := bindRiverProducer(ctx, opts.Config, database); err != nil {
+		return err
+	}
 	var res reconcile.UndoResult
 	if err := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		// A converge reversal invalidates Class D, so the re-derivation runs in
-		// this command: until it does, restored subscriptions carry no access.
+		// Converge runs in this command, over the restored rows.
 		recompute := func(ctx context.Context) error {
 			_, cerr := converge.NewConvergeEngine(database, opts.Clock).Converge(ctx, converge.Scope{Merchant: merchantID})
 			return cerr
@@ -150,9 +154,8 @@ func printUndoPlan(w io.Writer, plan reconcile.UndoPlan, merchantID billing.Merc
 			fmt.Fprintf(w, "  %-18s %d\n", table, n)
 		}
 	}
-	if plan.AccessToInvalidate > 0 {
-		fmt.Fprintf(w, "  %-18s %d (INVALIDATED, not restored — Converge rebuilds them from the grant log)\n",
-			"product_access", plan.AccessToInvalidate)
+	if plan.AccessToRestore > 0 {
+		fmt.Fprintf(w, "  %-18s %d (their end, with their subscription)\n", "access ends", plan.AccessToRestore)
 	}
 	if plan.SubscriptionsChanged > 0 {
 		fmt.Fprintf(w, "  %-18s %d (changed since the run; their newer state is kept)\n", "subscriptions kept", plan.SubscriptionsChanged)
@@ -188,23 +191,20 @@ func printUndoResult(w io.Writer, res reconcile.UndoResult) {
 			fmt.Fprintf(w, "  restored %-18s %d\n", table, n)
 		}
 	}
-	if res.AccessInvalidated > 0 {
-		fmt.Fprintf(w, "  invalidated for re-derivation: %d product access window(s)\n", res.AccessInvalidated)
+	if res.AccessRestored > 0 {
+		fmt.Fprintf(w, "  restored access ends: %d product access window(s)\n", res.AccessRestored)
 	}
 	if res.IntentsSuperseded > 0 {
 		fmt.Fprintf(w, "  unfired provider writes superseded: %d\n", res.IntentsSuperseded)
 	}
-	if res.ProvenDomainsReset > 0 {
-		fmt.Fprintf(w, "  proven source domains reset to unproven: %d (nothing may retract against a book this incomplete)\n", res.ProvenDomainsReset)
-	}
 	if res.EnforcementDisarmed {
-		fmt.Fprintln(w, "  destructive actions disarmed: the next pull for this merchant runs ADVISORY until an operator re-arms it (`openrails merchant destructive arm`)")
+		fmt.Fprintln(w, "  destructive actions disarmed: the next pull for this merchant runs ADVISORY until an operator re-arms it (`openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`)")
 	}
 	if res.Plan.Kind == reconcile.DestructiveRunKindApproval {
 		if res.Recomputed {
-			fmt.Fprintln(w, "  grant effects re-derived from the (untouched) grant log — access is rebuilt, not restored")
+			fmt.Fprintln(w, "  converged over the restored rows")
 		} else {
-			fmt.Fprintln(w, "  WARNING: grant effects were NOT re-derived; the restored subscriptions have no access until Converge runs")
+			fmt.Fprintln(w, "  WARNING: Converge did not run over the restored rows; run `openrails provider-refresh --merchant <name>`")
 		}
 	}
 	for _, d := range res.IntentsIrreversible {

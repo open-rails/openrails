@@ -25,7 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -34,8 +34,6 @@ import (
 type Service struct {
 	DB    *db.DB
 	Clock clockwork.Clock
-	// Notifier alerts the operator of a finding; nil leaves it in the console.
-	Notifier reconcile.FindingNotifier
 	// Limits are each PSP's declared dispute_ratio_limit, in basis points;
 	// nil declares none.
 	Limits func(ctx context.Context, psp uuid.UUID) (int64, bool)
@@ -63,8 +61,11 @@ type Report struct {
 	ProviderRef string
 	// Payment is the disputed charge; nil when the report matched none.
 	Payment *models.Payment
-	Kind    billing.DisputeKind
-	Status  billing.DisputeStatus
+	// Customer is whom a report matching no charge names; nil when it names
+	// none. A charge's own customer wins.
+	Customer *uuid.UUID
+	Kind     billing.DisputeKind
+	Status   billing.DisputeStatus
 	// Network is the card network; "" takes the charge's card.
 	Network        billing.CardNetwork
 	ReasonCode     string
@@ -136,6 +137,8 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		}
 		if r.Payment != nil {
 			params.PaymentID, params.CustomerID = &r.Payment.ID, &r.Payment.CustomerID
+		} else {
+			params.CustomerID = r.Customer
 		}
 		if r.Amount > 0 && r.Currency != "" {
 			params.Amount, params.Currency = &r.Amount, &r.Currency
@@ -150,6 +153,9 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		row, err := q.InsertDispute(ctx, params)
 		switch {
 		case err == nil:
+			if err := paymentlog.DisputeChanged(ctx, q, nil, &row); err != nil {
+				return err
+			}
 			out = Case{BillingDispute: row, BecameChargeback: r.Kind == billing.DisputeChargeback}
 		case errors.Is(err, pgx.ErrNoRows):
 			existing, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: mid.UUID(), PspID: r.PSPID, ProviderRef: params.ProviderRef})
@@ -239,6 +245,9 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	row, err := q.UpdateDispute(ctx, next)
 	if err != nil {
 		return Case{}, fmt.Errorf("update dispute %s: %w", existing.ProviderRef, err)
+	}
+	if err := paymentlog.DisputeChanged(ctx, q, &existing, &row); err != nil {
+		return Case{}, err
 	}
 	return Case{BillingDispute: row, BecameChargeback: became, Noticed: existing.ObservedVia == "pull" && row.ObservedVia == "notice"}, nil
 }

@@ -1,17 +1,29 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Cancel01Icon, Download01Icon } from "@hugeicons/core-free-icons"
+import {
+  Cancel01Icon,
+  Download01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons"
+import * as React from "react"
 import { useNavigate, useSearchParams } from "#orck/admin/router"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import type { Customer } from "#orck/client/generated/wire"
+import type {
+  Customer,
+  Payment,
+  PaymentAttempt,
+} from "#orck/client/generated/wire"
 
 import { CursorPager } from "#orck/admin/components/cursor-pager"
+import { CustomerName } from "#orck/admin/components/customer-name"
 import { CustomerSearch } from "#orck/admin/components/customer-search"
 import { DataTable } from "#orck/admin/components/data-table"
-import { StatusBadge } from "#orck/admin/components/status-badge"
+import { statusLabel } from "#orck/admin/components/status-badge"
+import { Badge } from "#orck/admin/components/ui/badge"
 import { Button } from "#orck/admin/components/ui/button"
+import { Input } from "#orck/admin/components/ui/input"
 import {
   Select,
   SelectContent,
@@ -20,78 +32,63 @@ import {
   SelectValue,
 } from "#orck/admin/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "#orck/admin/components/ui/tabs"
-import type { PaymentFilters } from "#orck/admin/lib/api/endpoints"
-import type { Payment } from "#orck/client/generated/wire"
+import {
+  ATTEMPT_FILTERS,
+  filtersFrom,
+  type AttemptFilters,
+  type PaymentFilters,
+} from "#orck/admin/lib/api/endpoints"
 import { downloadCsv } from "#orck/admin/lib/csv"
+import { CHARGES, KINDS, kindLabel } from "./kinds"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
   currencyScale,
+  customerLabel,
   formatCard,
-  formatNativeAmount,
   formatDate,
-  customerName,
-  shortId,
+  formatNativeAmount,
+  railLabel,
   unitsToDecimal,
 } from "#orck/admin/lib/format"
 
-const RAILS = ["nmi", "ccbill", "stripe", "solana"]
-const KINDS = [
-  ["", "All"],
-  ["charge", "Charges"],
-  ["refund", "Refunds"],
-  ["chargeback", "Chargebacks"],
+// Tabs: the charges by outcome, then the money that came back.
+const TABS = [
+  { value: "", label: "All" },
+  { value: "succeeded", label: "Succeeded" },
+  { value: "failed", label: "Failed" },
+  { value: "refunded", label: "Refunded" },
+  { value: "disputed", label: "Disputed" },
 ] as const
+type Tab = (typeof TABS)[number]["value"]
 
-const columns: ColumnDef<Payment, unknown>[] = [
-  {
-    header: "Amount",
-    cell: ({ row }) => (
-      <span className="font-medium tabular-nums">
-        {formatNativeAmount(row.original.amount, row.original.currency)}
-      </span>
-    ),
-  },
-  {
-    header: "Status",
-    cell: ({ row }) => <StatusBadge status={row.original.status} />,
-  },
-  { header: "Kind", cell: ({ row }) => row.original.kind },
-  // Off-rail payments name their channel instead.
-  {
-    header: "Rail",
-    cell: ({ row }) => row.original.rail ?? row.original.channel,
-  },
-  {
-    header: "Payment",
-    cell: ({ row }) => (
-      <span className="text-xs text-muted-foreground">
-        {shortId(row.original.id, 16)}
-      </span>
-    ),
-  },
-  {
-    header: "Refunded",
-    cell: ({ row }) =>
-      row.original.amount_refunded !== "0" ? (
-        <span className="text-muted-foreground tabular-nums">
-          {formatNativeAmount(
-            row.original.amount_refunded,
-            row.original.currency
-          )}
-        </span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
-  },
-  {
-    header: "Created",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.created_at)}
-      </span>
-    ),
-  },
-]
+const OUTCOMES: Partial<Record<Tab, string>> = {
+  succeeded: "approved",
+  failed: "declined,refused,error",
+}
+
+// chargeStatus is an attempt's state in words: a failure and why, else its
+// payment's (refunded or disputed), else succeeded.
+function chargeStatus(
+  a: PaymentAttempt,
+  payment: Payment | undefined
+): { label: string; tone: string; why?: string } {
+  if (a.outcome === "refused")
+    return { label: "Blocked", tone: "failed", why: a.reason }
+  if (a.outcome !== "approved")
+    return { label: "Failed", tone: "failed", why: a.reason }
+  if (payment?.refunds.some((r) => r.kind === "chargeback"))
+    return { label: "Disputed", tone: "failed" }
+  if (payment?.status === "refunded") return { label: "Refunded", tone: "refunded" }
+  if (payment?.status === "partially_refunded")
+    return { label: "Partially refunded", tone: "refunded" }
+  return { label: "Succeeded", tone: "settled" }
+}
+
+const toneClass: Record<string, string> = {
+  settled: "bg-settled-surface text-settled",
+  failed: "bg-failed-surface text-failed",
+  refunded: "bg-refunded-surface text-refunded",
+}
 
 // csvAmount exports an exact major-unit decimal; an amount that cannot be
 // represented exactly aborts the export rather than writing a wrong figure.
@@ -104,86 +101,231 @@ function csvAmount(amount: string, currency: string): string {
 }
 
 export function PaymentsPage() {
-  const { toastApiError, adminMutations, adminQueries } = useAdminServices()
-
+  const {
+    toastApiError,
+    adminMutations,
+    adminQueries,
+    invoiceQueries,
+  } = useAdminServices()
   const { text: adminText } = useAdminUI()
 
   const [params, setParams] = useSearchParams()
-  const rail = params.get("rail") ?? ""
-  const kind = (params.get("kind") ?? "") as Payment["kind"] | ""
-  const userId = params.get("customer_id") ?? ""
-  const customerLabel = params.get("customer") ?? ""
+  const tab = (params.get("tab") ?? "") as Tab
+  const customerChip = params.get("customer") ?? ""
   const paging = useUrlCursor()
   const navigate = useNavigate()
+  const [search, setSearch] = React.useState(params.get("transaction_id") ?? "")
+  const exportAttempts = useMutation(adminMutations.exportAttempts())
   const exportPayments = useMutation(adminMutations.exportPayments())
 
-  const filters: PaymentFilters = {
-    rail: rail || undefined,
-    kind: kind || undefined,
-    customer_id: userId || undefined,
+  // The charges a tab shows: attempts, a health figure's filters kept.
+  const linked = filtersFrom(params, ATTEMPT_FILTERS)
+  const charges = tab !== "refunded" && tab !== "disputed"
+  const attemptFilters: AttemptFilters = {
+    ...linked,
+    kind: linked.kind ?? CHARGES,
+    ...(OUTCOMES[tab] ? { outcome: OUTCOMES[tab] } : {}),
   }
-  const {
-    data,
-    isPending: loading,
-    isFetching,
-  } = useQuery(adminQueries.payments(filters, paging.size, paging.cursor))
+  // The money that came back: refunded charges, and chargebacks.
+  const paymentFilters: PaymentFilters = {
+    customer_id: linked.customer_id,
+    transaction_id: linked.transaction_id,
+    ...(tab === "refunded"
+      ? { status: "refunded" as const }
+      : { kind: "chargeback" as const }),
+  }
+  const attempts = useQuery({
+    ...adminQueries.attempts(attemptFilters, paging.size, paging.cursor || undefined),
+    enabled: charges,
+  })
+  const returned = useQuery({
+    ...adminQueries.payments(paymentFilters, paging.size, paging.cursor || undefined),
+    enabled: !charges,
+  })
+  const rows = attempts.data?.data ?? []
+  // Each succeeded charge's payment says whether it came back; each invoice
+  // what it bought.
+  const paymentIds = [
+    ...new Set(rows.flatMap((a) => (a.payment_id ? [a.payment_id] : []))),
+  ]
+  const { data: paid } = useQuery({
+    ...adminQueries.payments({ ids: paymentIds.join(",") }, Math.max(paymentIds.length, 1)),
+    enabled: charges && paymentIds.length > 0,
+  })
+  const payments = new Map((paid?.data ?? []).map((p) => [p.id, p]))
+  const invoiceIds = [
+    ...new Set(
+      [...rows, ...(returned.data?.data ?? [])].flatMap((r) =>
+        r.invoice_id ? [r.invoice_id] : []
+      )
+    ),
+  ]
+  const { data: invoices } = useQuery(invoiceQueries.byIds(invoiceIds))
+  const bought = new Map(
+    (invoices?.data ?? []).map((o) => [o.id, o.lines[0]?.description])
+  )
+  const describe = (r: { invoice_id: string | null; kind: string }) =>
+    (r.invoice_id && bought.get(r.invoice_id)) || adminText(kindLabel(r.kind))
 
-  const setParam = (key: string, value: string) => {
+  const setFilters = (values: Record<string, string>) => {
     const p = new URLSearchParams(params)
-    if (value) p.set(key, value)
-    else p.delete(key)
+    for (const [key, value] of Object.entries(values)) {
+      if (value) p.set(key, value)
+      else p.delete(key)
+    }
     p.delete("cursor")
     setParams(p)
   }
+  const pickCustomer = (c: Customer) =>
+    setFilters({ customer_id: c.id, customer: customerLabel(c.contact) })
 
-  // The payments API has no free-text search: CustomerSearch resolves the
-  // term to a customer, then the list filters by its id.
-  const pickCustomer = (c: Customer) => {
-    const p = new URLSearchParams(params)
-    p.set("customer_id", c.id)
-    p.set("customer", customerName(c))
-    p.delete("cursor")
-    setParams(p)
-  }
+  const attemptColumns: ColumnDef<PaymentAttempt, unknown>[] = [
+    {
+      header: "Amount",
+      cell: ({ row }) => (
+        <span className="font-medium tabular-nums">
+          {formatNativeAmount(row.original.amount, row.original.currency)}
+        </span>
+      ),
+    },
+    {
+      header: "Status",
+      cell: ({ row }) => {
+        const payment = row.original.payment_id
+          ? payments.get(row.original.payment_id)
+          : undefined
+        const s = chargeStatus(row.original, payment)
+        return (
+          <span className="flex flex-col items-start gap-0.5" data-status={s.label}>
+            <Badge variant="secondary" className={toneClass[s.tone]}>
+              {adminText(s.label)}
+            </Badge>
+            {s.why && (
+              <span className="text-xs text-muted-foreground">
+                {adminText(statusLabel(s.why))}
+              </span>
+            )}
+          </span>
+        )
+      },
+    },
+    { header: "Description", cell: ({ row }) => describe(row.original) },
+    {
+      header: "Customer",
+      cell: ({ row }) => (
+        <CustomerName contact={row.original.customer_contact} />
+      ),
+    },
+    {
+      header: "Kind",
+      cell: ({ row }) => adminText(kindLabel(row.original.kind)),
+    },
+    {
+      header: "Card",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {formatCard(row.original.card)}
+        </span>
+      ),
+    },
+    {
+      header: "Date",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums">
+          {formatDate(row.original.attempted_at)}
+        </span>
+      ),
+    },
+  ]
 
-  const clearCustomer = () => {
-    const p = new URLSearchParams(params)
-    p.delete("customer_id")
-    p.delete("customer")
-    p.delete("cursor")
-    setParams(p)
-  }
+  const paymentColumns: ColumnDef<Payment, unknown>[] = [
+    {
+      header: "Amount",
+      cell: ({ row }) => (
+        <span className="font-medium tabular-nums">
+          {formatNativeAmount(
+            row.original.kind === "charge"
+              ? row.original.amount_refunded
+              : row.original.amount,
+            row.original.currency
+          )}
+        </span>
+      ),
+    },
+    {
+      header: "Status",
+      cell: ({ row }) => (
+        <Badge variant="secondary" className={toneClass.refunded}>
+          {adminText(row.original.kind === "chargeback" ? "Disputed" : "Refunded")}
+        </Badge>
+      ),
+    },
+    { header: "Description", cell: ({ row }) => describe(row.original) },
+    {
+      header: "Customer",
+      cell: ({ row }) => (
+        <CustomerName contact={row.original.customer_contact} />
+      ),
+    },
+    {
+      header: "Provider",
+      cell: ({ row }) =>
+        row.original.rail
+          ? railLabel(row.original.rail)
+          : adminText(statusLabel(row.original.channel)),
+    },
+    {
+      header: "Date",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums">
+          {formatDate(row.original.created_at)}
+        </span>
+      ),
+    },
+  ]
 
   const exportCsv = async () => {
+    const day = new Date().toISOString().slice(0, 10)
     try {
-      const rows = await exportPayments.mutateAsync(filters)
+      if (charges) {
+        const out = await exportAttempts.mutateAsync(attemptFilters)
+        downloadCsv(
+          `payments-${tab || "all"}-${day}.csv`,
+          ["attempt_id", "payment_id", "kind", "outcome", "reason", "amount", "currency", "rail", "card", "customer_id", "username", "email", "transaction_id", "attempted_at"],
+          out.map((a) => [
+            a.id,
+            a.payment_id,
+            kindLabel(a.kind),
+            a.outcome,
+            a.reason,
+            csvAmount(a.amount, a.currency),
+            a.currency,
+            a.rail,
+            a.card?.last4 ? formatCard(a.card) : "",
+            a.customer_id,
+            a.customer_contact?.username,
+            a.customer_contact?.email,
+            a.transaction_id,
+            a.attempted_at,
+          ])
+        )
+        return
+      }
+      const out = await exportPayments.mutateAsync(paymentFilters)
       downloadCsv(
-        `payments-${new Date().toISOString().slice(0, 10)}.csv`,
-        [
-          "id",
-          "kind",
-          "status",
-          "channel",
-          "amount",
-          "amount_refunded",
-          "currency",
-          "rail",
-          "card",
-          "customer_id",
-          "transaction_id",
-          "created_at",
-        ],
-        rows.map((r) => [
+        `payments-${tab}-${day}.csv`,
+        ["id", "kind", "status", "amount", "amount_refunded", "currency", "rail", "customer_id", "username", "email", "transaction_id", "created_at"],
+        out.map((r) => [
           r.id,
           r.kind,
           r.status,
-          r.channel,
           csvAmount(r.amount, r.currency),
           csvAmount(r.amount_refunded, r.currency),
           r.currency,
           r.rail,
-          r.card?.last4 ? formatCard(r.card) : "",
           r.customer_id,
+          r.customer_contact?.username,
+          r.customer_contact?.email,
           r.transaction_id,
           r.created_at,
         ])
@@ -193,6 +335,15 @@ export function PaymentsPage() {
     }
   }
 
+  const list = charges ? attempts : returned
+  const kindItems = [
+    { value: "all", label: adminText("All kinds") },
+    ...KINDS.map((k) => ({ value: k.value, label: adminText(k.label) })),
+  ]
+  // Filters a health figure set that no control here shows.
+  const shown = ["kind", "outcome", "customer_id", "transaction_id"]
+  const linkedOnly = Object.keys(linked).filter((k) => !shown.includes(k))
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -201,89 +352,150 @@ export function PaymentsPage() {
         </h1>
         <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <CustomerSearch onPick={pickCustomer} />
-          <Select
-            items={[
-              { value: "all", label: "All rails" },
-              ...RAILS.map((r) => ({ value: r, label: r })),
-            ]}
-            value={rail || "all"}
-            onValueChange={(v) => setParam("rail", !v || v === "all" ? "" : v)}
+          <form
+            className="relative"
+            onSubmit={(e) => {
+              e.preventDefault()
+              setFilters({ transaction_id: search.trim() })
+            }}
           >
-            <SelectTrigger className="w-36">
-              <SelectValue placeholder={adminText("Rail")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">
-                <AdminMessage id={"All rails"} />
-              </SelectItem>
-              {RAILS.map((r) => (
-                <SelectItem key={r} value={r}>
-                  {r}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <HugeiconsIcon
+              icon={Search01Icon}
+              className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              className="w-56 pl-8"
+              placeholder={adminText("Transaction id")}
+              aria-label={adminText("Search by transaction id")}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </form>
           <Button
             variant="outline"
             size="sm"
             onClick={exportCsv}
-            disabled={exportPayments.isPending || loading || !data?.data.length}
+            disabled={
+              exportAttempts.isPending ||
+              exportPayments.isPending ||
+              list.isPending ||
+              !list.data?.data.length
+            }
           >
             <HugeiconsIcon icon={Download01Icon} className="size-4" />
-            {exportPayments.isPending ? "Exporting…" : "Export CSV"}
+            {exportAttempts.isPending || exportPayments.isPending
+              ? "Exporting…"
+              : "Export CSV"}
           </Button>
         </div>
       </div>
 
-      <Tabs value={kind} onValueChange={(v) => setParam("kind", v ?? "")}>
+      <Tabs
+        value={tab}
+        onValueChange={(v) => setFilters({ tab: v ?? "", outcome: "" })}
+      >
         <TabsList
           variant="line"
           className="w-full justify-start gap-6 overflow-x-auto rounded-none p-0"
         >
-          {KINDS.map(([value, label]) => (
+          {TABS.map((t) => (
             <TabsTrigger
-              key={value}
-              value={value}
+              key={t.value}
+              value={t.value}
               className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
             >
-              {label}
+              {adminText(t.label)}
             </TabsTrigger>
           ))}
         </TabsList>
       </Tabs>
 
-      {userId ? (
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">
-            <AdminMessage id={"Customer"} />
-          </span>
-          <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {customerLabel || shortId(userId, 13)}
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        {charges && (
+          <Select
+            items={kindItems}
+            value={linked.kind ?? "all"}
+            onValueChange={(v) => setFilters({ kind: !v || v === "all" ? "" : v })}
+          >
+            <SelectTrigger className="w-40" aria-label={adminText("Kind")}>
+              <SelectValue placeholder={adminText("Kind")} />
+            </SelectTrigger>
+            <SelectContent>
+              {kindItems.map((k) => (
+                <SelectItem key={k.value} value={k.value}>
+                  {k.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        {[
+          ...(linked.customer_id
+            ? [["customer_id", customerChip || adminText("No contact"), "customer"]]
+            : []),
+          ...(linked.transaction_id
+            ? [["transaction_id", linked.transaction_id, ""]]
+            : []),
+          ...linkedOnly.map((k) => [k, linked[k as keyof AttemptFilters]!, ""]),
+        ].map(([key, value, also]) => (
+          <span
+            key={key}
+            className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2"
+          >
+            <span className="text-muted-foreground">
+              {adminText(statusLabel(key.replace(/_id$/, "")))}
+            </span>
+            <span className="font-medium">{value}</span>
             <Button
               variant="ghost"
               size="icon"
               className="size-5"
-              aria-label={adminText("Clear customer filter")}
-              onClick={clearCustomer}
+              aria-label={`${adminText("Clear")} ${adminText(statusLabel(key))}`}
+              onClick={() => {
+                if (key === "transaction_id") setSearch("")
+                setFilters({ [key]: "", ...(also ? { [also]: "" } : {}) })
+              }}
             >
               <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
             </Button>
           </span>
-        </div>
-      ) : null}
+        ))}
+      </div>
 
-      <DataTable
-        columns={columns}
-        data={data?.data ?? []}
-        loading={loading}
-        onRowClick={(row) => navigate(`/payments/${row.id}`)}
-        emptyMessage="No payments match."
-      />
+      {charges ? (
+        <DataTable
+          columns={attemptColumns}
+          data={rows}
+          loading={attempts.isPending}
+          onRowClick={(a) =>
+            navigate(
+              a.payment_id
+                ? `/payments/${a.payment_id}`
+                : `/payments/attempts/${a.id}`
+            )
+          }
+          emptyMessage="No payments match."
+        />
+      ) : (
+        <DataTable
+          columns={paymentColumns}
+          data={returned.data?.data ?? []}
+          loading={returned.isPending}
+          onRowClick={(p) =>
+            navigate(
+              `/payments/${p.kind === "charge" ? p.id : (p.refunded_payment_id ?? p.id)}`
+            )
+          }
+          emptyMessage={
+            tab === "refunded" ? "No refunded payments." : "No disputes."
+          }
+        />
+      )}
       <CursorPager
         pages={paging}
-        rows={data?.data?.length ?? 0}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
+        rows={list.data?.data?.length ?? 0}
+        nextCursor={list.data?.next_cursor}
+        busy={list.isFetching}
       />
     </div>
   )

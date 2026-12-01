@@ -1,217 +1,110 @@
 # Imports
 
-How a merchant's existing subscribers, cards and payment history come into
-OpenRails. A PSP import reads them from the provider, read-only, stages them,
-links them to customers and lands what a person applies. A billing-book import
-lands facts a host declares about its legacy book at an `as_of` horizon. Both
-land through `billingimport.Import`, which classifies every subscription with
-the decider webhooks and pulls use.
+How a merchant's existing customers, cards and subscriptions come into OpenRails from another billing system. A host posts a book of what only its source knows; a roster import reads a PSP's own records and lands the ones a person links. Both land through `billingimport.Import`. Neither books money nor decides a subscription's dates: a read of its provider does.
 
 ## Concepts
 
-- **PSP import** (`pim_`, `psp_imports`): one read-only pull of one PSP; `pulling`, `pulled`, `applying`, `applied` or `failed`.
-- **Staged record** (`pir_`, `psp_import_records`): a provider `customer` (a vault and its cards), `subscription` or `transaction`, with its identity facts.
-- **Record state**: `unmatched`, `conflict`, `linked`, `imported`, `blocked`, or `held` (OpenRails already holds it).
-- **Rule**: one fact (`email`, `invoice_id`, `mdf.<field>`, `metadata.<key>`, …) looked up `via` `directory`, `mapping` or `customer_id`.
-- **Mapping** (`psp_import_mappings`): the merchant's own identifiers mapped to its customers.
-- **Provider price**: a price bound to a provider plan (`price_psp_bindings`); a subscription lands only on one.
-- **Observed catalog** (`provider_catalog_objects`): the PSP's products, prices and plans as last observed.
-- **Basis** (`psp_import_basis`): every subscription of the PSP at its row version, recorded before the roster read.
-- **Declared book** (`billing.DeclaredBilling`): customers, payment methods, PSP customers, subscriptions, transactions, purchases, historical payments and admin grants, true at `as_of`.
-- **Facts authority** (`subscriptions.facts_authority`): `host` or `provider`, changing one way only, host to provider.
+- **Book** (`billing.DeclaredBilling`): customers, card and customer references at PSPs, provider subscriptions and the product each grants (with how and why one ended), comps and one-off sales' access. It carries no amounts, starts, periods or charges.
+- **Source id**: the host's stable id of a row. A book is keyed by it and is a delta: post what is new or changed, as often as needed.
+- **Import** (`imports`): a merchant's one book import (`kind` `book`), or one roster pull of one PSP (`roster`; `pulling`, `pulled`, `applying`, `applied` or `failed`).
+- **Import record** (`import_records`): one source id's outcome: what it landed as (`object_id`) and its state, `landed`, `awaiting_schedule`, `awaiting_read`, `read`, `unresolved`, `conflict` or `blocked`; a roster's staged rows are `unmatched`, `linked` or `conflict` until applied.
+- **Provider read** (`subscriptions.provider_read_at`): when a read of its provider last settled a subscription (`subscriptions.StampProviderRead`). From then on a book never changes its end.
 
 ## How it works
 
-### PSP import
+### Book
 
-`internal/pspimport`. Each step (`StepPull`, `StepRelink`, `StepApply`) is an
-`openrails.psp_import` River job on its own `psp_import` queue.
+`internal/billingimport`, through `Client.ImportBilling` or `POST /v1/merchant/billing-import`. Card numbers in any reference refuse the book (`rejectDeclaredPANs`). Each post runs in one merchant transaction, holding the merchant's import lock, with its rows locked as they are decided.
 
-1. **Create** (`Importer.Create`): a person names the PSP and rules; the row and
-   its job commit together. One import per PSP pulls or applies at a time
-   (`psp_imports_in_flight_key`, `409 psp_import_in_progress`). Loading or
-   rotating a PSP pulls nothing. Solana has no import.
-2. **Pull** (`Importer.Pull`): record the basis; list the catalog; read the
-   roster and check it (`plausibleRoster`: an NMI roster under a tenth of the
-   live book fails with `pull_roster_implausible`); stage records; read history
-   in 30-day windows, committing `history_through` after each. Then link,
-   classify held records and propose the differences as `pull.*` findings
-   tagged `pull_id`.
-3. **Link** (`Importer.Link`): manual links (`manual_customer_id`) and CCBill
-   price picks (`manual_price_id`), then a relink without reading the provider.
-   Customers link first, then subscriptions, then transactions; every rule and
-   parent must agree, or the record is a `conflict`.
-4. **Apply** (`Importer.RequestApply`, `Importer.Apply`): re-classify, so a row
-   that landed since the pull is held; land linked customers, 50 per book,
-   through `billingimport.Import` with `reconcile.ProviderFacts` at the pull's
-   horizon; approve the access-keeping corrections (`ListPullCorrections`) in
-   one approval run; flip unchanged host rows to `provider` (`FlipPSPImportBasis`).
-5. **Delete**: removes the import, records and basis; what landed stays.
+- **Customers, cards, PSP customers**: created when absent. A customer the book dates (`created_at`, its signup in the source) is created then: a later book only moves the date earlier, and no customer is created after its first record here (a subscription's start, a payment, a grant or access), which a provider read also enforces. A customer's `contact` (email, username, name) is kept in `customer_contacts` dated by the book's `as_of`, as the directory's own reports are: a newer report wins, an erased contact stays erased, and a username another customer holds is left out (`username_taken`). A card or PSP customer another customer holds is refused alone (`foreign_customer`), never reassigned.
+- **Subscriptions** (NMI, Stripe, CCBill): a new one lands `unverified` (`awaiting_provider`) with no start or period, or `canceled` when the book ends it, its `cancel_type` and `cancel_feedback` as the book states them (`unknown` and none when it does not). A live one keeps its member's access until a read of its provider decides it: the landing opens an open-ended renewal-grace window of its product (`product_access`, source `grace`), which the read's paid period supersedes from its start and the read's end revokes; a read that cannot tell leaves it open. One with a future end opens a grace window from landing until that end; a past or undated end opens none. The book's transaction queues a read of each NMI subscription it created or ended (`psp_reads`, [provider reads](payment-providers.md#batched-reads)) and, for CCBill, its DataLink history (`openrails.ccbill_history`). The read states the start, period, terms, payments and card; a start it does not state is the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record), and an ended one's end it does not state, the last (its start, its cancel decision, its paid period, a charge). A date the evidence gives opens no access: a subscription with no paid period holds only what its landing or its read gave. Stripe's are read when it converges.
+- **A subscription named by a charge**: a source that lost an NMI schedule's id names one of its charges (`rail_transaction_id`). It lands as any other, with no provider id and its access held, its record `awaiting_schedule`, and a `resolve_schedule` read looks the charge up at NMI by transaction id, a batch at a time: the schedule NMI names on it becomes the subscription's (`reconcile.ResolveImportedSchedule`) and is read next. Live accounts usually name none: then the charge is tied, as the history read ties one, to the live schedule on its vault whose report filtered by that schedule returns it (the schedule roster, read once a run, states each schedule's vault). A charge NMI holds no transaction of or ties to no schedule, or a schedule another subscription holds, refuses it (`import.subscription.unreadable`, reported to the next book as `unresolved`); it stays unverified, unread and with its access. The lookup itself stamps, ends and cancels nothing.
+- **Later books**: a re-sent row updates what the book owns: why it ended, the feedback and when the cancel was decided; when it ended only while no read has settled it (`provider_read` otherwise), its access moving with it. A live row no read has settled keeps one window however often it is posted, and a book that ends it ends its access at that end, or now when it has passed. An end of a subscription a read has settled and not ended, `unverified` included, ends nothing: it is kept for when a read ends it, the subscription is read again and `import.subscription.conflict` is raised (`live_at_provider`). The kept end is the weakest evidence. When the provider ends the subscription (a read or notice), its reason applies where that end states none (`provider`, `unknown`) and its feedback where the end has none, never to a chargeback; any other cancel that says why (a chargeback, a refund, a staff or member cancel, dunning) drops it.
+- **Comps** (`AdminGrants`): a product window with no payment behind it. A later book may move or end it; a row naming only its source id and `ends_at` ends it.
+- **Purchases**: the access each line of a one-off sale grants from `paid_at`. Its money is the provider's.
+- **Book access is provisional**: the grace window a book opens for a subscription is `product_access.provisional`. The first NMI read (`psp_reads`) or CCBill DataLink row (pull or history) that dates the subscription's paid-through settles it (`subscriptions.SettleBookAccess`): the paid-through is the latest of its latest paid bill's end, its latest charge plus a cycle of its price, and CCBill's expiry. A canceled subscription's window running past it ends there, never before now, and the subscription's own `ended_at` moves to the paid-through too (never before its cancel decision), its MRR history and churn written again from it; no later book moves that end back. A live one's window keeps the renewal grace its policy gives on top (open-ended by default, so nothing is cut). The window keeps the book's end in `granted_ends_at`, the change is a `subscription_changes` row of kind `access` (decision `provider_paid_through`), and each read batch lists what it shortened on one informational `import.access.shortened` finding that never alerts. A read that finds no charge leaves the window as the book gave it. Comps, purchases and windows a read created are never touched, and no destructive action is spent: it settles provisional imported data with provider evidence and never ends access the provider shows paid.
 
-Per rail: NMI reads v5 customers and subscriptions and the Query API reports; a
-live schedule lands with its own terms as an accepted schedule, and a sale no
-subscription holds as a `DeclaredHistoricalPayment`. Stripe reads customers,
-cards, subscriptions in every status, charges, refunds and invoices; a linked
-customer lands in `psp_customers`. CCBill reads DataLink members and daily
-rebills; a member lands on a picked price or the one recurring provider price
-its latest rebill and cadence match.
+A book never cancels anything at a provider, records no payment, invoice, ledger entry or provider intent, and never deletes: a row it omits is not visited. An import raises no finding per subscription and none for an ended one: its subscriptions are the records of their cause's finding ([findings](findings.md)). Its subscriptions still waiting for their provider's read are one finding (`import.reads.awaiting`) counting them, refreshed as each read batch settles and closed at zero. Live ones a read cannot place are one finding per cause, keyed by their PSP and the cause (a plan or terms no price maps, no such subscription at the provider), each subscription a record of it (`import.subscription.unreadable`); so are live ones a book ends while a read holds them live (`import.subscription.conflict`). Each closes, alerting again should it return, once a read places them; a book that names an unplaced subscription again has it read again. Each source id's outcome is `Imported`, `Updated`, `Skipped` or `Blocked`; `Reasons` begins with a stable `billing.ImportReason` (`ImportReasonOf`; `Transient` for a refusal a later book may land).
 
-An import's book skips every held row (`reconcile.SkippedHeld`) and proposes its
-differences instead; a host book skips `provider` rows
-(`reconcile.SkippedProviderAuthority`). So provider facts win in either order.
-While an import is pulling or holds a subscription staged it owns it
-(`parking.ImportOwns`): converge adopts nothing and the park raises no finding.
-Failing or deleting the import wakes those parks (`parking.WakeImportOwned`).
-An unheld live NMI schedule seen by webhook lands through
-`Importer.AdoptNMISubscription`.
+### Roster import
 
-### Billing-book import
+`internal/pspimport`. Each step (`StepPull`, `StepRelink`, `StepApply`) is an `openrails.import` River job on the `psp_import` queue.
 
-`internal/billingimport`, through `Client.ImportBilling` or
-`POST /v1/merchant/billing-import`.
+1. **Create** (`Importer.Create`): a person names the PSP and its rules; one roster import per PSP pulls or applies at a time (`409 psp_import_in_progress`). Solana has no import.
+2. **Pull**: list the PSP's catalog, read its roster read-only (an NMI roster under a tenth of the live book fails, `pull_roster_implausible`), stage its customers, subscriptions and history, then link.
+3. **Link**: each rule (`email`, `mdf.<field>`, `metadata.<key>`, …) looked up `via` `directory` or `customer_id`, and manual links and CCBill price picks; customers link first, then their subscriptions. A record every rule does not agree on is a `conflict`.
+4. **Apply** (`Person: true`): the linked records land as one book: their cards, PSP customers and subscriptions, ended ones as the provider states.
+5. **Delete**: removes the import and its records; what landed stays.
 
-1. Refuse card numbers in declared references (`rejectDeclaredPANs`), then, in
-   one merchant transaction: customers, payment methods, PSP customers,
-   transactions (a charge whose NMI or CCBill id is not digits becomes a finding,
-   not a payment; an approved one without an amount, a `provider_charge_attributions`
-   row), subscriptions (`reconcile.ImportDeclaredSubscriptions`), mandates, admin grants.
-2. After commit, each in a short transaction: provider bill history
-   (`reconcile.RecordDeclaredHistory`; `provider_pre_schedule` for a charge
-   before the first accepted cycle), purchases, historical payments.
+### Provider reads
 
-Explicit cancel evidence is written as settled history; a subscription without
-it lands `unverified` and the decider resolves it at `as_of`.
-`subscriptions_exhaustive` cancels every omitted row and needs
-`expected_subscriptions` to equal the count. A live NMI schedule with no
-recurring anchor stays provider-collected (`life.import.no_recurring_anchor`).
+`ListProviderReads` is how far each PSP is read at its provider, the console's Data › Provider imports: the catch-up (its imported subscriptions read of total, from `import_records`; the reads queued in `psp_reads` and the next due; when it finishes at the last hour's pace) and the daily read (its `transactions` mark and how many transactions its latest read answered, `psp_refresh_watermarks.rows_read`). `CreateProviderRead` is the one manual refresh: the subscriptions named or the named customers' on that PSP (`requested` reads), or the PSP's transactions in a window of at most 92 days read again (`openrails.psp_transactions` with `from` and `to`; the mark does not move); a new roster import reads the whole account. Only NMI is read.
 
-Tables owned: `psp_imports`, `psp_import_records`, `psp_import_basis`,
-`psp_import_mappings`, `provider_catalog_objects`, `provider_charge_attributions`.
+While a roster import is pulling, or holds a subscription staged, it owns it (`parking.ImportOwns`); an unheld live NMI schedule seen by webhook lands through `Importer.AdoptNMISubscription`.
 
 ## Interfaces
 
-- **Go** (`*Client`): `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`,
-  `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`,
-  `ApplyPSPImport`, `SetPSPImportMappings`, `ListProviderCatalog`,
-  `ListParkedSubscriptions`, `CreateProviderPrice`, `ImportBilling`.
-- **HTTP** (`MerchantConfig`; `merchant:config:read` or `merchant:config:manage`):
-  `/v1/merchant/psp-imports`, `/v1/merchant/psp-imports/{id}`,
-  `GET /v1/merchant/psp-imports/{id}/records`,
-  `POST /v1/merchant/psp-imports/{id}/link`,
-  `POST /v1/merchant/psp-imports/{id}/apply` (`Person: true`),
-  `POST /v1/merchant/psp-import-mappings`, `GET /v1/merchant/provider-catalog`,
-  `POST /v1/merchant/billing-import`; proposals by `GET /v1/merchant/proposals`.
-- **CLI**: `openrails proposals list --pull`, `openrails undo-run`; no import
-  command. **Docs**: [PSP import](../client.md#imports-and-archives), [batch import](../client.md#imports-and-archives).
+- **Go** (`*Client`): `ImportBilling`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`, `ListProviderReads`, `CreateProviderRead`.
+- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
+- **Docs**: [imports](../client.md#imports-and-archives).
 
 ## Guarantees
 
-### 1. Exactly-once provider calls
+### 1. An import writes nothing to a provider
 
-A PSP import and an adoption only read; a billing-book import calls no
-provider. Its one provider effect, a declared cancel whose schedule may be live,
-is a `provider_intents` row enqueued in the book's transaction
-(`intents.NewProviderCancelScheduler`).
+A roster pull and an adoption only read; a book calls no provider and queues no provider write.
 
 Checks:
 - `internal/pspimport/pull.go` sets `ReadOnly` on the NMI and DataLink clients and reads Stripe through `ReadOnlyClient`.
-- Every `TestPSPImport` case asserts the `stripemock` and `ccbillmock` fakes record no `Mutations` and NMI saw no write; OR-J38-S35 asserts the same for an applied correction.
+- OR-J61-S01 and S04: a book records no money or provider write and cancels nothing.
 
-### 2. Agreement with providers
+### 2. Provider facts win
 
-Nothing is guessed: an unlinked or conflicting record, or one on an unmapped
-plan, stays staged. A state change is proposed only for a row still at its
-basis version, and Apply re-classifies. Absence counts only from an exhaustive
-roster (non-empty, not CCBill) that passes the NMI breaker.
+A book states only what a provider cannot. Once a read of its provider settles a subscription, no book moves its end; a book's end of a live one is a finding, not a cancel.
 
-Checks:
-- `FlipPSPImportBasis` updates only rows whose `row_version` is unchanged.
-- OR-J38-S20, S23, S24, S26, S29; OR-J38-S37 to S40 for CCBill ids stored without a leading zero.
-
-### 3. Exact money
-
-Provider decimals are read in the mapped price's currency
-(`moneyutil.DecimalToRailMinor`, then `RailMinorToNative`); an amount not exact
-in it blocks the record. Declared transactions must be whole minor units
-(`NativeToRailMinorExact`); a schedule in another currency than its price is
-refused.
+Until a read decides a live subscription, `unverified` keeps its member's access.
 
 Checks:
-- OR-J38-S42: NMI `1000.00` lands as 1000 JPY and `12.50` as 12.50 EUR; an inexact amount stays blocked.
-- OR-J38-S03; `denominate` (`internal/pspimport/apply.go`) returns a blocking reason, never a rounded amount.
+- OR-J61-S02: a later book brings its new rows and reasons and keeps the end a read established.
+- OR-J61-S03: an end keeps why the member left and their words.
+- OR-J61-S11: an imported member keeps access from landing until a read decides it; the read's paid period or end replaces the window.
+- OR-J61-S13: a read that dates nothing dates an import by its evidence, and a book's undated cancel by its end.
+- OR-J61-S14: an import a read dates without a paid period derives no access.
 
-### 4. Access control and tenant isolation
+### 3. Re-runnable
 
-Every route is `MerchantConfig` with a read or manage permission, and Apply is `Person: true` (`403 person_required` for an API key or personal access token). Jobs run in their merchant's scope, queries name `merchant_id`, and records reach their import by composite key.
-
-Checks:
-- OR-J38-S27: only a person or the in-process host applies or approves; OR-J38-S34: a configuration reader writes nothing.
-- `internal/db/queries/psp_imports.sql` filters every statement on `merchant_id`.
-
-### 5. Contracts match the code
-
-Routes are declared in `internal/http/routes/merchant.go` and snapshotted in
-`api/openapi.json`, `Client` methods in `api/go.txt`, tables in
-`api/schema.txt`. In-process and remote clients share the methods.
+A book is idempotent by source id; absence is never deletion; a merchant's books share one `imports` row, its records upserted.
 
 Checks:
-- `go run ./scripts/contracts` reports no change under `api/`.
-- `psp_imports_status_check` and `psp_import_records_state_check` fix the statuses and states.
+- OR-J61-S05: a delta book changes only its rows.
+- OR-J61-S06: a subscription named by a charge is landed once and updated by source id once its schedule is found.
+- OR-J61-S12: its PSP's read job finds that schedule from the charge, tied to its vault's schedule when NMI names none, or leaves the subscription unverified and unread with its access when NMI holds no such charge or ties it to no schedule.
+
+### 4. A read corrects access a book over-extended
+
+A book's access for a provider-owned subscription lasts only until a read dates what was paid: a canceled one's access and end then move to its paid-through, its churn with them, a live one keeps its renewal grace, an undated one keeps the book's end, and comps stand.
+
+Checks:
+- OR-J61-S30: an imported cancel with a far-future book end ends at NMI's paid-through on its first read, access, end and churn alike, recorded and listed, with no destructive action spent.
+- OR-J61-S31: one the read cannot date keeps its end.
+- OR-J61-S32: a comp past the paid-through is untouched.
+- OR-J61-S33: a live import keeps its paid period and renewal grace.
+- OR-J61-S34: an imported CCBill cancel ends at CCBill's expiry, access, end and churn alike, and the same book again moves nothing back.
+
+### 5. Access control and tenant isolation
+
+Every route is `MerchantConfig` with a read or manage permission, and apply is `Person: true`. Jobs run in their merchant's scope, queries name `merchant_id`, and records reach their import by composite key.
 
 ### 6. Data lifecycle
 
-`psp_imports`, `psp_import_records` and
-`psp_import_basis` are `State` and go when a person deletes the import;
-`psp_import_mappings` (until replaced) and `provider_catalog_objects` (the latest
-observation) are `State` and outlive it; `provider_charge_attributions` is
-`Permanent`. None is partitioned.
+`imports` and `import_records` are state: a roster import's records go with it; the book's stay while the merchant does. `provider_catalog_objects` holds the latest observation.
 
-Checks:
-- Each table is in `retention.Tables` and in `internal/merchantarchive/owned_tables.go`.
-- Deleting an import cascades to its records and basis and sets `reconciliation_findings.pull_id` to NULL.
+### 7. Abuse protection
 
-### 7. Work scales with activity
-
-Nothing pulls on a schedule; only `Importer.Create` queues a pull, and history
-resumes from `history_through`. Charge attributions read only declared rows,
-once due. One pull reads the whole PSP, by design.
-
-Checks:
-- `internal/river/periodic.go` declares no import job; OR-J38-S06 and S12 pull nothing on load or rotation.
-- OR-J38-S09: a retried pull resumes without re-reading the roster; OR-J21-S60: one attribution read per import.
-
-### 8. Abuse protection
-
-Staff routes only; no public or customer entry point. A declared book is
-scanned for card numbers before anything is written (`rejectDeclaredPANs`,
-`cardguard.ContainsPAN`), and bodies are capped at 1 MiB.
-
-Checks:
-- OR-J38-S36: numeric CCBill references pass, real card numbers are refused.
-- `internal/billingimport/pan_firewall.go` lists the fields it scans.
-
-### 9. Destructive-action safeguards
-
-Apply approves only corrections that keep access, never one a person dismissed. Cancels, past due, refunds and product moves wait for `ApproveProposals`, which admits each cancel through the destructive policy and spends the actor's allowance. Each Apply is one approval run in its requester's name, reversible by `openrails undo-run`. A billing-book import is one merchant-level command (`reconcile.DeclaredBook`): its cancels, the terminal declines it lands and its owed provider stops are `cancel_subscription` actions in the caller's name, admitted and started together (`destructive.Admissions.StartMerchantOperation`) against the merchant's and the deployment's budgets, not the caller's. Every cancel and terminal decline waits for the merchant's destructive arming, and one of a row the book did not create also for its PSP's cancellation cap, all or nothing: a held cancel parks the row `unverified`, a held terminal decline raises `life.terminal_outcome.held`. A book larger than the merchant's remaining budget is refused with 429 `rate_limit_exceeded` and `Retry-After`, opening no hold: a large migration runs in process, where the host's own work spends no allowance. A merchant's books land one at a time, and a landing that fails after its admission, or whose admission's answer is lost, finishes its actions with no effect (`AbandonMerchantOperation`, which waits for an action's row without the deployment's admission lock). Absence cancels need `subscriptions_exhaustive` with a matching `expected_subscriptions`. A `failed` import is refused; a person creates it again.
-
-Checks:
-- `ListPullCorrections` (`internal/db/queries/reconciliation.sql`) selects only access-keeping kinds; OR-J38-S21, S25, S28, S32.
-- OR-J38-S71: proposal cancels spend the allowance once per subscription; a replay spends nothing.
-- OR-J34-S40: a book's cancel waits for the arming and the cap, spends the merchant's budget and records its actor, by the host or staff, and a book too large for the budget is refused for later; OR-J34-S35: a declined charge that spends dunning is an admitted cancel; OR-J34-S36: a lost admission answer counts nothing; OR-J34-S37: a merchant's books land one at a time; OR-J34-S38: an abandon stalls no other admission.
-- OR-J38-S76: a `failed` import cannot be applied.
-- `ImportDeclaredSubscriptions` refuses an exhaustive book whose `expected_subscriptions` differs from its count.
+Staff routes only. A book is scanned for card numbers before anything is written (`internal/billingimport/pan_firewall.go`), and bodies are capped at 1 MiB.
 
 ## Tests
 
-- `TestPSPImport`: OR-J38-S01 to S06, S08 to S13, S42; `TestPSPImportSafeguards`: S76, S77.
-- `TestPSPReconcile`: OR-J38-S20 to S29, S35, S71.
-- `TestMerchantConsole`: OR-J38-S30 to S34, S41.
-- `TestCCBillIdentity`: OR-J38-S37 to S40, S43; `TestCardGuard`: S36; `TestManualProviderRefresh`: S72.
-- Elsewhere: OR-J06-S07, OR-J21-S05, S60 (`TestBackgroundJobs`), OR-J15-S14, S21 (`TestProviderTrailing`), OR-J21-S04 (`TestImportedReceipt`), OR-J13-S03 (`TestEnrollmentContracts`), OR-J27-S10 to S12 (admin grant imports).
-
-Neither package has its own tests.
-
-Gaps:
-
-- The billing-book import has no scenario for classification at `as_of` (active, past due, `unverified`, stale cancel); tests use it to set up books.
-- Untested: `subscriptions_exhaustive` absence cancels, `historical_payments`, NMI standalone history through a PSP import, `life.import.no_recurring_anchor`, `life.import.schedule_unresolved`, `life.import.purchase_refused`.
+- `TestImportBook`: OR-J61-S01 to S06.
+- `TestBookAccess`: OR-J61-S30 to S34.
+- `TestPSPImport`, `TestPSPReconcile`, `TestCCBillIdentity`: the roster import (journey J38).

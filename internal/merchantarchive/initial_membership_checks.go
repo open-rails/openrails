@@ -52,7 +52,7 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 	}
 	row, subErr := q.GetInitialMembershipForArchive(ctx, gen.GetInitialMembershipForArchiveParams{MerchantID: op.MerchantID, ID: p.Terms.SubscriptionID})
 	if op.Status == intents.StatusFailedTerminal || subErr == nil && row.Status == "pending" {
-		hasGrant, err := q.HasInitialMembershipGrant(ctx, gen.HasInitialMembershipGrantParams{MerchantID: op.MerchantID, SubscriptionID: p.Terms.SubscriptionID})
+		hasGrant, err := q.HasInitialMembershipAccess(ctx, gen.HasInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: p.Terms.SubscriptionID})
 		if err != nil {
 			return err
 		}
@@ -120,7 +120,7 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 		if sub.Status != models.StatusCanceled {
 			return errors.New("reversed initial payment has an active agreement")
 		}
-		hasGrant, err := q.HasInitialMembershipGrant(ctx, gen.HasInitialMembershipGrantParams{MerchantID: op.MerchantID, SubscriptionID: sub.ID})
+		hasGrant, err := q.HasInitialMembershipAccess(ctx, gen.HasInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: sub.ID})
 		if err != nil {
 			return err
 		}
@@ -129,7 +129,7 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 		}
 		return nil
 	}
-	history, err := q.ListInitialMembershipGrants(ctx, gen.ListInitialMembershipGrantsParams{MerchantID: op.MerchantID, SubscriptionID: p.Terms.SubscriptionID, Before: historyTerms.PeriodEnd, RowLimit: subscriptions.InitialMembershipGrantLimit})
+	history, err := q.ListInitialMembershipAccess(ctx, gen.ListInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: p.Terms.SubscriptionID, Before: historyTerms.PeriodEnd, RowLimit: subscriptions.InitialMembershipGrantLimit})
 	if err != nil {
 		return err
 	}

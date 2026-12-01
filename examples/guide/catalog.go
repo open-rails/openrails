@@ -13,9 +13,12 @@ func SellPost(ctx context.Context, shop *openrails.Client, slug, title string) (
 	// guide:create-price
 	return shop.CreatePrice(ctx, billing.CreatePriceParams{
 		ProductData: &billing.CreatePriceProduct{Key: "post-" + slug, DisplayName: title},
-		Key:         "usd",     // the price key; the id becomes post-<slug>:usd:v1
-		UnitAmount:  4_990_000, // $4.99 in USD micros
+		Key:         "usd", // the price key; the id becomes post-<slug>:usd:v1
 		Currency:    "USD",
+		Kind:        "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{
+			UnitAmount: 4_990_000, // $4.99 in USD micros
+		},
 	})
 	// guide:end
 }

@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -36,6 +39,126 @@ func saveMethod(t *testing.T, a *authorityWorld, p *providerLedger, bearer, last
 }
 
 func TestPaymentMethodContracts(t *testing.T) {
+	t.Run("OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{
+			AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{
+				SourceID: "card-" + vaultID, Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: journal.core.Vault(vaultID).BillingID,
+			}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var methods billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 1)
+		require.False(t, methods.Items[0].Reusable)
+		require.Contains(t, string(raw), `"default_eligible":false`)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: methods.Items[0].ID})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		var refusal struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
+		require.Equal(t, "Pay once with this card before making it your default.", refusal.Error.Message)
+
+		sub, _ := importNMISchedule(t, a, journal, catalog.Field[int]{}, nil)
+		require.NotNil(t, sub.PaymentMethodID)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 2)
+		i := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == *sub.PaymentMethodID })
+		require.GreaterOrEqual(t, i, 0)
+		recurring := methods.Items[i]
+		require.Len(t, recurring.Mandates, 1)
+		require.Equal(t, billing.MandateRecurring, recurring.Mandates[0].Kind)
+		require.Equal(t, billing.MandateActive, recurring.Mandates[0].Status)
+		require.NotNil(t, recurring.Mandates[0].InitialTransactionID)
+		listed, err := json.Marshal(recurring)
+		require.NoError(t, err)
+		require.Contains(t, string(listed), `"default_eligible":false`)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: *sub.PaymentMethodID})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
+		require.Equal(t, "Pay once with this card before making it your default.", refusal.Error.Message)
+
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "5556", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var saved billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &saved))
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 3)
+		i = slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == saved.ID })
+		require.GreaterOrEqual(t, i, 0)
+		listed, err = json.Marshal(methods.Items[i])
+		require.NoError(t, err)
+		require.Contains(t, string(listed), `"default_eligible":true`)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	})
+	t.Run("OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines", func(t *testing.T) {
+		a, journal := newNMIWorld(t, func(w *world) {
+			w.cfg.RateLimits = paymentLimitOnly
+		})
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		save := func(bearer string, card nmimock.Card) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/payment-methods", bearer, billing.CreatePaymentMethodParams{
+				PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001"),
+			})
+		}
+		card := nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}
+		status, raw := save(a.bobToken, card)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var bobCard billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &bobCard))
+		status, raw = save(a.aliceToken, card)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var aliceCard billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &aliceCard))
+		for i := range 6 {
+			status, raw = save(a.aliceToken, nmimock.Card{Brand: "visa", Last4: "0002", Exp: "1235", Decline: "200"})
+			require.Equal(t, http.StatusPaymentRequired, status, "decline %d: %s", i, raw)
+			require.Contains(t, string(raw), `"code":"card_declined"`)
+		}
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "shared-address", DisplayName: "Shared address"})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		require.NoError(t, err)
+		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/invoices", bearer, billing.CreateMyInvoiceParams{
+				Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method},
+			}, map[string]string{"Idempotency-Key": key})
+		}
+		status, raw = pay(a.bobToken, bobCard.ID, "bob-saved-card")
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		status, raw = save(a.bobToken, card)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"card_attempts_blocked"`)
+		status, raw = pay(a.aliceToken, aliceCard.ID, "alice-saved-card")
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"card_attempts_blocked"`)
+	})
 	t.Run("OR-J12-S15/a-hyperswitch-card-save-consults-the-card-testing-ledger", func(t *testing.T) {
 		// HyperSwitch answers nothing: a save that reaches it is counted and
 		// refused as unavailable.
@@ -184,7 +307,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		product, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
-		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 30_000_000, Currency: "USD"})
+		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})

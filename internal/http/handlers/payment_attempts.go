@@ -46,7 +46,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 			r.InternalError("payment attempts could not be listed", err)
 			return
 		}
-		r.SuccessJSON(pagination.Map(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI))
+		r.SuccessJSON(withAttemptContacts(r, pagination.Map(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI)))
 		return
 	}
 	params := gen.ListPaymentAttemptsParams{
@@ -54,7 +54,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
 		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), CycleID: idOf(query.CycleID),
-		Since: instant(query.Since), Until: instant(query.Until),
+		TransactionIds: filled(query.TransactionID), Since: instant(query.Since), Until: instant(query.Until),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -67,7 +67,21 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(a gen.BillingPaymentAttempt) any { return pagination.TimeID{At: a.AttemptedAt, ID: a.ID} })
-	r.SuccessJSON(pagination.Map(page, paymentAttemptToAPI))
+	r.SuccessJSON(withAttemptContacts(r, pagination.Map(page, paymentAttemptToAPI)))
+}
+
+// withAttemptContacts names each attempt's customer by its directory
+// contact, in one lookup.
+func withAttemptContacts(r *httprequest.Request, page billing.ListPage[billing.PaymentAttempt]) billing.ListPage[billing.PaymentAttempt] {
+	customers := make([]billing.CustomerID, len(page.Items))
+	for i, a := range page.Items {
+		customers[i] = a.CustomerID
+	}
+	contacts := customerContacts(r, customers)
+	for i := range page.Items {
+		page.Items[i].CustomerContact = contacts[page.Items[i].CustomerID]
+	}
+	return page
 }
 
 // GetPaymentAttempt reads one payment attempt.
@@ -129,14 +143,14 @@ func ListRenewals(r *httprequest.Request) {
 			return
 		}
 		r.SuccessJSON(pagination.Map(billing.ListPage[gen.ListRebillCyclesByIDsRow]{Items: rows}, func(c gen.ListRebillCyclesByIDsRow) billing.Renewal {
-			return rebillCycleToAPI(gen.ListRebillCyclesRow(c), now)
+			return rebillCycleToAPI(gen.ListRebillCyclesRow(c))
 		}))
 		return
 	}
 	outcomes := filled(query.Outcome)
 	for _, o := range outcomes {
-		if o != "collected" && o != "lost" && o != "open" {
-			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "lost" or "open"`).WithParam("outcome"))
+		if o != "collected" && o != "unobserved" && o != "lost" && o != "open" {
+			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "unobserved", "lost" or "open"`).WithParam("outcome"))
 			return
 		}
 	}
@@ -156,7 +170,7 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(c gen.ListRebillCyclesRow) any { return pagination.TimeID{At: c.DueAt, ID: c.ID} })
-	r.SuccessJSON(pagination.Map(page, func(c gen.ListRebillCyclesRow) billing.Renewal { return rebillCycleToAPI(c, now) }))
+	r.SuccessJSON(pagination.Map(page, func(c gen.ListRebillCyclesRow) billing.Renewal { return rebillCycleToAPI(c) }))
 }
 
 // GetRenewal reads one renewal with its attempts, oldest first.
@@ -191,7 +205,7 @@ func GetRenewal(r *httprequest.Request) {
 		r.InternalError("renewal attempts could not be read", err)
 		return
 	}
-	out := rebillCycleToAPI(gen.ListRebillCyclesRow(rows[0]), now)
+	out := rebillCycleToAPI(gen.ListRebillCyclesRow(rows[0]))
 	out.Attempts = make([]billing.PaymentAttempt, 0, len(attempts))
 	for _, a := range attempts {
 		out.Attempts = append(out.Attempts, paymentAttemptToAPI(a))
@@ -251,20 +265,12 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 	return out
 }
 
-func rebillCycleToAPI(c gen.ListRebillCyclesRow, now time.Time) billing.Renewal {
+func rebillCycleToAPI(c gen.ListRebillCyclesRow) billing.Renewal {
 	out := billing.Renewal{
 		ID: billing.RenewalID(c.ID), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
 		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
-		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt,
-	}
-	switch {
-	case c.WonAt != nil:
-		out.Outcome = "collected"
-	case !c.ClosedAt.After(now):
-		out.Outcome = "lost"
-	default:
-		out.Outcome = "open"
+		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,
 	}
 	return out
 }

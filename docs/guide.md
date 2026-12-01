@@ -123,24 +123,54 @@ products:
     entitlements: ["course:101"]
     prices:
       purchase:
-        amount: 4.99 USD
-        access_duration: forever # permanent access
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
       rent:
-        amount: 1.99 USD
-        access_duration: 3 days # access expires 3 days after purchase
-
+        kind: fixed
+        fixed:
+          amount: 1.99 USD
+          access_duration: 3 days
+  course-102:
+    display_name: Course 102 — Intro to Tailwind
+    entitlements: ["course:102"]
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
+      rent:
+        kind: fixed
+        fixed:
+          amount: 1.99 USD
+          access_duration: 3 days
+  course-bundle:
+    display_name: CSS courses 101 and 102
+    entitlements: ["course:101", "course:102"] # the same keys as individual sales
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 8.99 USD
+          access_duration: forever
   channel-membership:
     display_name: Channel membership
     entitlements: ["channel:membership"]
     prices:
       monthly:
-        amount: 10 USD
-        access_duration: 30 days
-        billing_interval: 30 days
+        kind: fixed
+        fixed:
+          amount: 10 USD
+          access_duration: 30 days
+          billing_interval: 30 days
       yearly:
-        amount: 99 USD
-        access_duration: 365 days
-        billing_interval: 365 days
+        kind: fixed
+        fixed:
+          amount: 99 USD
+          access_duration: 365 days
+          billing_interval: 365 days
 ```
 
 Applying is an operator step, like a deploy: run your app's own command, which prints what changed. Reapplying a file that applied whole, even an older one, replays its receipt and changes nothing.
@@ -150,7 +180,7 @@ products, err := catalog.ReadFile(path)
 if err != nil {
 	return err
 }
-receipt, err := shop.ApplyCatalog(ctx, products, billing.ApplyCatalogParams{})
+receipt, err := shop.ApplyCatalog(ctx, products)
 if err != nil {
 	return err
 }
@@ -158,7 +188,7 @@ if _, err := io.WriteString(out, receipt.String()); err != nil {
 	return err
 }
 if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) an edit changed", path, n)
+	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
 }
 return nil
 ```
@@ -241,7 +271,7 @@ price-change notice (`subscription_reprice_scheduled`). Every other notification
 type has a built-in English message and is off. A declined checkout, the failure
 that ended a subscription and a refund the provider reports more than seven days late send none.
 
-A message ends in the log as `sent` or why not: `disabled`, `test_environment` (its PSP is a test or sandbox account), `no_contact`, `rate_limited` (ten an hour per customer, with a `life.customer.messages_rate_limited` finding) or `failed`. A send is retried, ten attempts in all; only a mail server's refusal of the recipient is final, and a refused sender opens `life.customer.messages_sender_refused` until one is accepted. Both findings alert the merchant's operator once.
+A message ends in the log as `sent` or why not: `disabled`, `readonly` (the merchant's provider writes were readonly: it is never sent, then or once writes change), `test_environment` (its PSP is a test or sandbox account), `no_contact`, `rate_limited` (ten an hour per customer, with a `life.customer.messages_rate_limited` finding) or `failed`. A send is retried, ten attempts in all; only a mail server's refusal of the recipient is final, and a refused sender opens `life.customer.messages_sender_refused` until one is accepted. Both findings alert the merchant's operator once.
 
 **The `messages` document** turns types on or off and replaces any message. It
 sits beside the merchant document (`MerchantDocument.Messages`; in Vault,

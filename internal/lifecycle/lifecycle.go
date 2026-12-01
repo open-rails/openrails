@@ -6,8 +6,11 @@
 //
 // Rules the table encodes:
 //   - only a payment fact extends the paid period or restores an unpaid one;
-//   - only a decline fact, or proof that NMI's schedule skipped the period,
-//     opens dunning;
+//     a subscription no source dated takes its first one from its provider's
+//     read;
+//   - only a decline fact, proof that NMI's schedule skipped the period, or
+//     a provider read finding a renewal missed during a pause unpaid, opens
+//     dunning;
 //   - a clock reading alone moves a row to unverified, never further;
 //   - access is kept through dunning and verification (the default policy);
 //     only a confirmed outcome ends it.
@@ -59,6 +62,9 @@ type Snapshot struct {
 	EndedAt time.Time
 	// CancelKind records why a canceled subscription ended.
 	CancelKind CancelKind
+	// ProviderEnded: OpenRails ended the cancel at its provider (a final
+	// cancel): no later charge restores it.
+	ProviderEnded bool
 }
 
 // Bucket is the decline doctrine's answer (decline.Action).
@@ -84,6 +90,9 @@ const (
 	CancelExpired    CancelKind = "expired"
 	CancelProvider   CancelKind = "provider"
 	CancelAbandoned  CancelKind = "abandoned"
+	// CancelUnknown: the source recorded the end, not why. Like a lapse, a
+	// later charge of its provider restores it.
+	CancelUnknown CancelKind = "unknown"
 )
 
 // Event is one fact or command applied to a subscription.
@@ -115,6 +124,12 @@ type RenewalDeclined struct {
 // period instead.
 type RenewalSkipped struct{ PeriodStart time.Time }
 
+// CollectionResumed is a renewal missed while OpenRails was not collecting,
+// which a provider read newer than the pause found unpaid on a live
+// schedule: the periods from PeriodStart to Due are passed over unbilled,
+// and OpenRails collects the renewal due at Due.
+type CollectionResumed struct{ PeriodStart, Due time.Time }
+
 // Reinstate reactivates a canceled subscription with a paid period on an
 // explicit decision (an operator override, a won dispute).
 type Reinstate struct{ PeriodStart, PeriodEnd time.Time }
@@ -138,6 +153,12 @@ type TerminalHeld struct{}
 // the state and extends nothing.
 type ProviderConfirmedCurrent struct{ At time.Time }
 
+// PeriodStated is a provider read stating the period a subscription no
+// source dated is in (an import's first read): its live schedule's current
+// period, its last attempt approved. It grants the period and the row is
+// active; a row with a paid period ignores it.
+type PeriodStated struct{ PeriodStart, PeriodEnd time.Time }
+
 // DunningStale is a dunning case whose window closed with no payment and no
 // spent schedule (the charges could not run). Nothing is known, so the row is
 // verified at the provider; access is kept.
@@ -151,9 +172,11 @@ type RenewalOverdue struct{}
 // PaidThrough is the end of the time paid for when the provider states it (a
 // CCBill cancellation's expiry); zero when it states none. Lapse is an end
 // that only stopped rebilling: its reactivation or next rebill restores it.
+// Kind, when set, is the reason a host's book recorded for the end.
 type ProviderCanceled struct {
 	At, PaidThrough time.Time
 	Lapse           bool
+	Kind            CancelKind
 }
 
 // Cancel is a user, merchant or chargeback cancellation.
@@ -180,6 +203,7 @@ func (DunningStale) event() string     { return "dunning_stale" }
 func (ProviderConfirmedCurrent) event() string {
 	return "provider_confirmed_current"
 }
+func (PeriodStated) event() string     { return "period_stated" }
 func (RenewalOverdue) event() string   { return "renewal_overdue" }
 func (ProviderCanceled) event() string { return "provider_canceled" }
 func (Cancel) event() string           { return "cancel" }
@@ -187,13 +211,16 @@ func (Resume) event() string           { return "resume" }
 
 func (RecurringAgreementRestored) event() string { return "recurring_agreement_restored" }
 
+func (CollectionResumed) event() string { return "collection_resumed" }
+
 // Name is the event's stable name for the transition log.
 func Name(e Event) string { return e.event() }
 
 // Effect is work the caller performs in the transition's transaction.
 type Effect interface{ effect() string }
 
-// GrantPeriod records paid access for the period.
+// GrantPeriod records paid access for the period; a zero Start is one no
+// evidence dates.
 type GrantPeriod struct{ Start, End time.Time }
 
 // EndAccess ends renewal grace. Revoke also ends paid access, only for an
@@ -294,11 +321,13 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 				}
 				return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, CloseDunning{}, Notify{NoticeRenewed}}, nil
 			}
-			if s.CancelKind != CancelExpired {
+			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser || s.ProviderEnded) {
 				return s, nil, ErrTerminal
 			}
-			// A lapsed (not a decided) end that the provider billed anyway:
-			// the payment restores the subscription.
+			// A lapsed end, one no one recorded a reason for, or a member's
+			// cancel at a provider that owns the schedule (a CCBill
+			// reactivation), that the provider billed anyway: the payment
+			// restores the subscription.
 			s.Status, s.CancelKind, s.EndedAt, s.PaidThrough = Active, "", time.Time{}, ev.PeriodEnd
 			return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}, Notify{NoticeRenewed}}, nil
 		}
@@ -367,6 +396,15 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		s.Status = PastDue
 		return s, []Effect{OpenDunning{ev.PeriodStart}}, nil
 
+	case CollectionResumed:
+		// Nothing was charged for the passed-over periods: the paid-through
+		// moves to the renewal collected, with no paid period granted.
+		if s.Owner == Provider || (s.Status != Active && s.Status != Unverified) || !ev.PeriodStart.Equal(s.PaidThrough) || ev.Due.Before(s.PaidThrough) {
+			return s, nil, nil
+		}
+		s.Status, s.PaidThrough = PastDue, ev.Due
+		return s, []Effect{OpenDunning{ev.Due}}, nil
+
 	case Reinstate:
 		if (s.Status != Canceled && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {
 			return s, nil, illegal(s, e)
@@ -409,6 +447,16 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		s.Status = Active
 		return s, nil, nil
 
+	case PeriodStated:
+		if !ev.PeriodEnd.After(ev.PeriodStart) {
+			return s, nil, invalid(e, "empty period")
+		}
+		if s.Status != Unverified && s.Status != Active || !s.PaidThrough.IsZero() {
+			return s, nil, nil
+		}
+		s.Status, s.PaidThrough = Active, ev.PeriodEnd
+		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}, nil
+
 	case DunningStale:
 		if s.Status != PastDue && s.Status != Active {
 			return s, nil, nil
@@ -448,6 +496,9 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if ev.Lapse {
 			kind = CancelExpired
 		}
+		if ev.Kind != "" {
+			kind = ev.Kind
+		}
 		s.Status, s.CancelKind, s.EndedAt = Canceled, kind, end
 		return s, append(effects, CloseDunning{}, EndAccess{At: end}, Notify{NoticeEnded}), nil
 
@@ -482,7 +533,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: ev.Immediate || ev.Kind == CancelChargeback}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case Resume:
-		resumable := s.CancelKind == CancelUser || s.CancelKind == CancelMerchant || s.CancelKind == CancelExpired
+		resumable := s.CancelKind == CancelUser || s.CancelKind == CancelMerchant || s.CancelKind == CancelExpired || s.CancelKind == CancelUnknown
 		if s.Status == Canceled && resumable && !s.EndedAt.Before(s.PaidThrough) && s.PaidThrough.After(ev.At) {
 			s.Status, s.CancelKind, s.EndedAt = Active, "", time.Time{}
 			return s, []Effect{ReopenAccess{}}, nil

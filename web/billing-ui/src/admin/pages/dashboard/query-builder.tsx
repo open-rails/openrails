@@ -4,6 +4,8 @@ import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 // them. The widget editor and the Reports page's explorer both use it, so
 // every measure in GET /v1/metrics/schema can be charted.
 import type { ReactNode } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useAdminServices } from "#orck/admin/context"
 import { Button } from "#orck/admin/components/ui/button"
 import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
@@ -15,9 +17,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orck/admin/components/ui/select"
-import type { QueryMetricsParams } from "#orck/admin/lib/api/metrics"
+import type {
+  MetricsPageProduct,
+  MetricsRange,
+  MetricsResult,
+  QueryMetricsParams,
+} from "#orck/admin/lib/api/metrics"
 
+import { dimValueLabel, isProductDim } from "./lib"
 import { measureLabel, type Registry } from "./registry"
+import { usePSPKeys } from "./widget-viz"
 
 const NONE = "none"
 const GRAINS = ["auto", "day", "week", "month", "quarter", "year"]
@@ -70,6 +79,36 @@ export function queryOf(
     limit: order ? base.limit : undefined,
     compare: base.compare,
   }
+}
+
+// FilterOption is one filter choice: what it reads as and the values it
+// picks.
+interface FilterOption {
+  label: string
+  values: string[]
+}
+
+// valuesQuery asks which values dim takes over range for measure, the
+// largest first: an open dimension's choices.
+function valuesQuery(
+  measure: string,
+  dim: string,
+  range: MetricsRange
+): QueryMetricsParams {
+  return {
+    measures: [measure],
+    by: [dim],
+    range,
+    order: [{ measure, dir: "desc" }],
+    limit: 100,
+  }
+}
+
+// valuesIn are a result's values of dim, each once, in its order.
+function valuesIn(result: MetricsResult, dim: string): string[] {
+  const i = result.columns.findIndex((c) => c.name === dim)
+  if (i < 0) return []
+  return [...new Set(result.rows.map((row) => String(row[i] ?? "")))]
 }
 
 function Field({
@@ -127,37 +166,53 @@ export function QueryBuilder({
   onChange,
   registry,
   multiple = true,
+  range,
+  products,
 }: {
   draft: Draft
   onChange: (draft: Draft) => void
   registry: Registry
   // multiple lets the draft chart more than one measure.
   multiple?: boolean
+  // range is where an open dimension's choices are read; products are the
+  // page's, which a product filter picks by name.
+  range?: MetricsRange
+  products?: MetricsPageProduct[]
 }) {
   const { id: adminId, text: adminText } = useAdminUI()
-  const business = registry.measures.filter((m) => m.group !== "ops")
-  const ops = registry.measures.filter((m) => m.group === "ops")
-  const measureItems = [...business, ...ops].map((m) => ({
-    value: m.name,
-    label: `${measureLabel(m.name)}${m.group === "ops" ? " (ops)" : ""}`,
-  }))
+  const { adminQueries } = useAdminServices()
+  const byName = (a: { label: string }, b: { label: string }) =>
+    a.label.localeCompare(b.label)
+  const named = (group: "business" | "ops") =>
+    registry.measures
+      .filter((m) => (m.group === "ops") === (group === "ops"))
+      .map((m) => ({
+        value: m.name,
+        label: `${adminText(measureLabel(m.name))}${
+          group === "ops" ? ` (${adminText("operations")})` : ""
+        }`,
+      }))
+      .sort(byName)
+  const measureItems = [...named("business"), ...named("ops")]
   const dims = registry.dims(draft.measures).filter((d) => d !== "currency")
   const dimItems = [
     { value: NONE, label: adminText("Nothing") },
-    ...dims.map((d) => ({ value: d, label: measureLabel(d) })),
+    ...dims.map((d) => ({ value: d, label: adminText(measureLabel(d)) })),
   ]
   const keep = (next: Draft): Draft => {
     // Dimensions and the filter follow the measures: one they no longer
-    // share is dropped.
+    // share is dropped, and a measure read per a dimension (a balance per
+    // account) is split by it.
     const shared = registry.dims(next.measures)
-    return {
-      ...next,
-      dims: next.dims.filter((d) => shared.includes(d)),
-      filter:
-        next.filter && shared.includes(next.filter.dim)
-          ? next.filter
-          : undefined,
+    const filter =
+      next.filter && shared.includes(next.filter.dim) ? next.filter : undefined
+    let dims = next.dims.filter((d) => shared.includes(d))
+    for (const name of next.measures) {
+      const per = registry.measure(name)?.per
+      if (per && !dims.includes(per) && filter?.dim !== per)
+        dims = [...dims, per]
     }
+    return { ...next, dims, filter }
   }
   const setMeasure = (i: number, name: string) => {
     const measures = [...draft.measures]
@@ -170,9 +225,40 @@ export function QueryBuilder({
     else next[i] = dim
     onChange({ ...draft, dims: next.filter((d, j) => next.indexOf(d) === j) })
   }
-  const values = draft.filter
-    ? registry.values(draft.measures, draft.filter.dim)
-    : null
+  const filterDim = draft.filter?.dim
+  const values = filterDim ? registry.values(draft.measures, filterDim) : null
+  // An open dimension offers the values it takes over the range, a product
+  // the page's products by name, a PSP its key, any other value in words.
+  const open =
+    filterDim && !values && !isProductDim(filterDim) && range
+      ? valuesQuery(draft.measures[0], filterDim, range)
+      : undefined
+  const seen = useQuery({
+    ...adminQueries.widgetMetrics(open),
+    enabled: !!open && registry.loaded,
+  })
+  const pspKey = usePSPKeys(filterDim === "psp")
+  const word = (dim: string, value: string) =>
+    value === ""
+      ? adminText("(none)")
+      : dim === "psp"
+        ? pspKey(value)
+        : adminText(dimValueLabel(dim, value))
+  const options: FilterOption[] | null = !filterDim
+    ? null
+    : values
+      ? values.map((v) => ({ label: word(filterDim, v), values: [v] }))
+      : isProductDim(filterDim)
+        ? (products ?? []).map((p) => ({
+            label: p.archived ? `${p.name} (${adminText("archived")})` : p.name,
+            values: filterDim === "product_group" ? [p.id] : p.product_ids,
+          }))
+        : open && seen.data
+          ? valuesIn(seen.data, filterDim).map((v) => ({
+              label: word(filterDim, v),
+              values: [v],
+            }))
+          : null
   const describe = draft.measures
     .map((name) => registry.measure(name))
     .filter((m) => m !== undefined)
@@ -236,7 +322,10 @@ export function QueryBuilder({
       ) : null}
       {describe.map((m) => (
         <p key={m.name} className="text-xs text-muted-foreground">
-          <span className="font-medium">{measureLabel(m.name)}</span>:{" "}
+          <span className="font-medium">
+            {adminText(measureLabel(m.name))}
+          </span>
+          :{" "}
           {m.description}
           {m.utc_days ? (
             <>
@@ -305,13 +394,14 @@ export function QueryBuilder({
           />
         </Field>
         {draft.filter ? (
-          values ? (
+          options?.length ? (
             <div className="flex flex-wrap items-end gap-1">
-              {values.map((v) => {
-                const on = draft.filter!.values.includes(v)
+              {options.map((option) => {
+                const picked = draft.filter!.values
+                const on = option.values.every((v) => picked.includes(v))
                 return (
                   <Button
-                    key={v}
+                    key={option.values.join(",")}
                     size="sm"
                     variant={on ? "secondary" : "outline"}
                     aria-pressed={on}
@@ -321,13 +411,18 @@ export function QueryBuilder({
                         filter: {
                           dim: draft.filter!.dim,
                           values: on
-                            ? draft.filter!.values.filter((x) => x !== v)
-                            : [...draft.filter!.values, v],
+                            ? picked.filter((x) => !option.values.includes(x))
+                            : [
+                                ...picked,
+                                ...option.values.filter(
+                                  (v) => !picked.includes(v)
+                                ),
+                              ],
                         },
                       })
                     }
                   >
-                    {v === "" ? adminText("(none)") : v}
+                    {option.label}
                   </Button>
                 )
               })}

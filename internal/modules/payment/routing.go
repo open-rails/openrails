@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -40,7 +37,7 @@ type RoutingInput struct {
 	Product *models.Product
 	// Mode is the purchase mode this price implies (one_off | subscription).
 	Mode models.PurchaseKind
-	// Country is the payer's country when the request carries one, else "".
+	// Country is the customer's country when the request carries one, else "".
 	Country string
 	// Selector is an EXPLICIT client preference (the wire payment.rail). When
 	// set it wins outright and no fallback applies: the browser has already
@@ -109,7 +106,7 @@ func (s *InvoiceAttemptService) Route(ctx context.Context, in RoutingInput) (*Ro
 	// attribution, and naming it is refused here rather than failing at the
 	// provider call.
 	if selector := strings.ToLower(strings.TrimSpace(in.Selector)); selector != "" {
-		target, err := targets.resolveRailTarget(ctx, selector)
+		target, err := targets.resolveNewPaymentTarget(ctx, selector)
 		if err != nil {
 			return nil, err
 		}
@@ -129,13 +126,11 @@ func (s *InvoiceAttemptService) Route(ctx context.Context, in RoutingInput) (*Ro
 			return decision, fmt.Errorf("resolve payment provider %q: %w", selector, err)
 		}
 		// Named, not swept: no fallback, but the PSP must still be able to
-		// make this sale (a named CCBill never enrolls a new subscription), and
-		// a card PSP must be one the merchant charges new cards through.
-		skip := s.railSkipReason(in.Price, target, providerConfig, in.Mode)
+		// make this sale (a named CCBill never enrolls a new subscription) and
+		// take new payments.
+		skip := newPaymentsSkip(target)
 		if skip == "" {
-			if skip, err = s.chargePSPSkip(ctx, target); err != nil {
-				return decision, err
-			}
+			skip = s.railSkipReason(in.Price, target, providerConfig, in.Mode)
 		}
 		if skip != "" {
 			decision.Target = railTarget{}
@@ -145,12 +140,12 @@ func (s *InvoiceAttemptService) Route(ctx context.Context, in RoutingInput) (*Ro
 		return decision, nil
 	}
 
-	invoice, policy, rule, err := s.routingOrder(ctx, in)
+	order, policy, rule, err := s.routingOrder(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	decision := &RoutingDecision{Policy: policy, Rule: rule, Candidates: make([]RoutingCandidate, 0, len(invoice))}
-	for _, selector := range invoice {
+	decision := &RoutingDecision{Policy: policy, Rule: rule, Candidates: make([]RoutingCandidate, 0, len(order))}
+	for _, selector := range order {
 		target, skip := s.evaluateCandidate(ctx, targets, in, selector)
 		candidate := RoutingCandidate{Selector: selector, Rail: target.Rail, PSPID: targetPSPID(target), Skip: skip}
 		if skip == "" {
@@ -180,31 +175,11 @@ func targetAccountID(target railTarget) string {
 	return target.Scope.AccountID
 }
 
-// A gateway can offer an existing merchant-held card or a new platform card.
+// routingConfig resolves the PSP with the custody its card storage names.
 // This is only an availability check: submission and execution resolve the
 // chosen instrument's exact custody, never fall back to another vault.
 func (s *InvoiceAttemptService) routingConfig(ctx context.Context, target railTarget) (*config.ResolvedPSP, error) {
-	source := s.purchaseService.railSource()
-	cfg, err := source.RailConfig(ctx, target.Rail, targetAccountID(target))
-	if err == nil || target.Rail != string(models.RailNMI) {
-		return cfg, err
-	}
-	svc := merchants.Of(s.db)
-	if svc == nil {
-		return nil, err
-	}
-	mid, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	platform, platformErr := svc.PlatformCardCustodian(ctx, mid)
-	if platformErr != nil {
-		return nil, platformErr
-	}
-	if platform == nil {
-		return nil, err
-	}
-	return source.RailConfig(db.WithCustodianID(ctx, platform.ID), target.Rail, targetAccountID(target))
+	return s.purchaseService.railSource().RailConfig(ctx, target.Rail, targetAccountID(target))
 }
 
 func targetPSPID(target railTarget) uuid.UUID {
@@ -226,9 +201,9 @@ func unresolvedRailTarget(selector string) railTarget {
 	return railTarget{PSP: name, Rail: name}
 }
 
-// routingOrder resolves the candidate invoice for these inputs: a provider
-// price's own PSP, the first matching merchant rule, else the default: the
-// merchant's charge PSPs, then the other rails.
+// routingOrder resolves the candidate order for these inputs: a provider
+// price's own PSP, the first matching merchant rule, else the default rail
+// order. Every candidate must take new payments (newPaymentsSkip).
 func (s *InvoiceAttemptService) routingOrder(ctx context.Context, in RoutingInput) ([]string, string, *int, error) {
 	if key, _, ok := in.Price.ProviderLink(); ok {
 		return []string{key}, models.PSPRoutingPolicyDefault, nil, nil
@@ -251,14 +226,11 @@ func (s *InvoiceAttemptService) routingOrder(ctx context.Context, in RoutingInpu
 		}
 		return order, models.PSPRoutingPolicyMerchant, &idx, nil
 	}
-	if len(conf.ChargePSPs) > 0 {
-		return append(append([]string{}, conf.ChargePSPs...), string(models.RailCCBill), string(models.RailSolana)), models.PSPRoutingPolicyDefault, nil, nil
-	}
 	return defaultRoutingOrder, models.PSPRoutingPolicyDefault, nil, nil
 }
 
-// routingConfiguration loads the merchant's routing policy and charge PSPs.
-// No stored config (or no DB, as in unit fixtures) means neither.
+// routingConfiguration loads the merchant's routing policy. No stored config
+// (or no DB, as in unit fixtures) means none.
 func (s *InvoiceAttemptService) routingConfiguration(ctx context.Context) (models.MerchantConfiguration, error) {
 	if s.db == nil {
 		return models.MerchantConfiguration{}, nil
@@ -270,16 +242,13 @@ func (s *InvoiceAttemptService) routingConfiguration(ctx context.Context) (model
 	return conf, nil
 }
 
-// chargePSPSkip refuses a card PSP the merchant's charge_psps leave out.
-func (s *InvoiceAttemptService) chargePSPSkip(ctx context.Context, target railTarget) (string, error) {
-	if target.Rail != string(models.RailNMI) && target.Rail != string(models.RailStripe) {
-		return "", nil
+// newPaymentsSkip refuses a PSP whose Takes new payments is off: its
+// subscriptions still renew, but no new checkout uses it.
+func newPaymentsSkip(target railTarget) string {
+	if target.Scope != nil && !target.Scope.TakesNewPayments {
+		return models.PSPRoutingSkipNotTakingNewPayments
 	}
-	conf, err := s.routingConfiguration(ctx)
-	if err != nil || len(conf.ChargePSPs) == 0 || slices.Contains(conf.ChargePSPs, target.PSP) {
-		return "", err
-	}
-	return models.PSPRoutingSkipNotChargePSP, nil
+	return ""
 }
 
 // routingRuleMatches reports whether every SET condition holds. An all-empty
@@ -309,7 +278,7 @@ func routingRuleMatches(m models.PSPRoutingMatch, in RoutingInput) bool {
 // evaluateCandidate resolves one selector and reports whether it can serve this
 // price now. The empty skip class means eligible.
 func (s *InvoiceAttemptService) evaluateCandidate(ctx context.Context, targets *PurchaseService, in RoutingInput, selector string) (railTarget, string) {
-	target, err := targets.resolveRailTarget(ctx, selector)
+	target, err := targets.resolveNewPaymentTarget(ctx, selector)
 	if err != nil {
 		var ambiguous *AmbiguousRailError
 		var unarmed *UnarmedRailError
@@ -342,14 +311,10 @@ func (s *InvoiceAttemptService) evaluateCandidate(ctx context.Context, targets *
 		}
 		return target, models.PSPRoutingSkipResolveFailed
 	}
-	if skip := s.railSkipReason(in.Price, target, providerConfig, in.Mode); skip != "" {
+	if skip := newPaymentsSkip(target); skip != "" {
 		return target, skip
 	}
-	skip, err := s.chargePSPSkip(ctx, target)
-	if err != nil {
-		return target, models.PSPRoutingSkipResolveFailed
-	}
-	return target, skip
+	return target, s.railSkipReason(in.Price, target, providerConfig, in.Mode)
 }
 
 // DryRunRouting answers "which PSP would this checkout get, and why" without

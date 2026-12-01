@@ -31,13 +31,17 @@ func (s *InvoiceAttemptService) SetCardFailureLedger(l *abuse.FailureLedger) {
 }
 
 // GuardCardAttempt refuses a card attempt while the customer or their client
-// address is blocked by the card-testing ledger.
-func (s *InvoiceAttemptService) GuardCardAttempt(ctx context.Context, user *UserIdentity) error {
+// address is blocked by the card-testing ledger. Saved cards bypass it when
+// the customer has no declines in either window.
+func (s *InvoiceAttemptService) GuardCardAttempt(ctx context.Context, user *CustomerIdentity, saved bool) error {
 	if s == nil || s.cardFailures == nil || user == nil {
 		return nil
 	}
 	id, ok := merchant.FromContext(ctx)
 	if !ok || id.IsZero() {
+		return nil
+	}
+	if saved && !s.cardFailures.HasFailures(ctx, id.UUID(), abuse.CustomerSubject(user.ID)) {
 		return nil
 	}
 	if wait, blocked := s.cardFailures.Blocked(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP)); blocked {
@@ -48,7 +52,7 @@ func (s *InvoiceAttemptService) GuardCardAttempt(ctx context.Context, user *User
 
 // NoteCardAttempt counts a declined card against the customer, their client
 // address and the merchant.
-func (s *InvoiceAttemptService) NoteCardAttempt(ctx context.Context, user *UserIdentity) {
+func (s *InvoiceAttemptService) NoteCardAttempt(ctx context.Context, user *CustomerIdentity) {
 	if s == nil || s.cardFailures == nil || user == nil {
 		return
 	}
@@ -57,6 +61,19 @@ func (s *InvoiceAttemptService) NoteCardAttempt(ctx context.Context, user *UserI
 		return
 	}
 	s.cardFailures.Record(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP), abuse.MerchantSubject)
+}
+
+// clientNetwork is the keyed hash of the network the customer pays from,
+// which their attempt records; empty when unknown.
+func (s *InvoiceAttemptService) clientNetwork(ctx context.Context, user *CustomerIdentity) string {
+	if s == nil || s.cardFailures == nil || user == nil {
+		return ""
+	}
+	id, ok := merchant.FromContext(ctx)
+	if !ok || id.IsZero() {
+		return ""
+	}
+	return s.cardFailures.Network(ctx, id.UUID(), user.ClientIP)
 }
 
 // cardAttemptFailed reports a provider refusal, never a transport ambiguity.

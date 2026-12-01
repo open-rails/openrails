@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -20,8 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 // StartProviderPosture verifies, in the background, every PSP credential set
@@ -38,9 +42,10 @@ import (
 // it (followPSPPosture), or at its first mutation.
 //
 // Every NMI account proves its environment (SEC-33): an account left in test
-// mode approves without moving money, so it never arms as live. A merchant
-// whose write posture is readonly is skipped: it writes nothing, and once
-// armed each PSP is verified before its first write.
+// mode approves without moving money, so it never arms as live. A readonly
+// merchant, as every new one is, is proven by reads alone, so its armed state
+// is known before an operator turns writes on; a PSP whose check writes (an
+// NMI sandbox's authorization and void) is proven at its first write instead.
 func (r *Runtime) StartProviderPosture(declared ...billing.MerchantID) {
 	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil {
 		if r != nil {
@@ -49,6 +54,7 @@ func (r *Runtime) StartProviderPosture(declared ...billing.MerchantID) {
 		return
 	}
 	r.postureWait.Store(&postureWait{first: true})
+	r.heldWatch.Do(r.watchHeldPSPs)
 	r.Go("provider posture", func(ctx context.Context) {
 		known := map[uuid.UUID]bool{}
 		for attempt := 0; ; attempt++ {
@@ -56,6 +62,39 @@ func (r *Runtime) StartProviderPosture(declared ...billing.MerchantID) {
 			r.postureWait.Store(&postureWait{psps: waiting, unreadable: unreadable})
 			if len(waiting)+unreadable == 0 || !retry.Sleep(ctx, postureBackoff(attempt)) {
 				return
+			}
+		}
+	})
+}
+
+// heldWatchEvery is how often a merchant with a held PSP has its
+// configuration read again.
+const heldWatchEvery = time.Minute
+
+// watchHeldPSPs reads again, every heldWatchEvery of the runtime's clock,
+// the configuration of each merchant with a PSP this process holds
+// (psphold), so credentials added to Vault outside OpenRails wake what waited
+// for them (followPSPPosture) though nothing else reads the merchant. It
+// reads nothing while no PSP is held, and never a file.
+func (r *Runtime) watchHeldPSPs() {
+	if r.MerchantConfig == nil || !r.MerchantConfig.Writable() || r.Clock == nil {
+		return
+	}
+	r.Go("held PSP watch", func(ctx context.Context) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.Clock.After(heldWatchEvery):
+			}
+			for _, id := range psphold.Merchants() {
+				mid := billing.MerchantID(id)
+				if !r.MerchantConfig.Serves(mid) {
+					continue // another runtime's merchant
+				}
+				if _, err := r.MerchantConfig.Reload(merchant.WithID(ctx, mid), mid); err != nil && ctx.Err() == nil {
+					r.Log.DebugContext(ctx, "held PSP watch: reading the merchant's configuration failed", logx.Err(err), "merchant_id", mid.String())
+				}
 			}
 		}
 	})
@@ -89,13 +128,11 @@ func (r *Runtime) verifyProviderPosture(ctx context.Context, declared []billing.
 			continue
 		}
 		seen[mid] = true
-		if r.Posture().Posture(merchant.WithID(ctx, mid), mid.UUID()).ReadOnly() {
-			continue
-		}
+		readonly := r.Posture().Posture(merchant.WithID(ctx, mid), mid.UUID()).ReadOnly()
 		var ids []uuid.UUID
 		scopes, err := r.Merchants.LivePSPScopes(merchant.WithID(ctx, mid), mid)
 		for _, scope := range scopes {
-			if verifiesPosture(scope) {
+			if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
 				ids = append(ids, scope.ID)
 			}
 		}
@@ -150,6 +187,22 @@ func posturePass(ids []uuid.UUID, known map[uuid.UUID]bool, status func(uuid.UUI
 
 const postureCheckTimeout = 30 * time.Second
 
+// postureNoted is each PSP's posture problem last logged, so a PSP the
+// background pass keeps retrying logs once per state.
+var postureNoted logx.States
+
+// noteCredentials logs why a PSP's credentials cannot be read: a missing one
+// holds it (psphold, one WARN per PSP), any other error logs once per state.
+func (r *Runtime) noteCredentials(ctx context.Context, pspID uuid.UUID, fields []any, rail string, err error) {
+	if h, ok := psphold.As(err); ok {
+		psphold.Note(ctx, r.Log, h)
+		return
+	}
+	if postureNoted.Changed(pspID.String(), "credentials: "+err.Error()) {
+		r.Log.With(fields...).ErrorContext(ctx, "provider posture: "+rail+" credentials unavailable; PSP disarmed", logx.Err(err))
+	}
+}
+
 // refuseCredentials records a PSP whose credentials cannot be read as not
 // armed, so the posture probe names why, and reports whether that verdict is
 // known: configuration that is only unavailable for now is retried.
@@ -169,13 +222,21 @@ func verifiesPosture(scope merchants.PSPScope) bool {
 	return scope.Rail == string(models.RailNMI) || scope.Rail == string(models.RailStripe) || scope.Rail == string(models.RailSolana) || !config.LiveEnvironment(scope.Rail, scope.Environment)
 }
 
+// probeWrites reports a PSP whose posture check writes to the provider: an
+// NMI sandbox account proves itself with an authorization and its void.
+func probeWrites(scope merchants.PSPScope) bool {
+	return scope.Rail == string(models.RailNMI) && scope.Environment == config.EnvironmentSandbox
+}
+
 // verifyPSPPosture reports whether the PSP's verdict is now known.
 func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, pspID uuid.UUID) bool {
 	svc := r.Merchants
 	scope, ok, err := svc.PSPScopeByID(ctx, mid, pspID)
 	fields := []any{"merchant_id", mid.String(), "psp_id", pspID.String()}
 	if err != nil || !ok {
-		r.Log.With(fields...).ErrorContext(ctx, "provider posture: PSP unavailable", logx.Err(err))
+		if postureNoted.Changed(pspID.String(), "unavailable: "+errState(err)) {
+			r.Log.With(fields...).ErrorContext(ctx, "provider posture: PSP unavailable", logx.Err(err))
+		}
 		return false
 	}
 	fields = append(fields, "rail", scope.Rail)
@@ -187,7 +248,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return svc }, Factory: r.NMIClients, Log: r.Log}
 		client, err := armer.NMIClient(ctx, mid, scope)
 		if err != nil {
-			r.Log.With(fields...).ErrorContext(ctx, "provider posture: NMI credentials unavailable; PSP disarmed", logx.Err(err))
+			r.noteCredentials(ctx, pspID, fields, "NMI", err)
 			return r.refuseCredentials(mid, scope, err)
 		}
 		if client.LoopbackFixture && !client.Live() {
@@ -196,8 +257,12 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		status, check = client.VerifyPosture(ctx), client.PostureCheck()
 	case string(models.RailStripe):
 		secret, err := pspSecret(ctx, svc, mid, scope, "secret_key")
+		if errors.Is(err, merchants.ErrSecretNotFound) && scope.Declared {
+			name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, "secret_key")
+			err = psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
+		}
 		if err != nil {
-			r.Log.With(fields...).ErrorContext(ctx, "provider posture: Stripe credentials unavailable; PSP disarmed", logx.Err(err))
+			r.noteCredentials(ctx, pspID, fields, "Stripe", err)
 			return r.refuseCredentials(mid, scope, err)
 		}
 		status, check = r.StripeClients.VerifyPosture(ctx, mid.UUID(), scope.ID, scope.AccountID, secret), r.StripeClients.PostureCheckFor(secret, scope.AccountID)
@@ -207,17 +272,25 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		}
 		client, err := r.SolanaRPCResolver.Resolve(ctx, mid)
 		if err != nil || client == nil {
-			r.Log.With(fields...).ErrorContext(ctx, "provider posture: Solana RPC unavailable; PSP disarmed", logx.Err(err))
+			if postureNoted.Changed(pspID.String(), "solana: "+errState(err)) {
+				r.Log.With(fields...).ErrorContext(ctx, "provider posture: Solana RPC unavailable; PSP disarmed", logx.Err(err))
+			}
 			return false
 		}
 		status, check = client.VerifyPosture(ctx), client.CheckPosture
 	case string(models.RailCCBill):
-		r.Log.With(fields...).WarnContext(ctx, "provider posture: CCBill has no authoritative test-mode signal; a sandbox CCBill PSP's mutations are refused")
+		if postureNoted.Changed(pspID.String(), "ccbill") {
+			r.Log.With(fields...).InfoContext(ctx, "provider posture: CCBill has no authoritative test-mode signal; a sandbox CCBill PSP's mutations are refused")
+		}
 		return true
 	default:
 		return true
 	}
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
+	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
+	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
+		return status.Verdict != providerposture.Unknown
+	}
 	switch {
 	case status.Armed():
 		r.Log.With(fields...).InfoContext(ctx, "provider posture: credentials verified; PSP armed")
@@ -235,7 +308,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 // configuration as this replica loads it: a PSP no longer live is forgotten,
 // and one whose document changed is verified again, so purchase on every
 // replica serves the current credentials without a restart. A readonly
-// merchant's changed PSPs are not verified (StartProviderPosture).
+// merchant's are proven by reads alone (StartProviderPosture).
 func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current merchantdocs.Set) {
 	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil {
 		return
@@ -264,30 +337,102 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 			}
 			return
 		}
+		readonly := r.Posture().Posture(ctx, mid.UUID()).ReadOnly()
 		verify := map[uuid.UUID]bool{}
 		unchanged := map[uuid.UUID]bool{}
 		for _, scope := range scopes {
 			if !changed[strings.ToLower(scope.Key)] {
 				unchanged[scope.ID] = true
-			} else if verifiesPosture(scope) {
+			} else if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
 				verify[scope.ID] = true
 			}
 		}
 		r.providerPosture.ForgetPSPs(mid.UUID(), func(id uuid.UUID) bool { return unchanged[id] })
-		if r.Posture().Posture(ctx, mid.UUID()).ReadOnly() {
-			return
+		var touched []uuid.UUID
+		for _, scope := range scopes {
+			if !unchanged[scope.ID] {
+				touched = append(touched, scope.ID)
+				postureNoted.Clear(scope.ID.String())
+			}
 		}
 		for id := range verify {
 			vctx, cancel := context.WithTimeout(ctx, postureCheckTimeout)
 			r.verifyPSPPosture(vctx, mid, id)
 			cancel()
 		}
+		r.wakeHeld(ctx, mid, touched)
 	})
+}
+
+// heldKinds are the jobs that park on a held PSP (psphold).
+var heldKinds = []string{reconcile.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
+
+// wakeHeld runs the merchant's work a held PSP parked, now that PSPs of it
+// changed, and catches each of them up: what waited for credentials reads
+// with them, and what still cannot parks again.
+func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []uuid.UUID) {
+	if len(psps) == 0 || r.DB == nil || !r.DB.RiverProducerBound() {
+		return
+	}
+	err := r.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+		txdb := r.DB.NewWithPgxTx(tx)
+		if err := psphold.Wake(ctx, txdb.Gen(ctx), mid.UUID(), heldKinds...); err != nil {
+			return err
+		}
+		for _, psp := range psps {
+			if _, err := txdb.InsertRiverJob(ctx, reconcile.CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		r.Log.ErrorContext(ctx, "provider posture: waking the work held PSPs parked failed; it runs at its daily recheck", logx.Err(err), "merchant_id", mid.String())
+	}
+}
+
+// errState is err as a logged state.
+func errState(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // PSPPostureDisarmed reports whether pspID failed its posture verification.
 func (r *Runtime) PSPPostureDisarmed(pspID uuid.UUID) bool {
 	return r != nil && r.providerPosture.PSPDisarmed(providerposture.Process(), pspID)
+}
+
+// PSPPostureRefusal is why pspID's credentials failed their last check, in
+// plain words, from the cached verdict alone: it never contacts a provider.
+func (r *Runtime) PSPPostureRefusal(pspID uuid.UUID) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	s, ok := r.providerPosture.PSPStatus(providerposture.Process(), pspID)
+	if !ok || s.Verdict == providerposture.Unknown || s.Armed() {
+		return "", false
+	}
+	why := "the provider refused them"
+	switch s.Verdict {
+	case providerposture.Mismatched:
+		why = "they belong to another account than this PSP's"
+	case providerposture.Unsupported:
+		why = "the provider cannot prove which environment they are for"
+	case providerposture.Live:
+		why = "they are live credentials on a test PSP"
+	case providerposture.Simulated:
+		why = "they are test credentials on a live PSP"
+	}
+	if s.Err != nil {
+		detail := []rune(s.Err.Error())
+		if len(detail) > 160 {
+			detail = append(detail[:160], '…')
+		}
+		why += ": " + string(detail)
+	}
+	return why, true
 }
 
 // postureState summarizes the cached posture of the loaded PSPs without

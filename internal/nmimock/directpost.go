@@ -33,6 +33,8 @@ func (m *Mock) directPost(form url.Values) string {
 		return m.directVoid(form)
 	case form.Get("recurring") == "update_subscription":
 		return m.updateSubscription(form)
+	case form.Get("recurring") == "delete_subscription":
+		return m.deleteSubscription(form)
 	case form.Get("recurring") == "add_subscription":
 		id, err := m.addSubscription(form)
 		if err != "" {
@@ -96,9 +98,9 @@ func (m *Mock) sale(form url.Values) string {
 	}
 	if code := charged.Decline; code != "" {
 		d := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: v.BillingID, Amount: amount, ScheduleID: scheduleID,
-			Currency: currency, Card: *charged, Declined: code, IssuerCode: m.issuers[charged.Last4], At: m.now()}
+			Currency: currency, Card: *charged, Declined: code, IssuerCode: m.issuers[charged.Last4], DeclineText: m.texts[charged.Last4], At: m.now()}
 		m.sales = append(m.sales, d)
-		return answer("response", "2", "responsetext", "DECLINE", "authcode", "", "transactionid", d.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
+		return answer("response", "2", "responsetext", d.declineText(), "authcode", "", "transactionid", d.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
 			"orderid", order, "type", "sale", "response_code", code, "customer_vault_id", v.ID)
 	}
 	if m.duplicate > 0 {
@@ -145,9 +147,9 @@ func (m *Mock) tokenSale(form url.Values) string {
 	s := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Amount: amount, Currency: currency,
 		InitiatedBy: form.Get("initiated_by"), Indicator: form.Get("stored_credential_indicator"), Initial: form.Get("initial_transaction_id"), Card: c, At: m.now()}
 	if c.Decline != "" && c.Decline != "vault" {
-		s.Declined, s.IssuerCode = c.Decline, m.issuers[c.Last4]
+		s.Declined, s.IssuerCode, s.DeclineText = c.Decline, m.issuers[c.Last4], m.texts[c.Last4]
 		m.sales = append(m.sales, s)
-		fields := []string{"response", "2", "responsetext", "DECLINE", "authcode", "", "transactionid", s.TransactionID, "avsresponse", c.AVS, "cvvresponse", c.CVV,
+		fields := []string{"response", "2", "responsetext", s.declineText(), "authcode", "", "transactionid", s.TransactionID, "avsresponse", c.AVS, "cvvresponse", c.CVV,
 			"orderid", order, "type", "sale", "response_code", c.Decline}
 		if form.Get("customer_vault") == "add_customer" && c.VaultsDeclined {
 			v := &Vault{Book: book(form), ID: m.next("vault"), BillingID: m.next("bill"), Card: c, Created: m.now()}
@@ -235,6 +237,14 @@ func (m *Mock) updateSubscription(form url.Values) string {
 		}
 		s.Vault = vault
 	}
+	if paused := form.Get("paused_subscription"); paused != "" {
+		was := s.Paused
+		s.Paused = paused == "true" || paused == "1" // the v5 field is "0"/"1"; Direct Post takes either
+		// Resumed, it bills from its next date to come: paused cycles are skipped.
+		for was && !s.Paused && !s.NextBilling.IsZero() && !s.NextBilling.After(m.now()) {
+			s.NextBilling = s.advance(s.NextBilling)
+		}
+	}
 	if planID := form.Get("plan_id"); planID != "" {
 		plan, ok := m.plan(planID)
 		if !ok {
@@ -253,6 +263,17 @@ func (m *Mock) updateSubscription(form url.Values) string {
 		}
 	}
 	return answer("response", "1", "responsetext", "Subscription updated", "subscription_id", s.ID, "response_code", "100")
+}
+
+// deleteSubscription is the merchant deleting a schedule: Inactive from then,
+// readable by id, absent from the recurring report.
+func (m *Mock) deleteSubscription(form url.Values) string {
+	s := m.schedules[form.Get("subscription_id")]
+	if s == nil || s.Deleted {
+		return rejected("Invalid subscription")
+	}
+	s.Deleted = true
+	return answer("response", "1", "responsetext", "Subscription deleted", "subscription_id", s.ID, "response_code", "100")
 }
 
 // validate is a no-funds verification: the issuer refuses a card it would
@@ -277,7 +298,7 @@ func (m *Mock) validate(form url.Values) string {
 	}
 	m.validations = append(m.validations, &Validation{TransactionID: id, Vault: v.ID, BillingID: form.Get("billing_id"), Card: *c, Approved: approved, Form: form, At: m.now()})
 	if !approved {
-		return answer("response", "2", "responsetext", "DECLINE", "authcode", "", "transactionid", id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", code)
+		return answer("response", "2", "responsetext", declineText(m.texts[c.Last4]), "authcode", "", "transactionid", id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", code)
 	}
 	return answer("response", "1", "responsetext", "VALIDATED", "authcode", "", "transactionid", id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", "100")
 }

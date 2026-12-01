@@ -18,7 +18,8 @@ import (
 // claiming it, bound to a new merchant permission group owned by
 // req.OwnerUserID (none: the operator's merchant). A user claim answers to
 // Config.MerchantCreation. It is how a merchant is created outside the
-// manifest; no OpenRails route creates one.
+// manifest: the CLI and the console's New merchant call it; no engine route
+// does.
 func (s *Server) ProvisionMerchant(ctx context.Context, req billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error) {
 	return operator.ProvisionMerchant(ctx, s.cp, req)
 }
@@ -43,24 +44,25 @@ func (s *Server) ListActiveMerchantIDs(ctx context.Context, page billing.PageReq
 	return operator.ListActiveMerchantIDs(ctx, s.cp, page)
 }
 
-// AuthKit's built-in permissions over the roles a merchant defines from
-// billing.Permissions' merchant: names (its persona's CustomRoles), held by
-// the owner: reading what each role grants, and creating, changing and
-// deleting its custom roles. The routes' own permissions are
-// billing.Permissions.
+// AuthKit's built-in permissions over the custom roles a merchant defines
+// from billing.Permissions' merchant: names for restricted API keys (its
+// persona's CustomRoles), held by the owner, admin and developer: reading
+// what each role grants, and creating, changing and deleting its custom
+// roles. The routes' own permissions are billing.Permissions.
 const (
 	MerchantRolesRead   billing.Permission = "merchant:roles:read"
 	MerchantRolesManage billing.Permission = "merchant:roles:manage"
 )
 
 // MerchantRoles are the roles the server declares for a merchant's team
-// members and API keys, least privilege first: viewer
-// (billing.MerchantCustomerRead), support (and MerchantCustomerManage), owner
-// (every merchant: permission). A merchant adds its own (MerchantRole).
+// members and API keys: owner (every merchant: permission), then the presets
+// of billing.TeamRoles, most access first (admin, billing-manager, support,
+// analyst, developer). A restricted API key may hold a custom role
+// (MerchantRole).
 func MerchantRoles() []iam.Role { return controlplane.MerchantRoles() }
 
-// MerchantRole is the merchant role named name: a declared one ("viewer"), or
-// a custom role ("custom-storefront", merchant:custom-storefront), which
+// MerchantRole is the merchant role named name: a declared one ("analyst"),
+// or a custom role ("custom-storefront", merchant:custom-storefront), which
 // AuthKit looks up in the merchant's group wherever it is used.
 func MerchantRole(name string) (iam.Role, bool) { return controlplane.MerchantRole(name) }
 

@@ -5,7 +5,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { useAuth } from "#orck/admin/lib/auth"
 
-import type { CreditGrant } from "#orck/admin/lib/api/credit-types"
 import {
   currencyScale,
   declaredUnits,
@@ -16,11 +15,7 @@ import {
 } from "#orck/admin/lib/format"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
-import {
-  canRevokeCredit,
-  creditGrantInput,
-  creditRevokeInput,
-} from "./credit-form"
+import { creditGrantInput } from "./credit-form"
 import { Button } from "#orck/admin/components/ui/button"
 import {
   Card,
@@ -104,7 +99,6 @@ function CreditSupport({
   const grantPages = useCursorPages(currency, 25)
   const ledgerPages = useCursorPages(currency, 25)
   const [granting, setGranting] = React.useState(false)
-  const [revokeGrant, setRevokeGrant] = React.useState<CreditGrant | null>(null)
   const grants = useQuery(
     creditQueries.grants(
       merchant,
@@ -212,10 +206,10 @@ function CreditSupport({
                       <AdminMessage id={"Expired"} />
                     </TableHead>
                     <TableHead>
-                      <AdminMessage id={"Revoked"} />
+                      <AdminMessage id={"Refunded"} />
                     </TableHead>
                     <TableHead>
-                      <AdminMessage id={"Refunded"} />
+                      <AdminMessage id={"Refunding"} />
                     </TableHead>
                     <TableHead>
                       <AdminMessage id={"State"} />
@@ -223,7 +217,6 @@ function CreditSupport({
                     <TableHead>
                       <AdminMessage id={"Expires"} />
                     </TableHead>
-                    <TableHead />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -243,8 +236,8 @@ function CreditSupport({
                         grant.remaining_amount,
                         grant.spent_amount,
                         grant.expired_amount,
-                        grant.revoked_amount,
                         grant.refunded_amount,
+                        grant.refunding_amount,
                       ].map((amount, index) => (
                         <TableCell key={index} className="tabular-nums">
                           {formatScaledAmount(amount, grant.currency, units)}
@@ -255,18 +248,6 @@ function CreditSupport({
                         {grant.expires_at
                           ? formatDate(grant.expires_at)
                           : "No expiry"}
-                      </TableCell>
-                      <TableCell>
-                        {canUpdate && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={!canRevokeCredit(grant)}
-                            onClick={() => setRevokeGrant(grant)}
-                          >
-                            <AdminMessage id={"Revoke"} />
-                          </Button>
-                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -347,15 +328,6 @@ function CreditSupport({
           currency={currency}
           decimals={decimals}
           onClose={() => setGranting(false)}
-        />
-      )}
-      {revokeGrant && (
-        <RevokeCreditDialog
-          merchant={merchant}
-          customer={customer}
-          grant={revokeGrant}
-          units={units}
-          onClose={() => setRevokeGrant(null)}
         />
       )}
     </Card>
@@ -479,111 +451,6 @@ function GrantCreditDialog({
             </Button>
             <Button type="submit" disabled={mutation.isPending}>
               {mutation.isPending ? "Granting…" : "Grant credit"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function RevokeCreditDialog({
-  merchant,
-  customer,
-  grant,
-  units,
-  onClose,
-}: {
-  merchant: string
-  customer: string
-  grant: CreditGrant
-  units: UnitScales
-  onClose: () => void
-}) {
-  const { toast, creditMutations } = useAdminServices()
-
-  const { id: adminId } = useAdminUI()
-
-  const client = useQueryClient()
-  const mutation = useMutation(
-    creditMutations.revoke(client, merchant, customer)
-  )
-  const [reason, setReason] = React.useState("")
-  const [error, setError] = React.useState("")
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) onClose()
-      }}
-    >
-      <DialogContent className={DIALOG_FIT}>
-        <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Revoke remaining credit"} />
-          </DialogTitle>
-          <DialogDescription>
-            <AdminMessage id={"Revoke the unspent remainder of"} />{" "}
-            {formatScaledAmount(grant.remaining_amount, grant.currency, units)}
-            <AdminMessage
-              id={
-                ". Active holds may prevent revocation. Payment refunds are managed separately."
-              }
-            />
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            setError("")
-            try {
-              const result = await mutation.mutateAsync(
-                creditRevokeInput(grant, reason)
-              )
-              toast.success(
-                result.replayed
-                  ? "Credit was already revoked"
-                  : `${formatScaledAmount(result.revoked_amount, result.currency, units)} revoked`
-              )
-              onClose()
-            } catch (error) {
-              setError(errorText(error).text)
-            }
-          }}
-        >
-          <div className="grid gap-1">
-            <Label htmlFor={adminId("revoke-reason")}>
-              <AdminMessage id={"Reason"} />
-            </Label>
-            <Input
-              id={adminId("revoke-reason")}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              maxLength={500}
-              autoFocus
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mutation.isPending}
-              onClick={onClose}
-            >
-              <AdminMessage id={"Cancel"} />
-            </Button>
-            <Button
-              type="submit"
-              variant="destructive"
-              disabled={!canRevokeCredit(grant) || mutation.isPending}
-            >
-              {mutation.isPending ? "Revoking…" : "Revoke credit"}
             </Button>
           </DialogFooter>
         </form>

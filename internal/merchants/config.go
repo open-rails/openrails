@@ -70,6 +70,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 		}
 		if row.Kind == models.CustodianPlatform && row.Key == config.PlatformCustodianKey && s.platformVault != nil && row.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
 			scope.Archived = false
+			custodianIDs[config.PlatformCustodianKey] = row.ID
 		}
 		out.custodians = append(out.custodians, scope)
 	}
@@ -87,6 +88,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 			scope.Declared = true
 			scope.Environment = p.Environment
 			scope.Settings, scope.Archived, scope.secrets = p.Settings, p.Archived, normalizedKeys(p.Secrets)
+			scope.TakesNewPayments = p.TakesNewPayments && !p.Archived
 			scope.Revision = doc.Revision
 			if !doc.UpdatedAt.IsZero() {
 				scope.UpdatedAt = doc.UpdatedAt

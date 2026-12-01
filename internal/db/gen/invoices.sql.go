@@ -102,7 +102,7 @@ type CreateInvoiceParams struct {
 	IdempotencyKey       *string
 	RequestDigest        []byte
 	LinesDigest          []byte
-	ExpiresAt            time.Time
+	ExpiresAt            *time.Time
 	Now                  time.Time
 	CustomerType         *string
 	PurchaseNumber       *int32
@@ -259,12 +259,13 @@ func (q *Queries) CreateInvoiceLine(ctx context.Context, arg CreateInvoiceLinePa
 const createRenewalInvoice = `-- name: CreateRenewalInvoice :execrows
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind
+    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, 'subscription',
     'open', 'requires_payment_method', $4::text, $5::bigint,
     $6::uuid, $7::timestamptz, $8::timestamptz,
-    $9::timestamptz, $10::timestamptz, $10::timestamptz, 'renewal'
+    $9::timestamptz, $10::timestamptz, $10::timestamptz, 'renewal',
+    (SELECT s.checkout_invoice_id FROM billing.subscriptions s WHERE s.merchant_id = $1::uuid AND s.id = $6::uuid)
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING
 `
@@ -283,7 +284,7 @@ type CreateRenewalInvoiceParams struct {
 }
 
 // A renewal's invoice, once per subscription and period: zero rows when it
-// exists.
+// exists. It names the checkout that bought its subscription.
 func (q *Queries) CreateRenewalInvoice(ctx context.Context, arg CreateRenewalInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createRenewalInvoice,
 		arg.MerchantID,
@@ -331,42 +332,6 @@ func (q *Queries) DeleteClosedUnpaidInvoices(ctx context.Context, arg DeleteClos
 	return result.RowsAffected(), nil
 }
 
-const enqueueInvoiceHostEvent = `-- name: EnqueueInvoiceHostEvent :execrows
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-VALUES ($1::uuid, $2::text, 'invoice', $3::uuid,
-        $4::bigint, $5::text, $6::timestamptz,
-        $7::jsonb, $8::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueueInvoiceHostEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	InvoiceID  uuid.UUID
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueueInvoiceHostEvent(ctx context.Context, arg EnqueueInvoiceHostEventParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueInvoiceHostEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.InvoiceID,
-		arg.Amount,
-		arg.Currency,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const eraseCustomerInvoiceAttribution = `-- name: EraseCustomerInvoiceAttribution :exec
 UPDATE billing.invoices
 SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL, attribution_term = NULL,
@@ -395,18 +360,20 @@ SELECT
      WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
        AND status = 'complete' AND (origin IN ('customer', 'merchant') OR subscription_bill_kind = 'initial')
        AND currency = ANY($3::text[]))::int AS purchases,
-    EXISTS (SELECT 1 FROM billing.customer_mrr
+    EXISTS (SELECT 1 FROM billing.mrr_movements
             WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-              AND first_active_at IS NOT NULL)::boolean AS had_mrr,
-    EXISTS (SELECT 1 FROM billing.customer_mrr
-            WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-              AND mrr > 0)::boolean AS has_mrr
+              AND occurred_at <= $4::timestamptz)::boolean AS had_mrr,
+    EXISTS (SELECT 1 FROM billing.mrr_movements v
+            WHERE v.merchant_id = $1::uuid AND v.customer_id = $2::uuid
+              AND v.occurred_at <= $4::timestamptz
+            GROUP BY v.currency HAVING sum(v.delta) > 0)::boolean AS has_mrr
 `
 
 type GetCheckoutCustomerParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Money      []string
+	At         time.Time
 }
 
 type GetCheckoutCustomerRow struct {
@@ -417,9 +384,15 @@ type GetCheckoutCustomerRow struct {
 
 // Who a new checkout's customer is: their paid purchases (complete invoices in
 // money, never a merchant's unit, and observed initial enrollments), whether
-// they ever had MRR with the merchant, and whether they have any now.
+// they ever had MRR with the merchant, and whether they have any at at: a
+// currency whose movements by then add up to more than none.
 func (q *Queries) GetCheckoutCustomer(ctx context.Context, arg GetCheckoutCustomerParams) (GetCheckoutCustomerRow, error) {
-	row := q.db.QueryRow(ctx, getCheckoutCustomer, arg.MerchantID, arg.CustomerID, arg.Money)
+	row := q.db.QueryRow(ctx, getCheckoutCustomer,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Money,
+		arg.At,
+	)
 	var i GetCheckoutCustomerRow
 	err := row.Scan(&i.Purchases, &i.HadMrr, &i.HasMrr)
 	return i, err
@@ -965,12 +938,13 @@ func (q *Queries) HandOverOwnershipClaim(ctx context.Context, arg HandOverOwners
 	return result.RowsAffected(), nil
 }
 
-const inheritSubscriptionCheckout = `-- name: InheritSubscriptionCheckout :execrows
+const inheritSubscriptionCheckout = `-- name: InheritSubscriptionCheckout :many
 UPDATE billing.subscriptions s
 SET checkout_invoice_id = p.checkout_invoice_id
 FROM billing.subscriptions p
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_invoice_id IS NULL
   AND p.merchant_id = s.merchant_id AND p.id = $3::uuid AND p.checkout_invoice_id IS NOT NULL
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type InheritSubscriptionCheckoutParams struct {
@@ -981,12 +955,69 @@ type InheritSubscriptionCheckoutParams struct {
 
 // A membership that replaces another (an upgrade, a tier change) keeps the
 // checkout of the one it replaces.
-func (q *Queries) InheritSubscriptionCheckout(ctx context.Context, arg InheritSubscriptionCheckoutParams) (int64, error) {
-	result, err := q.db.Exec(ctx, inheritSubscriptionCheckout, arg.MerchantID, arg.ID, arg.PredecessorID)
+func (q *Queries) InheritSubscriptionCheckout(ctx context.Context, arg InheritSubscriptionCheckoutParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, inheritSubscriptionCheckout, arg.MerchantID, arg.ID, arg.PredecessorID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listExpiredInvoices = `-- name: ListExpiredInvoices :many
@@ -1012,7 +1043,8 @@ type ListExpiredInvoicesRow struct {
 	ExpiresAt time.Time
 }
 
-// A merchant's live invoices past their expiry, in expiry order after a cursor.
+// A merchant's live purchases past their expiry (no other invoice has one), in
+// expiry order after a cursor.
 func (q *Queries) ListExpiredInvoices(ctx context.Context, arg ListExpiredInvoicesParams) ([]ListExpiredInvoicesRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredInvoices,
 		arg.MerchantID,
@@ -1238,41 +1270,46 @@ WHERE o.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR o.customer_id = $2::uuid)
   AND ($3::text IS NULL OR $3::text = CASE
         WHEN o.status = 'open' AND o.collection_owner = 'engine' AND o.expires_at <= $4::timestamptz THEN 'expired' ELSE o.status END)
-  AND ($5::text IS NULL OR o.origin = $5::text)
-  AND ($6::uuid IS NULL OR o.subscription_id = $6::uuid)
-  AND ($7::timestamptz IS NULL OR (o.status = 'open' AND o.due_at < $7::timestamptz))
-  AND ($8::uuid IS NULL OR EXISTS (
+  AND NOT ($5::boolean AND o.origin = 'customer' AND (o.status = 'expired'
+        OR o.status = 'open' AND o.collection_owner = 'engine' AND o.expires_at <= $4::timestamptz))
+  AND ($6::text IS NULL OR o.origin = $6::text)
+  AND ($7::uuid IS NULL OR o.subscription_id = $7::uuid)
+  AND ($8::timestamptz IS NULL OR (o.status = 'open' AND o.due_at < $8::timestamptz))
+  AND ($9::uuid IS NULL OR EXISTS (
         SELECT 1 FROM billing.invoice_lines l
-        WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = $8::uuid))
-  AND ($9::timestamptz IS NULL
-       OR (o.created_at, o.id) < ($9::timestamptz, $10::uuid))
+        WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = $9::uuid))
+  AND ($10::timestamptz IS NULL
+       OR (o.created_at, o.id) < ($10::timestamptz, $11::uuid))
 ORDER BY o.created_at DESC, o.id DESC
-LIMIT $11::int
+LIMIT $12::int
 `
 
 type ListInvoicesPageParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	Status         *string
-	Now            time.Time
-	Origin         *string
-	SubscriptionID *uuid.UUID
-	OverdueAt      *time.Time
-	PriceID        *uuid.UUID
-	AfterCreatedAt *time.Time
-	AfterID        *uuid.UUID
-	RowLimit       int32
+	MerchantID           uuid.UUID
+	CustomerID           *uuid.UUID
+	Status               *string
+	Now                  time.Time
+	OmitExpiredPurchases bool
+	Origin               *string
+	SubscriptionID       *uuid.UUID
+	OverdueAt            *time.Time
+	PriceID              *uuid.UUID
+	AfterCreatedAt       *time.Time
+	AfterID              *uuid.UUID
+	RowLimit             int32
 }
 
 // One page of invoices, newest first; every filter is optional. status reads an
 // open invoice past its expiry as expired; price_id names invoices with a line on
-// that price; overdue_at the open ones due before it.
+// that price; overdue_at the open ones due before it; omit_expired_purchases
+// leaves out a customer's purchases that expired unpaid, never bills.
 func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPageParams) ([]BillingInvoice, error) {
 	rows, err := q.db.Query(ctx, listInvoicesPage,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Status,
 		arg.Now,
+		arg.OmitExpiredPurchases,
 		arg.Origin,
 		arg.SubscriptionID,
 		arg.OverdueAt,
@@ -1911,12 +1948,13 @@ func (q *Queries) SetPaymentSubscription(ctx context.Context, arg SetPaymentSubs
 	return err
 }
 
-const setSubscriptionCheckout = `-- name: SetSubscriptionCheckout :execrows
+const setSubscriptionCheckout = `-- name: SetSubscriptionCheckout :many
 UPDATE billing.subscriptions s
 SET checkout_invoice_id = o.id
 FROM billing.invoices o
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_invoice_id IS NULL
   AND o.merchant_id = s.merchant_id AND o.id = $3::uuid AND o.purchase_number IS NOT NULL
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type SetSubscriptionCheckoutParams struct {
@@ -1927,12 +1965,69 @@ type SetSubscriptionCheckoutParams struct {
 
 // The checkout whose payment created the subscription, kept from the first;
 // nothing when the invoice is not a checkout.
-func (q *Queries) SetSubscriptionCheckout(ctx context.Context, arg SetSubscriptionCheckoutParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setSubscriptionCheckout, arg.MerchantID, arg.ID, arg.InvoiceID)
+func (q *Queries) SetSubscriptionCheckout(ctx context.Context, arg SetSubscriptionCheckoutParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, setSubscriptionCheckout, arg.MerchantID, arg.ID, arg.InvoiceID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const startInvoiceAttempt = `-- name: StartInvoiceAttempt :execrows
@@ -1963,6 +2058,85 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
+UPDATE billing.invoices o
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at
+`
+
+type VoidEndedRenewalInvoicesParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+type VoidEndedRenewalInvoicesRow struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Total      int64
+	Currency   string
+	VoidedAt   *time.Time
+}
+
+// A canceled or deleted subscription's open engine renewal invoices are void
+// (renewals.VoidEnded tells the host of each).
+func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]VoidEndedRenewalInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VoidEndedRenewalInvoicesRow
+	for rows.Next() {
+		var i VoidEndedRenewalInvoicesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.Total,
+			&i.Currency,
+			&i.VoidedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const voidPassedOverRenewals = `-- name: VoidPassedOverRenewals :execrows
+UPDATE billing.invoices
+SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, payment_status = 'requires_payment_method'
+WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
+  AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'
+  AND period_starts_at < $4::timestamptz
+`
+
+type VoidPassedOverRenewalsParams struct {
+	Now            time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Due            time.Time
+}
+
+// A subscription's open renewal bills of cycles before due, which collection
+// passed over unbilled when it resumed after a pause: none is owed.
+func (q *Queries) VoidPassedOverRenewals(ctx context.Context, arg VoidPassedOverRenewalsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, voidPassedOverRenewals,
+		arg.Now,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Due,
 	)
 	if err != nil {
 		return 0, err

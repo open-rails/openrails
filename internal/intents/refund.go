@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -145,7 +146,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if _, err := txDB.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String()); err != nil {
 			return err
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
@@ -157,11 +158,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 			return nil
 		}
 		if p.RevokeAccess {
-			var actor string
-			if intent.Subject != nil {
-				actor = *intent.Subject
-			}
-			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID, actor); err != nil {
+			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
 				return err
 			}
 		}
@@ -191,6 +188,12 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 		metadata["provider_refund_id"] = providerRefundID
 		if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
 			return err
+		}
+		// The engine's charge after a cancel is settled by its refund.
+		if p.RefundReason == billing.RefundChargedAfterCancel {
+			if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, ChargeAfterCancelFindingType, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
+				return err
+			}
 		}
 		if !p.RevokeAccess {
 			return nil
@@ -235,7 +238,7 @@ func (r refundReservations) recoverReceipt(ctx context.Context, intent gen.Billi
 		action := fmt.Sprintf("NMI cannot confirm the refund of %s on payment %s (%s). Nothing is resent, and the amount stays held so it cannot be refunded twice. Find this sale's refunds at NMI: if this refund went through, run `openrails intents resolve --intent %s --receipt <refund transaction id>`; if NMI shows no refund of the sale that OpenRails has not recorded, run `openrails intents resolve --intent %s --not-executed` with --actor and --reason.", moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, intent.ID, intent.ID)
 		wctx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
-		if _, err := r.DB.Gen(wctx).UpsertReconciliationFinding(wctx, gen.UpsertReconciliationFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+		if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 			r.DB.Log.ErrorContext(ctx, "nmi refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
 		}
 		return Ambiguous(reason)
@@ -276,7 +279,7 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 		if err := payments.NewPaymentService(txDB, r.Clock).MarkFailed(ctx, p.ReservationID); err != nil {
 			return err
 		}
-		_, err := txDB.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String()})
+		_, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")
@@ -453,12 +456,9 @@ func (h *NMIRefundHandler) Resolve(ctx context.Context, intent gen.BillingProvid
 	return Succeeded(map[string]any{"provider_refund_id": resolution.ProviderReference}), nil
 }
 
-// StripeRefundHandler executes refunds against Stripe. Effectively-once is
-// double-walled: the ledger dedupes intents AND every create carries the
-// intent's idempotency_key as the Stripe Idempotency-Key header, so even a
-// raced duplicate POST replays the original refund instead of minting a
-// second one. The verifier re-finds refunds via reads (GET /v1/refunds,
-// matched on the metadata mirror of the key).
+// StripeRefundHandler reuses the intent's idempotency key during Stripe's
+// retention window. The verifier finds receipts by the metadata copy of
+// that key and can settle them after the safe replay window closes.
 type StripeRefundHandler struct {
 	refundReservations
 	Config *billing.Config
@@ -487,10 +487,19 @@ func (h *StripeRefundHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return h.checkRelevance(ctx, intent)
 }
 
+func (h *StripeRefundHandler) replaySafe(intent gen.BillingProviderIntent) bool {
+	// Creation precedes the first possible send, so it provides a conservative
+	// bound for both old refunds and those without a provider receipt.
+	return (SubmissionHistory{First: intent.CreatedAt}).StripeReplaySafe(h.Clock.Now())
+}
+
 func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		return Terminal(err.Error())
+	}
+	if intent.Attempts > 1 && !h.replaySafe(intent) {
+		return h.Verify(ctx, intent)
 	}
 	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
@@ -501,12 +510,9 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 		return parkedBeforeEffect(err.Error())
 	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
-		ChargeID: p.ProviderTarget,
-		Amount:   p.AmountCents,
-		Reason:   stripeRefundReason(p),
-		// The Stripe Idempotency-Key IS the intent's identity: any replay of
-		// this intent (lease reclaim, verified-not-executed retry) returns the
-		// original refund.
+		ChargeID:       p.ProviderTarget,
+		Amount:         p.AmountCents,
+		Reason:         stripeRefundReason(p),
 		IdempotencyKey: intent.IdempotencyKey,
 	})
 	if err != nil {
@@ -563,6 +569,9 @@ func (h *StripeRefundHandler) Verify(ctx context.Context, intent gen.BillingProv
 		return Ambiguous("provider read failed: " + err.Error())
 	}
 	if !found {
+		if !h.replaySafe(intent) {
+			return Ambiguous("refund not visible and the safe Stripe replay window has closed")
+		}
 		return Retryable("refund not visible; retry through provider-enforced idempotency key")
 	}
 	if strings.EqualFold(result.Status, "failed") || strings.EqualFold(result.Status, "canceled") {

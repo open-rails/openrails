@@ -7,143 +7,17 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
-const claimConfigFindingRealerts = `-- name: ClaimConfigFindingRealerts :many
+const resolveConfigFinding = `-- name: ResolveConfigFinding :many
+
 UPDATE billing.reconciliation_findings
-SET notified_at = $1::timestamptz, notified_severity = severity, updated_at = now()
-WHERE merchant_id = $2::uuid AND finding_type = $3::text
-  AND psp_id IS NULL AND resolved_at IS NULL AND status = 'requires_review'
-  AND notified_at < $4::timestamptz
-RETURNING id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at
-`
-
-type ClaimConfigFindingRealertsParams struct {
-	Now            time.Time
-	MerchantID     uuid.UUID
-	FindingType    string
-	NotifiedBefore time.Time
-}
-
-// Open configuration findings of the type last notified before
-// notified_before alert again: their notification is re-armed and claimed at
-// now in one statement, so each re-alert is sent once.
-func (q *Queries) ClaimConfigFindingRealerts(ctx context.Context, arg ClaimConfigFindingRealertsParams) ([]BillingReconciliationFinding, error) {
-	rows, err := q.db.Query(ctx, claimConfigFindingRealerts,
-		arg.Now,
-		arg.MerchantID,
-		arg.FindingType,
-		arg.NotifiedBefore,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingReconciliationFinding
-	for rows.Next() {
-		var i BillingReconciliationFinding
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.FindingType,
-			&i.Rail,
-			&i.PspID,
-			&i.SubjectKey,
-			&i.Severity,
-			&i.Status,
-			&i.RecommendedAction,
-			&i.FirstSeenRun,
-			&i.LastSeenRun,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.Resolution,
-			&i.OperatorNotes,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Evidence,
-			&i.ResolvedBy,
-			&i.NotifiedAt,
-			&i.NotifiedSeverity,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.PullID,
-			&i.DismissedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listConfigRealertMerchants = `-- name: ListConfigRealertMerchants :many
-SELECT DISTINCT merchant_id FROM billing.reconciliation_findings
-WHERE finding_type = $1::text AND status = 'requires_review' AND resolved_at IS NULL
-  AND psp_id IS NULL AND notified_at < $2::timestamptz
-ORDER BY merchant_id
-LIMIT $3::int
-`
-
-type ListConfigRealertMerchantsParams struct {
-	FindingType    string
-	NotifiedBefore time.Time
-	MerchantLimit  int32
-}
-
-// CROSS-MERCHANT: merchants holding an open configuration finding of the type
-// last notified before notified_before.
-func (q *Queries) ListConfigRealertMerchants(ctx context.Context, arg ListConfigRealertMerchantsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listConfigRealertMerchants, arg.FindingType, arg.NotifiedBefore, arg.MerchantLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
-			return nil, err
-		}
-		items = append(items, merchant_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const notifyMerchantConfig = `-- name: NotifyMerchantConfig :exec
-
-SELECT pg_notify($1::text, $2::text)
-`
-
-type NotifyMerchantConfigParams struct {
-	Channel string
-	Payload string
-}
-
-// Merchant configuration lives in a file or Vault; these are the Postgres
-// side effects of serving it.
-// Tells every replica to reload one merchant's configuration.
-func (q *Queries) NotifyMerchantConfig(ctx context.Context, arg NotifyMerchantConfigParams) error {
-	_, err := q.db.Exec(ctx, notifyMerchantConfig, arg.Channel, arg.Payload)
-	return err
-}
-
-const resolveConfigFinding = `-- name: ResolveConfigFinding :execrows
-UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND subject_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
+  AND cause_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
+RETURNING id
 `
 
 type ResolveConfigFindingParams struct {
@@ -152,13 +26,28 @@ type ResolveConfigFindingParams struct {
 	SubjectKey  string
 }
 
-// Closes the open configuration finding of a merchant once its cause is gone.
-func (q *Queries) ResolveConfigFinding(ctx context.Context, arg ResolveConfigFindingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveConfigFinding, arg.MerchantID, arg.FindingType, arg.SubjectKey)
+// Merchant configuration lives in a file or Vault; these are the Postgres
+// side effects of serving it.
+// Closes the open configuration finding of a merchant once its cause is gone
+// (a configuration finding's subject is its cause).
+func (q *Queries) ResolveConfigFinding(ctx context.Context, arg ResolveConfigFindingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolveConfigFinding, arg.MerchantID, arg.FindingType, arg.SubjectKey)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const timeZoneKnown = `-- name: TimeZoneKnown :one

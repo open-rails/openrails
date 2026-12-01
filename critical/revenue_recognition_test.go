@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,7 +20,8 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/accesslog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -140,8 +140,8 @@ func TestRevenueRecognition(t *testing.T) {
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
 		team, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-month", UnitAmount: 4_000_000, Currency: "USD",
-			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 5}})
+		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000,
+			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 
 		owned := buy(t, a, provider, "lifetime", []billing.InvoiceLineParams{{PriceID: lifetime}}, 25_000_000)
@@ -186,7 +186,7 @@ func TestRevenueRecognition(t *testing.T) {
 		now := start.Add(time.Hour)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		priceID := priceUUID(t, w, product.ID.UUID())
 		plan := observed.Line{PriceID: &priceID, ProductID: ptr(product.ID.UUID()), Description: "Plan", Quantity: ptr(1), BillingIntervalHours: ptr(720)}
@@ -273,7 +273,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// replayed.
 		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "reconciliation_findings")+" SET status='fixed', resolution='auto_vanished', resolved_at=now() WHERE merchant_id=$1 AND finding_type='books.adjustment.unapplied'", mid)
 		require.NoError(t, err)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -292,8 +292,8 @@ func TestRevenueRecognition(t *testing.T) {
 		a, provider := newPaymentWorld(t, atClock(start))
 		team, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", UnitAmount: 10_000_000, Currency: "USD",
-			BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}})
+		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+			BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		invoice := buy(t, a, provider, "team", []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(1)}}, 10_000_000)
 		sub := *invoice.Lines[0].SubscriptionID
@@ -354,7 +354,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// The rebuild's replay of the invoice posts nothing again.
 		count = scheduleLegCount(t, a.world)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -412,7 +412,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// A payment's applications never exceed what it brought.
 		first := customer.UUID()
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -506,9 +506,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, &june, sched.Next)
 		accessRow := func(set string, args ...any) {
 			t.Helper()
-			_, err := a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2",
-				append([]any{a.alpha.MerchantID().UUID(), access.UUID()}, args...)...)
-			require.NoError(t, err)
+			writeAccess(t, a.world, access.UUID(), set, args...)
 		}
 
 		// Access cut short to 5 June and restored, as a destructive run and its
@@ -526,7 +524,9 @@ func TestRevenueRecognition(t *testing.T) {
 		a.clock.Advance(revoked.Sub(a.clock.Now()))
 		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		require.Equal(t, &revoked, scheduleOfLine(t, a.world, line).EndedAt)
-		fleet := startFleet(t, a.world)
+		// A reinstatement is dated by the pass that takes it back: no pass of
+		// the fleet's own schedule may run between this scenario's steps.
+		fleet := quietFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
 		earned := recognized(sched.ID, line, "recognition", revoked, revoked.Add(-time.Microsecond), 1_500_000)
 		forfeited := recognized(sched.ID, line, "termination", revoked, revoked.Add(-time.Microsecond), 7_500_000)
@@ -551,6 +551,9 @@ func TestRevenueRecognition(t *testing.T) {
 			return glRow{Type: "revenue_recognized", Operation: "reinstatement", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + revoked.Format(time.RFC3339Nano) + "#" + strconv.Itoa(gen),
 				Debit: "one_time_revenue", Amount: 7_500_000, At: at, InvoiceLine: &line, Schedule: &sched.ID}
 		}
+		passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass"))
+		require.NoError(t, err)
+		require.Len(t, passes.Jobs, 5, "only the scenario's five passes ran")
 		require.Equal(t, []glRow{earned, forfeited, reinstated(1, undone.Add(time.Hour)), inGeneration(forfeited, 1), reinstated(2, undone.Add(3*time.Hour)),
 			recognized(sched.ID, line, "recognition", june, june.Add(-time.Microsecond), 4_975_000)}, recognitions(t, a.world, sched.ID))
 		done := scheduleOfLine(t, a.world, line)
@@ -568,8 +571,8 @@ func TestRevenueRecognition(t *testing.T) {
 		})
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", UnitAmount: 10_000_000, Currency: "USD",
-			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
@@ -668,7 +671,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Applied for good with no access granted: a finding, and the audit
 		// names the line.
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -718,11 +721,11 @@ func TestRevenueRecognition(t *testing.T) {
 		w := newWorld(t)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", UnitAmount: 10_000_000, Currency: "USD"})
+		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		plan, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: plan.ID, Key: "plan-month", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: plan.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		psp := railPSP(t, w, "stripe")
 		customer := uuid.New()
@@ -748,7 +751,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// The provider's complete record lacks both charges and the
 		// subscription.
 		since, until := now.Add(-time.Hour), now.Add(time.Hour)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		var pruned reconcile.PruneResult
@@ -766,11 +769,13 @@ func TestRevenueRecognition(t *testing.T) {
 			require.NoError(t, err)
 			return found.Items
 		}
+		// One finding per run and type, each pruned record behind it.
 		payments := findings("books.payment.pruned", "")
-		require.Len(t, payments, 2)
+		require.Len(t, payments, 1)
+		require.ElementsMatch(t, []string{"payment:" + sold.Payment.ID.String(), "payment:" + renewed.Payment.ID.String()}, findingRecords(t, w.alpha, payments[0].ID))
 		subscriptions := findings("books.subscription.pruned", "")
 		require.Len(t, subscriptions, 1)
-		require.Equal(t, "subscription:"+sub.String(), subscriptions[0].SubjectKey)
+		require.Equal(t, []string{"subscription:" + sub.String()}, findingRecords(t, w.alpha, subscriptions[0].ID))
 		require.Len(t, glFor(t, w, "payment", sold.Payment.ID.String()), 2, "the books keep what they booked until a person decides")
 
 		// The prune undone: its findings close.
@@ -779,7 +784,7 @@ func TestRevenueRecognition(t *testing.T) {
 			return err
 		}))
 		require.Empty(t, append(findings("books.payment.pruned", ""), findings("books.subscription.pruned", "")...), "none stays open")
-		require.Len(t, findings("books.payment.pruned", "fixed"), 2)
+		require.Len(t, findings("books.payment.pruned", "fixed"), 1)
 		require.Len(t, findings("books.subscription.pruned", "fixed"), 1)
 	})
 
@@ -789,7 +794,7 @@ func TestRevenueRecognition(t *testing.T) {
 		end, now := start.Add(720*time.Hour), start.Add(time.Hour)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		priceID, productID := priceUUID(t, w, product.ID.UUID()), product.ID.UUID()
 		customer := uuid.New()
@@ -813,24 +818,27 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Nil(t, sched.Next)
 		require.Equal(t, []glRow{{Type: "revenue_recognized", Operation: "termination", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + now.Format(time.RFC3339Nano) + "#0",
 			Debit: "deferred_revenue", Amount: 10_000_000, At: now, InvoiceLine: &sched.InvoiceLine, Schedule: &sched.ID}}, recognitions(t, w, sched.ID))
-		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancellation"})
+		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1, "and the charge is a person's to refund")
 	})
 
-	t.Run("OR-J41-S15/ledger-audit-warns-of-lines-from-before-the-books-and-a-tax-line-and-fails-a-later-unscheduled-line", func(t *testing.T) {
+	t.Run("OR-J41-S15/ledger-audit-fails-unscheduled-revenue-at-any-date-and-keeps-tax-a-warning", func(t *testing.T) {
 		w := newWorld(t)
 		audit := "id:" + w.alpha.MerchantID().String()
 		customer := uuid.New()
-		// An invoice completed two days before the merchant's books started,
-		// from before OpenRails kept them.
-		before := time.Now().Add(-48 * time.Hour)
-		legacy, legacyLine := rawInvoice(t, w, customer, "USD", &before, rawLine{amount: 10_000_000})
+		// The first completed revenue line has no schedule.
+		before := w.clock.Now().Add(-48 * time.Hour)
+		older, olderLine := rawInvoice(t, w, customer, "USD", &before, rawLine{amount: 10_000_000})
+		oldMissing := "unscheduled line: invoice=" + older.String() + " line=" + olderLine.String() + " amount=10.00 USD"
+		output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", audit)
+		require.Error(t, err)
+		require.Contains(t, output, oldMissing)
 
-		// The books start: a provider's sale, its tax unapplied.
+		// The provider's sale schedules revenue and leaves its tax unapplied.
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", UnitAmount: 10_000_000, Currency: "USD"})
+		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		priceID, productID := priceUUID(t, w, product.ID.UUID()), product.ID.UUID()
 		psp := railPSP(t, w, "stripe")
@@ -846,18 +854,13 @@ func TestRevenueRecognition(t *testing.T) {
 		// An invoice priced in the merchant's own unit: the books keep no unit.
 		gems, _ := rawInvoice(t, w, customer, "GEMS", nil, rawLine{amount: 500})
 
-		output := hostCLI(t, w, "ledger-audit", "--merchant", audit)
-		require.Contains(t, output, "Ledger integrity OK")
-		require.Contains(t, output, "unscheduled line: invoice="+legacy.String()+" line="+legacyLine.String()+" amount=10.00 USD completed before the books started, awaiting their rebuild (warning)")
-		require.Contains(t, output, "unapplied adjustment: invoice="+sold.Invoice.ID.String())
-		require.NotContains(t, output, gems.String())
-
-		// A line completed since the books started has no excuse.
 		late, lateLine := rawInvoice(t, w, customer, "USD", nil, rawLine{amount: 7_000_000})
 		output, err = hostCLIResult(t, w, "ledger-audit", "--merchant", audit)
 		require.Error(t, err)
-		require.Contains(t, output, "unscheduled line: invoice="+late.String()+" line="+lateLine.String()+" amount=7.00 USD; ", "a failure, before the warnings")
-		require.Contains(t, output, "completed before the books started")
+		require.Contains(t, output, oldMissing)
+		require.Contains(t, output, "unscheduled line: invoice="+late.String()+" line="+lateLine.String()+" amount=7.00 USD")
+		require.Contains(t, output, "unapplied adjustment: invoice="+sold.Invoice.ID.String())
+		require.NotContains(t, output, gems.String())
 	})
 
 	t.Run("OR-J41-S16/no-payment-is-applied-beyond-what-it-brought-when-its-invoice-is-applied-again", func(t *testing.T) {
@@ -876,7 +879,7 @@ func TestRevenueRecognition(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "invoices")+" SET payment_id=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), invoice, own)
 		require.NoError(t, err)
 		other := rawReceipt(t, a.world, customer, invoice, 15_000_000, now.Add(-time.Hour))
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -915,31 +918,6 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, map[string]int64{own.String(): 5_000_000, late.String(): 12_500_000, other.String(): 12_277_779}, applied)
 		require.EqualValues(t, 2_722_221, unappliedCash(t, a.world, "USD"))
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
-	})
-
-	t.Run("OR-J41-S17/an-imported-purchase-is-applied-over-the-access-its-import-grants", func(t *testing.T) {
-		start := time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC)
-		a, _ := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		paid := start.Add(-240 * time.Hour)
-		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: 9_000_000, PaidAt: paid,
-				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: 9_000_000}}}}})
-		require.NoError(t, err)
-		require.Empty(t, imported.Blocked)
-
-		// Recorded with its pass waiting, then applied again once the import
-		// granted the access: over the window it granted, from when it was paid.
-		schedules := schedulesWhere(t, a.world, "customer_id=$2", customer.UUID())
-		require.Len(t, schedules, 1)
-		require.NotNil(t, schedules[0].ProductAccess)
-		require.Equal(t, revenueSchedule{Method: "ratable", Account: "one_time_revenue", Funded: 9_000_000, Starts: paid, Ends: paid.Add(720 * time.Hour), Through: paid,
-			Next: ptr(time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC))}, schedules[0].terms())
-		require.Zero(t, unappliedCash(t, a.world, "USD"))
-		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.line.unapplied"})
-		require.NoError(t, err)
-		require.Empty(t, found.Items)
 	})
 }
 
@@ -1025,7 +1003,7 @@ func calendarPrice(t *testing.T, a *authorityWorld, key string, amount int64, mo
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: amount, Currency: "USD", BillingIntervalMonths: ptr(months)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(months)}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -1036,7 +1014,7 @@ func oneOffPrice(t *testing.T, a *authorityWorld, key string, amount int64, hour
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: amount, Currency: "USD", AccessDurationHours: hours})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -1252,7 +1230,7 @@ func railPSP(t *testing.T, w *world, rail string) uuid.UUID {
 // leave it: canceled and ended at ended when ended is set.
 func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp uuid.UUID, rail, policy string, start, end time.Time, ended *time.Time) uuid.UUID {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	var id uuid.UUID
@@ -1275,10 +1253,24 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 	return id
 }
 
+// writeAccess sets an access window's columns as a writer with no product
+// path does (a destructive run, its undo): the statement, then what every
+// writer of access records in its transaction.
+func writeAccess(t *testing.T, w *world, access uuid.UUID, set string, args ...any) {
+	t.Helper()
+	mid := w.alpha.MerchantID().UUID()
+	require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
+		if _, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2", append([]any{mid, access}, args...)...); err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, mid, []uuid.UUID{access})
+	}))
+}
+
 // recordBill records a verified provider bill as each rail's observer does.
 func recordBill(t *testing.T, w *world, bill observed.Bill, now time.Time) observed.Result {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	var result observed.Result

@@ -17,6 +17,8 @@ interface RouterValue {
   location: Location
   href(to: string): string
   navigate(to: string | number, options?: NavigateOptions): void
+  // leave opens the host's page at href, outside basePath.
+  leave(href: string): void
   params: Record<string, string>
 }
 const Context = createContext<RouterValue | null>(null)
@@ -46,7 +48,8 @@ export function AdminRouter({
       : pathname.startsWith(base + "/")
         ? pathname.slice(base.length)
         : "/"
-  const [states, setStates] = useState(() => new Map<string, unknown>())
+  // The last navigation's state, for the location it went to.
+  const [last, setLast] = useState<{ target: string; state: unknown }>()
   const href = useCallback(
     (to: string) => {
       if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(to)) return to
@@ -66,7 +69,7 @@ export function AdminRouter({
         window.location.assign(target)
         return
       }
-      setStates((previous) => new Map(previous).set(target, options.state))
+      setLast({ target, state: options.state })
       if (navigation) navigation.navigate(target, { replace: options.replace })
       else {
         window.history[options.replace ? "replaceState" : "pushState"](
@@ -85,14 +88,18 @@ export function AdminRouter({
         pathname: relative,
         search,
         state:
-          states.get(pathname + search) ??
+          (last?.target === pathname + search ? last.state : undefined) ??
           (!navigation ? window.history.state : null),
       },
       href,
       navigate,
+      leave: (target: string) =>
+        navigation
+          ? navigation.navigate(target)
+          : window.location.assign(target),
       params: {},
     }),
-    [relative, pathname, search, href, navigate, navigation, states]
+    [relative, pathname, search, href, navigate, navigation, last]
   )
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
@@ -104,6 +111,7 @@ function useRouter() {
 }
 export const useLocation = () => useRouter().location
 export const useNavigate = () => useRouter().navigate
+export const useLeave = () => useRouter().leave
 export const useParams = <T extends string = string>() =>
   useRouter().params as Partial<Record<T, string>>
 export function useSearchParams() {

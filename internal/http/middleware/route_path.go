@@ -11,6 +11,12 @@ import (
 
 type routePathKey struct{}
 
+// routeSlot is where WithRoutePath leaves the route template for the access
+// log, which wraps the mux and so never sees the route's context.
+type routeSlot struct{ path string }
+
+type routeSlotKey struct{}
+
 // WithRoutePath pins the route catalog's path, without the host's mount
 // prefix, for rate-limit and captcha policy; the request URL is preserved for
 // authentication, sender proofs, and host permission checks. canonicalPath is
@@ -19,6 +25,9 @@ type routePathKey struct{}
 func WithRoutePath(canonicalPath string) HTTPMiddleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if slot, ok := r.Context().Value(routeSlotKey{}).(*routeSlot); ok {
+				slot.path = canonicalPath
+			}
 			ctx := logx.With(r.Context(), "route", canonicalPath, "request_id", httprequest.EnsureRequestID(r))
 			ctx = context.WithValue(ctx, routePathKey{}, canonicalPath)
 			next.ServeHTTP(w, r.WithContext(ctx))
