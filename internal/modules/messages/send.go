@@ -34,9 +34,9 @@ import (
 // or erased is done. Each attempt resolves, in order, whether the merchant's
 // provider writes are readonly, whether the merchant sends its event type,
 // whether the fact's PSP moves real money, the
-// customer's address and the hourly cap; each that stops it is where it
-// ends. Otherwise it renders and sends it. On the last attempt an error
-// fails it, unless a mail outage snoozes it.
+// customer's address and the hourly cap. The cap delays it; other stops
+// settle it. Otherwise it renders and sends it. On the last attempt an error
+// fails it, unless the cap or a mail outage snoozes it.
 func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	q := s.DB.Gen(ctx)
@@ -82,6 +82,9 @@ const maxRecipient = 320
 // outageRetry is how long a send waits out a mail outage. A snooze gives the
 // job its attempt back, so an outage never fails a message.
 const outageRetry = 15 * time.Minute
+
+// capRetry lets counted sends leave the window without consuming an attempt.
+const capRetry = RateWindow / RateCap
 
 // sendFailingAttempts is the attempt from which a failing send raises the
 // send-failing finding: one blip is not an outage.
@@ -261,11 +264,12 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 }
 
 // claim marks the message sending to recipient unless the customer was sent
-// RateCap messages in the last RateWindow; then it is rate_limited, and the
-// merchant has a finding. False when it does not send.
+// RateCap messages in the last RateWindow; then it waits, and the merchant
+// has a finding. False when it does not send.
 func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient string) (bool, error) {
 	now := s.Clock.Now().UTC()
 	claimed := false
+	capped := false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store := db.MessageReceipts(q)
@@ -276,10 +280,7 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient str
 			return err
 		}
 		if result == delivery.Capped {
-			settled, err := store.Settle(ctx, tx, delivery.Settlement{Receipt: m.Receipt, Status: statusRateLimited, Now: now})
-			if err != nil || !settled {
-				return err
-			}
+			capped = true
 			return alerting.RecordMessageRateLimit(ctx, s.DB.NewWithPgxTx(tx), now, alerting.MessageRateLimit{
 				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow,
 			})
@@ -287,6 +288,9 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient str
 		claimed = result == delivery.Claimed
 		return nil
 	})
+	if err == nil && capped {
+		return false, river.JobSnooze(capRetry)
+	}
 	return claimed, err
 }
 

@@ -215,6 +215,8 @@ const (
 	// MessageNoContact: the customer has no address.
 	MessageNoContact MessageStatus = "no_contact"
 	// MessageRateLimited: the customer was sent the hourly cap already.
+	// Retained for consumers reading old rows; no longer written. Messages
+	// past the cap now stay queued until the customer is under the cap.
 	MessageRateLimited MessageStatus = "rate_limited"
 	// MessageFailed: it will not be sent; LastError says why.
 	MessageFailed MessageStatus = "failed"

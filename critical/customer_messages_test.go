@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/riverqueue/river"
@@ -241,6 +242,41 @@ func TestCustomerMessages(t *testing.T) {
 			require.Equal(t, "no_sender", findings.Items[0].SubjectKey)
 		})
 	})
+	t.Run("OR-J39-S34/a-message-past-the-cap-is-sent-once-the-window-passes", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		for i := range 11 {
+			paidExternally(t, a, alice, lines, fmt.Sprintf("delayed-%02d", i))
+		}
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 11)
+		service := embedded.Graph(a.engine).Runtime.Messages
+		for _, m := range log[:10] {
+			require.NoError(t, service.Send(t.Context(), billingfact.SendArgs{
+				MerchantID: a.alpha.MerchantID().UUID(), MessageID: m.ID.UUID(),
+			}, false))
+		}
+		args := billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: log[10].ID.UUID()}
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, service.Send(t.Context(), args, true), &snooze)
+		require.Equal(t, messages.RateWindow/messages.RateCap, snooze.Duration)
+		log, err = customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Equal(t, billing.MessageQueued, log[10].Status)
+		require.Zero(t, log[10].Attempts)
+		require.Len(t, mail.to(a.alice.Email), 10)
+		a.clock.Advance(messages.RateWindow + time.Second)
+		require.NoError(t, service.Send(t.Context(), args, true))
+		log = settledMessages(t, a.world, alice, 11)
+		for _, m := range log {
+			require.Equal(t, billing.MessageSent, m.Status)
+			require.Equal(t, 1, m.Attempts)
+		}
+		require.Len(t, mail.to(a.alice.Email), 11)
+	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
 		merchantID := source.alpha.MerchantID()
@@ -294,7 +330,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Empty(t, mail.all(), "a test PSP's facts send no automatic email")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
 	})
-	t.Run("OR-J39-S05/messages-past-the-hourly-cap-are-rate-limited-with-a-finding", func(t *testing.T) {
+	t.Run("OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -302,13 +338,29 @@ func TestCustomerMessages(t *testing.T) {
 		for i := range 11 {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("capped-%02d", i))
 		}
-		startFleet(t, a.world)
-		log := settledMessages(t, a.world, alice, 11)
+		fleet := startFleet(t, a.world)
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			if err != nil || len(jobs.Jobs) != 1 {
+				return false
+			}
+			log, err := customerMessages(t, a.alpha, alice)
+			sent := 0
+			for _, m := range log {
+				if m.Status == billing.MessageSent {
+					sent++
+				}
+			}
+			return err == nil && sent == 10
+		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits")
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 11)
 		statuses := map[billing.MessageStatus]int{}
 		for _, m := range log {
 			statuses[m.Status]++
 		}
-		require.Equal(t, map[billing.MessageStatus]int{billing.MessageSent: 10, billing.MessageRateLimited: 1}, statuses)
+		require.Equal(t, map[billing.MessageStatus]int{billing.MessageSent: 10, billing.MessageQueued: 1}, statuses)
 		require.Len(t, mail.to(a.alice.Email), 10)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)

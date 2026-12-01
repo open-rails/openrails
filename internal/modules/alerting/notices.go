@@ -186,7 +186,7 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 	customer := billing.CustomerID(limit.CustomerID).String()
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingCustomerMessagesRateLimited, SubjectKey: customer,
-		RecommendedAction: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message was not sent. Find what records so many billing facts for them.",
+		RecommendedAction: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message waits until the customer is under the cap. Find what records so many billing facts for them; a runaway producer grows the backlog.",
 			customer, limit.Cap, limit.Window, limit.EventType),
 		Evidence: map[string]any{"customer_id": customer, "message_id": limit.MessageID.String(), "event_type": limit.EventType,
 			"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)},

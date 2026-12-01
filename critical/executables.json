@@ -1820,7 +1820,7 @@
       "TestCustomerMessages/OR-J39-S04/a-fact-on-a-test-psp-is-test-environment-and-the-fact-is-emitted"
     ],
     "OR-J39-S05": [
-      "TestCustomerMessages/OR-J39-S05/messages-past-the-hourly-cap-are-rate-limited-with-a-finding"
+      "TestCustomerMessages/OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding"
     ],
     "OR-J39-S06": [
       "TestCustomerMessages/OR-J39-S06/erasing-a-customer-erases-its-message-log"
@@ -3301,6 +3301,9 @@
       "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding",
       "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/an-outage-waits",
       "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
+    ],
+    "OR-J39-S34": [
+      "TestCustomerMessages/OR-J39-S34/a-message-past-the-cap-is-sent-once-the-window-passes"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

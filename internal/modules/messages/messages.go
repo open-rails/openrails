@@ -26,7 +26,7 @@ import (
 
 const (
 	// RateCap is how many messages one customer is sent per RateWindow;
-	// more are rate_limited.
+	// more wait until the customer is under the cap.
 	RateCap    = 10
 	RateWindow = time.Hour
 	// TestCap is how many test messages a merchant sends per TestWindow.
@@ -43,7 +43,6 @@ const (
 	statusReadOnly        = string(billing.MessageReadOnly)
 	statusTestEnvironment = string(billing.MessageTestEnvironment)
 	statusNoContact       = string(billing.MessageNoContact)
-	statusRateLimited     = string(billing.MessageRateLimited)
 	statusFailed          = string(billing.MessageFailed)
 )
 

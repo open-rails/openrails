@@ -3280,7 +3280,7 @@
     {
       "id": "OR-J39-S05",
       "journey": "J39",
-      "name": "Past ten messages an hour a customer's message is rate_limited and the merchant has a finding"
+      "name": "A message past the hourly cap waits with a finding"
     },
     {
       "id": "OR-J39-S06",
@@ -5126,6 +5126,11 @@
       "id": "OR-J39-S33",
       "journey": "J39",
       "name": "Mail outages snooze even on the last attempt, raise a finding after three sends and recover; a missing sender fails with a finding"
+    },
+    {
+      "id": "OR-J39-S34",
+      "journey": "J39",
+      "name": "A message past the hourly cap stays queued even on the last attempt and is sent once the window passes"
     },
     {
       "id": "OR-J37-S76",
