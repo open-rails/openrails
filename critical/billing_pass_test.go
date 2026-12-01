@@ -235,6 +235,47 @@ func suspendHeld(w *world) {
 }
 
 func TestBillingPass(t *testing.T) {
+	t.Run("OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld)
+		due := *sub.CurrentPeriodEndsAt
+		customer := sub.CustomerID
+		windows := func(source string) []billing.ProductAccessGrant {
+			page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+			require.NoError(t, err)
+			var out []billing.ProductAccessGrant
+			for _, w := range page.Items {
+				if string(w.SourceType) == source {
+					out = append(out, w)
+				}
+			}
+			return out
+		}
+		// Revoking a window of a subscription that still bills is refused: the
+		// next renewal would grant it again while the customer kept paying.
+		for _, source := range []string{"subscription", "grace"} {
+			ws := windows(source)
+			require.NotEmpty(t, ws, source)
+			status, raw := a.request(t, http.MethodPost, "/v1/admin/product-access/"+ws[0].ID.String()+"/revoke", a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "account under review"})
+			require.Equal(t, http.StatusConflict, status, "%s: %s", source, raw)
+			require.Contains(t, string(raw), `"code":"resource_conflict"`)
+			require.Contains(t, string(raw), sub.ID.String(), "the refusal names the subscription to cancel")
+		}
+		require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "a refused revoke changes nothing")
+
+		// Canceling it with its access revoked ends access and billing at once:
+		// a later pass neither charges it nor grants its grace again.
+		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		require.NoError(t, err)
+		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
+		charges := len(p.effects(t))
+		advanceTo(a.world, due)
+		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 2)
+		require.Len(t, p.effects(t), charges, "a canceled subscription is not charged")
+		for _, w := range windows("grace") {
+			require.NotEqual(t, "active", string(w.Status), "no live grace: %+v", w)
+		}
+		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
+	})
 	t.Run("OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken", func(t *testing.T) {
 		// An hourly member whose held renewal suspends access: the old 6m
 		// allowance ended long before the next hourly pass.
