@@ -5470,7 +5470,7 @@
     {
       "id": "OR-J61-S19",
       "journey": "J61",
-      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+      "name": "A read dates a live import NMI never held by its record: after queued reads and verification its start is when it landed, never empty, while an ended one starts at its book's end"
     },
     {
       "id": "OR-J61-S20",

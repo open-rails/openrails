@@ -918,7 +918,7 @@ func TestImportBook(t *testing.T) {
 		require.False(t, s.Started.After(c.a.clock.Now()), "a future end is no start; NMI's record dates it")
 	})
 
-	t.Run("OR-J61-S19/an-unknown-start-stays-unknown", func(t *testing.T) {
+	t.Run("OR-J61-S19/a-read-dates-an-unknown-start-by-its-record", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// NMI never held either schedule; only Gus's book dates an end.
 		live := claimed{customer: billing.CustomerID(uuid.New()), schedule: "5050505050"}
@@ -928,7 +928,7 @@ func TestImportBook(t *testing.T) {
 			c.subscription(live, "sub-live", nil), c.subscription(gus, "sub-gus", &billing.DeclaredEnd{At: end})}})
 		require.Empty(t, res.Blocked, "both rows land: %v", res.Reasons)
 		require.Len(t, res.Imported, 2, "both unknown schedules are imported")
-		require.Nil(t, c.stored(t, live).Started, "the live book states no start")
+		require.Nil(t, c.stored(t, live).Started, "no read has dated the live row")
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
@@ -939,14 +939,16 @@ func TestImportBook(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, live.customer)
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscription_verifications", "subscription_id = $2 AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1 && c.count(t, "psp_reads", "true") == 0
-		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes without a start")
-		require.Equal(t, "unverified", c.stored(t, live).Status, "provider absence proves no end")
-		require.NotNil(t, c.stored(t, live).Read, "the live row was stamped by a read")
-		require.Nil(t, c.stored(t, live).Started, "no evidence dates the start; the landing time is not a start")
-		s := c.stored(t, gus)
-		require.Equal(t, "canceled", s.Status, "Gus's book still ends him")
-		require.NotNil(t, s.Started, "Gus's end is evidence of his start")
-		require.True(t, end.Equal(*s.Started), "Gus starts at his end, never at landing: got %s, want %s", *s.Started, end)
+		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
+		s := c.stored(t, live)
+		require.Equal(t, "unverified", s.Status, "provider absence proves no end")
+		require.NotNil(t, s.Read, "the live row was stamped by a read")
+		require.NotNil(t, s.Started, "a read that settles a row dates its start")
+		require.WithinDuration(t, c.now, *s.Started, time.Second, "its only evidence is its record: when it landed")
+		g := c.stored(t, gus)
+		require.Equal(t, "canceled", g.Status, "Gus's book still ends him")
+		require.NotNil(t, g.Started, "Gus's end is evidence of his start")
+		require.True(t, end.Equal(*g.Started), "Gus starts at his end, his earliest evidence: got %s, want %s", *g.Started, end)
 	})
 
 	t.Run("OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end", func(t *testing.T) {
