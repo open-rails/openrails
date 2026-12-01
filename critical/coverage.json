@@ -5396,6 +5396,11 @@
       "id": "OR-J15-S31",
       "journey": "J15",
       "name": "The same approval while the merchant is read-only records it and holds the extra charge's refund on the intent ledger; its pending refund keeps the record from being raised again"
+    },
+    {
+      "id": "OR-J15-S32",
+      "journey": "J15",
+      "name": "A CCBill sale of our checkout for a membership the customer already holds lands beside it as CCBill's subscription, an ordinary duplicate record; approving it cancels the sale's subscription through CCBill's cancel and reports its refund refused, to be refunded at CCBill"
     }
   ]
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -69,9 +70,14 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	if err != nil {
 		return fmt.Errorf("read the charges of %s: %w", dupID, err)
 	}
-	var refunds []uuid.UUID
+	// CCBill refunds are made at CCBill: each is reported refused.
+	var refunds, atCCBill []uuid.UUID
 	for _, c := range charges {
-		if c.Amount > c.Returned && models.DerefStr(c.Rail) != string(models.RailCCBill) {
+		switch {
+		case c.Amount <= c.Returned:
+		case models.DerefStr(c.Rail) == string(models.RailCCBill):
+			atCCBill = append(atCCBill, c.ID)
+		default:
 			refunds = append(refunds, c.ID)
 		}
 	}
@@ -125,8 +131,12 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 			result["provider_cancel"] = "queued"
 		}
 	}
-	outcomes := make([]map[string]any, 0, len(refunds))
+	outcomes := make([]map[string]any, 0, len(refunds)+len(atCCBill))
 	defer func() { result["refunds"] = outcomes }()
+	for _, id := range atCCBill {
+		outcomes = append(outcomes, map[string]any{"payment_id": billing.PaymentID(id).String(), "refund": "refused",
+			"error": "refund it at CCBill: " + ccbill.ErrRefundUnsupported.Error()})
+	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
 		refund, status, err := executeAdminRefund(ctx, r, id, request, findingRefundKey(finding.ID, id))

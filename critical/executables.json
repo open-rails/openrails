@@ -3480,6 +3480,9 @@
     ],
     "OR-J15-S31": [
       "TestDuplicateCharges/OR-J15-S31/a-read-only-merchants-approval-holds-the-extra-charges-refund"
+    ],
+    "OR-J15-S32": [
+      "TestCCBillSaleBesideHeldMembership/OR-J15-S32/a-ccbill-sale-for-a-held-membership-lands-beside-it-and-canceling-the-duplicate-leaves-its-refund-to-ccbill"
     ]
   }
 }

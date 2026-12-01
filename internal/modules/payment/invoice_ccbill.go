@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -251,9 +250,10 @@ func (s *InvoiceAttemptService) confirmInvoiceCCBill(ctx context.Context, attemp
 // with its access. A redelivered sale changes nothing. A sale for an invoice
 // another payment completed, or that closed while what it buys is held, is
 // recorded against the invoice and held for refund, with a repair to cancel
-// its subscription at CCBill. One the invoice otherwise no longer takes (the
-// membership held, or contradicting the attempt) answers
-// CCBillSaleUnhonored and writes nothing. An unresolved other payment on the
+// its subscription at CCBill. A sale for a membership the customer already
+// holds lands beside it, CCBill's subscription, a duplicate record to cancel.
+// One contradicting the attempt answers CCBillSaleUnhonored and writes
+// nothing. An unresolved other payment on the
 // invoice answers a retryable error.
 func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, sale payments.CCBillSale) error {
 	if s.invoices == nil {
@@ -349,9 +349,6 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 		}
 		charge.Enrolled = &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}
 		outcome, err := s.invoices.Paid(ctx, d, invoice.ID, charge)
-		if subscriptions.IsMembershipSlotTaken(err) {
-			return unhonored("membership_held", "the customer already holds the membership invoice %s buys", invoice.ID)
-		}
 		if err != nil || outcome != invoices.OutcomeRefunded {
 			return err
 		}
