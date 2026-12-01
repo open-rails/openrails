@@ -12,10 +12,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const listPriceMismatchSubjects = `-- name: ListPriceMismatchSubjects :many
+SELECT subject_key::text FROM billing.reconciliation_findings
+WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
+ORDER BY subject_key
+`
+
+type ListPriceMismatchSubjectsParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+}
+
+// The subjects of the merchant's open price-mismatch findings.
+func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMismatchSubjectsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPriceMismatchSubjects, arg.MerchantID, arg.FindingType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var subject_key string
+		if err := rows.Scan(&subject_key); err != nil {
+			return nil, err
+		}
+		items = append(items, subject_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionTermsAgainstPrice = `-- name: ListSubscriptionTermsAgainstPrice :many
-SELECT s.id, s.psp_id, s.provider_amount, s.provider_currency,
+SELECT s.id, s.psp_id, p.id AS price_id, s.provider_amount, s.provider_currency,
        COALESCE(billing.cadence(s.provider_interval_months, s.provider_interval_hours), '')::text AS provider_cycle,
-       COALESCE(s.quantity, 1)::integer AS quantity, p.public_id AS price, p.amount AS price_amount, p.currency AS price_currency,
+       p.public_id AS price, p.amount AS price_amount, p.currency AS price_currency,
        COALESCE(billing.price_cadence(p), '')::text AS price_cycle, billing.terms_differ(s, p)::boolean AS differs
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
@@ -31,10 +63,10 @@ type ListSubscriptionTermsAgainstPriceParams struct {
 type ListSubscriptionTermsAgainstPriceRow struct {
 	ID               uuid.UUID
 	PspID            uuid.UUID
+	PriceID          uuid.UUID
 	ProviderAmount   *int64
 	ProviderCurrency *string
 	ProviderCycle    string
-	Quantity         int32
 	Price            string
 	PriceAmount      int64
 	PriceCurrency    string
@@ -55,10 +87,10 @@ func (q *Queries) ListSubscriptionTermsAgainstPrice(ctx context.Context, arg Lis
 		if err := rows.Scan(
 			&i.ID,
 			&i.PspID,
+			&i.PriceID,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderCycle,
-			&i.Quantity,
 			&i.Price,
 			&i.PriceAmount,
 			&i.PriceCurrency,
@@ -73,6 +105,47 @@ func (q *Queries) ListSubscriptionTermsAgainstPrice(ctx context.Context, arg Lis
 		return nil, err
 	}
 	return items, nil
+}
+
+const priceTermsMismatch = `-- name: PriceTermsMismatch :one
+SELECT count(*)::bigint AS subscriptions,
+       COALESCE((array_agg(s.id ORDER BY s.id))[1:20], '{}')::uuid[] AS examples,
+       COALESCE(array_agg(DISTINCT s.psp_id), '{}')::uuid[] AS psp_ids
+FROM billing.subscriptions s
+JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
+WHERE s.merchant_id = $1::uuid AND s.price_id = $2::uuid AND s.deleted_at IS NULL AND s.status <> 'canceled'
+  AND s.provider_amount = $3::bigint AND s.provider_currency = $4::text
+  AND billing.cadence(s.provider_interval_months, s.provider_interval_hours) = $5::text
+  AND billing.terms_differ(s, p)
+`
+
+type PriceTermsMismatchParams struct {
+	MerchantID uuid.UUID
+	PriceID    uuid.UUID
+	Amount     int64
+	Currency   string
+	Cycle      string
+}
+
+type PriceTermsMismatchRow struct {
+	Subscriptions int64
+	Examples      []uuid.UUID
+	PspIds        []uuid.UUID
+}
+
+// The live subscriptions of a price its provider bills at the given terms,
+// which differ from it: how many, the first of them and their PSPs.
+func (q *Queries) PriceTermsMismatch(ctx context.Context, arg PriceTermsMismatchParams) (PriceTermsMismatchRow, error) {
+	row := q.db.QueryRow(ctx, priceTermsMismatch,
+		arg.MerchantID,
+		arg.PriceID,
+		arg.Amount,
+		arg.Currency,
+		arg.Cycle,
+	)
+	var i PriceTermsMismatchRow
+	err := row.Scan(&i.Subscriptions, &i.Examples, &i.PspIds)
+	return i, err
 }
 
 const refreshSubscriptionsMRR = `-- name: RefreshSubscriptionsMRR :exec
