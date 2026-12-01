@@ -26,9 +26,9 @@ type gateState struct {
 	outbox UsageOutbox
 	lease  billing.LeaseID
 
-	// vmu guards views, sets and prices. Lock order: mu, vmu, a view.
+	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
 	vmu    sync.RWMutex
-	views  map[viewKey]*custView
+	views  map[billing.CustomerID]*customerViews
 	sets   map[string]*billing.LimitSet
 	prices map[[2]string]*pricing
 
@@ -92,7 +92,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, lease: newLeaseID(),
-		views: map[viewKey]*custView{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
+		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.LeaseID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -134,7 +134,11 @@ func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.LimitS
 	if set == nil {
 		return nil, nil, nil
 	}
-	return set, g.views[viewKey{p.CustomerID, string(p.Currency)}], g.prices[[2]string{string(p.Currency), eventTypeOf(p)}]
+	group := g.views[p.CustomerID]
+	if group == nil {
+		return nil, nil, nil
+	}
+	return set, group.currencies[string(p.Currency)], g.prices[[2]string{string(p.Currency), eventTypeOf(p)}]
 }
 
 // lines are a view's lines a set claims, nil when one is missing.
@@ -195,14 +199,14 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 		if set != nil && v != nil {
 			lines := v.claimed(set)
 			if lines != nil {
-				costs, err := pr.costs(lines, r)
+				costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
 				if err != nil {
 					return nil, err
 				}
 				d := v.decide(*set, costs, now, g.offline())
 				switch d.verdict {
 				case verdictLocal:
-					return g.open(gate, p, v, d.takes, now), nil
+					return g.open(gate, p, v, d.takes, set.SpendRates, now), nil
 				case verdictRefuse:
 					return refusedTicket(gate, p, d.refusal), nil
 				case verdictShort:
@@ -224,10 +228,10 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 }
 
 // open is a locally admitted ticket.
-func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes []take, now time.Time) *Ticket {
+func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes []take, spendRates map[string]float64, now time.Time) *Ticket {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	t := &Ticket{gate: gate, params: p, view: v, takes: takes, admittedAt: now, build: g.builds}
+	t := &Ticket{gate: gate, params: p, view: v, takes: takes, spendRates: spendRates, admittedAt: now, build: g.builds}
 	g.tickets[t] = struct{}{}
 	return t
 }
@@ -300,7 +304,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 	for i, tk := range t.takes {
 		lines[i] = tk.line
 	}
-	costs, err := pr.costs(lines, usageRequest(item))
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates)
 	if err != nil {
 		costs = make([]int64, len(t.takes))
 		for i, tk := range t.takes {
@@ -353,7 +357,7 @@ func (g *gateState) record(ctx context.Context, item billing.LeaseUsage) error {
 	var takes []take
 	if set != nil && v != nil {
 		if lines := v.claimed(set); lines != nil {
-			if costs, err := pr.costs(lines, usageRequest(item)); err == nil {
+			if costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates); err == nil {
 				now := time.Now()
 				v.mu.Lock()
 				for i, l := range lines {
@@ -801,53 +805,50 @@ func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *b
 	g.writing++
 	g.mu.Unlock()
 
-	// Settled usage leaves each view as the view is replaced; a new view is
-	// published once its lines are in, and limit sets after their views.
-	answered := map[viewKey]billing.View{}
-	for _, v := range res.Views {
-		answered[viewKey{v.CustomerID, normalizeCurrency(string(v.Currency))}] = v
+	// A quota may be shared by a view that settled usage and another
+	// currency's answer. Remove the takes before applying any answers so
+	// an answer always replaces the local settlement estimate.
+	type answer struct {
+		view *custView
+		data billing.View
 	}
-	g.vmu.RLock()
-	touched := map[*custView]bool{}
-	for v := range settled {
-		touched[v] = true
-	}
-	fresh := map[viewKey]*custView{}
-	for k := range answered {
-		if v := g.views[k]; v != nil {
-			touched[v] = true
-		} else {
-			fresh[k] = newCustView(k)
-		}
-	}
-	g.vmu.RUnlock()
-	for k, v := range fresh {
-		v.mu.Lock()
-		v.apply(answered[k], sent)
-		v.mu.Unlock()
-	}
-	for v := range touched {
-		v.mu.Lock()
-		view, ok := answered[v.key]
-		for _, e := range settled[v] {
-			for _, t := range e.takes {
-				t.span.unsent = satAdd(t.span.unsent, -t.cost)
-				if !ok {
-					// No new view shows it: the window holds it as the server does.
-					t.span.remaining = satAdd(t.span.remaining, -t.cost)
-				}
-			}
-		}
-		if ok {
-			v.apply(view, sent)
-		}
-		v.mu.Unlock()
+	type update struct {
+		settled []settledItem
+		answers []answer
 	}
 	g.vmu.Lock()
-	for k, v := range fresh {
-		if g.views[k] == nil {
-			g.views[k] = v
+	updates := map[*customerViews]*update{}
+	customerUpdate := func(c *customerViews) *update {
+		if updates[c] == nil {
+			updates[c] = &update{}
 		}
+		return updates[c]
+	}
+	for v, items := range settled {
+		u := customerUpdate(v.customerViews)
+		u.settled = append(u.settled, items...)
+	}
+	for _, data := range res.Views {
+		if g.views[data.CustomerID] == nil {
+			g.views[data.CustomerID] = newCustomerViews()
+		}
+		c := g.views[data.CustomerID]
+		v := c.view(viewKey{data.CustomerID, normalizeCurrency(string(data.Currency))})
+		u := customerUpdate(c)
+		u.answers = append(u.answers, answer{view: v, data: data})
+	}
+	for c, u := range updates {
+		c.mu.Lock()
+		for _, item := range u.settled {
+			for _, t := range item.takes {
+				t.span.unsent = satAdd(t.span.unsent, -t.cost)
+				t.span.remaining = satAdd(t.span.remaining, -t.cost)
+			}
+		}
+		for _, a := range u.answers {
+			a.view.apply(a.data, sent)
+		}
+		c.mu.Unlock()
 	}
 	for _, p := range res.Pricing {
 		g.prices[[2]string{normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p)
@@ -941,28 +942,34 @@ func (g *gateState) evict() {
 	defer g.vmu.Unlock()
 	now := time.Now()
 	type used struct {
-		k viewKey
-		t time.Time
+		view *custView
+		at   time.Time
+	}
+	drop := func(v *custView) {
+		delete(v.currencies, v.key.currency)
+		if len(v.currencies) == 0 {
+			delete(g.views, v.key.customer)
+		}
 	}
 	var all []used
-	for k, v := range g.views {
-		v.mu.Lock()
-		t := v.used
-		busy := v.busyLocked()
-		v.mu.Unlock()
-		if busy {
-			continue
+	for _, c := range g.views {
+		c.mu.Lock()
+		for _, v := range c.currencies {
+			if v.busyLocked() {
+				continue
+			}
+			if !v.used.IsZero() && now.Sub(v.used) > viewKeep {
+				drop(v)
+				continue
+			}
+			all = append(all, used{v, v.used})
 		}
-		if !t.IsZero() && now.Sub(t) > viewKeep {
-			delete(g.views, k)
-			continue
-		}
-		all = append(all, used{k, t})
+		c.mu.Unlock()
 	}
 	if over := len(all) - maxGateViews; over > 0 {
-		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+		sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 		for _, u := range all[:over] {
-			delete(g.views, u.k)
+			drop(u.view)
 		}
 	}
 }
@@ -1288,8 +1295,8 @@ func (g *gateState) closeLease(ctx context.Context) error {
 func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
 	g.vmu.RLock()
 	var views []*custView
-	for k, v := range g.views {
-		if k.customer == customer {
+	if c := g.views[customer]; c != nil {
+		for _, v := range c.currencies {
 			views = append(views, v)
 		}
 	}
@@ -1305,8 +1312,15 @@ func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]
 		return page.Items, nil
 	}
 	var out []billing.CustomerLimit
+	seen := map[[2]string]bool{}
 	for _, v := range views {
-		out = append(out, v.display()...)
+		for _, line := range v.display() {
+			key := [2]string{line.Limit, line.Unit}
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, line)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b billing.CustomerLimit) int {
 		if a.Limit != b.Limit {
