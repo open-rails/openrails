@@ -42,14 +42,15 @@ limits:
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // sessionPlan is tokenPlan with a session of 8 seconds, which ends within
@@ -74,14 +75,15 @@ limits:
     overrun: admit_while_positive
 products:
   pro: {display_name: Pro}
-  chat: {display_name: Chat, prices:
-                               input-tokens:
-                                 kind: metered
-                                 currency: USD
-                                 metered:
-                                   meter: input-tokens
-                                   pricing:
-                                     model: dynamic}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 // tickPlan counts work units toward ten-second windows tiled from the epoch.
@@ -97,14 +99,15 @@ limits:
     reset: {kind: fixed, window_seconds: 10, anchor: subscription}
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // gateWire is a remote gate's transport to OpenRails: it counts lease

@@ -38,14 +38,15 @@ limits:
     overrun: admit_while_positive
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // burstSession counts work units toward a twenty-second session.
@@ -61,14 +62,15 @@ limits:
     reset: {kind: session, window_seconds: 20}
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // minuteQuota counts work units toward one-minute windows on the epoch's
@@ -84,14 +86,15 @@ limits:
     unit: units
     reset: {kind: fixed, window_seconds: 60, anchor: subscription}
 products:
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // lapsePlan counts work units toward a limit of each reset kind a window
@@ -133,14 +136,15 @@ limits:
     reset: {kind: lifetime}
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // sameWindowTrust caps one spend window apart by trust level.

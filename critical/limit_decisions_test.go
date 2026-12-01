@@ -37,14 +37,15 @@ limits:
     overrun: admit_while_positive
 products:
   pro: {display_name: Pro}
-  chat: {display_name: Chat, prices:
-                               input-tokens:
-                                 kind: metered
-                                 currency: USD
-                                 metered:
-                                   meter: input-tokens
-                                   pricing:
-                                     model: dynamic}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 // unitPlan counts work units toward a daily quota that admits only whole
@@ -61,14 +62,15 @@ limits:
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
   plan: {display_name: Plan}
-  metered: {display_name: Metered, prices:
-                                     work:
-                                       kind: metered
-                                       currency: USD
-                                       metered:
-                                         meter: work
-                                         pricing:
-                                           model: dynamic}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // sharedTokenPlan counts only the selected input-token meter.
@@ -85,14 +87,15 @@ limits:
     reset: {kind: lifetime}
 products:
   pro: {display_name: Pro}
-  chat: {display_name: Chat, prices:
-                               input-tokens:
-                                 kind: metered
-                                 currency: USD
-                                 metered:
-                                   meter: input-tokens
-                                   pricing:
-                                     model: dynamic}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 func usageAdmission(customer billing.CustomerID, id, eventType string, dims map[string]int64, meta map[string]any) billing.AdmitParams {
