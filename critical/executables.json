@@ -951,7 +951,8 @@
     "OR-J06-S08": [
       "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write",
       "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/test-account-leaves-test-mode",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode"
+      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode",
+      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-keeps-its-proof-through-a-query-outage"
     ],
     "OR-J06-S09": [
       "TestPSPControls/OR-J06-S09/a-live-stripe-key-of-another-account-is-mismatched-and-never-armed"
@@ -1210,9 +1211,6 @@
     "OR-J26-S61": [
       "TestUsageBillingContracts/OR-J26-S61/a-policys-cap-in-another-currency-binds-no-dollar-money"
     ],
-    "OR-J26-S62": [
-      "TestCreditLotCounters/OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot"
-    ],
     "OR-J26-S63": [
       "TestUsageBillingContracts/OR-J26-S63/a-usage-invoices-period-covers-the-usage-it-bills"
     ],
@@ -1447,6 +1445,9 @@
     "OR-J27-S16": [
       "TestEntitlementReadPlans/OR-J27-S16/exact-checks-and-prefix-pages-stay-on-their-indexes"
     ],
+    "OR-J27-S19": [
+      "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
+    ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
     ],
@@ -1576,6 +1577,18 @@
     ],
     "OR-J29-S37": [
       "TestDueWork/OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck"
+    ],
+    "OR-J29-S75": [
+      "TestDueWork/OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S76": [
+      "TestDueWork/OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S77": [
+      "TestDueWork/OR-J29-S77/a-subscription-end-with-a-missing-notice-is-found-and-told-once"
+    ],
+    "OR-J29-S78": [
+      "TestDueWork/OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale"
     ],
     "OR-J31-S10": [
       "TestBillingArchive/OR-J31-S10/a-restored-solana-pull-runs-at-its-due-time"
@@ -2046,9 +2059,9 @@
       "TestDisputes/OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding"
     ],
     "OR-J46-S18": [
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it",
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/already-refunded",
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/not-refunded"
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding",
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/already-refunded",
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/not-refunded"
     ],
     "OR-J46-S19": [
       "TestDisputes/OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final"
@@ -2064,6 +2077,20 @@
     ],
     "OR-J46-S13": [
       "TestDisputes/OR-J46-S13/the-rollup-equals-its-records-after-a-restore"
+    ],
+    "OR-J46-S22": [
+      "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
+    ],
+    "OR-J46-S23": [
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/exceeds"
+    ],
+    "OR-J46-S24": [
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/afternoon",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/refunded-duplicate",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/two-kept"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
@@ -2566,6 +2593,9 @@
     "OR-J41-S38": [
       "TestRevenueReversals/OR-J41-S38/an-unbooked-money-lots-refund-withdraws-its-units-and-books-its-cash-against-the-payment"
     ],
+    "OR-J41-S39": [
+      "TestRevenueReversals/OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster"
+    ],
     "OR-J04-S80": [
       "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
     ],
@@ -2840,6 +2870,9 @@
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-reserved-then-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled"
     ],
+    "OR-J40-S67": [
+      "TestUsageReceivable/OR-J40-S67/usage-invoices-leave-sub-cent-remainders-owed-for-the-next-invoice"
+    ],
     "OR-J40-S50": [
       "TestBooksMeasures/OR-J40-S50/every-books-measure-answers-from-rollups-and-a-past-value-stays"
     ],
@@ -2895,7 +2928,7 @@
       "TestCheckoutBoundaries/OR-J09-S73/disconnected-client-keeps-the-sale-running"
     ],
     "OR-J09-S74": [
-      "TestCheckoutBoundaries/OR-J09-S74/empty-order-releases-after-a-day-and-expires"
+      "TestCheckoutBoundaries/OR-J09-S74/empty-order-waits-out-a-failed-search-and-expires-after-release"
     ],
     "OR-J09-S75": [
       "TestCheckoutBoundaries/OR-J09-S75/operator-attests-an-empty-order-release"
@@ -2914,6 +2947,12 @@
     ],
     "OR-J09-S80": [
       "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"
+    ],
+    "OR-J09-S81": [
+      "TestCheckoutBoundaries/OR-J09-S81/an-unclear-answer-releases-after-an-hour-and-the-invoice-is-paid-again"
+    ],
+    "OR-J09-S82": [
+      "TestCheckoutBoundaries/OR-J09-S82/an-approved-answer-pays-while-nmi-cannot-be-read-and-its-later-check-raises-a-disagreement"
     ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"

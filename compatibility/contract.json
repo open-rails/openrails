@@ -1896,7 +1896,7 @@
       "type Line struct {\n\tProviderAccessDefault                     bool `json:\"ProviderAccessDefault,omitempty\"`\n\tPriceID, ProductID                        *uuid.UUID\n\tDescription                               string\n\tQuantity                                  *int\n\tUnitAmount, Amount                        int64\n\tSource                                    string\n\tBillingIntervalHours, AccessDurationHours *int\n\tOwnership, ClaimKey                       string\n\tProviderReference                         string\n}"
     ],
     "internal/modules/leases": [
-      "type receipt struct {\n\tFromN    int64          `json:\"from_n\"`\n\tThroughN int64          `json:\"through_n\"`\n\tDigest   string         `json:\"digest\"`\n\tRefused  []refusedEntry `json:\"refused\"`\n}",
+      "type receipt struct {\n\tFromN    int64          `json:\"from_n\"`\n\tThroughN int64          `json:\"through_n\"`\n\tDigests  []string       `json:\"digests\"`\n\tRefused  []refusedEntry `json:\"refused\"`\n}",
       "type refusedEntry struct {\n\tN    int64             `json:\"n\"`\n\tCode billing.ErrorCode `json:\"code\"`\n}"
     ],
     "internal/modules/merchantconfig": [
@@ -5094,7 +5094,6 @@
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
       "uuid": "github.com/google/uuid",
-      "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
       "v5": "github.com/jackc/pgx/v5"
     },
     "internal/reconcile/converge/duplicate_charges.go": {

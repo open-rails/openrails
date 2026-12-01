@@ -149,10 +149,13 @@ Checks:
 - OR-J10-S01 (one debit per key), OR-J10-S03 (key reused for another request), OR-J10-S07 (a merchant invoice's key is unique per merchant, whichever customer), OR-J29-S02 (death after acceptance).
 
 ### 2. Agreement with providers
+
+An approved NMI Direct Post answer (code 100 and a transaction id) is booked from NMI's record when the read confirms the checkout sale, granting access and completing the intent. When NMI's records cannot be read or do not show the sale yet, the answer itself books the sale and grants access; the intent stays open with `answer_check` pending until NMI's record is checked, and the payment takes its card from that read. An answer that does not prove full approval (`amount_authorized` or `partial_payment_balance`) is never booked unread. A record naming another sale, amount or vault, or an order search still empty an hour after submission, raises `life.sale.answer_contradicted` while the invoice stays paid and its access granted.
+
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under
 its order ends it unpaid. An empty order search keeps it `processing` with a
-high `life.sale.unresolved` finding until 24 hours after `submitted_at`, then
+high `life.sale.unresolved` finding until one hour after `submitted_at`, then
 releases it unpaid. A retained payment receipt prevents release. An operator may
 release an empty order earlier with
 `intents resolve --not-executed`, an actor and a reason. Both releases reopen
@@ -160,8 +163,8 @@ the invoice with a processing failure, resolve the unresolved finding and raise
 `life.sale.released_unconfirmed`: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released open invoice expires normally. A terminal released intent stops
-verification and cannot accept a receipt resolution; later money requires
-operator reconciliation and refund of an unhonored charge at NMI. A partial
+verification and cannot accept a receipt resolution; later money is refunded
+in the NMI dashboard, and neither the sale nor its refund is booked. A partial
 approval settles at NMI only in full (`nmi.SettleOnlyInFull`) and never pays the
 invoice. Stripe Checkout settles from `checkout.session.*` webhooks or confirm
 (`confirmInvoiceHosted`). `settle` treats a replayed payment as done; a different
@@ -170,7 +173,7 @@ invoice closed and a lapsed CCBill page's sale completed it or was held on it) i
 recorded and held for refund beside it (`holdBeside`).
 
 Checks:
-- OR-J09-S05 (lost NMI answer) and OR-J09-S06 (partial approval).
+- OR-J09-S05 (lost NMI answer), OR-J09-S06 (partial approval), OR-J09-S81 (one-hour release and repayment), and OR-J09-S82 (approved answer pays through a Query outage and its later check reports disagreement).
 - OR-J28-S04 and OR-J28-S08: duplicate, old and thin Stripe events settle once.
 - OR-J38-S43 (a second payment of a paid invoice), OR-J38-S51 and OR-J38-S52 (a
   second late payment) and OR-J37-S70 (a transfer after expiry): money the invoice

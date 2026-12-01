@@ -1710,7 +1710,7 @@
     {
       "id": "OR-J06-S08",
       "journey": "J06",
-      "name": "A PSP's environment proof expires after an hour and is proven again before the next write; an account that changed environment is refused"
+      "name": "A PSP's environment proof is checked again after an hour; a live proof is kept through an unanswered check and an account that changed environment is refused"
     },
     {
       "id": "OR-J06-S09",
@@ -2418,11 +2418,6 @@
       "name": "A billing policy's outstanding cap and collection threshold bind only money in its policy_currency: a yen policy neither refuses dollar admission nor withholds dollar collection, which follows the dollar collection_threshold"
     },
     {
-      "id": "OR-J26-S62",
-      "journey": "J26",
-      "name": "A usage invoice whose total is not a whole cent is paid by card, and its change is a credit lot bought at face"
-    },
-    {
       "id": "OR-J26-S63",
       "journey": "J26",
       "name": "A usage invoice's period covers the usage it bills, from its pricing period's start to the bill"
@@ -2643,6 +2638,11 @@
       "name": "Exact checks and prefix pages stay on their indexes for a customer holding 10,000 of 40,000 products"
     },
     {
+      "id": "OR-J27-S19",
+      "journey": "J27",
+      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+    },
+    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
@@ -2796,6 +2796,26 @@
       "id": "OR-J29-S37",
       "journey": "J29",
       "name": "A provider operation scheduled ahead is no stuck finding however long ago it was queued; one a day past its attempt, or parked or failing for a day, is"
+    },
+    {
+      "id": "OR-J29-S75",
+      "journey": "J29",
+      "name": "A staff revoke of a customer's last window tells them once at the revoke and files no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S76",
+      "journey": "J29",
+      "name": "A timed grant that lapses is told by the hourly pass as its normal send, with no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S77",
+      "journey": "J29",
+      "name": "A subscription end whose notice went missing is still found and told once by the notify pass"
+    },
+    {
+      "id": "OR-J29-S78",
+      "journey": "J29",
+      "name": "A staff revoke dated ahead is told once by the pass when it takes effect with no missing-notice finding; one dated past the 30-day lookback tells nothing"
     },
     {
       "id": "OR-J18-S06",
@@ -3660,7 +3680,7 @@
     {
       "id": "OR-J46-S18",
       "journey": "J46",
-      "name": "A chargeback of a refunded charge says to contest it"
+      "name": "An NMI chargeback of a refunded charge books nothing and raises no unbooked finding; the customer review advises contesting it citing the refund"
     },
     {
       "id": "OR-J46-S19",
@@ -3676,6 +3696,21 @@
       "id": "OR-J46-S21",
       "journey": "J46",
       "name": "Every notice of an unbookable Stripe chargeback is one finding"
+    },
+    {
+      "id": "OR-J46-S22",
+      "journey": "J46",
+      "name": "One customer's NMI charges book the chargeback against the closest"
+    },
+    {
+      "id": "OR-J46-S23",
+      "journey": "J46",
+      "name": "A CCBill chargeback naming no recorded charge books against the newest charge only when it fits"
+    },
+    {
+      "id": "OR-J46-S24",
+      "journey": "J46",
+      "name": "An NMI chargeback matches its calendar day and a charge it can still reverse"
     },
     {
       "id": "OR-J43-S08",
@@ -3991,6 +4026,11 @@
       "id": "OR-J41-S38",
       "journey": "J41",
       "name": "A refund of a money lot the books never booked withdraws its units to units_refunded at once, records its share, books its cash against the payment and raises books.credit.unbooked"
+    },
+    {
+      "id": "OR-J41-S39",
+      "journey": "J41",
+      "name": "The daily integrity job raises a finding for a payment stored past its poster"
     },
     {
       "id": "OR-J40-S10",
@@ -4400,12 +4440,17 @@
     {
       "id": "OR-J40-S28",
       "journey": "J40",
-      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest, with nothing left unapplied"
+      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once; the reopened owed is billed and collected again, and the dispute won after that is the customer's credit at face, with nothing left unapplied"
     },
     {
       "id": "OR-J40-S29",
       "journey": "J40",
-      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
+      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it"
+    },
+    {
+      "id": "OR-J40-S67",
+      "journey": "J40",
+      "name": "Usage invoices bill whole minor units without a surplus deposit or credit lot; the sub-minor remainder stays pending and owed in both books until the next invoice bills it as usage_remainder"
     },
     {
       "id": "OR-J40-S50",
@@ -4520,7 +4565,7 @@
     {
       "id": "OR-J09-S74",
       "journey": "J09",
-      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or the customer's purchase expires"
+      "name": "An empty NMI order waits through a failed search past one hour and invoice expiry, then releases when the search returns and permits cancellation or expiry"
     },
     {
       "id": "OR-J09-S75",
@@ -4551,6 +4596,16 @@
       "id": "OR-J09-S80",
       "journey": "J09",
       "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
+    },
+    {
+      "id": "OR-J09-S81",
+      "journey": "J09",
+      "name": "An unclear NMI answer releases after one hour with an empty order search and the customer pays the same invoice again with one charge"
+    },
+    {
+      "id": "OR-J09-S82",
+      "journey": "J09",
+      "name": "An approved NMI answer pays and grants access during a Query outage; its later check confirms or raises a disagreement while payment stands"
     },
     {
       "id": "OR-J28-S17",

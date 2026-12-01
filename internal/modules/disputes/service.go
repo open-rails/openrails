@@ -61,8 +61,11 @@ type Report struct {
 	ProviderRef string
 	// Payment is the disputed charge; nil when the report matched none.
 	Payment *models.Payment
-	Kind    billing.DisputeKind
-	Status  billing.DisputeStatus
+	// Customer is whom a report matching no charge names; nil when it names
+	// none. A charge's own customer wins.
+	Customer *uuid.UUID
+	Kind     billing.DisputeKind
+	Status   billing.DisputeStatus
 	// Network is the card network; "" takes the charge's card.
 	Network        billing.CardNetwork
 	ReasonCode     string
@@ -134,6 +137,8 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		}
 		if r.Payment != nil {
 			params.PaymentID, params.CustomerID = &r.Payment.ID, &r.Payment.CustomerID
+		} else {
+			params.CustomerID = r.Customer
 		}
 		if r.Amount > 0 && r.Currency != "" {
 			params.Amount, params.Currency = &r.Amount, &r.Currency
