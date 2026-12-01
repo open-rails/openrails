@@ -2019,7 +2019,7 @@ type BillingSubscription struct {
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	// When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).
+	// When it began: as its provider states it, else the earliest evidence (its period, a charge, its cancel decision, its end). NULL while nothing dates it.
 	StartedAt *time.Time
 	// When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.
 	EndedAt       *time.Time
@@ -2069,7 +2069,7 @@ type BillingSubscription struct {
 	ProviderEndedAt *time.Time
 	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
 	ResumedAt *time.Time
-	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. A book's end of one a read holds live (active, past_due, awaiting_method) is a conflict, not an end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 }
 

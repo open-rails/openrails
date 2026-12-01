@@ -33,10 +33,10 @@ type subFact struct {
 // subscriptions lands the book's subscriptions. A new one lands unverified,
 // awaiting its provider's read, with no start or period, and its member keeps
 // its product until that read decides it (keepAccess); one with an end lands
-// canceled as its source ended it. One already held keeps every fact a
-// read of its provider established: the book fills in an end on a row no
-// read has settled, and why it ended and the customer's feedback where
-// nothing recorded them. A book never ends a row a read found live: that is a
+// canceled as its source ended it, keeping access until a future end. The
+// book fills in an end on any unverified row, read or not, and why it ended
+// and the customer's feedback where nothing recorded them. A book never ends
+// a row a read holds live (active, past_due or awaiting_method): that is a
 // conflict for an operator.
 func (l *landing) subscriptions(ctx context.Context) error {
 	if len(l.book.Subscriptions) == 0 {
@@ -151,10 +151,10 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
 			if sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil {
-				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID})
+				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
 			}
 			l.skipped(l.heldOutcome(f, sub, ""))
-		case sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil:
+		case sub.Status == string(models.StatusUnverified):
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 		case sub.Status == string(models.StatusCanceled):
@@ -172,7 +172,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	if err := l.keepAccess(ctx, unread); err != nil {
 		return err
 	}
-	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
+	if err := l.endUnverified(ctx, ends, endFacts, byID); err != nil {
 		return err
 	}
 	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
@@ -394,7 +394,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		landed[s.ID] = true
 	}
 	var dated, ccbill, pending []uuid.UUID
-	var live []member
+	var kept []member
 	for _, r := range rows {
 		f := facts[r.ID]
 		if !landed[r.ID] {
@@ -403,8 +403,11 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		}
 		if r.Status == string(models.StatusCanceled) {
 			dated = append(dated, r.ID)
+			if f.d.End.At.After(l.now) {
+				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
+			}
 		} else {
-			live = append(live, member{r.ID, r.CustomerID, r.ProductID})
+			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
 		}
 		if r.RailSubscriptionID == nil {
 			// Named by a charge: it holds its access while a read finds its
@@ -421,7 +424,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailSubscriptionID,
 			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead})
 	}
-	if err := l.keepAccess(ctx, live); err != nil {
+	if err := l.keepAccess(ctx, kept); err != nil {
 		return err
 	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
@@ -439,33 +442,46 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 }
 
 // member is a subscription's customer and the product it grants.
-type member struct{ subscription, customer, product uuid.UUID }
+type member struct {
+	subscription, customer, product uuid.UUID
+	until                           *time.Time
+}
 
-// keepAccess opens each live row's product to its member from now, open
-// ended, as renewal grace: unverified keeps access until a read of its
-// provider decides it, whose paid period supersedes the window (as of its
-// start) and whose end revokes it. A row whose window is open keeps it.
+// keepAccess opens each row's product to its member from now as renewal grace:
+// until its book's end, or open-ended until a read of its provider decides it
+// (its paid period supersedes the window from its start; its end revokes it).
+// A row whose window is open keeps it.
 func (l *landing) keepAccess(ctx context.Context, rows []member) error {
 	for _, r := range rows {
 		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
-			NotBefore: &l.now, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String()}); err != nil {
+			NotBefore: &l.now, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String()}); err != nil {
 			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
 		}
 	}
 	return nil
 }
 
-// endAccess ends, from now, the access an unread row kept: its book ended it.
+// endAccess ends, from now, the access the row kept: its book ended it. An
+// end still ahead keeps its product until then; a chargeback also ends a paid
+// period a read recorded.
 func (l *landing) endAccess(ctx context.Context, sub gen.BillingSubscription, end *billing.DeclaredEnd) error {
 	reason := models.AccessRevokeAdmin
+	sources := []models.AccessSourceType{models.AccessSourceGrace}
 	if end.CancelType == billing.CancelTypeChargeback {
 		reason = models.AccessRevokeChargeback
+		sources = append(sources, models.AccessSourceSubscription)
 	}
-	return l.ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, l.now, reason, models.AccessSourceGrace)
+	if err := l.ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, l.now, reason, sources...); err != nil {
+		return err
+	}
+	if end.At.After(l.now) {
+		return l.keepAccess(ctx, []member{{sub.ID, sub.CustomerID, sub.ProductID, &end.At}})
+	}
+	return nil
 }
 
-// endUnread lands an end on rows no read of their provider has settled.
-func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
+// endUnverified lands the book's end on unverified rows, read or not.
+func (l *landing) endUnverified(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -478,7 +494,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 		targets = append(targets, r.ID)
 	}
 	endedRows, err := subscriptionlog.Write(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+		return q.EndUnverifiedSubscriptions(ctx, gen.EndUnverifiedSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	})
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
@@ -493,13 +509,18 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 		f := facts[r.ID]
 		o := l.heldOutcome(f, held[r.ID], "")
 		if ended[r.ID] {
+			pending, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			o.pendingEnd = string(pending)
 			if err := l.endAccess(ctx, held[r.ID], f.d.End); err != nil {
 				return err
 			}
 			l.updated(o)
 			l.reads = append(l.reads, r.ID)
 		} else {
-			o.reason = reason(billing.ImportReasonProviderRead, "a read of its provider settled it first; the book's end was not applied")
+			o.reason = reason(billing.ImportReasonProviderRead, "a read of its provider found it live first; the book's end was not applied")
 			l.skipped(o)
 		}
 	}
@@ -534,6 +555,12 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	for _, c := range changed {
 		ids = append(ids, c.ID)
 		types[c.ID] = models.DerefStr(c.CancelType)
+		sub := held[c.ID]
+		if sub.ProviderReadAt == nil && c.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*c.EndedAt)) {
+			if err := l.endAccess(ctx, sub, facts[c.ID].d.End); err != nil {
+				return err
+			}
+		}
 	}
 	for _, r := range rows {
 		f := facts[r.ID]
