@@ -1005,6 +1005,11 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the read records her sale")
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", sub.ID.UUID()), "the read links the card NMI bills")
 
+		paid, err := c.a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		paymentID := paid.Items[0].ID
+
 		// The book says she left; NMI still runs the schedule, so the book's
 		// end waits for a read to end it.
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
@@ -1025,9 +1030,10 @@ func TestImportBook(t *testing.T) {
 		waitDisputeJobs(t, c.a)
 		subscriptionState(t, c.a, sub.ID, "active")
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the provider still has the schedule")
-		payments, err := c.a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		payment, err := c.a.alpha.GetPayment(t.Context(), paymentID)
 		require.NoError(t, err)
-		require.Len(t, payments.Items, 2, "the sale and its debit are recorded")
+		require.Len(t, payment.Refunds, 1, "the sale and its debit are recorded")
+		require.Equal(t, billing.PaymentChargeback, payment.Refunds[0].Kind)
 
 		// A read lands after it.
 		before := c.stored(t, ann).Read
