@@ -52,33 +52,22 @@ func (n *nmiEnds) card(code string) {
 	n.p.core.EditVault(n.vault, func(v *nmimock.Vault) { v.Card.Decline = code })
 }
 
-// importBob imports bob's weekly NMI schedule on alice's price, paid once
-// now, and returns it and its vault.
+// importBob lands bob's weekly NMI schedule on alice's price, paid once now,
+// as a host's book NMI's read settles, and returns it and its vault.
 func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
 	t.Helper()
 	a, p := n.a, n.p
-	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour)
-	vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "5100"})
-	vault := p.core.Vault(vaultID)
-	scheduleID := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: "legacy-nmi-membership-bob"})
-	initial := p.core.AddScheduleSale(scheduleID, started)
-	require.NoError(t, p.persist(t.Context()))
 	customer := billing.CustomerID(uuid.MustParse(a.bob.ID))
-	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"},
-		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("5100")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "bob-nmi-membership", Customer: customer, Price: *n.sub.PriceID, Rail: "nmi", RailSubscriptionID: scheduleID, StartedAt: started, PaidThrough: &due,
-			PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID},
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
-		Transactions: []billing.DeclaredTransaction{{SourceID: "bob-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
-	}
+	book := billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"}}
+	schedule, _ := nmiMember(t, p, &book, *n.sub.PriceID, customer, "bob-nmi-membership")
 	imported, err := a.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
+	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	require.Contains(t, imported.Imported, "bob-nmi-membership")
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	return &subs.Items[0], vaultID
+	settleImport(t, a.world)
+	sub := onlySubscription(t, a.alpha, customer)
+	require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles bob's schedule")
+	return &sub, p.core.Schedule(schedule).Vault
 }
 
 // rebills counts the subscription's dunning attempts OpenRails admitted.

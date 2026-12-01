@@ -258,9 +258,9 @@ func TestDueWork(t *testing.T) {
 		stripe.RenewSubscription(remote, true)
 		// The book names it and its card; its provider's read states the rest.
 		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
-			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-member", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_member"}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
+			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%+v", res.Reasons)
 		sub := onlySubscription(t, a.alpha, customer)

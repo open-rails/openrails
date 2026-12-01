@@ -1179,19 +1179,6 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
   await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
 })
 
-test("console-marks-figures-resting-on-legacy-records", async ({ page }) => {
-  // Renewals known only from what a legacy book reported, no provider read
-  // confirming them: the figures resting on them say so.
-  await open(page, "/")
-  await expect(
-    page.locator('[data-widget="kpi-first-try-rebill"] [data-reported]')
-  ).toHaveText("Legacy records")
-  await open(page, "/reports")
-  await expect(
-    page.locator('[data-report="monthly-renewals"] [data-reported]')
-  ).toHaveText("Legacy records")
-})
-
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)

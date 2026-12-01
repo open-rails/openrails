@@ -3500,7 +3500,7 @@
     {
       "id": "OR-J53-S32",
       "journey": "J53",
-      "name": "A product sells $10 a month as the merchant's own price and as two CCBill FlexForms on the same terms: one plan, so the overview has no Plans section; a member imported on a FlexForm began on the merchant's plan and holds it (entries and plan holders by plan); a FlexForm at $15 is a second plan and the section shows"
+      "name": "A product sells $10 a month as the merchant's own price and as two CCBill FlexForms on the same terms: one plan, so the overview has no Plans section; a member who joins on a FlexForm begins on the merchant's plan and holds it (entries and plan holders by plan); a FlexForm at $15 is a second plan and the section shows"
     },
     {
       "id": "OR-J53-S40",
@@ -4681,11 +4681,6 @@
       "id": "OR-J38-S64",
       "journey": "J38",
       "name": "The Reports page's Explorer names every measure and dimension plainly (Net cash collected, Monthly recurring revenue (MRR), Cash movement, Product), a closed value in its words (dispute won) and picks a product by its name, never by a typed prod_ id"
-    },
-    {
-      "id": "OR-J38-S65",
-      "journey": "J38",
-      "name": "A weekly NMI member's renewals are known only from what a legacy book reported, unread at NMI: the overview's Renewals paid at the first try tile and the Reports page's Monthly renewals carry the Legacy records mark, saying how many of their renewals rest on legacy records"
     },
     {
       "id": "OR-J24-S76",
