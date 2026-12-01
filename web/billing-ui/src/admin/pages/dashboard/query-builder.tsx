@@ -81,8 +81,9 @@ export function queryOf(
   }
 }
 
-// Option is one filter choice: what it reads as and the values it picks.
-interface Option {
+// FilterOption is one filter choice: what it reads as and the values it
+// picks.
+interface FilterOption {
   label: string
   values: string[]
 }
@@ -243,7 +244,7 @@ export function QueryBuilder({
       : dim === "psp"
         ? pspKey(value)
         : adminText(dimValueLabel(dim, value))
-  const options: Option[] | null = !filterDim
+  const options: FilterOption[] | null = !filterDim
     ? null
     : values
       ? values.map((v) => ({ label: word(filterDim, v), values: [v] }))
