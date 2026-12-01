@@ -345,6 +345,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &method))
 			require.Equal(t, billing.PaymentMethodActive, method.Status)
 			require.Equal(t, "4242", *method.Card.Last4)
+			require.True(t, method.DefaultEligible)
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			require.Equal(t, http.StatusOK, status, string(raw))
 			journal.money(t, 0, 0)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
 			require.Equal(t, 201, status, string(raw))
@@ -400,6 +403,15 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			due := *sub.CurrentPeriodEndsAt
 			_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
 			require.NoError(t, err, "changing new-card custody must preserve existing mandates")
+			status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var methods billing.ListPage[billing.PaymentMethod]
+			require.NoError(t, json.Unmarshal(raw, &methods))
+			require.Len(t, methods.Items, 1)
+			require.False(t, methods.Items[0].DefaultEligible)
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 			a.clock.Advance(due.Sub(a.clock.Now()))
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {

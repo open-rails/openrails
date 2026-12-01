@@ -161,7 +161,7 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 
 	// Local aliases alone cannot authorize erasing provider-only addresses.
 	// NMI's whole-customer DELETE removes every billing/shipping entry.
-	if !shared && (len(customer.Billing) != 1 || pm.RailMethodRef == "" || customer.Billing[0].ID != pm.RailMethodRef) {
+	if !shared && !wholeVaultQualified(customer, pm.RailMethodRef) {
 		return parkedBeforeEffect("native vault contains unqualified billing entries; whole-vault deletion refused")
 	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
@@ -355,6 +355,37 @@ func (h *NMIPaymentMethodDeleteHandler) vaultCustomer(ctx context.Context, clien
 	return &customer, true, nil
 }
 
+// refuseUnqualifiedVault refuses, before anything is admitted or fenced, the
+// removal of a card whose vault NMI reports but OpenRails will not delete
+// whole. A read it cannot make leaves the decision to Execute.
+func (h *NMIPaymentMethodDeleteHandler) refuseUnqualifiedVault(ctx context.Context, pm *models.PaymentMethod) error {
+	vaultID := strings.TrimSpace(pm.RailCustomerRef)
+	if h.Rails == nil || vaultID == "" {
+		return nil
+	}
+	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	if err != nil || client.ReadOnly {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	aliases, err := h.DB.Gen(ctx).CountNativeVaultAliases(ctx, gen.CountNativeVaultAliasesParams{MerchantID: mid.UUID(), PspID: pm.HoldingPSP(), CustomerRef: pm.RailCustomerRef, ExcludeID: pm.ID})
+	if err != nil || aliases > 0 {
+		return err
+	}
+	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
+	if err == nil && present && !wholeVaultQualified(customer, pm.RailMethodRef) {
+		return paymentmethods.ErrPaymentMethodVaultUnqualified
+	}
+	return nil
+}
+
+func wholeVaultQualified(customer *nmi.V5Customer, billingID string) bool {
+	return len(customer.Billing) == 1 && billingID != "" && customer.Billing[0].ID == billingID
+}
+
 func billingEntryPresent(customer *nmi.V5Customer, billingID string) bool {
 	if customer == nil {
 		return false
@@ -469,6 +500,13 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 	}
 	if found && prior.Status == StatusSucceeded {
 		return methodDeleteOutcome(prior), nil
+	}
+	if !found && pm.Custodian == models.CustodianPSP && pm.Rail == "nmi" {
+		if h, ok := t.Runner.Registry.Lookup(TypeNMIPaymentMethodDelete).(*NMIPaymentMethodDeleteHandler); ok {
+			if err := h.refuseUnqualifiedVault(ctx, pm); err != nil {
+				return paymentmethods.PaymentMethodDeleteOutcome{}, err
+			}
+		}
 	}
 	// A staff or host removal is admitted as a command here; a customer's own
 	// is admitted with its operation's record (t.record).

@@ -3059,6 +3059,12 @@
     "OR-J14-S16": [
       "TestProcessRecovery/OR-J14-S16/three-processes-settle-one-nmi-renewal"
     ],
+    "OR-J14-S17": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying"
+    ],
+    "OR-J14-S18": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding"
+    ],
     "OR-J14-S71": [
       "TestNMIEngineRenewalRecovery/OR-J14-S71/merchant-side-refusals-skip-dunning"
     ],
@@ -3533,6 +3539,24 @@
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
+    ],
+    "OR-J12-S75": [
+      "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"
+    ],
+    "OR-J12-S76": [
+      "TestMerchantCardRemoval/OR-J12-S76/a-removal-openrails-cannot-carry-out-is-refused-up-front"
+    ],
+    "OR-J12-S77": [
+      "TestPaymentMethodContracts/OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines"
+    ],
+    "OR-J12-S78": [
+      "TestPaymentMethodContracts/OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal"
+    ],
+    "OR-J12-S79": [
+      "TestNMIRecovery/OR-J12-S79/a-default-change-nmi-never-received-is-retried-not-pinned"
+    ],
+    "OR-J12-S80": [
+      "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
     ]
   }
 }
