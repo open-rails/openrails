@@ -135,27 +135,11 @@ type BillingCreditGrant struct {
 	UnitsCredited int64
 	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
-	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
-	UnitsRefunding int64
-	CreatedAt      time.Time
+	CreatedAt    time.Time
 	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
 	// Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
-}
-
-// How much of a credit lot each refund or chargeback took back (or a won dispute restored), in money and units, fixed when it first settles. Retention: permanent, never pruned.
-type BillingCreditReversalShare struct {
-	MerchantID    uuid.UUID
-	ReversalID    uuid.UUID
-	CreditGrantID uuid.UUID
-	// The reversal whose share this is: the row's own, or the chargeback a recovery restored.
-	OriginID uuid.UUID
-	// The lot's money it took, or restored of origin_id's, in the lot's paid_currency.
-	Cash int64
-	// The lot's units it took, or restored of origin_id's.
-	Units     int64
-	CreatedAt time.Time
 }
 
 // Card vaults a merchant has connected (Basis Theory, Hyperswitch, or its partition of the platform vault), one row per vault account; cards stored there point here. A PSP's settings name one by its key; a card its PSP keeps itself has no row. A vault account belongs to one merchant only, so no merchant can name another's vault and charge its cards; settings and credentials stay in the merchant's configuration.
@@ -1160,16 +1144,18 @@ type BillingPayment struct {
 	// Links a payment to the subscription that generated it (nullable for one-off payments)
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	DiscountCode      *string
-	DiscountReason    *string
-	DiscountMetadata  []byte
-	Metadata          []byte
-	PurchasedAt       time.Time
-	CreatedAt         time.Time
-	CardBrand         *string
-	CardLast4         *string
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
+	// Live units removed when a purchased-credit reversal settled, including zero. A NULL means no credit adjustment has been recorded.
+	CreditAdjustmentUnits *int64
+	DiscountCode          *string
+	DiscountReason        *string
+	DiscountMetadata      []byte
+	Metadata              []byte
+	PurchasedAt           time.Time
+	CreatedAt             time.Time
+	CardBrand             *string
+	CardLast4             *string
+	MerchantID            uuid.UUID
+	CustomerID            uuid.UUID
 	// PSP that took this charge. Set exactly when channel = rail (payments_channel_psp_check).
 	PspID *uuid.UUID
 	// initial|renewal, stamped at write time by the purchase vs rebill paths; NULL = unknown (imported/pre-instrumentation rows).
