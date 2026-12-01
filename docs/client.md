@@ -630,16 +630,20 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
+    product: starter
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
     overrun: admit_while_positive
-    counts: [{meter: work}] # adds quantity × weight ÷ per; both default to 1
   monthly:
+    product: starter
+    capacity: '100000'
+    meter: work
     unit: units
     reset: {kind: billing_period}
-    counts: [{meter: work}]
 products:
-  starter: {display_name: Starter, limits: {hourly: "1000", monthly: "100000"}}
+  starter: {display_name: Starter}
   usage:
     display_name: Usage
     rate_cards: [{meter: work, price: {model: per_unit, currency: USD, per_unit: {unit_amount: "100"}}}]
@@ -726,16 +730,11 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 ## Limits and the Gate
 
-The catalog declares **limits**: what a customer may use per window, in a named
-unit or a currency, apart from what it pays. Products give capacity (in
-`gate-catalog` above, `starter` gives `hourly` and `monthly`); a customer's is the
-sum over its live products, and one with no capacity is not limited. `reset.kind`
-is `fixed`, `billing_period`, `session`, `rolling`, `rate` or `lifetime`;
-`overrun: admit_while_positive` lets the request that crosses the limit finish,
-`require_estimate` admits only an estimate that fits. Late usage settles in full,
-never clamped.
+The catalog declares a product allowance once under `limits`, with `product`, `meter`, `capacity` and `reset`. A named-unit allowance counts its meter's quantity. Its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency allowance names a currency in `unit` and counts the rated amount. Each allowance has a merchant-unique key. Customers with several unrelated products see their respective allowances, and the highest live product tier in a tier group sets that group's allowances.
 
-A named-unit limit counts meters: each of its `counts` (`catalog.LimitCount`) adds an event's quantity × `weight` ÷ `per`, rounded half up, when its meter reads the event and its optional `filter` admits the event's dimensions; `weight` and `per` default to 1, so `counts: [{meter: tokens}]` counts tokens one to one. Several counts weight a mix: `[{meter: input-tokens, per: 1000}, {meter: output-tokens, weight: 4, per: 1000}, {meter: output-tokens, weight: 6, per: 1000, filter: {model: [large]}}]` counts thousands of input tokens, output at four times that and a large model's output at ten. A currency limit counts the rated amount and has no counts; rate cards price money only.
+`reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+
+`ResetCustomerLimit` starts a new counting boundary for the remaining calendar week or month. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another.
 
 Refusals are verdicts, not errors:
 

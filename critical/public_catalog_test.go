@@ -202,7 +202,7 @@ products:
 			require.NoError(t, rows.Err())
 			return out
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"amount":"1 USD"}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"amount":"1 USD"}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"product":"measured","meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
@@ -267,7 +267,7 @@ products:
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
-		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits"} {
+		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_product_limits"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
@@ -284,8 +284,8 @@ products:
 			case "catalog_meters":
 				_, err := a.alphaRemote.SetMeter(t.Context(), "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
-			case "catalog_limits":
-				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+			case "catalog_product_limits":
+				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Product: "measured", Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
 			}
 			require.Equal(t, before, snapshot(name), name)
@@ -578,8 +578,8 @@ products:
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
 			"limits":{
-				"mixed":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Mixed Case"}]},
-				"jobs":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Jobs"}]}
+				"mixed":{"product":"document-meter-card","meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
+				"jobs":{"product":"document-meter-card","meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
 			},
 			"products":{"document-meter-card":{"display_name":"Document meter card","rate_cards":[{"meter":"Mixed Case","price":{"model":"per_unit","currency":"USD","per_unit":{"unit_amount":"1","divide_by":1}}}]}}
 		}`))
@@ -590,7 +590,7 @@ products:
 		for key, meterKey := range map[string]string{"mixed": "Mixed Case", "jobs": "Jobs"} {
 			limit, err := a.alphaRemote.GetLimit(t.Context(), key)
 			require.NoError(t, err)
-			require.Equal(t, []catalog.LimitCount{{Meter: meterKey, Weight: 1, Per: 1}}, limit.Counts)
+			require.Equal(t, ptr(meterKey), limit.Meter)
 		}
 		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
 		require.NoError(t, err)

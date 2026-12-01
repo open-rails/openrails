@@ -353,7 +353,7 @@ func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
 		return p
 	}
 	for k := range f.limits {
-		p.Counts = append(p.Counts, billing.ViewCount{Limit: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum, Weight: 1, Per: 1})
+		p.Counts = append(p.Counts, billing.ViewCount{Limit: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum})
 	}
 	if f.money {
 		p.RateCards = append(p.RateCards, billing.ViewRateCard{Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,

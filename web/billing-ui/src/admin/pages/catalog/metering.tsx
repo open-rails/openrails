@@ -42,6 +42,7 @@ import {
   summarizeRateCard,
 } from "./metering-model"
 import { RateCardEditor } from "./rate-card-editor"
+import { ProductLimits } from "./product-limits"
 
 const PAGE_SIZE = 200
 
@@ -208,6 +209,7 @@ export function CatalogMeteringPage() {
           />
         </>
       )}
+      {state !== "permission" && <ProductLimits writesAllowed={writesAllowed} />}
     </div>
   )
 }

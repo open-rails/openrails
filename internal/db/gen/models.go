@@ -108,24 +108,6 @@ type BillingCatalogFieldOwner struct {
 	SetAt time.Time
 }
 
-// Usage limits the merchant declares: what a limit counts, when it resets and how it admits.
-type BillingCatalogLimit struct {
-	MerchantID uuid.UUID
-	Key        string
-	// A currency unit counts the rated amount.
-	Unit          string
-	ResetKind     string
-	WindowSeconds *int32
-	// What a fixed window tiles from.
-	ResetAnchor *string
-	Overrun     string
-	Revision    int64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	// Each {meter, weight, per, filter} adds quantity × weight ÷ per, rounded half up.
-	Counts []byte
-}
-
 // Billing meter registry. Meters are billed-later usage streams, distinct from usage limits.
 type BillingCatalogMeter struct {
 	MerchantID uuid.UUID
@@ -144,14 +126,21 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// The capacity a product gives a limit in each window. A customer's capacity is the sum over its live products, unless an override replaces it.
+// Usage allowance and window for one product, measured by a meter or rated currency. Retention: state.
 type BillingCatalogProductLimit struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	LimitKey   string
-	Capacity   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	MerchantID    uuid.UUID
+	Key           string
+	ProductID     uuid.UUID
+	MeterKey      *string
+	Unit          string
+	Capacity      int64
+	ResetKind     string
+	WindowSeconds *int32
+	ResetAnchor   *string
+	Overrun       string
+	Revision      int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Rate cards: product usage and flat prices expressed as charge-model JSON. The only metered-pricing engine.
@@ -350,7 +339,7 @@ type BillingCustomerInvoiceProfile struct {
 	UpdatedAt        time.Time
 }
 
-// A customer's own capacity for a limit, in place of the sum its products give; no row inherits that sum.
+// A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
 type BillingCustomerLimitOverride struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -998,12 +987,13 @@ type BillingLedgerUnit struct {
 	CreatedAt  time.Time
 }
 
-// One staff adjustment of a customer's limit window. Retention: rows are deleted 61 days after created_at.
+// One staff adjustment or reset of a customer's limit window. Retention: rows are deleted 61 days after created_at.
 type BillingLimitAdjustment struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	SourceID       string
 	LimitKey       string
+	Kind           string
 	Amount         int64
 	WindowStartsAt time.Time
 	CreatedAt      time.Time

@@ -27,13 +27,14 @@ meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 limits:
   daily:
+    product: basic
+    capacity: '100'
+    meter: tokens
     unit: tokens
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: tokens}]
 products:
   basic:
     display_name: Basic
-    limits: {daily: "100"}
     rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]
 `
 

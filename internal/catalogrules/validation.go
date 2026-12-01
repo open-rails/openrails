@@ -3,7 +3,6 @@ package catalogrules
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/catalog"
@@ -405,32 +404,4 @@ func ValidateRateCard(where string, rc *catalog.RateCard) error {
 		return err
 	}
 	return ValidateUsageAllowance(where, rc.Price, rc.Allowance)
-}
-
-// ValidateLimitCount validates a limit's count of an exact meter key:
-// weight and per default to 1. Meters are checked to exist by the caller.
-func ValidateLimitCount(where string, c *catalog.LimitCount) error {
-	if c.Meter == "" {
-		return fmt.Errorf("%s: a limit's count requires a meter", where)
-	}
-	if err := syntax.ValidateApplicationKey(c.Meter, "meter"); err != nil {
-		return fmt.Errorf("%s: %w", where, err)
-	}
-	if c.Weight < 0 || c.Per < 0 {
-		return fmt.Errorf("%s: weight and per must be positive", where)
-	}
-	c.Weight, c.Per = max(c.Weight, 1), max(c.Per, 1)
-	if c.Filter != nil {
-		if err := ValidateFilter(where, &c.Filter); err != nil {
-			return err
-		}
-		for key, values := range c.Filter {
-			slices.Sort(values)
-			c.Filter[key] = values
-		}
-		if len(c.Filter) == 0 {
-			c.Filter = nil
-		}
-	}
-	return nil
 }

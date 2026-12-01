@@ -36,7 +36,7 @@ func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid
 
 const countMerchantUsageCatalog = `-- name: CountMerchantUsageCatalog :one
 SELECT (SELECT count(*) FROM billing.catalog_meters m WHERE m.merchant_id = $1::uuid)::bigint AS meters,
-       (SELECT count(*) FROM billing.catalog_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
+       (SELECT count(*) FROM billing.catalog_product_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
 `
 
 type CountMerchantUsageCatalogRow struct {
@@ -80,7 +80,7 @@ func (q *Queries) DeleteDormantLimitWindows(ctx context.Context, merchantID uuid
 }
 
 const deleteDormantLimits = `-- name: DeleteDormantLimits :exec
-DELETE FROM billing.catalog_limits WHERE merchant_id = $1::uuid
+DELETE FROM billing.catalog_product_limits WHERE merchant_id = $1::uuid
 `
 
 func (q *Queries) DeleteDormantLimits(ctx context.Context, merchantID uuid.UUID) error {
@@ -94,15 +94,6 @@ DELETE FROM billing.catalog_meters WHERE merchant_id = $1::uuid
 
 func (q *Queries) DeleteDormantMeters(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteDormantMeters, merchantID)
-	return err
-}
-
-const deleteDormantProductLimits = `-- name: DeleteDormantProductLimits :exec
-DELETE FROM billing.catalog_product_limits WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantProductLimits(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantProductLimits, merchantID)
 	return err
 }
 
@@ -121,7 +112,7 @@ func (q *Queries) DeleteDormantRateCards(ctx context.Context, merchantID uuid.UU
 const deleteDormantUsageOwners = `-- name: DeleteDormantUsageOwners :exec
 DELETE FROM billing.catalog_field_owners
 WHERE merchant_id = $1::uuid
-  AND (object IN ('meter', 'limit') OR (object = 'product' AND field IN ('rate_cards', 'limits')))
+  AND (object IN ('meter', 'limit') OR (object = 'product' AND field = 'rate_cards'))
 `
 
 func (q *Queries) DeleteDormantUsageOwners(ctx context.Context, merchantID uuid.UUID) error {
@@ -133,9 +124,8 @@ const listUsageCatalogObjects = `-- name: ListUsageCatalogObjects :many
 SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
-    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
+    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_product_limits
     UNION ALL SELECT merchant_id, 'rate_cards'::text FROM billing.catalog_rate_cards
-    UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
 ) o
 GROUP BY o.merchant_id, o.kind
 ORDER BY o.merchant_id, o.kind

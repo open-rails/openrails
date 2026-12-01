@@ -15,7 +15,6 @@ var ownedTables = []string{
 	"carts",
 	"catalog_applications",
 	"catalog_field_owners",
-	"catalog_limits",
 	"catalog_meters",
 	"catalog_product_limits",
 	"catalog_rate_cards",

@@ -1540,7 +1540,7 @@
     {
       "id": "OR-J23-S08",
       "journey": "J23",
-      "name": "A customer is subject only to the limits a live product or override gives it capacity in, and its capacity is their sum"
+      "name": "Each live product gives its own allowance and losing the product ends that allowance"
     },
     {
       "id": "OR-J23-S09",
@@ -1625,7 +1625,7 @@
     {
       "id": "OR-J23-S35",
       "journey": "J23",
-      "name": "A limit counting two meters by weight (output four times input, a large model's output six more) admits and refuses at the weighted total, and settles each count rounded half up"
+      "name": "A product quota and the Go SDK count only its selected meter"
     },
     {
       "id": "OR-J23-S36",
@@ -5426,6 +5426,11 @@
       "id": "OR-J38-S122",
       "journey": "J38",
       "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"
+    },
+    {
+      "id": "OR-J23-S51",
+      "journey": "J23",
+      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
     }
   ]
 }

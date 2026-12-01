@@ -258,10 +258,6 @@ type ViewCount struct {
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
-	GroupBy       map[string]string   `json:"group_by"`
-	Filter        map[string][]string `json:"filter"`
-	Weight        int64               `json:"weight"`
-	Per           int64               `json:"per"`
 }
 
 // ViewRateCard is a meter as the catalog declares it and the money rate

@@ -176,10 +176,6 @@ type ApplyProduct struct {
 	// price of the product, ours or a provider's.
 	ProviderPrices map[string]ApplyProviderPrice `json:"provider_prices,omitempty"`
 	RateCards      Field[[]RateCard]             `json:"rate_cards,omitzero"`
-	// Limits is the capacity the product gives each limit it names, per
-	// window; a customer's capacity is the sum over its live products. It
-	// replaces the product's whole set; {} gives none.
-	Limits Field[map[string]Capacity] `json:"limits,omitzero"`
 }
 
 // ApplyPrice declares the price its map key names: OpenRails vaults the card
@@ -244,10 +240,7 @@ func (a Application) Validate() error {
 		if len(p.DisplayName.Value) > 1024 || len(p.Description.Value) > 16384 {
 			return fmt.Errorf("product %q: text exceeds catalog limit", key)
 		}
-		if err := validateProductLimits(p.Limits); err != nil {
-			return fmt.Errorf("product %q: %w", key, err)
-		}
-		count += len(p.Prices) + len(p.ProviderPrices) + len(p.RateCards.Value) + len(p.Limits.Value)
+		count += len(p.Prices) + len(p.ProviderPrices) + len(p.RateCards.Value)
 		for _, priceKey := range slices.Sorted(maps.Keys(p.ProviderPrices)) {
 			if err := syntax.ValidateApplicationKey(priceKey, "provider price"); err != nil {
 				return fmt.Errorf("product %q: %w", key, err)
@@ -314,7 +307,6 @@ func (a Application) Validate() error {
 		if err := limit.validate(); err != nil {
 			return fmt.Errorf("limit %q: %w", key, err)
 		}
-		count += len(limit.Counts.Value)
 	}
 	if count > MaxApplicationItems {
 		return fmt.Errorf("catalog application exceeds %d items", MaxApplicationItems)

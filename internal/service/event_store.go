@@ -36,9 +36,6 @@ func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
 		p := app.Products[key]
-		if p.Limits.Set && len(p.Limits.Value) > 0 {
-			paths = append(paths, "products."+key+".limits")
-		}
 		if p.RateCards.Set && len(p.RateCards.Value) > 0 {
 			paths = append(paths, "products."+key+".rate_cards")
 		}
@@ -92,7 +89,7 @@ func (s *Service) removeDormantUsage(ctx context.Context) error {
 	}
 	q := s.catalogDatabase().Gen(ctx)
 	id := mid.UUID()
-	for _, remove := range []func(context.Context, uuid.UUID) error{q.DeleteDormantRateCards, q.DeleteDormantProductLimits, q.DeleteDormantLimitOverrides,
+	for _, remove := range []func(context.Context, uuid.UUID) error{q.DeleteDormantRateCards, q.DeleteDormantLimitOverrides,
 		q.DeleteDormantLimitAdjustments, q.DeleteDormantLimitWindows, q.DeleteDormantLimits, q.DeleteDormantMeters, q.DeleteDormantUsageOwners} {
 		if err := remove(ctx, id); err != nil {
 			return err

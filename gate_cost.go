@@ -50,11 +50,8 @@ func newPricing(v billing.ViewPricing) *pricing {
 		return m
 	}
 	for _, c := range v.Counts {
-		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, c.GroupBy)
-		def := p.units[c.Limit]
-		def.Key = c.Limit
-		def.Counts = append(def.Counts, catalog.LimitCount{Meter: c.Meter, Weight: c.Weight, Per: c.Per, Filter: c.Filter})
-		p.units[c.Limit] = def
+		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, nil)
+		p.units[c.Limit] = limits.Definition{Key: c.Limit, Meter: c.Meter}
 	}
 	for _, rc := range v.RateCards {
 		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.GroupBy)

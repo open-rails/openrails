@@ -18,9 +18,8 @@ SELECT e.store_id FROM billing.event_store e WHERE e.singleton AND NOT EXISTS (S
 SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
-    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
+    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_product_limits
     UNION ALL SELECT merchant_id, 'rate_cards'::text FROM billing.catalog_rate_cards
-    UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
 ) o
 GROUP BY o.merchant_id, o.kind
 ORDER BY o.merchant_id, o.kind;
@@ -39,9 +38,6 @@ UPDATE billing.event_store SET store_id = sqlc.arg(store_id)::uuid, attached_at 
 -- name: DeleteDormantRateCards :exec
 DELETE FROM billing.catalog_rate_cards WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
--- name: DeleteDormantProductLimits :exec
-DELETE FROM billing.catalog_product_limits WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
-
 -- name: DeleteDormantLimitOverrides :exec
 DELETE FROM billing.customer_limit_overrides WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
@@ -52,7 +48,7 @@ DELETE FROM billing.limit_adjustments WHERE merchant_id = sqlc.arg(merchant_id):
 DELETE FROM billing.limit_windows WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: DeleteDormantLimits :exec
-DELETE FROM billing.catalog_limits WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+DELETE FROM billing.catalog_product_limits WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: DeleteDormantMeters :exec
 DELETE FROM billing.catalog_meters WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
@@ -60,9 +56,9 @@ DELETE FROM billing.catalog_meters WHERE merchant_id = sqlc.arg(merchant_id)::uu
 -- name: DeleteDormantUsageOwners :exec
 DELETE FROM billing.catalog_field_owners
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (object IN ('meter', 'limit') OR (object = 'product' AND field IN ('rate_cards', 'limits')));
+  AND (object IN ('meter', 'limit') OR (object = 'product' AND field = 'rate_cards'));
 
 -- name: CountMerchantUsageCatalog :one
 -- One merchant's dormant usage catalog.
 SELECT (SELECT count(*) FROM billing.catalog_meters m WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid)::bigint AS meters,
-       (SELECT count(*) FROM billing.catalog_limits l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid)::bigint AS limits;
+       (SELECT count(*) FROM billing.catalog_product_limits l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid)::bigint AS limits;
