@@ -72,12 +72,13 @@ func TestDeclineCauses(t *testing.T) {
 	})
 	t.Run("OR-J45-S10/the-system-errors-finding-counts-the-rails-own-errors-not-the-issuers", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, code, issuer string
-			raised             bool
+			name, code, issuer, owner string
+			cycle, raised             bool
 		}{
 			// NMI's 200 behind which the issuer's own system failed (96).
-			{"an-issuers-malfunction-is-not-ours", "200", "96", false},
-			{"a-processor-error-is", "400", "", true},
+			{"an-issuers-malfunction-is-not-ours", "200", "96", "none", false, false},
+			{"a-processor-error-is", "400", "", "none", false, true},
+			{"a-provider-owned-renewal-refusal-is-not-an-engine-error", "440", "", "provider", true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, _ := newNMIWorld(t)
@@ -87,18 +88,41 @@ func TestDeclineCauses(t *testing.T) {
 				merchant, customer := a.alpha.MerchantID().UUID(), uuid.New()
 				_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" (id, merchant_id) VALUES ($1, $2)", customer, merchant)
 				require.NoError(t, err)
+				kind, entry := "initial", "new"
+				var cycle, subscription *uuid.UUID
+				if tc.cycle {
+					kind, entry = "dunning_retry", "saved"
+					product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership"})
+					require.NoError(t, err)
+					subscription = ptr(uuid.New())
+					_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
+						` (id, merchant_id, customer_id, product_id, psp_id, rail, collection_policy, status, started_at)
+						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', 'active', $6)`,
+						subscription, merchant, customer, product.ID.UUID(), psps.Items[0].ID.UUID(), a.clock.Now().Add(-24*time.Hour))
+					require.NoError(t, err)
+					cycle = ptr(uuid.New())
+					_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "rebill_cycles"}.Sanitize()+
+						` (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
+						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', $6, 1000000, 'USD')`,
+						cycle, merchant, subscription, customer, psps.Items[0].ID.UUID(), a.clock.Now().Add(-10*time.Minute))
+					require.NoError(t, err)
+				}
 				attempt := func(outcome, cause, reason, action, code, issuer string) {
 					t.Helper()
 					_, err := a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+
-						` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, issuer_code, amount, currency, attempted_at, step)
-						VALUES ($1, $2, $3, 'nmi', 'initial', 'none', 'new', 'openrails', 'response', $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), 1000000, 'USD', $10, '')`,
-						merchant, customer, psps.Items[0].ID.UUID(), outcome, cause, reason, action, code, issuer, a.clock.Now().Add(-10*time.Minute))
+						` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, issuer_code, amount, currency, attempted_at, step, cycle_id, subscription_id)
+						VALUES ($1, $2, $3, 'nmi', $11, $12, $13, 'openrails', 'response', $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), 1000000, 'USD', $10, '', $14, $15)`,
+						merchant, customer, psps.Items[0].ID.UUID(), outcome, cause, reason, action, code, issuer, a.clock.Now().Add(-10*time.Minute), kind, tc.owner, entry, cycle, subscription)
 					require.NoError(t, err)
 				}
-				for range 19 {
-					attempt("approved", "", "", "", "100", "00")
+				if tc.cycle {
+					attempt("refused", "merchant", "invalid_request", "retry", tc.code, tc.issuer)
+				} else {
+					for range 19 {
+						attempt("approved", "", "", "", "100", "00")
+					}
+					attempt("error", "processing", "processing_error", "retry", tc.code, tc.issuer)
 				}
-				attempt("error", "processing", "processing_error", "retry", tc.code, tc.issuer)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -110,7 +134,7 @@ func TestDeclineCauses(t *testing.T) {
 					require.Len(t, found.Items, 1, "one error in twenty attempts is past 2%")
 					return
 				}
-				require.Empty(t, found.Items, "the issuer's failure is not ours")
+				require.Empty(t, found.Items, "this attempt must not raise a system-error finding")
 			})
 		}
 	})

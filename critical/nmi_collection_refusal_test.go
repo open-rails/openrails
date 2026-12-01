@@ -144,20 +144,14 @@ func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 
 func TestNMIEngineRenewalRecovery(t *testing.T) {
 	t.Run("OR-J14-S08/gateway-refusals-settle-through-dunning", func(t *testing.T) {
-		for _, code := range []int{300, 410, 411, 440, 441, 460, 461} {
+		for _, code := range []int{300, 461} {
 			t.Run(fmt.Sprint(code), func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
 				p.core.SetDecline("4242", fmt.Sprint(code))
-				reference := ""
 				calls := 0
 				p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
 					calls++
-					if code == 410 {
-						response := serve()
-						require.NoError(t, response.Body.Close())
-						reference = p.core.LastDecline().TransactionID
-					}
-					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf("response=3&response_code=%d&transactionid=%s&responsetext=Invalid+Customer+Vault+Id", code, reference)))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf("response=3&response_code=%d&responsetext=Invalid+Customer+Vault+Id", code)))}, nil
 				})
 				row := executeEngineRenewal(t, a, sub)
 				require.Equal(t, intents.StatusFailedTerminal, row.Status)
@@ -166,7 +160,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, code, refusal.ResponseCode)
-				require.Equal(t, reference, refusal.Reference)
+				require.Empty(t, refusal.Reference)
 				require.Empty(t, refusal.Issuer.IssuerCode)
 				state := "past_due"
 				if code == 461 {
@@ -182,14 +176,69 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Empty(t, findings.Items)
 				require.Equal(t, 1, calls)
 				p.money(t, 1, 1000)
-				if code != 410 {
+			})
+		}
+	})
+	t.Run("OR-J14-S71/merchant-side-refusals-skip-dunning", func(t *testing.T) {
+		for _, code := range []int{410, 411, 440, 441, 460} {
+			t.Run(fmt.Sprint(code), func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				p.core.SetDecline("4242", fmt.Sprint(code))
+				p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf("response=3&response_code=%d&responsetext=Merchant+request+refused", code)))}, nil
+				})
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusFailedTerminal, row.Status)
+				require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+				refusal, found, err := intents.LoadRecurringDecline(row)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, code, refusal.ResponseCode)
+				current := subscriptionState(t, a, sub.ID, "active")
+				require.Nil(t, current.Dunning)
+				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+				require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+				p.money(t, 1, 1000)
+
+				// Include the refusal in the health pass's half-open window.
+				a.clock.Advance(time.Second)
+				fleet := hostFleet(t, a.world)
+				fleet.PeriodicJobs().Clear()
+				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, fleet.Start(t.Context()))
+				runRegistered(t, fleet, "openrails.merchant_health", 1)
+				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
+				require.NoError(t, err)
+				require.Len(t, findings.Items, 1)
+				severity, evidenceKey := "high", "renewal_refusal_codes"
+				if code == 410 || code == 411 {
+					severity, evidenceKey = "critical", "credential_codes"
+				}
+				require.Equal(t, severity, findings.Items[0].Severity)
+				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
+				require.EqualValues(t, 180, findings.Items[0].Evidence["local"].(map[string]any)["window_minutes"])
+				a.clock.Advance(time.Hour)
+				runRegistered(t, fleet, "openrails.merchant_health", 1)
+				findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
+				require.NoError(t, err)
+				require.Len(t, findings.Items, 1, "the refusal stays open between hourly retries")
+				require.Equal(t, severity, findings.Items[0].Severity)
+				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
+				require.Contains(t, *findings.Items[0].RecommendedAction, "in the last 3 hours")
+				require.NoError(t, fleet.StopAndCancel(t.Context()))
+
+				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+				current = subscriptionState(t, a, sub.ID, "active")
+				require.Nil(t, current.Dunning)
+				require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+				if code != 411 && code != 440 {
 					return
 				}
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
 				p.core.SetDecline("4242", "")
 				p.core.ClearIntercepts()
-				advanceTo(a.world, *current.Dunning.NextRetryAt)
 				rt := embedded.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
@@ -205,10 +254,229 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 1, next.Attempt)
 				require.Equal(t, accepted.OrderReference, next.OrderReference)
-				require.Len(t, p.core.Attempts(), 3)
+				current = subscriptionState(t, a, sub.ID, "active")
+				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+				require.True(t, current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt))
+				require.Nil(t, current.Dunning)
 				p.money(t, 2, 2000)
 			})
 		}
+		t.Run("past-due-retry-410", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			p.core.SetDecline("4242", "202")
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			current := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, current.Dunning)
+			require.Equal(t, 1, current.Dunning.Attempts)
+			require.NotNil(t, current.Dunning.LastFailureReason)
+			reason := *current.Dunning.LastFailureReason
+			require.True(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+			notices := troubleNotices(t, a.world, []billing.CustomerID{sub.CustomerID})
+			p.core.SetDecline("4242", "")
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=410&responsetext=Invalid+merchant+configuration"))}, nil
+			})
+			require.NotNil(t, current.Dunning.NextRetryAt)
+			advanceTo(a.world, *current.Dunning.NextRetryAt)
+			rt := embedded.Graph(a.engine).Runtime
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+				var err error
+				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				if err != nil {
+					return err
+				}
+				row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+				return err
+			}))
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+			refusal, found, err := intents.LoadRecurringDecline(row)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, 410, refusal.ResponseCode)
+			attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"dunning_retry"}})
+			require.NoError(t, err)
+			require.Len(t, attempts.Items, 1)
+			require.Equal(t, "410", attempts.Items[0].ResponseCode)
+			current = subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, current.Dunning)
+			require.Equal(t, 1, current.Dunning.Attempts)
+			require.NotNil(t, current.Dunning.LastFailureReason)
+			require.Equal(t, reason, *current.Dunning.LastFailureReason)
+			require.Equal(t, notices, troubleNotices(t, a.world, []billing.CustomerID{sub.CustomerID}))
+		})
+		t.Run("customer-retry-440", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			p.core.SetDecline("4242", "202")
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			current := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, current.Dunning)
+			require.Equal(t, 1, current.Dunning.Attempts)
+			invoice := myRenewalInvoice(t, a, sub.ID)
+			p.core.SetDecline("4242", "")
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=440&responsetext=Invalid+transaction+information"))}, nil
+			})
+			payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "customer-retry-440")
+			attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
+			require.NoError(t, err)
+			require.Len(t, attempts.Items, 1)
+			require.Equal(t, "customer_retry", attempts.Items[0].Kind)
+			require.Equal(t, "440", attempts.Items[0].ResponseCode)
+			current = subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, current.Dunning)
+			require.Equal(t, 1, current.Dunning.Attempts)
+
+			a.clock.Advance(time.Second)
+			fleet := hostFleet(t, a.world)
+			fleet.PeriodicJobs().Clear()
+			require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+			require.NoError(t, fleet.Start(t.Context()))
+			runRegistered(t, fleet, "openrails.merchant_health", 1)
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			require.Equal(t, "high", findings.Items[0].Severity)
+			require.Equal(t, []any{"440"}, findings.Items[0].Evidence["local"].(map[string]any)["renewal_refusal_codes"])
+		})
+		t.Run("lost-answer-440", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			p.core.SetDecline("4242", "440")
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				response := serve()
+				require.NoError(t, response.Body.Close())
+				return nil, fmt.Errorf("lost refusal response")
+			})
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+			a.clock.Advance(intents.LostSubmissionSettle)
+			rt := embedded.Graph(a.engine).Runtime
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+				var err error
+				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+				return err
+			}))
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+			refusal, found, err := intents.LoadRecurringDecline(row)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, 440, refusal.ResponseCode)
+			current := subscriptionState(t, a, sub.ID, "active")
+			require.Nil(t, current.Dunning)
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+			require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+			p.money(t, 1, 1000)
+		})
+		t.Run("gateway-visible-refusal-retries-through-the-billing-pass", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			p.core.SetDecline("4242", "410")
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				response := serve()
+				require.NoError(t, response.Body.Close())
+				response.Body = io.NopCloser(strings.NewReader("response=3&response_code=410&transactionid=" + p.core.LastDecline().TransactionID + "&responsetext=Merchant+request+refused"))
+				return response, nil
+			})
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+			accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
+			require.NoError(t, err)
+			p.core.SetDecline("4242", "")
+			p.core.ClearIntercepts()
+			a.clock.Advance(time.Hour)
+			fleet := startFleet(t, a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Eventually(t, func() bool {
+				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && current.Status == "active" && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt) && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
+			}, 20*time.Second, 20*time.Millisecond)
+			var payload []byte
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND id<>$2", sub.ID.UUID(), row.ID).Scan(&payload))
+			var next subscriptions.SubscriptionCollectionPayload
+			require.NoError(t, json.Unmarshal(payload, &next))
+			require.Equal(t, 1, next.Attempt)
+			require.Equal(t, accepted.OrderReference, next.OrderReference)
+			require.Len(t, p.core.Attempts(), 3)
+			p.money(t, 2, 2000)
+		})
+		t.Run("suspend-merchant-keeps-access", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t, func(w *world) {
+				suspendHeld(w)
+				m := cfgMerchant(w.cfg, "alpha")
+				m.MerchantSettings.DunningPolicy.AccessDuringDunning = billing.DunningAccessSuspend
+				setCfgMerchant(&w.cfg, "alpha", m)
+			})
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=411&responsetext=Merchant+account+is+inactive"))}, nil
+			})
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+			advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(25*time.Hour))
+			current := subscriptionState(t, a, sub.ID, "active")
+			require.Nil(t, current.Dunning)
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+			require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+			p.money(t, 1, 1000)
+		})
+		t.Run("suspend-hold-survives-a-proven-nonexecution", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t, func(w *world) {
+				suspendHeld(w)
+				m := cfgMerchant(w.cfg, "alpha")
+				m.MerchantSettings.DunningPolicy.AccessDuringDunning = billing.DunningAccessSuspend
+				setCfgMerchant(&w.cfg, "alpha", m)
+			})
+			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=411&responsetext=Merchant+account+is+inactive"))}, nil
+			})
+			row := executeEngineRenewal(t, a, sub)
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+			p.core.ClearIntercepts()
+			p.core.LoseSales(1)
+			a.clock.Advance(time.Hour)
+			rt := embedded.Graph(a.engine).Runtime
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				var err error
+				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				if err != nil {
+					return err
+				}
+				row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+				return err
+			}))
+			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+			payload, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
+			require.NoError(t, err)
+			require.Equal(t, 1, payload.Attempt)
+			require.Equal(t, *sub.CurrentPeriodEndsAt, payload.PreviousPeriodEnd)
+			a.clock.Advance(intents.LostSubmissionSettle)
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				var err error
+				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+				return err
+			}))
+			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+			require.NotEmpty(t, intents.EvidenceString(row, "unresolved_renewal_grace_at"))
+			setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				var err error
+				row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed empty order"})
+				return err
+			}))
+			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+			require.Equal(t, "not_executed", intents.EvidenceString(row, "not_executed_code"))
+			advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(25*time.Hour+time.Second))
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+			current := subscriptionState(t, a, sub.ID, "active")
+			require.Nil(t, current.Dunning)
+			p.money(t, 1, 1000)
+		})
 	})
 	t.Run("OR-J14-S09/duplicate-and-ambiguous-renewals-stay-unknown", func(t *testing.T) {
 		for _, code := range []string{"duplicate", "duplicate-report", "duplicate-older-report", "duplicate-lost-report", "420", "421", "430", "transport"} {
@@ -470,8 +738,15 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.True(t, found)
 				require.Equal(t, code, refusal.ResponseCode)
 				require.Contains(t, string(row.ResultEvidence), `"operator_resolution"`)
-				current := subscriptionState(t, a, sub.ID, "past_due")
-				require.NotNil(t, current.Dunning.NextRetryAt)
+				if code == 410 {
+					current := subscriptionState(t, a, sub.ID, "active")
+					require.Nil(t, current.Dunning)
+					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+					require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
+				} else {
+					current := subscriptionState(t, a, sub.ID, "past_due")
+					require.NotNil(t, current.Dunning.NextRetryAt)
+				}
 				p.money(t, 1, 1000)
 			})
 		}
