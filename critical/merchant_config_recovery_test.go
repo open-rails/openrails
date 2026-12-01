@@ -56,6 +56,35 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		for _, tc := range []struct {
+			field   string
+			invalid int
+		}{
+			{"arrears_grace_days", 3651},
+			{"reprice_notice_window_days", 200000},
+			{"delinquency_grace_days", 3651},
+		} {
+			for _, days := range []int{tc.invalid, 3650} {
+				before := recoveryConfiguration(t, a)
+				patch := map[string]any{tc.field: days}
+				if tc.field == "delinquency_grace_days" {
+					patch = map[string]any{"billing_policies": []any{map[string]any{"name": "day-policy", tc.field: days}}}
+				}
+				status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch)
+				if days > 3650 {
+					require.Equal(t, http.StatusBadRequest, status, "%s=%d: %s", tc.field, days, raw)
+					require.Contains(t, string(raw), `"code":"invalid_param"`)
+					require.Contains(t, string(raw), tc.field)
+					require.Equal(t, before, recoveryConfiguration(t, a))
+				} else {
+					require.Equal(t, http.StatusOK, status, "%s=%d: %s", tc.field, days, raw)
+				}
+			}
+		}
+	})
+
 	t.Run("OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		fields := []string{"support_url", "subscribe_url", "billing_url", "terms_url", "privacy_url"}

@@ -1004,6 +1004,9 @@
     "OR-J06-S132": [
       "TestMerchantConfigRecovery/OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner"
     ],
+    "OR-J06-S133": [
+      "TestMerchantConfigRecovery/OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

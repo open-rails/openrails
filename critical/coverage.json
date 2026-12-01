@@ -1793,6 +1793,11 @@
       "name": "Concurrent configuration and alert-webhook edits without a revision all succeed and keep every change, while edits naming the same revision have one winner and four revision mismatches"
     },
     {
+      "id": "OR-J06-S133",
+      "journey": "J06",
+      "name": "A day setting above 3650 days is refused with invalid_param and changes nothing; 3650 is accepted"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"
