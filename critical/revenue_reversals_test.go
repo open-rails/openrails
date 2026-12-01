@@ -114,7 +114,7 @@ func TestRevenueReversals(t *testing.T) {
 
 		// Six hours into the day's membership the charge is disputed: a
 		// quarter of it was earned, so 2.50 is the chargeback's contra and
-		// 7.50 leaves deferred revenue. The subscription's period stays open.
+		// 7.50 leaves deferred revenue. The membership ends there.
 		disputedAt := start.Add(6 * time.Hour)
 		a.clock.Advance(disputedAt.Sub(a.clock.Now()))
 		d := m.dispute("dp_books", "needs_response", "chargeback", "fraudulent")
@@ -128,10 +128,10 @@ func TestRevenueReversals(t *testing.T) {
 		}, glFor(t, a.world, "payment", c))
 		charged := scheduleOfLine(t, a.world, line)
 		require.Zero(t, charged.Funded)
-		require.Nil(t, charged.EndedAt)
+		require.Equal(t, &disputedAt, charged.EndedAt)
 
 		// Won: what the chargeback took comes back, pro rata. The membership
-		// stays active, so restored deferral is recognized during the period.
+		// stays ended, so the restored deferral is forfeited at once.
 		d["status"] = "won"
 		m.notice(t, "evt_books_won", "charge.dispute.closed", d)
 		reversals = m.reversals(t)
@@ -146,12 +146,12 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, []glRow{
 			{Type: "dispute_won", Operation: "dispute_won", Source: "payment", SourceID: won, Debit: "cash_clearing", DebitPSP: &psp, Credit: "chargebacks", Amount: 2_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
 			{Type: "dispute_won", Operation: "dispute_won_deferred", Source: "payment", SourceID: won, Debit: "cash_clearing", DebitPSP: &psp, Credit: "deferred_revenue", Amount: 7_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
+			{Type: "revenue_recognized", Operation: "dispute_won", Source: "payment", SourceID: won, Debit: "deferred_revenue", Credit: "subscription_revenue", Amount: 7_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
 		}, glFor(t, a.world, "payment", won))
 		restored := scheduleOfLine(t, a.world, line)
 		require.EqualValues(t, 10_000_000, restored.Funded)
-		require.EqualValues(t, 2_500_000, restored.Recognized)
-		require.Nil(t, restored.EndedAt)
-		require.NotNil(t, restored.Next)
+		require.EqualValues(t, 10_000_000, restored.Recognized)
+		require.Nil(t, restored.Next)
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -191,27 +191,6 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, found.Items, 1)
 		require.Equal(t, "payment:"+skipped.String(), found.Items[0].SubjectKey)
-	})
-
-	t.Run("OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster", func(t *testing.T) {
-		a, provider := newPaymentWorld(t)
-		sale := oneOffPrice(t, a, "sale", 10_000_000, nil)
-		invoice := buy(t, a, provider, "sale", []billing.InvoiceLineParams{{PriceID: sale}}, 10_000_000)
-		payment := invoice.Payment.PaymentID.UUID()
-
-		skipped := uuid.New()
-		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
-			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, created_at, refunded_payment_id, reversal_kind, refund_reason, money_movement)"+
-			" SELECT merchant_id, $3, customer_id, invoice_id, channel, rail, psp_id, 're_skipped', -3000000, list_amount, currency, 'succeeded', $4, $4, id, 'refund', 'requested_by_customer', 'rail'"+
-			" FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), payment, skipped, a.clock.Now())
-		require.NoError(t, err)
-		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.ledger_integrity", 1)
-		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.entry.missing"})
-		require.NoError(t, err)
-		require.Len(t, found.Items, 1)
-		require.Equal(t, "payment:"+skipped.String(), found.Items[0].SubjectKey)
-		require.Contains(t, *found.Items[0].RecommendedAction, "Find the writer that skipped the posting")
 	})
 
 	t.Run("OR-J41-S22/a-duplicate-captures-refund-returns-it-from-unapplied-cash", func(t *testing.T) {

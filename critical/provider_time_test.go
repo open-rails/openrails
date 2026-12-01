@@ -235,7 +235,7 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, 1, converges(), "a delivery of its own time applies")
 	})
 
-	t.Run("OR-J28-S16/replaying-an-nmi-chargeback-books-once-and-keeps-access", func(t *testing.T) {
+	t.Run("OR-J28-S16/access-restored-after-an-nmi-chargeback-survives-a-replayed-batch", func(t *testing.T) {
 		a, p := newNMIWorld(t, func(w *world) { w.posture = "full" })
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
@@ -251,10 +251,15 @@ func TestProviderTime(t *testing.T) {
 		}
 		a.clock.Advance(24 * time.Hour)
 		batch("evt_chargeback_first")
+		require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the chargeback ends access")
+		// The merchant wins the dispute and gives the member back access.
+		_, err = a.alpha.CreateProductAccess(t.Context(), "dispute-won", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
 		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"))
-		// The same chargeback can arrive in another delivery.
+		// The batch again, under another event id: the reversal is booked, so
+		// nothing is reversed or revoked twice.
 		batch("evt_chargeback_replayed")
-		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the notice leaves access in place")
+		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the restored access survives the replay")
 		read, err := a.alpha.GetPayment(t.Context(), receipt.ID)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1, "the chargeback is booked once")
@@ -282,7 +287,7 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 		after, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, after.Status)
+		require.Equal(t, billing.SubscriptionCanceled, after.Status)
 		refused, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.webhook.replay_refused"})
 		require.NoError(t, err)
 		require.Empty(t, refused.Items)

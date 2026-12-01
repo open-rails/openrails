@@ -67,6 +67,7 @@ var registry = []Spec{
 	// A breaker trip, one per trip; it alerts as itself (alertjob.HoldAlert).
 	{Type: "life.destructive.hold", Label: "Destructive actions tripped their breaker", Severity: SeverityCritical, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertNone},
 	{Type: "life.disputes.customer_review", Label: "Customer with disputes to review", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
+	{Type: "life.disputes.response_waiting", Label: "Dispute responses waiting", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.disputes.threshold", Label: "Dispute rate past its program's threshold", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.disputes.unknown_charge", Label: "Dispute of an unknown charge", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.due_pass.refused", Label: "Renewal the due pass could not bill", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},

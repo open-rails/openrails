@@ -7,6 +7,7 @@
 package mandates
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -77,15 +78,31 @@ func CitableKinds(rail string, a charge.Agreement) []string {
 	return []string{string(charge.AgreementUnscheduled), string(charge.AgreementCardOnFile)}
 }
 
-// DefaultCitable reports whether an agreement on pspID can authorize a default.
-func DefaultCitable(rail string, pspID uuid.UUID, agreements []billing.Mandate) bool {
-	kinds := CitableKinds(rail, charge.AgreementUnscheduled)
-	for _, m := range agreements {
-		if m.Status == billing.MandateActive && m.InitialTransactionID != nil && m.PSPID.UUID() == pspID && slices.Contains(kinds, string(m.Kind)) {
-			return true
+// Cites is the one rule for an agreement a charge cites: m's lineage backs a
+// charge on its card through psp under one of kinds when it is active on that
+// account and carries its storing transaction's references.
+func Cites(m gen.BillingMandate, psp uuid.UUID, kinds []string) bool {
+	return m.Status == StatusActive && m.InitialTransactionID != nil && m.PspID == psp && slices.Contains(kinds, m.Kind)
+}
+
+// Cite is the lineage a charge through psp under one of kinds cites among a
+// card's agreements already read: the earliest that qualifies, nil when none
+// does.
+func Cite(agreements []gen.BillingMandate, psp uuid.UUID, kinds []string) *charge.Mandate {
+	var first *gen.BillingMandate
+	for i := range agreements {
+		m := &agreements[i]
+		if !Cites(*m, psp, kinds) {
+			continue
+		}
+		if first == nil || m.CreatedAt.Before(first.CreatedAt) || m.CreatedAt.Equal(first.CreatedAt) && bytes.Compare(m.ID[:], first.ID[:]) < 0 {
+			first = m
 		}
 	}
-	return false
+	if first == nil {
+		return nil
+	}
+	return Lineage(*first)
 }
 
 // Citable is the lineage a charge under a on this customer's card, through
@@ -94,16 +111,33 @@ func Citable(ctx context.Context, q *gen.Queries, merchantID, customerID, method
 	if a == charge.AgreementNone {
 		return nil, nil
 	}
-	m, err := q.GetCitableMandateForShare(ctx, gen.GetCitableMandateForShareParams{
-		MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PspID: pspID, Kinds: CitableKinds(rail, a),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	return CitableOf(ctx, q, merchantID, customerID, methodID, pspID, CitableKinds(rail, a))
+}
+
+// CitableOf reads the card's agreements and returns the lineage Cite picks,
+// held under a shared lock that conflicts with ending it.
+func CitableOf(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, kinds []string) (*charge.Mandate, error) {
+	rows, err := q.ListLiveMandatesOfPaymentMethods(ctx, gen.ListLiveMandatesOfPaymentMethodsParams{MerchantID: merchantID, CustomerID: customerID, PaymentMethodIds: []uuid.UUID{methodID}})
 	if err != nil {
 		return nil, err
 	}
-	return Lineage(m), nil
+	// Oldest first: the first that still qualifies once locked.
+	for _, m := range rows {
+		if !Cites(m, pspID, kinds) {
+			continue
+		}
+		locked, err := q.GetMandateForShare(ctx, gen.GetMandateForShareParams{MerchantID: merchantID, ID: m.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if Cites(locked, pspID, kinds) {
+			return Lineage(locked), nil
+		}
+	}
+	return nil, nil
 }
 
 // SubscriptionAgreement reads the customer's active recurring agreement on this card.
@@ -513,8 +547,8 @@ func optional(s string) *string {
 
 // ForPaymentMethods is the agreements on each card, newest first: those
 // that can still authorize a charge, or with ended included every one.
-func ForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, methodIDs []uuid.UUID, ended bool) (map[uuid.UUID][]billing.Mandate, error) {
-	out := make(map[uuid.UUID][]billing.Mandate, len(methodIDs))
+func ForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, methodIDs []uuid.UUID, ended bool) (map[uuid.UUID][]gen.BillingMandate, error) {
+	out := make(map[uuid.UUID][]gen.BillingMandate, len(methodIDs))
 	if len(methodIDs) == 0 {
 		return out, nil
 	}
@@ -524,7 +558,7 @@ func ForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	}
 	for _, m := range rows {
 		if m.PaymentMethodID != nil {
-			out[*m.PaymentMethodID] = append(out[*m.PaymentMethodID], View(m))
+			out[*m.PaymentMethodID] = append(out[*m.PaymentMethodID], m)
 		}
 	}
 	return out, nil

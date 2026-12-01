@@ -101,7 +101,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
 			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
 			if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
-				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String(),
+				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, PspID: &p.Instrument.PSPID, SubjectKey: in.ID.String(),
 				Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 			}); err != nil {
 				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)
@@ -632,7 +632,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 	if declined.IsZero() {
 		declined = h.now()
 	}
-	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, _ gen.BillingProviderIntent) error {
+	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
 		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
 		}
@@ -640,14 +640,19 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 			switch code {
 			case "410", "411", "440", "441", "460":
 				// NMI refused our account (410, 411) or our request (440, 441, 460),
-				// never the card: no dunning, access kept, the next billing pass retries.
+				// never the card: the renewal is held, not dunned, and sent again
+				// after a backoff.
 				if err := h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure()); err != nil {
 					return err
 				}
-				if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-					return h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, true)
+				var retryAt *time.Time
+				if p.Initiator != charge.InitiatorCustomer {
+					sends := int32(min(max(p.Attempt, 0), 31)) + 1 // #nosec G115 -- clamped to 1..32
+					at := declined.Add(intents.MerchantRefusalBackoff.Delay(sends))
+					retryAt = &at
 				}
-				return nil
+				restore := intents.EvidenceString(current, unresolvedRenewalGraceKey) != ""
+				return h.lifecycle(d).HoldRefusedRenewal(ctx, d, sub, p.PreviousPeriodEnd, retryAt, restore)
 			}
 		}
 		reason := string(verdict.Reason)
@@ -694,14 +699,8 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"not_executed": true, "declined": false, "not_executed_code": code})
 	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
 		if intents.EvidenceString(current, unresolvedRenewalGraceKey) != "" && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-			refused, err := d.Gen(ctx).CycleHasMerchantRefusal(ctx, gen.CycleHasMerchantRefusalParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID, DueAt: p.PreviousPeriodEnd})
-			if err != nil {
+			if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
 				return err
-			}
-			if !refused {
-				if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
-					return err
-				}
 			}
 		}
 		return h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure())

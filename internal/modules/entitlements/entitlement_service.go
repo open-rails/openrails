@@ -144,8 +144,8 @@ type PushAccessParams struct {
 
 	// NotBefore delays the window. Duration windows start at the latest of
 	// NotBefore, now and the customer's live product window ends, excluding
-	// free grants for paid sources. Fixed-end and indefinite windows start
-	// at NotBefore when supplied.
+	// free grants for paid sources, whose overlapped free time moves after
+	// them. Fixed-end and indefinite windows start at NotBefore when supplied.
 	NotBefore *time.Time
 	// StartUnknown is a subscription window whose start no source recorded:
 	// it starts when it is recorded, never at NotBefore.
@@ -185,10 +185,11 @@ func sameSeats(window *int32, seats *int) bool {
 }
 
 // PushAccess records a source's window of a product. Duration purchases
-// stack after the customer's live paid windows; free duration grants stack
-// after every live window. Fixed-end and indefinite windows keep their own
-// interval. Replay consults only the same source, so refunding another source
-// cannot erase this one's access.
+// stack after the customer's live paid windows and move the free grant time
+// they overlap after them (Access.MoveGrantsAfter); free duration grants
+// stack after every live window. Fixed-end and indefinite windows keep their
+// own interval. Replay consults only the same source, so refunding another
+// source cannot erase this one's access.
 func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams) (*models.ProductAccess, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("entitlement service not initialized")
@@ -338,7 +339,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			}
 			endAt = &e
 		}
-		window, _, err := access.Grant(ctx, GrantInput{
+		window, granted, err := access.Grant(ctx, GrantInput{
 			Customer: p.CustomerID, Product: p.ProductID,
 			Source: p.SourceType, SourceID: p.SourceID, Payment: p.PaymentID,
 			StartsAt: start, EndsAt: endAt, Note: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
@@ -346,6 +347,12 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		})
 		if err != nil || window.DeletedAt != nil {
 			return err
+		}
+		// A paid pass never uses up free time: the grants it overlaps move after it.
+		if granted && p.Duration != nil && p.SourceType != models.AccessSourceGrant {
+			if err := access.MoveGrantsAfter(ctx, p.CustomerID, p.ProductID, start, *endAt); err != nil {
+				return err
+			}
 		}
 		created = models.ProductAccessFromGen(window)
 		return nil

@@ -167,6 +167,37 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
 ORDER BY pa.ends_at DESC
 LIMIT 1;
 
+-- name: ListGrantWindowsEndingAfter :many
+-- A customer's live, finite free grants of a product still running after at,
+-- in start order: the free time a paid window starting at at would overlap.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at > sqlc.arg(at)::timestamptz
+ORDER BY pa.starts_at, pa.id;
+
+-- name: MoveGrantWindow :many
+-- Moves a live free grant to start at starts_at, its length kept.
+UPDATE billing.product_access pa SET
+    starts_at = sqlc.arg(starts_at)::timestamptz,
+    ends_at = pa.ends_at + (sqlc.arg(starts_at)::timestamptz - pa.starts_at),
+    granted_ends_at = pa.granted_ends_at + (sqlc.arg(starts_at)::timestamptz - pa.starts_at),
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uuid
+  AND pa.source_type = 'grant' AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.ends_at IS NOT NULL
+RETURNING pa.id;
+
+-- name: EndGrantWindowAt :many
+-- Ends a live free grant that starts before at there.
+UPDATE billing.product_access pa SET
+    ends_at = sqlc.arg(at)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uuid
+  AND pa.source_type = 'grant' AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.starts_at < sqlc.arg(at)::timestamptz AND pa.ends_at > sqlc.arg(at)::timestamptz
+RETURNING pa.id;
+
 -- name: EndActiveProductAccessBySubscription :many
 -- Bounds a subscription's live windows to a proven end. Future-start windows are
 -- removed by SoftDeleteFutureProductAccessBySubscription.

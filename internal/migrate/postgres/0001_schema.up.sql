@@ -2587,7 +2587,7 @@ COMMENT ON TABLE billing.product_access IS 'Each access grant and its window: a 
 COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
 COMMENT ON COLUMN billing.product_access.starts_at IS 'The grant''s start, when it is recorded where no source states one.';
 COMMENT ON COLUMN billing.product_access.ends_at IS 'Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.';
-COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave, never changed; replay and accepted-period matching read it. NULL: indefinite.';
+COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave; replay and accepted-period matching read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.';
 COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started; it never granted access.';
 COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives: its per-seat subscription''s quantity; NULL otherwise.';
 COMMENT ON COLUMN billing.product_access.actor IS 'Who granted a free product: the operator or credential.';
@@ -3458,6 +3458,7 @@ CREATE TABLE billing.disputes (
     recovery_payment_id uuid,
     absorbed_refund_ref text CHECK (absorbed_refund_ref <> ''),
     observed_via text NOT NULL CHECK (observed_via IN ('notice', 'pull')),
+    responded_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
@@ -3475,7 +3476,7 @@ CREATE TABLE billing.disputes (
     CONSTRAINT disputes_closed_check CHECK ((closed_at IS NOT NULL) = (status IN ('won', 'lost', 'closed')))
 );
 COMMENT ON TABLE billing.disputes IS 'Disputes over a charge (inquiries, chargebacks, cases resolved before filing), one row per provider case, with their status and money outcome. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.disputes.provider_ref IS 'The rail''s case id: a Stripe dispute, an NMI chargeback (else the charge''s transaction) or a CCBill transaction (else the subscription).';
+COMMENT ON COLUMN billing.disputes.provider_ref IS 'The rail''s case id: a Stripe dispute, an NMI chargeback (else entry: and a digest of the batch entry''s own fields, never its charge) or a CCBill transaction (else the subscription).';
 COMMENT ON COLUMN billing.disputes.payment_id IS 'The disputed charge; NULL when the rail''s report matched no single charge (customer_id is then the customer the report named, or NULL when it named none).';
 COMMENT ON COLUMN billing.disputes.kind IS 'prevented: resolved before filing (an RDR refund or a Compelling Evidence 3.0 block); unknown: nothing is booked. Only a chargeback counts in network ratios.';
 COMMENT ON COLUMN billing.disputes.reason IS 'The reason family of reason_code or provider_reason.';
@@ -3487,7 +3488,8 @@ COMMENT ON COLUMN billing.disputes.chargeback_at IS 'When the case became a char
 COMMENT ON COLUMN billing.disputes.reversal_payment_id IS 'The negative payments row that reversed the charge.';
 COMMENT ON COLUMN billing.disputes.recovery_payment_id IS 'The positive payments row that returned a won dispute''s money.';
 COMMENT ON COLUMN billing.disputes.absorbed_refund_ref IS 'The provider refund an RDR resolution absorbed (Stripe re_), so it is booked once.';
-COMMENT ON COLUMN billing.disputes.observed_via IS 'Whether a provider read or notice reported the case. A later notice takes precedence.';
+COMMENT ON COLUMN billing.disputes.observed_via IS 'A case a pull found is acted on only once the merchant is armed.';
+COMMENT ON COLUMN billing.disputes.responded_at IS 'When the automatic response (card blocked, its other provider-billed subscriptions canceled at period end) finished.';
 
 CREATE INDEX disputes_disputed_at_id_idx ON billing.disputes (merchant_id, disputed_at DESC, id DESC);
 CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes (merchant_id, customer_id, disputed_at DESC)
@@ -3495,6 +3497,7 @@ CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes (merchant_
 CREATE INDEX disputes_payment_id_idx ON billing.disputes (merchant_id, payment_id) WHERE payment_id IS NOT NULL;
 CREATE INDEX disputes_chargeback_at_idx ON billing.disputes (merchant_id, chargeback_at) WHERE chargeback_at IS NOT NULL;
 CREATE INDEX disputes_closed_at_idx ON billing.disputes (merchant_id, closed_at) WHERE closed_at IS NOT NULL;
+CREATE INDEX disputes_waiting_idx ON billing.disputes (merchant_id, id) WHERE kind = 'chargeback' AND responded_at IS NULL;
 
 CREATE TABLE billing.fraud_reports (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3510,20 +3513,31 @@ CREATE TABLE billing.fraud_reports (
     amount bigint NOT NULL CHECK (amount > 0),
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     reported_at timestamptz NOT NULL,
+    action text NOT NULL CHECK (action IN ('pending', 'recorded', 'refunded', 'nothing_to_refund', 'disputed')),
+    refund_payment_id uuid,
+    ended_at timestamptz,
+    responded_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT fraud_reports_psp_id_provider_ref_key UNIQUE (merchant_id, psp_id, provider_ref),
     CONSTRAINT fraud_reports_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT fraud_reports_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT fraud_reports_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id)
+    CONSTRAINT fraud_reports_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT fraud_reports_customer_id_refund_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, refund_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT fraud_reports_refund_check CHECK ((action = 'refunded') = (refund_payment_id IS NOT NULL))
 );
-COMMENT ON TABLE billing.fraud_reports IS 'An issuer''s fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning). Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.fraud_reports IS 'An issuer''s fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.fraud_reports.provider_ref IS 'A Stripe early fraud warning id.';
 COMMENT ON COLUMN billing.fraud_reports.actionable IS 'Whether the charge could still be refunded to head off a dispute when the report arrived.';
+COMMENT ON COLUMN billing.fraud_reports.action IS 'pending: an actionable report awaiting the merchant''s refund; recorded: the report only; disputed: a dispute or chargeback decides the charge.';
+COMMENT ON COLUMN billing.fraud_reports.ended_at IS 'When the charge was refunded, what it paid for ended and its card blocked.';
+COMMENT ON COLUMN billing.fraud_reports.responded_at IS 'When the response, canceling the card''s other provider-billed subscriptions at period end, finished.';
 
 CREATE INDEX fraud_reports_payment_id_idx ON billing.fraud_reports (merchant_id, payment_id);
 CREATE INDEX fraud_reports_reported_at_idx ON billing.fraud_reports (merchant_id, reported_at);
+CREATE INDEX fraud_reports_waiting_idx ON billing.fraud_reports (merchant_id, id)
+    WHERE responded_at IS NULL AND action IN ('pending', 'refunded', 'nothing_to_refund');
 
 CREATE TABLE billing.network_activity_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

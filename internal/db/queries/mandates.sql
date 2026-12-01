@@ -59,18 +59,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id = sqlc.arg
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND kind = 'card_on_file' AND status IN ('active', 'requires_reconsent');
 
--- name: GetCitableMandateForShare :one
--- The lineage a new agreement or a customer-present charge on the card cites:
--- the earliest active mandate of one of kinds with references on this
--- customer's card at this gateway account.
-SELECT * FROM billing.mandates
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND payment_method_id = sqlc.arg(payment_method_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND kind = ANY (sqlc.arg(kinds)::text[]) AND status = 'active' AND initial_transaction_id IS NOT NULL
-ORDER BY created_at, id
-LIMIT 1
-FOR SHARE;
-
 -- name: SetMandateLineage :execrows
 -- A mandate made before its first storing transaction takes that
 -- transaction's references, once.

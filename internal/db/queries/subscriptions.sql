@@ -824,7 +824,7 @@ FROM (
      WHERE sqlc.arg(include_engine)::boolean
        AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
-       AND (s.status = 'active' OR s.next_retry_at <= sqlc.arg(now)::timestamptz)
+       AND ((s.status = 'active' AND s.next_retry_at IS NULL) OR s.next_retry_at <= sqlc.arg(now)::timestamptz)
        AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents i
@@ -844,7 +844,8 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- grace with no retry (a provider-billed row due to be read by id, or a case
 -- network advice deferred to its next renewal, or a held engine case whose
 -- merchant is now armed, due to end), and engine
--- collections due, including one whose stored method is unusable, which
+-- collections due (an active one held by a refusal at its next_retry_at),
+-- including one whose stored method is unusable, which
 -- admission routes to awaiting_method (never the default card). A stale PSP's
 -- provider-billed rows wait: neither retried nor read past grace. Most overdue
 -- first, a page after the (due instant, id) cursor: a row the pass left due is
@@ -857,7 +858,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid
            AND ((sqlc.arg(include_engine)::boolean AND sub.collection_policy='engine') OR (sub.collection_policy='nmi_schedule' AND sub.rail='nmi')))
        OR ((sub.collection_policy <> 'engine' OR (sqlc.arg(include_engine)::boolean AND (sub.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND c.destructive_armed)))) AND sub.status='past_due' AND sub.next_retry_at IS NULL AND sub.grace_ends_at <= sqlc.arg(now)::timestamptz)
        OR (sqlc.arg(include_engine)::boolean AND sub.collection_policy='engine' AND sub.rail = ANY(sqlc.arg(rails)::text[]) AND sub.current_period_ends_at <= sqlc.arg(now)::timestamptz
-           AND (sub.status='active' OR (sub.status='past_due' AND sub.next_retry_at <= sqlc.arg(now)::timestamptz))
+           AND ((sub.status='active' AND sub.next_retry_at IS NULL) OR (sub.status IN ('active', 'past_due') AND sub.next_retry_at <= sqlc.arg(now)::timestamptz))
            AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='subscription_collection' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable'))))
   AND sub.deleted_at IS NULL
   AND NOT (sub.collection_policy <> 'engine' AND sub.status = 'past_due'

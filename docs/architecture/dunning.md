@@ -53,7 +53,7 @@ pass 15 in 30 days or 10 in 24 hours. A cycle of 0 or less is
 **Subscription dunning.** `SubscriptionLifecycleService.FailMembership` applies
 each declined renewal attempt under the subscription's row lock. (Stripe- and
 CCBill-owned subscriptions retry at the provider; OpenRails mirrors `past_due`.)
-An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, keeps an active member's access regardless of the held-renewal policy and preserves the access an already `past_due` member's dunning policy gives (none under `access_during_dunning: suspend`), adds no dunning or customer notice, is retried by the next billing pass, and alerts the operator through `life.payments.system_errors`; 300 and 461 follow dunning.
+An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, is held: it adds no dunning or customer notice, an active member's access follows `access_while_renewal_held` (an already `past_due` member keeps what its dunning policy gives), and it is sent again only after a backoff of two hours doubling to a day (`intents.MerchantRefusalBackoff`, kept in `next_retry_at`) until its period elapses. `life.payments.system_errors` alerts the operator while the refusals continue; 300 and 461 follow dunning.
 
 - The first decline opens the case (`openCase`). It stores the policy in full
   (`collection.DeclaredOf`) in `subscriptions.dunning_policy`.
@@ -226,7 +226,7 @@ Checks:
 ## Tests
 
 Journeys:
-- OR-J14-S71 (merchant-side NMI renewal refusals skip dunning, keep access, alert the operator and retry).
+- OR-J14-S71, S72 (merchant-side NMI renewal refusals skip dunning, follow the held-renewal policy, alert the operator and wait a backoff between sends).
 - OR-J16-S01 to S05 (schedule), S30 to S32, S70 to S72 (provider-seen declines, due work), S40 to S43 (do-not-retry), S50 to S53 (policy limits), S54, S55 (a failure's window is its own policy's, for its cycle), S80 to S84 (resumed collection: a fresh read first, the window from the first own attempt, a do-not-retry answer, one period charged, the six-month cutoff, the daily budget).
 - OR-J26-S01 to S04, S30, S40, S50, S51, S53, S55, S59 (usage collection, delinquency), S67 to S69 (delinquency computed at once and told once at its instant; a change in grace; the floor and two overlapping invoices); the rest of J26 is in [usage billing](usage-billing.md).
 - OR-J45-S16, S17 (NMI declines read by their response text).

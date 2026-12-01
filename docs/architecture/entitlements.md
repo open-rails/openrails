@@ -46,8 +46,11 @@ usage costs is [usage billing](usage-billing.md).
 **Writing access.** Checkout, subscriptions and free grants open windows through
 `EntitlementService.PushAccess`, under `LockAccessTimeline` (the customer's lock,
 then an advisory lock per customer and product). A paid duration purchase stacks
-after the customer's live paid windows of the product and starts at once beside
-free grants; a free timed grant still stacks after every live window. A
+after the customer's live paid windows of the product and starts at once, and
+the free grant time it overlaps moves after it, so a paid pass never uses up a
+comp (`Access.MoveGrantsAfter`): a grant not yet started moves whole; a started
+one ends where the purchase begins and its rest is a new grant whose source is
+`moved:` and the window's id. A free timed grant stacks after every live window. A
 subscription period and renewal grace keep their own interval; a replay consults
 only its own source.
 Free grants are `productaccess.Service.GrantProducts`, all or none, once per
@@ -216,7 +219,7 @@ Checks:
 ## Tests
 
 Critical journeys, over real PostgreSQL, Redis and Vault:
-- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05, S06 and S08 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products).
+- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05, S06 and S08 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S19 and S21 (a paid pass starts at once and moves the comp time it overlaps after it).
 - **J60**, imported access: OR-J60-S25 (a window no source dates starts when it is recorded, and its grant states that start).
 - **J23**, limits and the gate: OR-J23-S04, S05 (a host transaction), S07 to S18 (declarations, capacity, windows, overruns, spend caps), S19 to S22, S24, S27, S37, S38, S40, S41 (the gate: lost replies, outbox, closing, in-flight reports, the bound, offline shares and resends, idle stop, window resets), S33 (a window in the policy's `policy_currency`), S35 (a limit counting two meters by weight), S36 (a field a limit does not take refused), S42 (one policy's cap on what is owed and its spend window, and a customer's own credit limit over the cap).
 - **J24**, leases and views: OR-J24-S03, S14, S16, S18 to S20, S23 to S27, S29, S31 to S34, S37, S38, S42, S43, S45 (lease lifetime, views, limit sets, admission windows, bounded syncs, view refusals, lock order).

@@ -52,8 +52,8 @@
 // applied once while its record is kept (90 days); a transaction event dated
 // before that is refused as a replay and raises life.webhook.replay_refused.
 // A chargeback batch is not dated (its entries carry their sales' dates); each
-// chargeback is booked once, by its id. Subscription events only wake
-// convergence, which re-reads NMI. An unknown live schedule is adopted
+// chargeback is booked once, by its id, or without one by its own fields.
+// Subscription events only wake convergence, which re-reads NMI. An unknown live schedule is adopted
 // through the billing import, beside any subscription of its product its
 // customer holds, or parked (price_unmapped, customer_unlinked, import_owned). Unverified schedules are read in batches of 50;
 // an operator refresh reads in bulk above 200.

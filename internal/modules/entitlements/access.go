@@ -161,6 +161,63 @@ func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, e
 	return len(changed) > 0, accesslog.Changed(ctx, a.q, a.merchant, changed)
 }
 
+// MoveGrantsAfter moves the free time a paid window [from, to) of a
+// customer's product would overlap to after it, in order and contiguous, so
+// the customer gets both in full. A grant not started by from moves whole; a
+// started one ends at from and its remainder is a new grant, moved:<its id>.
+// The caller holds the access timeline lock.
+func (a *Access) MoveGrantsAfter(ctx context.Context, customer, product uuid.UUID, from, to time.Time) error {
+	grants, err := a.q.ListGrantWindowsEndingAfter(ctx, gen.ListGrantWindowsEndingAfterParams{MerchantID: a.merchant, CustomerID: customer, ProductID: product, At: from})
+	if err != nil {
+		return err
+	}
+	now := a.now()
+	cursor := to
+	var changed []uuid.UUID
+	for _, g := range grants {
+		start := g.StartsAt
+		if start.Before(from) {
+			start = from
+		}
+		if !start.Before(cursor) {
+			break // it and every later grant start after the moved time
+		}
+		remaining := g.EndsAt.Sub(start)
+		if g.StartsAt.Before(from) {
+			ended, err := a.q.EndGrantWindowAt(ctx, gen.EndGrantWindowAtParams{MerchantID: a.merchant, ID: g.ID, At: from, Now: now})
+			if err != nil {
+				return err
+			}
+			if len(ended) == 0 {
+				continue
+			}
+			end := cursor.Add(remaining)
+			var actor string
+			if g.Actor != nil {
+				actor = *g.Actor
+			}
+			var reason models.GrantReason
+			if g.GrantReason != nil {
+				reason = models.GrantReason(*g.GrantReason)
+			}
+			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: "moved:" + g.ID.String(),
+				StartsAt: cursor, EndsAt: &end, Note: g.Note, Actor: actor, GrantReason: reason})
+			if err != nil {
+				return err
+			}
+			changed = append(append(changed, ended...), moved.ID)
+		} else {
+			ids, err := a.q.MoveGrantWindow(ctx, gen.MoveGrantWindowParams{MerchantID: a.merchant, ID: g.ID, StartsAt: cursor, Now: now})
+			if err != nil {
+				return err
+			}
+			changed = append(changed, ids...)
+		}
+		cursor = cursor.Add(remaining)
+	}
+	return accesslog.Changed(ctx, a.q, a.merchant, changed)
+}
+
 // LockCustomer takes the per-customer spend lock (the customers row FOR NO
 // KEY UPDATE money's lockBalance takes), so access repairs serialize with the
 // customer's money movements. Only effective inside a tx.

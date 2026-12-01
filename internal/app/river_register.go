@@ -120,6 +120,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.DisputeMonitorWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute monitor worker: %w", err)
 	}
+	// What a chargeback or fraud report calls for, once the gates admit it.
+	if err := addWorker(workers, &riverjobs.DisputeResponseWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
+		return fmt.Errorf("add dispute response worker: %w", err)
+	}
 	// Findings' alerts, once per episode after the digest window.
 	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
 		return fmt.Errorf("add finding alerts worker: %w", err)
@@ -129,10 +133,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		DB: r.DB, Config: r.Config, Clock: clock,
 	}); err != nil {
 		return fmt.Errorf("add merchant health worker: %w", err)
-	}
-	// Daily ledger integrity and posting findings for every merchant.
-	if err := addWorker(workers, &riverjobs.LedgerIntegrityWorker{DB: r.DB}); err != nil {
-		return fmt.Errorf("add ledger integrity worker: %w", err)
 	}
 	// Accepted operations carry their own durable River lifecycle job.
 	if err := addWorker(workers, &riverjobs.ProviderOperationWorker{

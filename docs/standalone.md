@@ -682,7 +682,7 @@ count, primary or sticky session.
 - **Caches:** catalog, merchants, merchant controls and access are
   read per request. Merchant configuration is cached per instance (see
   [Vault](#vault)). An FX rate published more than 48 hours ago is never quoted.
-- **Connections:** size PostgreSQL `max_connections` for every instance's two pools (the engine's and its AuthKit's, of the same size), its lease pool of 4, and one connection per instance for each listener: River's, unverified subscriptions, Solana Pay, customer messages, MRR risk changes and, with Vault configuration, configuration edits. Behind PgBouncer in transaction mode set `database.session_url`: the engine's pool and lease pool go through the pooler, and the listeners, session locks, migrations and AuthKit's pool, which hold sessions, connect directly. Without it, a pooler in front of the database runs in session mode. The billing pass and merchant pulls hold lease rows, not sessions.
+- **Connections:** size PostgreSQL `max_connections` for every instance's two pools (the engine's and its AuthKit's, of the same size), its lease pool of 4, and one connection per instance for each listener: River's, unverified subscriptions, Solana Pay, customer messages, dispute responses, MRR risk changes and, with Vault configuration, configuration edits. Behind PgBouncer in transaction mode set `database.session_url`: the engine's pool and lease pool go through the pooler, and the listeners, session locks, migrations and AuthKit's pool, which hold sessions, connect directly. Without it, a pooler in front of the database runs in session mode. The billing pass and merchant pulls hold lease rows, not sessions.
 
 A webhook takes effect once per provider event: a concurrent copy waits up to
 10 seconds, then answers 500 so the provider retries. An idempotent request runs
@@ -898,7 +898,7 @@ released automatically.
 
 An NMI card removal OpenRails cannot confirm answers 503 `service_unavailable` with `metadata.removal`: `status` and `reference`, the operation's `pin_` id. `needs_support` means a retry cannot confirm it: NMI no longer holds the card (deleted there, or an imported vault that is gone), or the PSP's key changed while the removal awaited verification. Support resolves it with `--intent <reference> --receipt <the card's vault id>`, `--actor` and `--reason` attesting that the current key is the card's NMI account; the current key must read the vault as no longer holding the card, and nothing is sent to NMI.
 
-NMI chargebacks match a single charge by amount and card last four digits within ±7 days; when no single charge matches, find it at NMI and run `openrails disputes attach --merchant NAME --dispute dsp_... --payment pay_... --actor NAME --reason TEXT` to book its reversal.
+NMI chargebacks match a single charge by amount and card last four digits within ±7 days. When no single charge matches, verify the original sale at NMI and run `openrails disputes attach --merchant NAME --dispute dsp_... --transaction-id ORIGINAL_SALE_ID --actor NAME --reason TEXT` to book the chargeback and end what the charge bought. You can supply `--payment pay_...` in place of `--transaction-id`. OpenRails looks up the original sale on the NMI account that reported the dispute.
 
 ## Provider refresh
 

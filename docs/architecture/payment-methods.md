@@ -77,6 +77,8 @@ an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 
 A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
 
+A card's `default_eligible` and `SetDefaultPaymentMethod` apply one rule: the card can be charged now (active and not parked), its rail charges saved cards, one PSP routes it, and an active agreement on that PSP carries the references a default cites.
+
 When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
 
 ### Removal
@@ -92,6 +94,8 @@ verifies, then executes. Only on the provider's confirmation is the row
 retries a removal the write posture held: it runs only on a request, so its
 `life.provider_intent.stuck` finding stays with a person (`requires_review`), names the card and
 the customer, and says to ask the customer again or remove it with the admin `DeletePaymentMethod`.
+
+An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
 An NMI vault OpenRails will not delete whole is refused before removal is admitted, answering 400 `payment_method_delete_unsupported`, and the card stays usable.
 
@@ -128,6 +132,7 @@ answers `provider_outcome_unknown`.
 
 Checks:
 - OR-J12-S71: an NMI erasure completes only after provider confirmation, with no second delete.
+- OR-J12-S82: a removal NMI cannot confirm names the operator command that finishes it.
 - `ManualPaymentMethodDeleteTypes` are excluded from `openrails.operation_wakes`, so a removal runs only on request.
 - OR-J12-S01: an owned capture reference is saved and confirmed exactly once.
 

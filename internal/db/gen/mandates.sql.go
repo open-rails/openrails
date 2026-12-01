@@ -104,61 +104,6 @@ func (q *Queries) EndPaymentMethodMandates(ctx context.Context, arg EndPaymentMe
 	return items, nil
 }
 
-const getCitableMandateForShare = `-- name: GetCitableMandateForShare :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND payment_method_id = $3::uuid AND psp_id = $4::uuid
-  AND kind = ANY ($5::text[]) AND status = 'active' AND initial_transaction_id IS NOT NULL
-ORDER BY created_at, id
-LIMIT 1
-FOR SHARE
-`
-
-type GetCitableMandateForShareParams struct {
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	PaymentMethodID uuid.UUID
-	PspID           uuid.UUID
-	Kinds           []string
-}
-
-// The lineage a new agreement or a customer-present charge on the card cites:
-// the earliest active mandate of one of kinds with references on this
-// customer's card at this gateway account.
-func (q *Queries) GetCitableMandateForShare(ctx context.Context, arg GetCitableMandateForShareParams) (BillingMandate, error) {
-	row := q.db.QueryRow(ctx, getCitableMandateForShare,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.PaymentMethodID,
-		arg.PspID,
-		arg.Kinds,
-	)
-	var i BillingMandate
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.PaymentMethodID,
-		&i.PspID,
-		&i.Rail,
-		&i.Kind,
-		&i.SubscriptionID,
-		&i.Currency,
-		&i.Status,
-		&i.EndReason,
-		&i.EndedAt,
-		&i.CardBrand,
-		&i.InitialTransactionID,
-		&i.NetworkTransactionID,
-		&i.TransactionLinkID,
-		&i.StoringAttemptID,
-		&i.AcceptedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getLiveAgreement = `-- name: GetLiveAgreement :one
 SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND customer_id = $3::uuid
