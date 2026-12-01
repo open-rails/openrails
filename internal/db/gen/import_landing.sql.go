@@ -15,7 +15,7 @@ import (
 const applyPendingImportEnd = `-- name: ApplyPendingImportEnd :many
 WITH pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
-     WHERE r.merchant_id = $1::uuid AND r.object_id = $2::uuid AND r.kind = 'subscription'
+     WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
        AND r.pending_end IS NOT NULL
        AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
     RETURNING r.pending_end AS e
@@ -24,21 +24,23 @@ WITH pending AS (
         (p.e->>'canceled_at')::timestamptz AS canceled_at,
         s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown') AS unstated
     FROM pending p
-    JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = $2::uuid
+    JOIN billing.subscriptions s ON s.merchant_id = $2::uuid AND s.id = $3::uuid
 )
 UPDATE billing.subscriptions s
 SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_type) ELSE s.cancel_type END,
-    cancel_feedback = CASE WHEN b.unstated THEN COALESCE(b.cancel_feedback, s.cancel_feedback) ELSE COALESCE(s.cancel_feedback, b.cancel_feedback) END,
+    cancel_feedback = CASE WHEN b.unstated THEN COALESCE(b.cancel_feedback, s.cancel_feedback)
+        ELSE COALESCE(CASE WHEN starts_with(s.cancel_feedback, $1::text) THEN NULL ELSE s.cancel_feedback END, b.cancel_feedback, s.cancel_feedback) END,
     canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
         THEN b.canceled_at ELSE s.canceled_at END,
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM book b
-WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
+WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
   AND s.cancel_type IS DISTINCT FROM 'chargeback'
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type ApplyPendingImportEndParams struct {
+	Note       string
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
@@ -47,11 +49,13 @@ type ApplyPendingImportEndParams struct {
 // live, and no other cancel has decided it since (subscriptionlog drops the
 // pending end then). Where the end states no reason (provider, unknown) the
 // book's reason, feedback and decision date apply; where it states one, it
-// keeps it and the book fills only the feedback and date it lacks. A
-// chargeback keeps all its own. Either way the ended row's pending end is
-// spent.
+// keeps it and the book fills only the feedback and date it lacks (the note
+// a provider-confirmed end leaves is no feedback). A chargeback keeps all its
+// own. Either way the ended row's pending end is spent. The end's own write
+// takes it first (SubscriptionRepo.UpdateAt); this settles any end written
+// another way.
 func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImportEndParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, applyPendingImportEnd, arg.MerchantID, arg.ID)
+	rows, err := q.db.Query(ctx, applyPendingImportEnd, arg.Note, arg.MerchantID, arg.ID)
 	if err != nil {
 		return nil, err
 	}

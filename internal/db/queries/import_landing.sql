@@ -93,9 +93,11 @@ RETURNING s.id;
 -- live, and no other cancel has decided it since (subscriptionlog drops the
 -- pending end then). Where the end states no reason (provider, unknown) the
 -- book's reason, feedback and decision date apply; where it states one, it
--- keeps it and the book fills only the feedback and date it lacks. A
--- chargeback keeps all its own. Either way the ended row's pending end is
--- spent.
+-- keeps it and the book fills only the feedback and date it lacks (the note
+-- a provider-confirmed end leaves is no feedback). A chargeback keeps all its
+-- own. Either way the ended row's pending end is spent. The end's own write
+-- takes it first (SubscriptionRepo.UpdateAt); this settles any end written
+-- another way.
 WITH pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
      WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(id)::uuid AND r.kind = 'subscription'
@@ -111,7 +113,8 @@ WITH pending AS (
 )
 UPDATE billing.subscriptions s
 SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_type) ELSE s.cancel_type END,
-    cancel_feedback = CASE WHEN b.unstated THEN COALESCE(b.cancel_feedback, s.cancel_feedback) ELSE COALESCE(s.cancel_feedback, b.cancel_feedback) END,
+    cancel_feedback = CASE WHEN b.unstated THEN COALESCE(b.cancel_feedback, s.cancel_feedback)
+        ELSE COALESCE(CASE WHEN starts_with(s.cancel_feedback, sqlc.arg(note)::text) THEN NULL ELSE s.cancel_feedback END, b.cancel_feedback, s.cancel_feedback) END,
     canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
         THEN b.canceled_at ELSE s.canceled_at END,
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
