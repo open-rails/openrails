@@ -85,10 +85,6 @@ input {
   max-width: 80rem;
   padding: 1.5rem;
 }
-.console-scope {
-  display: block;
-  padding: 1rem;
-}
 .console-sign-in {
   display: grid;
   gap: 1rem;

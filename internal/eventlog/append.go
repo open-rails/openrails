@@ -1,0 +1,131 @@
+package eventlog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+)
+
+// NotifyChannelSuffix: a stream's flush notifies "<schema>.eventlog" with
+// "openrails <merchant>", so a LISTENing reader reads once its stream moved.
+const NotifyChannelSuffix = ".eventlog"
+
+// Event is one fact of a merchant's log. ID names it within the merchant:
+// appending an id the log retains appends nothing, so the first fact recorded
+// under an id stands.
+type Event struct {
+	MerchantID  uuid.UUID
+	ID          string
+	Source      string
+	Type        string
+	OccurredAt  time.Time
+	SubjectType string
+	SubjectID   string
+	Data        []byte
+}
+
+// AccountIssuer is the issuer an event's account snapshot names for a
+// customer: its issuer, "" when it has none, nil when the customer is unknown.
+func AccountIssuer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (any, error) {
+	issuer, err := q.GetEventCustomerIssuer(ctx, gen.GetEventCustomerIssuerParams{MerchantID: merchantID, CustomerID: customerID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return issuer, err
+}
+
+// EnsureStream creates a merchant's stream, so a reader has its epoch before
+// its first fact. Merchant registration calls it.
+func EnsureStream(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
+	return q.EnsureEventLogStream(ctx, merchantID)
+}
+
+// Append records e in the transaction q runs in. A transaction OpenRails
+// commits numbers its facts into their streams when it commits (the event-log
+// stage, after every other lock it takes); any other numbers e now, holding
+// its stream until that transaction ends.
+func Append(ctx context.Context, q *gen.Queries, e Event) error {
+	if e.MerchantID == uuid.Nil || e.ID == "" || e.Type == "" || e.Source == "" {
+		return fmt.Errorf("event log: an event needs a merchant, id, source and type")
+	}
+	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != e.MerchantID {
+		return fmt.Errorf("event log: event merchant differs from the scoped merchant")
+	}
+	if len(e.Data) == 0 {
+		e.Data = []byte("{}")
+	}
+	if w, ok := db.CommitWork(q, db.StageEventLog, func() *pending { return &pending{} }); ok {
+		w.events = append(w.events, e)
+		return nil
+	}
+	return db.Atomic(ctx, q, func(q *gen.Queries) error { return write(ctx, q, []Event{e}) })
+}
+
+// pending is a transaction's facts, numbered at commit.
+type pending struct{ events []Event }
+
+func (p *pending) Pending() bool { return len(p.events) > 0 }
+
+func (p *pending) Merge(released db.CommitStage) {
+	p.events = append(p.events, released.(*pending).events...)
+}
+
+func (p *pending) Settle(ctx context.Context, tx pgx.Tx) error {
+	events := p.events
+	p.events = nil
+	return write(ctx, gen.New(tx), events)
+}
+
+// write locks every stream the facts touch, in merchant order, then numbers
+// the facts in the order they were appended.
+func write(ctx context.Context, q *gen.Queries, events []Event) error {
+	merchants := make([]uuid.UUID, 0, len(events))
+	for _, e := range events {
+		merchants = append(merchants, e.MerchantID)
+	}
+	slices.SortFunc(merchants, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	merchants = slices.Compact(merchants)
+	for _, m := range merchants {
+		if err := q.EnsureEventLogStream(ctx, m); err != nil {
+			return fmt.Errorf("event log: stream of %s: %w", m, err)
+		}
+		if err := q.LockEventLogStream(ctx, m); err != nil {
+			return fmt.Errorf("event log: lock stream of %s: %w", m, err)
+		}
+		if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
+			return fmt.Errorf("event log: notify stream of %s: %w", m, err)
+		}
+	}
+	for _, e := range events {
+		if err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
+			MerchantID: e.MerchantID, ID: e.ID, Source: e.Source, EventType: e.Type, Version: 1,
+			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
+		}); err != nil {
+			return fmt.Errorf("event log: append %s: %w", e.ID, err)
+		}
+	}
+	return nil
+}
+
+// EraseCustomer clears a customer's notification facts in q's transaction.
+// It takes the stream's lock first, so a fact committing beside it is
+// cleared too; as with appends, that is the last lock a transaction takes.
+func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) error {
+	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != merchantID {
+		return fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
+	}
+	if err := q.LockEventLogStream(ctx, merchantID); err != nil {
+		return fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
+	}
+	return q.EraseCustomerNotificationFacts(ctx, gen.EraseCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
+}

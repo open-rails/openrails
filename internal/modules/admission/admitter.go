@@ -26,8 +26,8 @@ type Admitter struct {
 	loader *SpendgatePolicyLoader
 	now    func() time.Time
 
-	// delinquency is the optional or#878 arrears delinquency gate; nil disables
-	// it (the amount cap still applies — the two axes are independent).
+	// delinquency is the optional arrears delinquency gate; nil disables it
+	// (the amount cap still applies — the two axes are independent).
 	delinquency *delinquency.Service
 
 	// failedCutoff is the optional delegated-invoker failed-usage cutoff (#497);
@@ -40,7 +40,7 @@ func NewAdmitter(moneySvc *money.MoneyService, loader *SpendgatePolicyLoader, no
 	return &Admitter{money: moneySvc, loader: loader, now: now}
 }
 
-// WithDelinquency enables the or#878 arrears delinquency admit gate.
+// WithDelinquency enables the arrears delinquency admit gate.
 func (a *Admitter) WithDelinquency(g *delinquency.Service) *Admitter {
 	a.delinquency = g
 	return a
@@ -109,7 +109,7 @@ func (a *Admitter) gates(ctx context.Context, q *gen.Queries, req AdmitRequest) 
 		}
 	}
 
-	// or#878, the TIME axis. The amount cap below asks "can this customer afford
+	// The TIME axis. The amount cap below asks "can this customer afford
 	// one more request"; this asks "has this customer's existing debt outlived the
 	// merchant's grace window". A customer can pass either and fail the other, so
 	// both gates run and each has its own deny code.
@@ -120,8 +120,8 @@ func (a *Admitter) gates(ctx context.Context, q *gen.Queries, req AdmitRequest) 
 	// host is already running is the host's to shut off, told by the durable
 	// delinquency signal.
 	//
-	// Fails OPEN by construction: the gate below only refuses on a recorded
-	// transition that a live re-read of the invoices still agrees with.
+	// It refuses only what the customer's usage invoices say now: one paid a
+	// moment ago is admitted at once.
 	if a.delinquency != nil {
 		delinquent, derr := a.delinquency.IsDelinquent(ctx, req.CustomerID, req.Currency)
 		if derr != nil {

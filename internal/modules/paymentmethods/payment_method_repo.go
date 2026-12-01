@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 type PaymentMethodRepo struct {
@@ -259,7 +260,7 @@ func (r *PaymentMethodRepo) Delete(ctx context.Context, id uuid.UUID) error {
 		if rows < 1 {
 			return ErrPaymentMethodNotFound
 		}
-		return nil
+		return subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), id)
 	})
 }
 

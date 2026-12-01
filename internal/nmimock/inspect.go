@@ -221,12 +221,13 @@ func (m *Mock) RefusedSaves() int {
 
 // Arrival is one request as it reached the gateway, stamped on the wall
 // clock (the clock request pacing keeps): its API ("v5", "direct", "query"),
-// method, how many requests the gateway then held, itself included, and
-// whether an injected fault answered it.
+// method and path, how many requests the gateway then held, itself
+// included, and whether an injected fault answered it.
 type Arrival struct {
 	At       time.Time
 	API      string
 	Method   string
+	Path     string
 	InFlight int
 	Fault    bool
 }

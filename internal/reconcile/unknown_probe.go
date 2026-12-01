@@ -3,9 +3,10 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 	"strings"
 	"time"
+
+	"github.com/open-rails/openrails/internal/shared/normalize"
 
 	"github.com/google/uuid"
 
@@ -215,7 +216,7 @@ func (p *StripeSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 }
 
 // StripeSnapshotFromLiveness maps one fetched Stripe subscription record onto a
-// narrow RemoteSnapshot for the decider. Shared by the unknown-cohort probe and
+// narrow RemoteSnapshot for the decider. Shared by the Verifier's probe and
 // the webhook fetch-and-converge path.
 func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivenessRecord, now time.Time) *RemoteSnapshot {
 	snap := &RemoteSnapshot{
@@ -243,6 +244,19 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 	if !rec.CurrentPeriodStart.IsZero() {
 		start := rec.CurrentPeriodStart
 		sub.PeriodStart = &start
+	}
+	if !rec.StartedAt.IsZero() {
+		began := rec.StartedAt
+		sub.StartedAt = &began
+	}
+	// Only a subscription Stripe ended states its cancel, as the full read
+	// does: whose and when.
+	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
+		if !rec.CanceledAt.IsZero() {
+			at := rec.CanceledAt
+			sub.CanceledAt = &at
+		}
+		sub.CancelKind = stripeCancelKind(rec.CancellationReason)
 	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	// Invoice settlement is an obligation fact, not a fabricated Charge.

@@ -36,8 +36,10 @@ const requestedMerchant = takeMerchantFromHash()
 const AccessPage = lazy(() =>
   import("./pages/access").then((m) => ({ default: m.AccessPage }))
 )
-const TeamPage = lazy(() =>
-  import("./pages/team").then((m) => ({ default: m.TeamPage }))
+const ServerOperatorsPage = lazy(() =>
+  import("./pages/server-operators").then((m) => ({
+    default: m.ServerOperatorsPage,
+  }))
 )
 const AccountPage = lazy(() =>
   import("./pages/account").then((m) => ({ default: m.AccountPage }))
@@ -88,6 +90,8 @@ export function MerchantWorkspace({
       data.catalog === "update" ||
       data.merchant_config === "read" ||
       data.merchant_config === "update" ||
+      data.pending_actions === "read" ||
+      data.pending_actions === "update" ||
       data.metrics === true)
   const alert = directory.data.error ? (
     <div role="alert" className="console-empty">
@@ -148,9 +152,8 @@ function Workspace({
   alert,
 }: WorkspaceProps) {
   const identity = useIdentity()
-  const [rootGroup, setRootGroup] = useState<boolean>()
-  const group = (rootGroup ?? root) && root ? "root" : (merchant?.id ?? "root")
-  const setGroup = (value: string) => setRootGroup(value === "root")
+  // The Team is the merchant's; the server's own people are under Server.
+  const group = merchant?.id ?? "root"
   const access = useGroupAdminAccess({
     auth,
     baseUrl: config.auth_base_url,
@@ -162,10 +165,10 @@ function Workspace({
     (item: BillingAdminMerchant) => selectMerchant(item.id),
     [selectMerchant]
   )
-  const hasAccess = !!access?.any
+  const hasAccess = !!merchant && !!access?.any
   // Operators manage operators where the server runs its own accounts.
   const ownAccounts = useOwnAccounts()
-  const team = root && ownAccounts.team
+  const operators = root && ownAccounts.team
   const initial = billing ? "/billing" : hasAccess ? "/access" : "/account"
   const user = identity.user
   const shell = {
@@ -183,29 +186,35 @@ function Workspace({
     onThemeChange: setTheme,
     appearance: BILLING_APPEARANCE,
   }
-  // The operator's people, roles and keys at the merchant (or root), and
-  // the operators.
+  // The merchant's people and keys. A person holds one preset role.
   const teamSection: AdminNavSection = {
     label: "Team",
-    items: [
-      ...(hasAccess
-        ? [
-            access.members.read || access.invite
-              ? { title: "People", href: "/admin/access/members" }
-              : null,
-            access.roles.read
-              ? { title: "Roles", href: "/admin/access/roles" }
-              : null,
-            access.credentials.read
-              ? { title: "API keys", href: "/admin/access/keys" }
-              : null,
-            access.credentials.read
-              ? { title: "Signing keys", href: "/admin/access/applications" }
-              : null,
-          ].filter((item) => item !== null)
-        : []),
-      ...(team ? [{ title: "Operators", href: "/admin/team" }] : []),
-    ],
+    items: hasAccess
+      ? [
+          access.members.read || access.invite
+            ? { title: "People", href: "/admin/access/members" }
+            : null,
+          access.credentials.read
+            ? { title: "API keys", href: "/admin/access/keys" }
+            : null,
+          access.credentials.read
+            ? { title: "Signing keys", href: "/admin/access/applications" }
+            : null,
+        ].filter((item) => item !== null)
+      : [],
+  }
+  // What runs the server itself, for its operators alone: its own people,
+  // who open every merchant, and adding a merchant.
+  const serverSection: AdminNavSection = {
+    label: "Server",
+    items: root
+      ? [
+          ...(operators
+            ? [{ title: "Server operators", href: "/admin/server/operators" }]
+            : []),
+          { title: "Add a merchant", href: "/admin/merchants/new" },
+        ]
+      : [],
   }
   const pages = (
     <AuthUiProvider appearance={{ theme }}>
@@ -240,46 +249,32 @@ function Workspace({
           <Route
             path="access/*"
             element={
-              <>
-                {root && (
-                  <label className="console-scope">
-                    Manage access for{" "}
-                    <select
-                      value={group}
-                      onChange={(event) => setGroup(event.target.value)}
-                    >
-                      {merchant && (
-                        <option value={merchant.id}>
-                          {merchant.display_name || merchant.slug}
-                        </option>
-                      )}
-                      <option value="root">All-merchants staff</option>
-                    </select>
-                  </label>
-                )}
-                {access && (
-                  <AccessPage
-                    auth={auth}
-                    baseUrl={config.auth_base_url}
-                    group={group}
-                    access={access}
-                    navigation={navigation}
-                  />
-                )}
-              </>
+              merchant && access ? (
+                <AccessPage
+                  auth={auth}
+                  baseUrl={config.auth_base_url}
+                  group={merchant.id}
+                  access={access}
+                  navigation={navigation}
+                />
+              ) : (
+                <p className="console-empty">Choose a merchant first.</p>
+              )
             }
           />
           <Route
-            path="team/*"
+            path="server/operators/*"
             element={
-              team ? (
-                <TeamPage
+              operators ? (
+                <ServerOperatorsPage
                   auth={auth}
                   baseUrl={config.auth_base_url}
                   navigation={navigation}
                 />
               ) : (
-                <p className="console-empty">No access to the team.</p>
+                <p className="console-empty">
+                  Only this server's operators see its operators.
+                </p>
               )
             }
           />
@@ -345,7 +340,7 @@ function Workspace({
           access={billingAccess}
           appearance={BILLING_APPEARANCE}
         >
-          <BillingShell {...shell} team={teamSection}>
+          <BillingShell {...shell} team={teamSection} server={serverSection}>
             {pages}
           </BillingShell>
         </BillingAdminProvider>
@@ -353,7 +348,7 @@ function Workspace({
         <AdminShell
           {...shell}
           loading={loading}
-          sections={loading ? [] : sections(teamSection)}
+          sections={loading ? [] : sections(teamSection, serverSection)}
         >
           {pages}
         </AdminShell>
@@ -362,29 +357,36 @@ function Workspace({
   )
 }
 
-// sections is the sidebar: Billing's pages, the Team and Settings.
+// sections is the sidebar: Billing's pages, the merchant's Team and
+// Settings, then the Server's own pages.
 function sections(
   team: AdminNavSection,
+  server: AdminNavSection,
   billing?: ReturnType<typeof useBillingNav>
 ): AdminNavSection[] {
   return [
     ...(billing ? [{ label: "Billing", items: billing.items }] : []),
     ...(team.items.length ? [team] : []),
     ...(billing ? [{ label: "Settings", items: [billing.settings] }] : []),
+    ...(server.items.length ? [server] : []),
   ]
 }
 
 // BillingShell is the shell with billing's pages and bell.
 function BillingShell({
   team,
+  server,
   ...shell
-}: Omit<AdminShellProps, "sections"> & { team: AdminNavSection }) {
+}: Omit<AdminShellProps, "sections"> & {
+  team: AdminNavSection
+  server: AdminNavSection
+}) {
   const billing = useBillingNav()
   return (
     <AdminShell
       {...shell}
       loading={!billing}
-      sections={billing ? sections(team, billing) : []}
+      sections={billing ? sections(team, server, billing) : []}
       actions={<BillingNotifications />}
     />
   )

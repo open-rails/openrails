@@ -314,24 +314,6 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 	return result.RowsAffected(), nil
 }
 
-const deletePayment = `-- name: DeletePayment :execrows
-DELETE FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
-  AND deleted_at IS NULL
-`
-
-type DeletePaymentParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-func (q *Queries) DeletePayment(ctx context.Context, arg DeletePaymentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePayment, arg.ID, arg.MerchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getLatestChargeBySubscriptionID = `-- name: GetLatestChargeBySubscriptionID :one
 SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.subscription_id = $1
@@ -876,55 +858,6 @@ func (q *Queries) LinkRefundedPayment(ctx context.Context, arg LinkRefundedPayme
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const listPaymentCustomersByPSPTransactionIDs = `-- name: ListPaymentCustomersByPSPTransactionIDs :many
-SELECT purch.transaction_id, purch.customer_id FROM billing.payments purch
-WHERE purch.merchant_id = $1::uuid AND purch.psp_id = $2::uuid
-  AND purch.channel = $3::text AND purch.rail = $4::text
-  AND purch.transaction_id = ANY($5::text[])
-  AND purch.deleted_at IS NULL
-`
-
-type ListPaymentCustomersByPSPTransactionIDsParams struct {
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	Channel        string
-	Rail           string
-	TransactionIds []string
-}
-
-type ListPaymentCustomersByPSPTransactionIDsRow struct {
-	TransactionID string
-	CustomerID    uuid.UUID
-}
-
-// The customers of the PSP's payments among these provider transactions
-// (GetPaymentByPSPTransactionID for many).
-func (q *Queries) ListPaymentCustomersByPSPTransactionIDs(ctx context.Context, arg ListPaymentCustomersByPSPTransactionIDsParams) ([]ListPaymentCustomersByPSPTransactionIDsRow, error) {
-	rows, err := q.db.Query(ctx, listPaymentCustomersByPSPTransactionIDs,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Channel,
-		arg.Rail,
-		arg.TransactionIds,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPaymentCustomersByPSPTransactionIDsRow
-	for rows.Next() {
-		var i ListPaymentCustomersByPSPTransactionIDsRow
-		if err := rows.Scan(&i.TransactionID, &i.CustomerID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listPaymentsByCustomer = `-- name: ListPaymentsByCustomer :many
@@ -1483,7 +1416,7 @@ func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRef
 	return err
 }
 
-const snapshotPaymentCards = `-- name: SnapshotPaymentCards :exec
+const snapshotPaymentCards = `-- name: SnapshotPaymentCards :many
 UPDATE billing.payments
 SET card_brand = $1::text,
     card_last4 = $2::text
@@ -1498,6 +1431,7 @@ WHERE merchant_id = $3::uuid AND psp_id = $4::uuid
         AND charge.deleted_at IS NULL))
   AND card_last4 IS NULL
   AND deleted_at IS NULL
+RETURNING id, old.card_brand AS old_card_brand
 `
 
 type SnapshotPaymentCardsParams struct {
@@ -1508,15 +1442,35 @@ type SnapshotPaymentCardsParams struct {
 	TransactionIds []string
 }
 
+type SnapshotPaymentCardsRow struct {
+	ID           uuid.UUID
+	OldCardBrand *string
+}
+
 // Fill a card snapshot onto Stripe payments, and the refunds of them, that
-// still lack one.
-func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) error {
-	_, err := q.db.Exec(ctx, snapshotPaymentCards,
+// still lack one; each row filled, with the brand it had.
+func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) ([]SnapshotPaymentCardsRow, error) {
+	rows, err := q.db.Query(ctx, snapshotPaymentCards,
 		arg.CardBrand,
 		arg.CardLast4,
 		arg.MerchantID,
 		arg.PspID,
 		arg.TransactionIds,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SnapshotPaymentCardsRow
+	for rows.Next() {
+		var i SnapshotPaymentCardsRow
+		if err := rows.Scan(&i.ID, &i.OldCardBrand); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

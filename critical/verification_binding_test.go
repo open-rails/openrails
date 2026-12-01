@@ -5,7 +5,6 @@ package critical_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,9 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -126,81 +127,27 @@ func stripeMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	stripeCustomer := old.AddCustomer(a.alice.Email, "Draining member", nil)
 	remote := old.AddSubscription(stripeCustomer, "pm_draining", "price_legacy_monthly", 1000, start, end)
-	// The book recorded the member's card and the charge that paid the
-	// period: its paid-through is a fact, not a claim.
-	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_draining"}
-	book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_draining", CreatedAt: start,
-			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "draining-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: start, PaidThrough: &end, PaymentMethod: &card}},
-		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, old, remote)}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	sub, err := a.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
-	require.NoError(t, err)
-	require.Equal(t, billing.SubscriptionActive, sub.Status)
+	sub := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_draining", remote)
+	require.Equal(t, billing.SubscriptionActive, sub.Status, "Stripe's read settles it")
 	return a, accounts, sub
 }
 
-// stripeReceipt is a book's record of the charge that paid a Stripe
-// subscription's latest invoice, with the invoice as Stripe finalized it.
-func stripeReceipt(t *testing.T, core *stripemock.Mock, sub string) billing.DeclaredTransaction {
+// importStripeMember lands customer's Stripe subscription remote, on Stripe
+// customer stripeCustomer and card method, under alpha's PSP key and price,
+// and settles it as the workers do: the book links the customer and the
+// card, and the Verifier's read of Stripe, on the notice the landing sends,
+// states its period and the invoice that paid it.
+func importStripeMember(t *testing.T, a *authorityWorld, key string, price billing.PriceID, customer billing.CustomerID, stripeCustomer, method, remote string) *billing.Subscription {
 	t.Helper()
-	raw, err := json.Marshal(core.Subscription(sub)["latest_invoice"])
+	landBook(t, a.alpha, billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: key}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
+		PSPCustomers:   []billing.DeclaredPSPCustomer{{SourceID: remote + "-customer", Customer: customer, Rail: "stripe", RemoteCustomerRef: stripeCustomer}},
+		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: remote + "-card", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: method}},
+		Subscriptions:  []billing.DeclaredSubscription{{SourceID: remote, Customer: customer, Price: price, Rail: "stripe", RailSubscriptionID: remote}}})
+	settleImport(t, a.world)
+	verifyLanded(t, a.world)
+	sub, err := a.alpha.GetSubscription(t.Context(), onlySubscription(t, a.alpha, customer).ID)
 	require.NoError(t, err)
-	type paidAt struct {
-		PaidAt int64 `json:"paid_at"`
-	}
-	var inv struct {
-		ID, Customer, Currency, Status string
-		Reason                         string `json:"billing_reason"`
-		Total                          int64
-		AmountDue                      int64 `json:"amount_due"`
-		AmountPaid                     int64 `json:"amount_paid"`
-		AmountRemaining                int64 `json:"amount_remaining"`
-		Lines                          struct {
-			Data []struct {
-				ID, Description string
-				Amount          int64
-				Quantity        *int
-				Period          struct{ Start, End int64 }
-				Pricing         struct {
-					PriceDetails struct{ Price string } `json:"price_details"`
-				}
-			}
-		}
-		Payments struct {
-			Data []struct {
-				ID          string
-				AmountPaid  int64  `json:"amount_paid"`
-				Transitions paidAt `json:"status_transitions"`
-				Payment     struct {
-					PaymentIntent string `json:"payment_intent"`
-				}
-			}
-		}
-	}
-	require.NoError(t, json.Unmarshal(raw, &inv))
-	require.Equal(t, "paid", inv.Status)
-	require.Len(t, inv.Payments.Data, 1)
-	micros := func(cents int64) int64 { return cents * 10_000 }
-	currency := catalog.Currency(strings.ToUpper(inv.Currency))
-	invoice := &billing.DeclaredStripeInvoice{ID: inv.ID, CustomerReference: inv.Customer, Status: inv.Status, Reason: inv.Reason, Currency: currency,
-		Total: micros(inv.Total), AmountDue: micros(inv.AmountDue), AmountPaid: micros(inv.AmountPaid), AmountRemaining: micros(inv.AmountRemaining)}
-	for _, l := range inv.Lines.Data {
-		invoice.Lines = append(invoice.Lines, billing.DeclaredStripeInvoiceLine{ID: l.ID, PriceReference: l.Pricing.PriceDetails.Price, Description: l.Description,
-			Quantity: l.Quantity, Amount: micros(l.Amount), PeriodStart: time.Unix(l.Period.Start, 0).UTC(), PeriodEnd: time.Unix(l.Period.End, 0).UTC()})
-	}
-	p := inv.Payments.Data[0]
-	charge, paid := core.LatestCharge(sub), time.Unix(p.Transitions.PaidAt, 0).UTC()
-	invoice.Payments = []billing.DeclaredStripeInvoicePayment{{ID: p.ID, ChargeID: charge, PaymentIntentID: p.Payment.PaymentIntent, Amount: micros(p.AmountPaid), PaidAt: paid}}
-	return billing.DeclaredTransaction{RailSubscriptionID: sub, TransactionID: charge, Type: "sale", Success: true, Amount: micros(p.AmountPaid), Currency: currency,
-		OccurredAt: paid, StripeInvoice: invoice}
+	return sub
 }
 
 // drainingStripeMembership is stripeMembership restarted with "old" archived
@@ -229,10 +176,11 @@ func TestVerificationBinding(t *testing.T) {
 		// The archived account keeps billing its member; the active account has
 		// never heard of the subscription.
 		old.RenewSubscription(remote, true)
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.read("sk_test_old", "/v1/subscriptions/"+remote) }, 20*time.Second, 20*time.Millisecond,
+		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"the unverified row must be read from the account that owns it")
 		require.Never(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -257,14 +205,23 @@ func TestVerificationBinding(t *testing.T) {
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
 		// The flag commits while the fleet and its listener are stopped. The
 		// next billing pass recovers the durable row even though it missed NOTIFY.
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-			" SET status='unverified', updated_at=$3, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$1 AND id=$2",
-			a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now())
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
+		mid := a.alpha.MerchantID()
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), mid), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := subscriptionlog.WriteIDs(ctx, gen.New(tx), mid.UUID(), []uuid.UUID{sub.ID.UUID()}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
+				var id uuid.UUID
+				err := tx.QueryRow(ctx, "UPDATE billing.subscriptions SET status='unverified', unverified_reason='awaiting_provider', updated_at=$3,"+
+					" lifecycle_rev=lifecycle_rev+1, row_version=row_version+1 WHERE merchant_id=$1 AND id=$2 RETURNING id", mid.UUID(), sub.ID.UUID(), a.clock.Now()).Scan(&id)
+				return []uuid.UUID{id}, err
+			})
+			return err
+		}))
 		a.clock.Advance(time.Hour + time.Minute)
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.read("sk_test_old", "/v1/subscriptions/"+remote) }, 20*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
 		require.Never(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 			return err != nil || current.Status == billing.SubscriptionCanceled
@@ -327,9 +284,8 @@ func TestVerificationBinding(t *testing.T) {
 		old.TruncateRoster(1)
 		accounts.cores["nmi-new-key"].TruncateRoster(1)
 
-		// A lapsed book on the archived account: every row is imported with no
-		// evidence of the renewal the account has since charged, so all of
-		// them are unverified at once.
+		// A book on the archived account: every row lands unverified at once,
+		// awaiting its read, and the account has since renewed each.
 		now := a.clock.Now()
 		started, paid := now.Add(-10*24*time.Hour), now.Add(-3*24*time.Hour)
 		book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"}}
@@ -338,17 +294,14 @@ func TestVerificationBinding(t *testing.T) {
 			vault := old.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 			schedule := old.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: paid.Add(7 * 24 * time.Hour), Order: fmt.Sprintf("lapsed-%d", i)})
 			old.AddScheduleSale(schedule, paid)
-			ref := billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vault, RailMethodRef: old.Vault(vault).BillingID}
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
-			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: ref.RailMethodRef, CreatedAt: started})
-			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("lapsed-%d", i), Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule,
-				StartedAt: started, PaidThrough: &paid, PaymentMethod: &ref,
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: paid}})
+			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: fmt.Sprintf("lapsed-card-%d", i), Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: old.Vault(vault).BillingID})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("lapsed-%d", i), Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule})
 		}
 		imported, err := a.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-		require.Len(t, imported.Imported, members)
+		require.Len(t, imported.Imported, members*2)
 		// The archived account still bills each flagged schedule. Its individual
 		// records suffice even when the flag arrives in a large import burst.
 		for _, i := range []int{0, members - 1} {
@@ -364,15 +317,18 @@ func TestVerificationBinding(t *testing.T) {
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		armDestructive(t, a, true)
-		customer, key := unretractedGrant(t, a)
-		// NMI charged the renewal: the pull changes the book and converges it.
-		due := *sub.CurrentPeriodEndsAt
-		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		customer, key := chargebackLiveAccess(t, a, sub)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
+		// The import's queued reads finish first: the request the hold
+		// catches is the pull's.
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
+		// NMI charged the renewal: the pull changes the book and converges it.
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		// The pull reads the switch as on, then the operator turns it off
 		// while the pull is reading the provider.
 		hold := p.core.Hold(func(*http.Request) bool { return true }, nmimock.HoldRequest)
@@ -399,29 +355,41 @@ func TestVerificationBinding(t *testing.T) {
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.excess"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1, "the pull's convergence saw the drift")
 		require.Equal(t, billing.FindingStatus("reconcile_required"), findings.Items[0].Status)
 	})
 }
 
-// unretractedGrant is drift for convergence to retract: a free grant revoked
-// in the ledger whose access window was left live.
-func unretractedGrant(t *testing.T, a *authorityWorld) (billing.CustomerID, string) {
+// chargebackLiveAccess is drift for convergence to retract: another
+// customer's membership on sub's terms, canceled by a chargeback, whose window
+// was left live.
+func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscription) (billing.CustomerID, string) {
 	t.Helper()
-	const key = "comp:reader"
+	const key = "nmi:member"
 	customer := billing.CustomerID(uuid.New())
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp-reader", DisplayName: "Comp reader", Entitlements: []string{key}})
+	now := a.clock.Now().UTC().Truncate(time.Microsecond)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	granted, err := a.alpha.CreateProductAccess(t.Context(), "comp-reader", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 365), Reason: billing.GrantReasonComp}})
-	require.NoError(t, err)
-	require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "critical drift"}))
-	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET revoked_at=NULL, revoke_reason=NULL WHERE id=$1", uuid.UUID(granted[0].ID))
-	require.NoError(t, err)
-	// Drift no writer made: the revoke's own convergence is not left queued.
-	_, err = a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+" WHERE kind='openrails.customer_converge'")
-	require.NoError(t, err)
+	// Drift no writer makes: rows written as found.
+	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
+			return err
+		}
+		var id, product uuid.UUID
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
+			" SELECT merchant_id, $3, product_id, price_id, 'canceled', rail, collection_policy, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
+			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id, product_id",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id, &product); err != nil {
+			return err
+		}
+		end := now.Add(30 * 24 * time.Hour)
+		_, err := tx.Exec(ctx, "INSERT INTO billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)"+
+			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
+		return err
+	}))
 	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements[key])

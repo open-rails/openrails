@@ -10,12 +10,9 @@ import (
 )
 
 var (
-	ErrUsageMeterNotFound      = money.ErrUsageMeterNotFound
-	ErrMeterInUse              = money.ErrMeterInUse
-	ErrDefaultRateCardNotFound = money.ErrDefaultRateCardNotFound
-	ErrRateCardProductNotFound = money.ErrRateCardProductNotFound
-	ErrMeterRateCardConflict   = money.ErrMeterRateCardConflict
-	ErrUsageRateCardInvalid    = money.ErrUsageRateCardInvalid
+	ErrUsageMeterNotFound = money.ErrUsageMeterNotFound
+	ErrMeterInUse         = money.ErrMeterInUse
+	ErrMeterPriceConflict = money.ErrMeterPriceConflict
 )
 
 // ListUsageMeters returns one page of the merchant's meters, by key.

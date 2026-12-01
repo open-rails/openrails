@@ -355,6 +355,9 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 		if c.price, err = catalog.ResolveReference(ctx, s.PriceService, "", ref); err != nil {
 			return nil, &TierChangeError{Code: billing.CodePriceNotFound, Message: "price not found"}
 		}
+		if c.price.Metered != nil {
+			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeTargetInactive, Message: "only a fixed price can bill a subscription"}
+		}
 		if c.product, err = s.ProductService.GetByID(ctx, c.price.ProductID); err != nil {
 			return nil, &TierChangeError{Code: billing.CodeProductNotFound, Message: "product not found"}
 		}

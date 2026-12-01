@@ -76,8 +76,8 @@ func DenyPendingActions(can StaffCan) func(r *httprequest.Request) {
 // The proposal routes whose guard a pending-actions decision of proposals
 // meets.
 const (
-	approveProposalsRoute = "POST /v1/merchant/proposals/approve"
-	dismissProposalsRoute = "POST /v1/merchant/proposals/dismiss"
+	approveProposalsRoute = "POST /v1/merchant/pending-actions/proposals/approve"
+	dismissProposalsRoute = "POST /v1/merchant/pending-actions/proposals/dismiss"
 )
 
 func decidePendingActions(r *httprequest.Request, decision forecast.Decision, can StaffCan) {

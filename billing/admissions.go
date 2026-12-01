@@ -34,7 +34,7 @@ type AdmitParams struct {
 	Resource string           `json:"resource,omitempty"`
 	Currency catalog.Currency `json:"currency"`
 	// EstimatedAmount is a host-stated cost. Usage instead states the usage
-	// the request expects, which the meters' rate cards price; the two are
+	// the request expects, which metered prices charge for; the two are
 	// exclusive, and with neither the request costs nothing.
 	EstimatedAmount int64          `json:"estimated_amount,string"`
 	Usage           *UsageEstimate `json:"usage,omitempty"`

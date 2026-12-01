@@ -7,12 +7,11 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
-const deleteCatalogMeter = `-- name: DeleteCatalogMeter :exec
+const deleteCatalogMeter = `-- name: DeleteCatalogMeter :execrows
 DELETE FROM billing.catalog_meters
 WHERE merchant_id = $1::uuid AND key = $2::text
 `
@@ -22,24 +21,12 @@ type DeleteCatalogMeterParams struct {
 	MeterKey   string
 }
 
-func (q *Queries) DeleteCatalogMeter(ctx context.Context, arg DeleteCatalogMeterParams) error {
-	_, err := q.db.Exec(ctx, deleteCatalogMeter, arg.MerchantID, arg.MeterKey)
-	return err
-}
-
-const deleteDefaultCatalogRateCard = `-- name: DeleteDefaultCatalogRateCard :exec
-DELETE FROM billing.catalog_rate_cards
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type DeleteDefaultCatalogRateCardParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) DeleteDefaultCatalogRateCard(ctx context.Context, arg DeleteDefaultCatalogRateCardParams) error {
-	_, err := q.db.Exec(ctx, deleteDefaultCatalogRateCard, arg.MerchantID, arg.ID)
-	return err
+func (q *Queries) DeleteCatalogMeter(ctx context.Context, arg DeleteCatalogMeterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCatalogMeter, arg.MerchantID, arg.MeterKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listCatalogMeters = `-- name: ListCatalogMeters :many
@@ -82,57 +69,6 @@ func (q *Queries) ListCatalogMeters(ctx context.Context, merchantID uuid.UUID) (
 			&i.Aggregation,
 			&i.Unit,
 			&i.GroupBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDefaultCatalogRateCards = `-- name: ListDefaultCatalogRateCards :many
-SELECT rc.id, rc.created_at, COALESCE(p.key, '')::text AS product_key, rc.ordinal,
-       COALESCE(rc.meter_key, '')::text AS meter_key, rc.payment_term, rc.filter,
-       rc.allowance, rc.price
-FROM billing.catalog_rate_cards rc
-LEFT JOIN billing.products p ON p.merchant_id = rc.merchant_id AND p.id = rc.product_id
-WHERE rc.merchant_id = $1::uuid
-`
-
-type ListDefaultCatalogRateCardsRow struct {
-	ID          uuid.UUID
-	CreatedAt   time.Time
-	ProductKey  string
-	Ordinal     int32
-	MeterKey    string
-	PaymentTerm *string
-	Filter      []byte
-	Allowance   []byte
-	Price       []byte
-}
-
-func (q *Queries) ListDefaultCatalogRateCards(ctx context.Context, merchantID uuid.UUID) ([]ListDefaultCatalogRateCardsRow, error) {
-	rows, err := q.db.Query(ctx, listDefaultCatalogRateCards, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListDefaultCatalogRateCardsRow
-	for rows.Next() {
-		var i ListDefaultCatalogRateCardsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CreatedAt,
-			&i.ProductKey,
-			&i.Ordinal,
-			&i.MeterKey,
-			&i.PaymentTerm,
-			&i.Filter,
-			&i.Allowance,
-			&i.Price,
 		); err != nil {
 			return nil, err
 		}

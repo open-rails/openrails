@@ -46,39 +46,50 @@ const WRITES: { value: Writes; label: string }[] = [
 // who may change its configuration change them, with a reason.
 export function ControlsCard() {
   const { adminQueries } = useAdminServices()
+  const { text } = useAdminUI()
   const controls = useQuery(adminQueries.merchantControls())
   const updates = useMerchantConfigUpdates()
   if (!controls.data) return null
   const c = controls.data
+  const mode = WRITES.find((w) => w.value === c.writes)
   return (
-    <section className="grid gap-3" data-controls={c.writes}>
+    <section
+      id="provider-access"
+      className="grid gap-3 rounded-md border p-4"
+      data-controls={c.writes}
+    >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid gap-1">
           <h2 className="text-base font-semibold">
-            <AdminMessage id={"Provider writes"} />
+            <AdminMessage id={"Provider access"} />
           </h2>
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here."
+                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only, its renewals held and its destructive actions off, until they are turned on here."
               }
             />
           </p>
         </div>
         {updates && <ChangeControlsDialog controls={c} />}
       </div>
+      <p className="text-sm font-medium" data-testid="provider-access-mode">
+        {text(mode?.label ?? c.writes)}
+      </p>
       <div className="flex flex-wrap gap-2 text-sm">
-        <Badge variant={c.writes === "full" ? "default" : "secondary"}>
-          <AdminMessage id={"Writes: "} />
-          {c.writes}
+        <Badge variant="secondary">
+          {text(
+            c.rebills_held
+              ? "Renewals and retries wait"
+              : "Renewals and retries run"
+          )}
         </Badge>
         <Badge variant="secondary">
-          <AdminMessage id={"Renewals: "} />
-          {c.rebills_held ? "held" : "released"}
-        </Badge>
-        <Badge variant="secondary">
-          <AdminMessage id={"Destructive actions: "} />
-          {c.destructive_armed ? "armed" : "disarmed"}
+          {text(
+            c.destructive_armed
+              ? "Cancellations and access removals run"
+              : "Cancellations and access removals are held"
+          )}
         </Badge>
       </div>
       {!c.book_armed && (

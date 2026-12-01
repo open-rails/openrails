@@ -46,7 +46,7 @@ prices, parked) and metrics (dashboard, reports). Hidden areas grant nothing; th
 API checks every request. Requests go through `src/admin/lib/api` (`AdminClient`,
 `ApiError` with registry codes); most bodies use the generated wire types, while
 metrics and dashboard types are hand-written in `src/admin/lib/api/metrics.ts`. The
-bell lists open `requires_review` findings, its count a metrics query. Destructive acts use `TypedConfirmDialog` or a
+bell lists open `requires_review` findings, its count a metrics query. A page names a customer by username, else email (`customerLabel`, `CustomerName` in `src/admin/components/customer-name.tsx`), never by its id, which only the customer's own page shows. Lists keep their position in the URL (`useUrlCursor`). Subscriptions show a subscription's `state` and its `terms` over a month; its page adds its renewals and billing history. Payments is one list of every charge attempt (`/v1/admin/payment-attempts`, card checks left out), each succeeded one in its payment's state, with refunded and disputed payments as tabs of their own. Findings decides a `consistency.subscription.duplicate` record by record: Cancel duplicate and refund approves it (`outcome` `approve` with its `subject_key`) after a confirmation saying what a read-only merchant holds, and its X dismisses it. Customers › Shared cards reads `GET /v1/admin/shared-cards`, and a customer's page notes a card also on another subscribed account. Destructive acts use `TypedConfirmDialog` or a
 counted, typed confirmation. `BillingAdmin` is content only: the host's shell owns
 navigation, the merchant and the account. `AdminShell` is that shell (one merchant
 switcher top-left with the host's New merchant page, the sidebar's sections, a top
@@ -146,7 +146,6 @@ access says what the customer loses.
 
 Checks:
 - `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
-- OR-J38-S32: an access-ending approval is held and dismissing needs notes.
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
 
 ## Tests
@@ -154,7 +153,7 @@ Checks:
 - `TestPublicSDK` (OR-J04-S01, OR-J04-S03, OR-J04-S04) runs
   `critical/client.spec.ts` in Chromium against an OpenRails engine over real HTTP
   and PostgreSQL.
-- `TestMerchantConsole` (OR-J38-S30 to OR-J38-S34, OR-J38-S41) runs
+- `TestMerchantConsole` (OR-J38-S30 to OR-J38-S34, OR-J38-S41, OR-J38-S53 to OR-J38-S56) runs
   `critical/admin/console.spec.ts` against the built admin.
 - `TestHostedBrowser` (OR-J03-S04) runs `critical/hosted/checkout.spec.ts`;
   `TestHostedCheckout` (OR-J03-S01, OR-J03-S02, OR-J03-S03, OR-J03-S05) serves the

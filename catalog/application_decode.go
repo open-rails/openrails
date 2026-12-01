@@ -94,25 +94,12 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			return err
 		}
 		fields := map[string]reflect.Type{}
-		if shape == reflect.TypeFor[ApplyPrice]() || shape == reflect.TypeFor[ApplyProviderPrice]() {
+		if shape == reflect.TypeFor[ApplyFixedPrice]() || shape == reflect.TypeFor[ApplyProviderPrice]() {
 			for _, name := range []string{"amount", "access_duration", "billing_interval", "trial_duration"} {
 				fields[name] = reflect.TypeFor[Field[string]]()
 			}
 		}
-		for i := 0; i < shape.NumField(); i++ {
-			field := shape.Field(i)
-			if !field.IsExported() {
-				continue
-			}
-			name := strings.Split(field.Tag.Get("json"), ",")[0]
-			if name == "-" {
-				continue
-			}
-			if name == "" {
-				name = field.Name
-			}
-			fields[name] = field.Type
-		}
+		applicationStructFields(shape, fields)
 		for name, value := range object {
 			field, ok := fields[name]
 			if noun, keyed := keyedCollections[shape]; !ok && keyed && name == "key" {
@@ -150,4 +137,31 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 		}
 	}
 	return nil
+}
+
+func applicationStructFields(shape reflect.Type, fields map[string]reflect.Type) {
+	for i := 0; i < shape.NumField(); i++ {
+		field := shape.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		name := strings.Split(field.Tag.Get("json"), ",")[0]
+		if name == "-" {
+			continue
+		}
+		if name == "" && field.Anonymous {
+			embedded := field.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				applicationStructFields(embedded, fields)
+				continue
+			}
+		}
+		if name == "" {
+			name = field.Name
+		}
+		fields[name] = field.Type
+	}
 }

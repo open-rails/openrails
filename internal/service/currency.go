@@ -133,7 +133,7 @@ func (s *Service) ownUnit(ctx context.Context, param, code string) error {
 }
 
 // checkCatalogUnits refuses (currency_unsupported) a catalog document whose
-// prices, credit grants or rate cards name a unit the merchant does not
+// prices or credit grants name a unit the merchant does not
 // declare. Parsing it already refused any other unknown currency.
 func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Application) error {
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
@@ -150,11 +150,7 @@ func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Applica
 				}
 			}
 		}
-		for i, card := range product.RateCards.Value {
-			if err := s.ownUnit(ctx, fmt.Sprintf("products.%s.rate_cards[%d].price.currency", key, i), string(card.Price.Currency)); err != nil {
-				return err
-			}
-		}
+
 	}
 	return nil
 }

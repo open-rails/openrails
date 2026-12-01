@@ -88,7 +88,7 @@ func TestConfigurationHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		solo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		duo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestConfigurationHistory(t *testing.T) {
 		// refused after the price row and its entry were written: both roll
 		// back.
 		everything := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		requireCode(t, err, billing.CodeCatalogBenefitOverlap)
 		require.Equal(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
 		read, err := a.alphaRemote.GetProduct(t.Context(), duo.ID)
@@ -133,6 +133,9 @@ meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 limits:
   daily:
+    product: basic
+    meter: tokens
+    capacity: "100"
     unit: usage_units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
@@ -140,9 +143,8 @@ products:
   basic:
     display_name: Basic
     entitlements: [` + basicKeys + `]
-    limits: {daily: "100"}
     prices:
-      monthly: {amount: 5 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `
 `))
 			require.NoError(t, err)
@@ -150,7 +152,7 @@ products:
 		}
 		// The merchant document loaded at start is in the history already.
 		booted := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"), billing.ApplyCatalogParams{})
+		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
 		require.NoError(t, err)
 		entries := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		seen := map[string]int{}
@@ -169,7 +171,7 @@ products:
 			"price basic:monthly create": 1, "meter tokens create": 1, "limit daily create": 1,
 		}, seen)
 
-		replay, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"), billing.ApplyCatalogParams{})
+		replay, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
 		require.NoError(t, err)
 		require.True(t, replay.Replayed)
 		require.Equal(t, first.ApplicationID, replay.ApplicationID)
@@ -180,7 +182,14 @@ products:
 		require.False(t, duplicated)
 		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(entries), "a replay records nothing")
 
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus HD, entitlements: [hd, uhd]}`, ""), billing.ApplyCatalogParams{})
+		next, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		plusChange, basicChange := next.Products["plus"], next.Products["basic"]
+		plusChange.DisplayName = catalog.Value("Plus HD")
+		plusChange.Entitlements = catalog.Value([]string{"hd", "uhd"})
+		basicChange.Entitlements = catalog.Value([]string{})
+		next.Products["plus"], next.Products["basic"] = plusChange, basicChange
+		_, err = a.alphaRemote.ApplyCatalog(t.Context(), next)
 		require.NoError(t, err)
 		latest := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		require.Len(t, latest, len(entries)+3, "only the changed objects are recorded")
@@ -197,6 +206,56 @@ products:
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		require.EqualValues(t, products.Items[0].Revision, *changeOf(t, basic[0]).Revision)
+
+		edition, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{
+			Key: "edition", DisplayName: "Edition", Entitlements: []string{"hd"},
+		})
+		require.NoError(t, err)
+		stale, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		_, err = a.alphaRemote.UpdateProduct(t.Context(), edition.ID, billing.UpdateProductParams{
+			DisplayName: catalog.Value("New edition"), ExpectedRevision: &edition.Revision,
+		})
+		require.NoError(t, err)
+		staleGroup := &catalog.Application{
+			SchemaVersion:           catalog.ApplicationSchemaVersion,
+			ExpectedCatalogRevision: stale.ExpectedCatalogRevision,
+			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "hd", To: "hdr"}},
+			Products:                map[string]catalog.ApplyProduct{"unrelated": {DisplayName: catalog.Value("Unaffected")}},
+		}
+		rejected, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		require.NoError(t, err)
+		require.Len(t, rejected.Conflicts, 1)
+		require.Equal(t, billing.CatalogObjectEntitlementReplacements, rejected.Conflicts[0].Object)
+		require.Equal(t, *stale.ExpectedCatalogRevision, *rejected.Conflicts[0].ExpectedRevision)
+		require.Equal(t, 1, rejected.ProductsChanged)
+		unchanged, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"hd", "uhd"}, unchanged.Products["plus"].Entitlements.Value)
+		require.Equal(t, []string{"hd"}, unchanged.Products["edition"].Entitlements.Value)
+		retry, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		require.NoError(t, err)
+		require.Len(t, retry.Conflicts, 1)
+		require.Empty(t, retry.Changes)
+
+		// The group is authorized by the merchant revision. The exact product
+		// declaration is an explicit post-replacement override.
+		staleGroup.ExpectedCatalogRevision = unchanged.ExpectedCatalogRevision
+		staleGroup.Products["plus"] = catalog.ApplyProduct{
+			ExpectedRevision: unchanged.Products["plus"].ExpectedRevision,
+			Entitlements:     unchanged.Products["plus"].Entitlements,
+		}
+		allowed, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		require.NoError(t, err)
+		require.Empty(t, allowed.Conflicts)
+		require.Len(t, allowed.Changes, 2)
+		grouped, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"hd", "uhd"}, grouped.Products["plus"].Entitlements.Value)
+		require.Equal(t, []string{"hdr"}, grouped.Products["edition"].Entitlements.Value)
+		require.Greater(t, *grouped.Products["plus"].ExpectedRevision, *unchanged.Products["plus"].ExpectedRevision)
+		require.Greater(t, *grouped.ExpectedCatalogRevision, *unchanged.ExpectedCatalogRevision)
+
 	})
 
 	t.Run("OR-J43-S03/a-configuration-change-through-the-api-is-recorded-with-its-actor-and-no-secret", func(t *testing.T) {
@@ -395,7 +454,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision)
 		require.Positive(t, read.Revision)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: show.ID, Key: "once", UnitAmount: 3_000_000, Currency: "USD"})
+		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
 		require.NoError(t, err)
 		_, err = a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)

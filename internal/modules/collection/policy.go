@@ -41,6 +41,20 @@ const (
 	networkAttempts24h   = 10
 )
 
+// The daily budget of a merchant's resumed cases (renewals missed while
+// OpenRails was not collecting): 50 by default, about one ordinary day's
+// renewals for a mid-sized book, so draining a backlog never multiplies the
+// decline volume the acquirer and gateway watch.
+const (
+	DefaultResumedAttemptsPerDay = 50
+	MaxResumedAttemptsPerDay     = 100_000
+)
+
+// ResumeCutoffMonths is how long after its last paid period began a
+// subscription whose missed renewal collection resumes on ends unpaid
+// instead: a charge so long after the last invites disputes.
+const ResumeCutoffMonths = 6
+
 const (
 	// DefaultCustomerRetries applies when a policy names none.
 	DefaultCustomerRetries = 3

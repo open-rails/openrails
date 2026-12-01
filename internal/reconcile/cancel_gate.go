@@ -17,16 +17,16 @@ import (
 )
 
 // Every convergence cancel ends access, so every one passes this brake inside
-// ApplyDecision, whatever the rail or caller. A pull-plane pass (verification,
-// the unknown cohort) decides its rows first and declares its planned cancels
+// ApplyDecision, whatever the rail or caller. A pull-plane pass (the
+// Verifier's) decides its rows first and declares its planned cancels
 // once: the destructive switch and enforce arming, then the cancel budget
 // against the PSP's live book, all or nothing; a cancel it did not plan (a
 // re-decision after a concurrent write) is held. Any other caller is a pass of
 // one, held by the destructive switch; one cancel is always within budget. The
 // switch is read again for every cancel, so turning it off stops a running
-// pass. An approved proposal carries its own admission, and a declared book
-// admits its cancels itself (DeclaredBook). A held cancel parks a live row
-// `unverified`, access kept, for the next read once the gate allows it.
+// pass. An approved proposal carries its own admission. A held cancel parks
+// a live row `unverified`, access kept, for the next read once the gate
+// allows it.
 
 type cancelPassKey struct{}
 

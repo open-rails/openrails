@@ -189,8 +189,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 SELECT * FROM billing.mandates
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: EnqueueMandateRevoked :exec
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, occurred_at, data, dedupe_key)
-VALUES (sqlc.arg(merchant_id)::uuid, 'mandate.revoked', 'mandate', sqlc.arg(mandate_id)::uuid,
-    sqlc.arg(occurred_at)::timestamptz, sqlc.arg(data)::jsonb, 'mandate.revoked:' || sqlc.arg(mandate_id)::uuid::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;

@@ -29,7 +29,8 @@ var ErrPSPConfigUnavailable = errors.New("merchant configuration unavailable")
 // its stale episode opens or continues, and its notice is queued once the
 // episode matters. A stale one that can be read has its gap read first, every
 // subscription the overdue detector skipped and every unverified one, before
-// detection resumes; the episode then ends with what the gap hid.
+// detection resumes; the episode then ends with what the gap hid. Its queued
+// reads that are due (an import's) come first: it wakes their job and waits.
 func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -47,8 +48,20 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		}
 		lc := v.lifecycle()
 		if rows[0].StaleSince == nil {
-			// A current PSP: only its due end claims wait for a read.
-			return v.settleClaims(ctx, mid, lc, armed, provider, psp, now)
+			return nil
+		}
+		// Reads the PSP's queue holds due are its gap's first: they are read
+		// now, and their job (a rail with a batch reader) queues the catch-up
+		// again once they are.
+		if provider == ProviderNMI {
+			at, err := v.DB.Gen(ctx).NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
+			if err == nil && !at.After(now) {
+				return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return v.DB.NewWithPgxTx(tx).QueueRiverJobNowTx(ctx, tx, PSPReadsArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+				})
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("catch-up PSP %s: %w", psp, err)
+			}
 		}
 		episode := *rows[0].StaleSince
 		from, _ := latestEvidence(rows[0])
@@ -83,10 +96,6 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			if len(page) < catchUpPage {
 				break
 			}
-		}
-		// What an import claimed ended is part of the gap.
-		if err := v.settleClaims(ctx, mid, lc, armed, provider, psp, now); err != nil {
-			return err
 		}
 		start := episode
 		if from != nil {
@@ -149,12 +158,4 @@ func loadSubscriptions(ctx context.Context, database *db.DB, page []gen.ListCatc
 		out = append(out, sub)
 	}
 	return out, nil
-}
-
-// settleClaims reads the PSP's due end claims; a failed read is the PSP's.
-func (v *Verifier) settleClaims(ctx context.Context, mid billing.MerchantID, lc *subscriptions.SubscriptionLifecycleService, armed MerchantPullClients, provider Provider, psp uuid.UUID, now time.Time) error {
-	if err := settleEndClaims(ctx, v.DB, lc, armed, provider, psp, now); err != nil {
-		return errors.Join(err, RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, err))
-	}
-	return nil
 }

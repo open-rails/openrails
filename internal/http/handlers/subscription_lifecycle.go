@@ -166,7 +166,15 @@ func AdminCancelSubscription(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	if err := r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), id, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion); err != nil {
+	cancel := func() error {
+		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), id, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
+	}
+	if req.StopDunning {
+		cancel = func() error {
+			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), id, strings.TrimSpace(req.Reason))
+		}
+	}
+	if err := cancel(); err != nil {
 		writeRefusal(r, err, "failed to cancel subscription")
 		return
 	}

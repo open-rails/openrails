@@ -106,7 +106,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 		line(billing.MetricsBatchAnswer{Page: &out})
 	}
 	answer := func(a metrics.BatchAnswer) {
-		out := billing.MetricsBatchAnswer{ID: &a.ID, Result: a.Result}
+		out := billing.MetricsBatchAnswer{ID: &a.ID, Products: a.Products, Result: a.Result}
 		if a.Currency != "" {
 			code := catalog.Currency(a.Currency)
 			out.Currency = &code

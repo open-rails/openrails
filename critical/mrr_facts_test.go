@@ -7,11 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // MRR is read from its facts: a cancellation at period end is a movement
@@ -21,6 +25,7 @@ func TestMRRFacts(t *testing.T) {
 	t.Run("OR-J42-S34/a-cancel-at-period-end-counts-at-its-end-with-no-job-and-a-resume-before-then-removes-it", cancelCountsAtItsEnd)
 	t.Run("OR-J42-S35/an-add-on-bought-before-the-end-turns-the-churn-into-contraction", addOnTurnsChurnIntoContraction)
 	t.Run("OR-J42-S36/at-risk-mrr-follows-a-price-change-during-a-case", atRiskFollowsAPriceChange)
+	t.Run("OR-J42-S57/a-history-a-provider-read-writes-is-the-history-the-live-changes-wrote", restatedHistoryIsTheLiveOne)
 }
 
 // usdOnly filters a metrics query to dollars.
@@ -102,7 +107,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 	alice := customerOf(a.alice)
 	end := *sub.CurrentPeriodEndsAt
 	began := a.clock.Now()
-	weekly := mrrPlan(t, a.alpha, "s35-add-on", billing.CreatePriceParams{UnitAmount: 7_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+	weekly := mrrPlan(t, a.alpha, "s35-add-on", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	customerCancel(t, a, sub.ID)
 
 	// An add-on bought before the end: the customer keeps MRR past it.
@@ -133,8 +138,8 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 func atRiskFollowsAPriceChange(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
-	twenty, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", UnitAmount: 20_000_000, Currency: "USD",
-		BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+	twenty, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
+		BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	var twentyID string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{a.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND public_id = $2",
@@ -144,16 +149,27 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 	began := a.clock.Now()
 	declined, repriced, recovered := began.Add(time.Hour), began.Add(2*time.Hour), began.Add(3*time.Hour)
 
-	// The subscription's own writes, each as its writer dates it: past due,
-	// moved to the larger price while past due, then paid.
+	// The subscription's own writes, each as its writer dates it and records
+	// its MRR: past due, moved to the larger price while past due, then paid.
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	write := func(at time.Time, set string, args ...any) {
 		t.Helper()
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
-				append([]any{a.alpha.MerchantID().UUID(), sub.ID.UUID(), at}, args...)...)
-			return err
+			q, ids := gen.New(tx), []uuid.UUID{sub.ID.UUID()}
+			old, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+				append([]any{a.alpha.MerchantID().UUID(), sub.ID.UUID(), at}, args...)...); err != nil {
+				return err
+			}
+			written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
+			if err != nil {
+				return err
+			}
+			return mrrhistory.Track(ctx, q, &old[0], &written[0], false)
 		}))
 	}
 	write(declined, "status = 'past_due'")
@@ -177,4 +193,130 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int64{weeklyTenMRR, weeklyTwentyMRR}, amounts, "the case's MRR whatever its reasons, at each amount")
 	require.Equal(t, map[string]float64{"USD": 1}, recoveryRate(t, a.alpha, riskWindow(began, a.clock.Now())))
+}
+
+// restatedHistoryIsTheLiveOne gives two customers the same two
+// subscriptions: one's are written as they happen, the other's land with no
+// recorded start and a read of their provider states it. Each history is a
+// membership from its start, an add-on bought later and the membership
+// canceled at its period end: the same movements, at the same instants.
+func restatedHistoryIsTheLiveOne(t *testing.T) {
+	a, _ := newPaymentWorld(t)
+	w := a.world
+	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+	mid := w.alpha.MerchantID().UUID()
+	membership := mrrPlan(t, w.alpha, "s57-member", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
+	addOn := mrrPlan(t, w.alpha, "s57-addon", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
+	priceRow := func(id billing.PriceID) (product, price uuid.UUID) {
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+pgx.Identifier{w.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND public_id = $2",
+			mid, id.String()).Scan(&product, &price))
+		return product, price
+	}
+	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	require.NotEmpty(t, psps.Items)
+	psp := psps.Items[0].ID.UUID()
+	database, err := producerDB(w.pool, w.schema)
+	require.NoError(t, err)
+
+	now := w.clock.Now().Truncate(time.Second)
+	started, addedOn, decided, ends := now.Add(-20*24*time.Hour), now.Add(-12*24*time.Hour), now.Add(-5*24*time.Hour), now.Add(10*24*time.Hour)
+	type spec struct {
+		price            billing.PriceID
+		start, periodEnd time.Time
+		canceled         bool
+	}
+	specs := []spec{{price: membership, start: started, periodEnd: ends, canceled: true}, {price: addOn, start: addedOn, periodEnd: addedOn.AddDate(0, 1, 0)}}
+	insert := func(tx pgx.Tx, customer uuid.UUID, ref string, sp spec, known bool, at time.Time) uuid.UUID {
+		product, price := priceRow(sp.price)
+		status, cancelType, canceledAt, endedAt := "active", (*string)(nil), (*time.Time)(nil), (*time.Time)(nil)
+		if sp.canceled && !known {
+			status, cancelType, canceledAt, endedAt = "canceled", ptr("user"), &decided, &sp.periodEnd
+		}
+		startedAt := &sp.start
+		if !known {
+			startedAt = nil
+		}
+		var id uuid.UUID
+		require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, $5, 'stripe', 'provider', $6, $7, $8, $9, $10, $11, $12, $13, $14, $14) RETURNING id",
+			mid, customer, product, price, status, ref, psp, startedAt, sp.start, sp.periodEnd, canceledAt, endedAt, cancelType, at).Scan(&id))
+		return id
+	}
+	// tracked runs one write of the subscriptions in a transaction, as their
+	// writer records it.
+	tracked := func(write func(tx pgx.Tx) []uuid.UUID, before []uuid.UUID) {
+		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			old := map[uuid.UUID]gen.BillingSubscription{}
+			rows, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: mid, Ids: before})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				old[r.ID] = r
+			}
+			ids := write(tx)
+			written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: mid, Ids: ids})
+			if err != nil {
+				return err
+			}
+			var changes []mrrhistory.Change
+			for i := range written {
+				c := mrrhistory.Change{New: &written[i]}
+				if o, ok := old[written[i].ID]; ok {
+					c.Old = &o
+				}
+				changes = append(changes, c)
+			}
+			return mrrhistory.TrackAll(ctx, q, changes)
+		}))
+	}
+	newCustomer := func() uuid.UUID {
+		id := uuid.New()
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id, id) VALUES ($1, $2)", mid, id)
+		require.NoError(t, err)
+		return id
+	}
+
+	// Live: each change written as it happens.
+	live := newCustomer()
+	var member uuid.UUID
+	tracked(func(tx pgx.Tx) []uuid.UUID {
+		member = insert(tx, live, "s57-live-member", specs[0], true, started)
+		return []uuid.UUID{member}
+	}, nil)
+	tracked(func(tx pgx.Tx) []uuid.UUID {
+		return []uuid.UUID{insert(tx, live, "s57-live-addon", specs[1], true, addedOn)}
+	}, nil)
+	tracked(func(tx pgx.Tx) []uuid.UUID {
+		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = $3, ended_at = $4,"+
+			" lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
+		require.NoError(t, err)
+		return []uuid.UUID{member}
+	}, []uuid.UUID{member})
+
+	// Read: landed as an import lands them, with no start, then each start
+	// as a read of their provider states it.
+	read := newCustomer()
+	var landed []uuid.UUID
+	tracked(func(tx pgx.Tx) []uuid.UUID {
+		landed = []uuid.UUID{insert(tx, read, "s57-read-member", specs[0], false, now), insert(tx, read, "s57-read-addon", specs[1], false, now)}
+		return landed
+	}, nil)
+	require.Empty(t, mrrMoves(t, w, w.alpha, billing.CustomerID(read)), "no movement before a read states the starts")
+	for i, id := range landed {
+		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			reason, err := reconcile.FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), id, nil, &specs[i].start, now, nil)
+			require.Empty(t, reason)
+			return err
+		}))
+	}
+
+	liveMoves, readMoves := mrrMoves(t, w, w.alpha, billing.CustomerID(live)), mrrMoves(t, w, w.alpha, billing.CustomerID(read))
+	const memberMRR, addOnMRR = 30_000_000, 10_000_000
+	require.Equal(t, []string{mrrKind("USD", "new", memberMRR), mrrKind("USD", "expansion", addOnMRR), mrrKind("USD", "contraction", -memberMRR)}, mrrKinds(liveMoves))
+	require.Equal(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
+	require.True(t, readMoves[2].Scheduled && readMoves[2].OccurredAt.Equal(ends), "the cancel's end is ahead, scheduled")
 }

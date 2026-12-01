@@ -15,7 +15,7 @@ import (
 const applyScheduledChange = `-- name: ApplyScheduledChange :one
 UPDATE billing.scheduled_changes SET status = 'applied', applied_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type ApplyScheduledChangeParams struct {
@@ -34,6 +34,7 @@ func (q *Queries) ApplyScheduledChange(ctx context.Context, arg ApplyScheduledCh
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -53,7 +54,7 @@ const blockScheduledChange = `-- name: BlockScheduledChange :one
 UPDATE billing.scheduled_changes SET status = 'blocked', blocked_reason = $1::text
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
   AND source = 'migration'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type BlockScheduledChangeParams struct {
@@ -73,6 +74,7 @@ func (q *Queries) BlockScheduledChange(ctx context.Context, arg BlockScheduledCh
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -92,7 +94,7 @@ const cancelScheduledChange = `-- name: CancelScheduledChange :one
 
 UPDATE billing.scheduled_changes SET status = 'canceled', canceled_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type CancelScheduledChangeParams struct {
@@ -113,6 +115,7 @@ func (q *Queries) CancelScheduledChange(ctx context.Context, arg CancelScheduled
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -130,14 +133,14 @@ func (q *Queries) CancelScheduledChange(ctx context.Context, arg CancelScheduled
 
 const createBlockedScheduledChange = `-- name: CreateBlockedScheduledChange :one
 INSERT INTO billing.scheduled_changes (
-    merchant_id, subscription_id, from_price_id, price_id, effective_at,
+    merchant_id, subscription_id, from_price_id, price_id, unit_mrr, effective_at,
     source, price_migration_id, status, blocked_reason, acknowledged_short_notice
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::uuid, $5::timestamptz,
-    'migration', $6::uuid, 'blocked', $7::text, false
+    $4::uuid, $5::bigint, $6::timestamptz,
+    'migration', $7::uuid, 'blocked', $8::text, false
 )
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type CreateBlockedScheduledChangeParams struct {
@@ -145,6 +148,7 @@ type CreateBlockedScheduledChangeParams struct {
 	SubscriptionID   uuid.UUID
 	FromPriceID      uuid.UUID
 	PriceID          uuid.UUID
+	UnitMrr          int64
 	EffectiveAt      time.Time
 	PriceMigrationID uuid.UUID
 	BlockedReason    string
@@ -157,6 +161,7 @@ func (q *Queries) CreateBlockedScheduledChange(ctx context.Context, arg CreateBl
 		arg.SubscriptionID,
 		arg.FromPriceID,
 		arg.PriceID,
+		arg.UnitMrr,
 		arg.EffectiveAt,
 		arg.PriceMigrationID,
 		arg.BlockedReason,
@@ -169,6 +174,7 @@ func (q *Queries) CreateBlockedScheduledChange(ctx context.Context, arg CreateBl
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -187,15 +193,15 @@ func (q *Queries) CreateBlockedScheduledChange(ctx context.Context, arg CreateBl
 const createScheduledChange = `-- name: CreateScheduledChange :one
 
 INSERT INTO billing.scheduled_changes (
-    merchant_id, subscription_id, from_price_id, price_id, quantity, effective_at,
+    merchant_id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at,
     source, price_migration_id, status, acknowledged_short_notice, invoker, reason, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::uuid, $5::int, $6::timestamptz,
-    $7::text, $8::uuid, 'scheduled', $9::bool,
-    $10::text, $11::text, $12::timestamptz
+    $4::uuid, $5::int, $6::bigint, $7::timestamptz,
+    $8::text, $9::uuid, 'scheduled', $10::bool,
+    $11::text, $12::text, $13::timestamptz
 )
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type CreateScheduledChangeParams struct {
@@ -204,6 +210,7 @@ type CreateScheduledChangeParams struct {
 	FromPriceID             uuid.UUID
 	PriceID                 uuid.UUID
 	Quantity                *int32
+	UnitMrr                 int64
 	EffectiveAt             time.Time
 	Source                  string
 	PriceMigrationID        *uuid.UUID
@@ -222,6 +229,7 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 		arg.FromPriceID,
 		arg.PriceID,
 		arg.Quantity,
+		arg.UnitMrr,
 		arg.EffectiveAt,
 		arg.Source,
 		arg.PriceMigrationID,
@@ -238,6 +246,7 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -254,7 +263,7 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 }
 
 const getPendingScheduledChange = `-- name: GetPendingScheduledChange :one
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND status = 'scheduled'
 `
@@ -274,6 +283,7 @@ func (q *Queries) GetPendingScheduledChange(ctx context.Context, arg GetPendingS
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -290,7 +300,7 @@ func (q *Queries) GetPendingScheduledChange(ctx context.Context, arg GetPendingS
 }
 
 const getScheduledChange = `-- name: GetScheduledChange :one
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -309,6 +319,7 @@ func (q *Queries) GetScheduledChange(ctx context.Context, arg GetScheduledChange
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,
@@ -359,7 +370,7 @@ func (q *Queries) ListMigrationMoves(ctx context.Context, arg ListMigrationMoves
 }
 
 const listPendingScheduledChanges = `-- name: ListPendingScheduledChanges :many
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[])
   AND status = 'scheduled'
 `
@@ -386,6 +397,7 @@ func (q *Queries) ListPendingScheduledChanges(ctx context.Context, arg ListPendi
 			&i.FromPriceID,
 			&i.PriceID,
 			&i.Quantity,
+			&i.UnitMrr,
 			&i.EffectiveAt,
 			&i.Source,
 			&i.PriceMigrationID,
@@ -409,7 +421,7 @@ func (q *Queries) ListPendingScheduledChanges(ctx context.Context, arg ListPendi
 }
 
 const listScheduledMigrationChanges = `-- name: ListScheduledMigrationChanges :many
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid
   AND status = 'scheduled'
 ORDER BY id
@@ -436,6 +448,7 @@ func (q *Queries) ListScheduledMigrationChanges(ctx context.Context, arg ListSch
 			&i.FromPriceID,
 			&i.PriceID,
 			&i.Quantity,
+			&i.UnitMrr,
 			&i.EffectiveAt,
 			&i.Source,
 			&i.PriceMigrationID,
@@ -487,7 +500,7 @@ const skipScheduledChange = `-- name: SkipScheduledChange :one
 UPDATE billing.scheduled_changes SET status = 'skipped', blocked_reason = $1::text
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
   AND source = 'migration'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type SkipScheduledChangeParams struct {
@@ -508,6 +521,7 @@ func (q *Queries) SkipScheduledChange(ctx context.Context, arg SkipScheduledChan
 		&i.FromPriceID,
 		&i.PriceID,
 		&i.Quantity,
+		&i.UnitMrr,
 		&i.EffectiveAt,
 		&i.Source,
 		&i.PriceMigrationID,

@@ -38,6 +38,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // SubscriptionLifecycleService handles the complete lifecycle of subscriptions
@@ -249,7 +250,7 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 						return nil, nil, err
 					}
 				}
-				rows, err := txDB.Gen(ctx).ListInitialMembershipGrants(ctx, gen.ListInitialMembershipGrantsParams{MerchantID: mid.UUID(), SubscriptionID: terms.SubscriptionID, Before: terms.PeriodEnd, RowLimit: InitialMembershipGrantLimit})
+				rows, err := txDB.Gen(ctx).ListInitialMembershipAccess(ctx, gen.ListInitialMembershipAccessParams{MerchantID: mid.UUID(), SubscriptionID: terms.SubscriptionID, Before: terms.PeriodEnd, RowLimit: InitialMembershipGrantLimit})
 				if err != nil {
 					return nil, nil, err
 				}
@@ -396,12 +397,17 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		}
 	}
 
+	// Our checkout, and every engine-owned membership, takes the customer's
+	// slot of the product; a provider's own subscription lands beside what the
+	// customer holds, as its provider bills it either way. A CCBill sale is
+	// CCBill's however it began: one for a held product lands beside it, a
+	// duplicate to cancel.
 	activeSub, err := subService.GetActiveOrPendingByUserIDAndProductID(ctx, params.UserID, price.ProductID)
 	if err != nil && !db.IsNotFound(err) {
 		return nil, nil, fmt.Errorf("failed to check existing subscriptions: %w", err)
 	}
-
-	if err == nil && (existingPendingSub == nil || activeSub.ID != existingPendingSub.ID) {
+	takesSlot := (params.Prepared != nil && params.Rail != models.RailCCBill) || params.Rail == models.RailSolana
+	if err == nil && takesSlot && (existingPendingSub == nil || activeSub.ID != existingPendingSub.ID) {
 		s.Log.WarnContext(ctx, "User already has an active, pending, or past_due subscription for this product; aborting membership creation", "user_id", params.UserID, "product_id", price.ProductID, "existing_subscription_id", activeSub.ID, "existing_price_id", activeSub.PriceID, "existing_status", activeSub.Status, "existing_rail", activeSub.Rail, "rail_subscription_id", activeSub.RailSubscriptionID)
 		return nil, nil, fmt.Errorf("%w: user already has an active, pending, or past_due subscription for this product", ErrMembershipSlotTaken)
 	}
@@ -474,11 +480,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			CurrentPeriodEndsAt:   &periodEndsAt,
 			StartedAt:             &periodStartsAt,
 		}
-		switch {
-		case params.StartUnknown:
-			seen := periodStartsAt
-			subscription.StartedAt, subscription.FirstSeenAt = nil, &seen
-		case params.StartedAt != nil && params.StartedAt.Before(periodStartsAt):
+		// A start its provider states none of is its first period's, the
+		// earliest evidence.
+		if params.StartedAt != nil && params.StartedAt.Before(periodStartsAt) {
 			started := params.StartedAt.UTC()
 			subscription.StartedAt = &started
 		}
@@ -538,7 +542,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err := dbb.Gen(ctx).InheritSubscriptionCheckout(ctx, gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, dbb.Gen(ctx), mid.UUID(), []uuid.UUID{subscription.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.InheritSubscriptionCheckout(ctx, gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from})
+			}); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -1798,6 +1804,63 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 	return collected, err
 }
 
+// ResumeCollection opens a resumed dunning case on sub's renewal missed while
+// OpenRails was not collecting, which the caller's provider read, newer than
+// the pause, found unpaid on a live NMI schedule. The periods before due are
+// passed over unbilled: the case collects the renewal due at due, under the
+// merchant's current policy, with its first attempt due now. Its window runs
+// from that attempt (CaseStart), so earlier declines spend none of it. A
+// subscription no source dated (an import's first read) has no paid period
+// to pass over. Reports whether the case opened.
+func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time) (bool, error) {
+	belief := sub.CurrentPeriodEndsAt
+	resumed := false
+	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if (belief == nil) != (sub.CurrentPeriodEndsAt == nil) || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return nil
+		}
+		var paid time.Time
+		if belief != nil {
+			paid = belief.UTC()
+		}
+		now := s.now()
+		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: paid, Due: due.UTC()}, now)
+		if err != nil || len(effects) == 0 {
+			return err
+		}
+		sub.DunningPolicy = nil // a new case runs under the policy of the moment
+		if err := openCase(ctx, dbb, sub); err != nil {
+			return err
+		}
+		sub.ClearRetrySchedule()
+		sub.NextRetryAt, sub.ResumedAt = &now, &now
+		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
+			return err
+		}
+		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
+			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
+		}
+		resumed = true
+		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now)
+	})
+	return resumed, err
+}
+
+// DeferResumedAttempt moves a resumed case's due attempt to until, the next
+// budget day, when the merchant's daily budget of resumed attempts is spent.
+// The case's window runs from that attempt (CaseStart, CaseEnd), so it is
+// delayed, never shortened.
+func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, dbb *db.DB, sub *models.Subscription, until time.Time) error {
+	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if sub.ResumedAt == nil || sub.Status != models.StatusPastDue || sub.NextRetryAt == nil || !sub.NextRetryAt.Before(until) {
+			return nil
+		}
+		at := until.UTC()
+		sub.NextRetryAt = &at
+		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now())
+	})
+}
+
 // samePeriodEnd reports whether the locked row is still on the period a caller
 // decided on. A caller with no period belief (nil) accepts any.
 func samePeriodEnd(belief, current *time.Time) bool {
@@ -2312,14 +2375,16 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				}
 			}
 		}
-		// The ending is its own fact, naming its cause: failed payments. It
-		// is the customer's confirmation.
+		// The ending is its own fact, naming its cause: failed payments, and
+		// the payment that failed. It is the customer's confirmation.
+		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
 		if subscription.Status == models.StatusCanceled {
 			reason := PremiumEndReasonExpired
 			if params.Decline == decline.NonRecoverable {
 				reason = PremiumEndReasonNonRecoverable
 			}
-			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason}, s.now())
+			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
+			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
 			if err != nil {
 				return err
 			}
@@ -2330,6 +2395,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// access ledger independently publishes the actual membership expiry.
 		eventType := models.NotificationPaymentMethodFailed
 		data := subscriptionFailureNotice(subscription, params, held.Reason != "")
+		data.AmountDue, data.Currency = amountDue, currency
 		switch {
 		case needsPaymentMethodUpdate:
 			eventType = models.NotificationPaymentMethodUpdateRequired
@@ -2361,8 +2427,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
 			data.NextAttemptAt = nil
 		}
+		// One payment-issue notice a case: its first failed attempt's. A
+		// retry, or a later ask for a card, sends nothing more.
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(params.FailureID, "payment_failure"),
+			ID:         PaymentIssueNoticeID(subscription),
 			CustomerID: subscription.CustomerID,
 			EventType:  eventType,
 			Data:       data,
@@ -2422,7 +2490,7 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 }
 
 // awaitMethodDeadline is when a membership waiting for a new card is out of
-// time: the dunning window from its paid-through, as if the schedule had run.
+// time: the dunning window from its case's start, as if the schedule had run.
 func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceService, sub *models.Subscription) (time.Time, error) {
 	if sub.CurrentPeriodEndsAt == nil {
 		return time.Time{}, errors.New("awaiting a payment method without a paid-through")
@@ -2443,7 +2511,7 @@ func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceSer
 	if err != nil {
 		return time.Time{}, err
 	}
-	return sub.CurrentPeriodEndsAt.UTC().Add(window), nil
+	return CaseStart(sub, sub.CurrentPeriodEndsAt.UTC()).Add(window), nil
 }
 
 // dunningAccess applies the merchant's policy through an explicit grace grant.

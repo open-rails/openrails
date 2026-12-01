@@ -369,6 +369,11 @@ func newModel(fsys fs.FS, list []routes.Route) (*model, error) {
 					}
 				}
 			}
+			for _, key := range errorMetadataKeys(r) {
+				if err := visit(reflect.TypeOf(r.ErrorMetadata[key]), false); err != nil {
+					return fmt.Errorf("%s error metadata %s: %w", r.Key(), key, err)
+				}
+			}
 		}
 		return nil
 	}
@@ -492,6 +497,16 @@ func (e *enumIndex) of(t reflect.Type) []string {
 	sort.Strings(out)
 	e.values[key] = out
 	return out
+}
+
+// errorMetadataKeys lists a route's declared error.metadata members, sorted.
+func errorMetadataKeys(r routes.Route) []string {
+	keys := make([]string, 0, len(r.ErrorMetadata))
+	for key := range r.ErrorMetadata {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // pathParams lists a route path's {wildcards}.

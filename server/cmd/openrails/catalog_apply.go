@@ -17,7 +17,6 @@ import (
 type catalogApplyOptions struct {
 	merchant         string
 	merchantManifest string
-	forceConflicts   bool
 }
 
 func newCatalogCmd() *cobra.Command {
@@ -33,15 +32,9 @@ func newCatalogApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply FILE --merchant NAME",
 		Short: "Apply one catalog document to an explicitly selected merchant",
-		Long: "Loads one catalog document, applies every product, price and meter in it that no edit contests, " +
-			"and prints what changed and what it skipped. An object with a field an edit set differently is skipped " +
-			"whole and the command exits non-zero; --force-conflicts overwrites those fields instead. A price none of " +
-			"whose methods can sell it is refused, printed with why, and the command exits non-zero. " +
-			"A document that applied whole and changed the catalog or its ownership is remembered by its content hash: applying it again changes nothing, " +
-			"even after later edits. A prior document is not a rollback. " +
-			"Omitted items are kept unless the document sets prune: true: an omitted item only documents set is " +
-			"deleted when nothing refers to it and archived otherwise, and the receipt lists each one. " +
-			"Starting OpenRails never applies a catalog: this command, the API or the console does.",
+		Long: "Applies one catalog document and prints the changes, revision conflicts and provider warnings. " +
+			"Read the current catalog before changing an existing object. Omitted objects and equal declarations stay unchanged. " +
+			"A completed application replays by its content hash. Starting OpenRails never applies a catalog.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCatalogApply(cmd, strings.TrimSpace(args[0]), opts)
@@ -50,7 +43,6 @@ func newCatalogApplyCmd() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&opts.merchant, "merchant", "", "merchant name")
 	flags.StringVar(&opts.merchantManifest, "merchant-manifest", "", "host-owned merchant credential snapshot (defaults to the conventional merchant manifest)")
-	flags.BoolVar(&opts.forceConflicts, "force-conflicts", false, "overwrite the fields an edit set, and take them")
 	return cmd
 }
 
@@ -79,7 +71,6 @@ func runCatalogApply(cmd *cobra.Command, file string, opts catalogApplyOptions) 
 		File:             file,
 		Merchant:         opts.merchant,
 		MerchantManifest: manifest,
-		Force:            opts.forceConflicts,
 	})
 	if err != nil {
 		return err
@@ -88,7 +79,7 @@ func runCatalogApply(cmd *cobra.Command, file string, opts catalogApplyOptions) 
 		return fmt.Errorf("write catalog receipt (application committed): %w", err)
 	}
 	if n := len(receipt.Conflicts); n > 0 {
-		return fmt.Errorf("catalog document skipped %d object(s) an edit changed; --force-conflicts overwrites them", n)
+		return fmt.Errorf("catalog document skipped %d object(s) with changed revisions. Read the current catalog and reapply the intended changes", n)
 	}
 	var refused int
 	for _, w := range receipt.Warnings {

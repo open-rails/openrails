@@ -99,9 +99,9 @@ const (
 	// PSPRoutingSkipNotSoldVia: the price's sell_via leaves out this PSP's
 	// method (card, solana).
 	PSPRoutingSkipNotSoldVia = "not_sold_via"
-	// PSPRoutingSkipNotChargePSP: a card PSP the merchant's charge_psps
-	// leaves out.
-	PSPRoutingSkipNotChargePSP = "not_a_charge_psp"
+	// PSPRoutingSkipNotTakingNewPayments: the PSP's Takes new payments is
+	// off.
+	PSPRoutingSkipNotTakingNewPayments = "not_taking_new_payments"
 	// PSPRoutingSkipProviderPrice: a provider price, which sells only through
 	// its own provider and only when that provider still sells new (CCBill).
 	PSPRoutingSkipProviderPrice = "provider_price"

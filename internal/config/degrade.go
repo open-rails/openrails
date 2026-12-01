@@ -64,7 +64,7 @@ func Degrade(cfg *billing.Config) []Degradation {
 	}
 	if err := validateCardVault(cfg); err != nil {
 		cfg.CardVault = billing.CardVaultConfig{}
-		off("card_vault", fmt.Errorf("%w; settings.card_vault platform is refused", err))
+		off("card_vault", fmt.Errorf("%w; no PSP can store cards in the hosted vault", err))
 	}
 	keep := func(field string, list []string, check func(string) error) []string {
 		var kept []string

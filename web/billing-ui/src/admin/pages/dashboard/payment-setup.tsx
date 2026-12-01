@@ -16,7 +16,8 @@ import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 // PaymentSetup is the merchant's setup step while none of its PSPs is armed:
 // until one is, no customer can pay. Where Vault holds the configuration it
 // leads to the PSPs page; read from a file, it says what to declare there.
-// Once one is armed, a merchant whose writes are still read-only is told so.
+// Once one is armed but none takes new payments, it says to turn one on; then
+// a merchant whose writes are still read-only is told so.
 export function PaymentSetup() {
   const { adminQueries } = useAdminServices()
   const readable = useMerchantConfig()
@@ -29,9 +30,11 @@ export function PaymentSetup() {
   const config = useQuery(adminQueries.config())
   if (!readable || !psps.data || !config.data) return null
   const readOnly = controls.data?.writes === "readonly"
-  if (psps.data.data.some((psp) => psp.armed))
-    return readOnly ? <WritesSetup /> : null
   const edits = !!config.data.capabilities.features?.merchant_config_edits
+  const armed = psps.data.data.filter((psp) => psp.armed && !psp.archived)
+  if (armed.length > 0 && !armed.some((psp) => psp.takes_new_payments))
+    return <NewPaymentsSetup edits={edits} />
+  if (armed.length > 0) return readOnly ? <WritesSetup /> : null
   return (
     <Card data-setup="psp">
       <CardHeader>
@@ -76,6 +79,54 @@ export function PaymentSetup() {
           <CardAction>
             <Button size="sm" onClick={() => navigate("/settings?tab=psps")}>
               <AdminMessage id={"Connect a payment provider"} />
+            </Button>
+          </CardAction>
+        )}
+      </CardHeader>
+    </Card>
+  )
+}
+
+// NewPaymentsSetup is the step while every armed PSP is off for new
+// payments: a PSP starts off, so no new checkout can pay until one is on.
+function NewPaymentsSetup({ edits }: { edits: boolean }) {
+  const navigate = useNavigate()
+  return (
+    <Card data-setup="new-payments">
+      <CardHeader>
+        <CardTitle className="text-base font-semibold">
+          <AdminMessage id={"Turn on a payment provider for new payments"} />
+        </CardTitle>
+        <CardDescription>
+          <AdminMessage
+            id={
+              "Every PSP is off for new payments, so no new checkout can pay yet. "
+            }
+          />
+          {edits ? (
+            <AdminMessage
+              id={"Turn on Takes new payments for one in Settings › PSPs."}
+            />
+          ) : (
+            <>
+              <AdminMessage
+                id={
+                  "This merchant's configuration is read from a file: remove "
+                }
+              />
+              <code className="whitespace-nowrap">
+                takes_new_payments: false
+              </code>
+              <AdminMessage
+                id={" from a PSP there, then restart the server."}
+              />
+            </>
+          )}
+        </CardDescription>
+        {edits && (
+          <CardAction>
+            <Button size="sm" onClick={() => navigate("/settings?tab=psps")}>
+              <AdminMessage id={"Open PSPs"} />
             </Button>
           </CardAction>
         )}
