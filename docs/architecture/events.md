@@ -11,7 +11,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 ## How it works
 
-**Capture.** Producers write `host_outbox` (`EnqueueHostLifecycleEvent`, `EnqueueInvoiceHostEvent`, `EnqueueDestructiveHoldEvent`, unique on `(merchant_id, dedupe_key)`) or `notification_events` (`subscriptions.NotificationService`, or `CreateNotificationIfAbsent` with a deterministic id) in the domain transaction. Insert triggers (`capture_host_event_log`, `capture_notification_event_log`) call `billing.queue_event_log`, which refuses an event whose merchant differs from the pinned `openrails.merchant_id` and stages it in `eventlog_pending`. The deferred constraint trigger `eventlog_flush_at_commit` runs the books' commit-time sequence ([books](books.md#how-it-works)), whose last step, `billing.flush_event_log`, locks each touched `eventlog_streams` row, numbers the events into `eventlog_events`, and `pg_notify`s `<schema>.eventlog`. Positions are assigned at commit under the stream lock, so no reader sees a later fact before an earlier one commits. `billing.event_log_data` writes money fields as decimal strings and prefixes ids (`pay_`, `in_`, `sub_`). Facts are immutable (`eventlog_immutable`, `notification_event_immutable`); a different fact under an existing id is refused. While a billing archive restore runs (`billing_restore_active`) nothing is captured.
+**Capture.** Producers write host facts through `hostevents.Record` (or `hostevents.With` for a statement that inserts them), idempotent on `host_outbox`'s `(merchant_id, dedupe_key)`, and customer facts through `billingfact.Record` into `notification_events`, in the domain transaction. Each fact recorded new is appended to the merchant's log by `eventlog.Append`, which refuses a fact whose merchant differs from the context's. A transaction OpenRails commits keeps its facts as the event-log commit stage (`db.StageEventLog`), which runs after every other lock it takes: it locks each touched `eventlog_streams` row in merchant order, numbers the facts into `eventlog_events` and notifies `<schema>.eventlog`. A host's own transaction (`LocalClient.StartRunningChargeTx`) numbers them at once and holds the stream until it commits. Positions are assigned under the stream lock, so no reader sees a later fact before an earlier one commits. `eventlog.PublicData` writes money fields as decimal strings and prefixes ids (`pay_`, `in_`, `sub_`). Facts are immutable (`eventlog_immutable`, `notification_event_immutable`); a different fact under an existing id is refused. A merchant's stream is created when it is registered. A billing archive restore writes rows directly and captures nothing.
 
 **Reading.** `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page), `PruneNotificationJournal` (past 90 days) and `DeleteHostOutboxBefore`.
 
@@ -33,10 +33,10 @@ Does not apply: this system calls no payment provider.
 Does not apply: facts are written by the systems that agree with providers; this one only records them.
 
 ### 3. Exact money
-Amounts stay integers: `host_outbox.amount` is `bigint`, `billing.BalanceHostEvent` fields marshal `,string`, and `billing.event_log_data` turns money fields into decimal strings before a fact is stored. Every money host event carries its currency; nothing here converts or sums across currencies.
+Amounts stay integers: `host_outbox.amount` is `bigint`, `billing.BalanceHostEvent` fields marshal `,string`, and `eventlog.PublicData` turns money fields into decimal strings before a fact is stored. Every money host event carries its currency; nothing here converts or sums across currencies.
 
 Checks:
-- `billing.event_log_data` lists `amount`, `available_amount`, `owed_amount` and the other money keys it stringifies.
+- `eventlog.PublicData` lists `amount`, `available_amount`, `owed_amount` and the other money keys it stringifies.
 - `host_outbox_currency_check` requires a currency on every money event type.
 - `BalanceHostEvent` money fields all carry the `,string` tag.
 
@@ -76,7 +76,7 @@ No customer-facing entry point: the log is an application route.
 A destructive hold's host events commit with the hold ([findings and alerts](findings.md#9-destructive-action-safeguards)). Pruning is bounded per pass; otherwise facts go only with a merchant purge or a customer's erasure, and a billing restore captures nothing.
 
 Checks:
-- `capture_host_event_log` and `capture_notification_event_log` return before queueing while `billing_restore_active`.
+- `merchantarchive.Import` inserts archived rows directly and calls no writer: nothing is captured or sent.
 
 ## Tests
 

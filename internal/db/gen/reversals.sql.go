@@ -352,12 +352,13 @@ func (q *Queries) RecordBooksStart(ctx context.Context, arg RecordBooksStartPara
 	return err
 }
 
-const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :execrows
+const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :many
 UPDATE billing.finding_subjects
 SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND cleared_at IS NULL
   AND NOT (subject_key = ANY($3::text[]))
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
 `
 
 type ResolveVanishedBooksFindingsParams struct {
@@ -366,11 +367,34 @@ type ResolveVanishedBooksFindingsParams struct {
 	Reported    []string
 }
 
-// A posting finding whose subject the audit no longer reports closes.
-func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveVanishedBooksFindingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
+// A posting finding's record the audit no longer reports clears; the finding
+// closes with its last.
+func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveVanishedBooksFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, resolveVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

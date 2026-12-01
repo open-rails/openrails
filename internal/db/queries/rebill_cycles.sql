@@ -1,9 +1,9 @@
 -- name: UpsertRebillCycle :one
 -- The cycle for a subscription's period that came due at due_at.
-INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
+INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
 VALUES (sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(customer_id)::uuid,
     sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(owner)::text, sqlc.arg(due_at)::timestamptz,
-    sqlc.narg(amount)::bigint, sqlc.arg(currency)::text, sqlc.narg(quantity)::int)
+    sqlc.arg(amount)::bigint, sqlc.arg(currency)::text)
 ON CONFLICT (merchant_id, subscription_id, due_at) DO UPDATE SET due_at = EXCLUDED.due_at
 RETURNING id;
 
@@ -33,12 +33,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- is first. Outcome is collected, unobserved (a provider's cycle with no
 -- attempt and no recorded miss: nothing says how it ended), lost (closed by
 -- now uncollected) or open; a text filter matches any of its values; a page
--- continues after its cursor; a cycle with no terms (no amount) is not
--- listed. The metrics rebill_cycles family derives the same facts.
+-- continues after its cursor. The metrics rebill_cycles family derives the
+-- same facts.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -108,9 +108,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListRebillCyclesByIDs :many
 -- The named cycles with ListRebillCycles' facts, latest due first.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.

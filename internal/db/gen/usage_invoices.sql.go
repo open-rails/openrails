@@ -445,7 +445,7 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 }
 
 const getUsageRecoveryLedgerTransfer = `-- name: GetUsageRecoveryLedgerTransfer :one
-SELECT id, merchant_id, debit_account_id, credit_account_id, amount, currency, transfer_type, allow_debit_negative_up_to, source, source_id, credit_grant_id, customer_id, invoker_id, resource, invoice_id, created_at, operation, book, effective_at, invoice_line_id, product_id, revenue_schedule_id FROM billing.ledger_transfers
+SELECT id, merchant_id, debit_account_id, credit_account_id, amount, currency, transfer_type, source, source_id, credit_grant_id, customer_id, invoker_id, resource, invoice_id, created_at, operation, book, effective_at, invoice_line_id, product_id, revenue_schedule_id FROM billing.ledger_transfers
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -465,7 +465,6 @@ func (q *Queries) GetUsageRecoveryLedgerTransfer(ctx context.Context, arg GetUsa
 		&i.Amount,
 		&i.Currency,
 		&i.TransferType,
-		&i.AllowDebitNegativeUpTo,
 		&i.Source,
 		&i.SourceID,
 		&i.CreditGrantID,

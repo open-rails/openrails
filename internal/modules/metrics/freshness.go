@@ -398,8 +398,7 @@ func fromPSPs(m *Measure) bool {
 // known-through of its PSP, stale: what OpenRails could not see. Its evidence
 // is reconcile.KnownThroughs'.
 func pastKnownThrough(merchant, psp, at string) string {
-	return `EXISTS (SELECT 1 FROM billing.psp_freshness kt
-		LEFT JOIN billing.webhook_health kw ON kw.merchant_id = kt.merchant_id AND kw.psp_id = kt.psp_id
+	return `EXISTS (SELECT 1 FROM billing.psp_sync_state kt
 		WHERE kt.merchant_id = ` + merchant + ` AND kt.psp_id = ` + psp + ` AND kt.stale_since IS NOT NULL
-		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.imported_through, kw.last_accepted_at, kw.last_pull_at), '-infinity'::timestamptz))`
+		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.last_webhook_at, kt.last_pull_at), '-infinity'::timestamptz))`
 }

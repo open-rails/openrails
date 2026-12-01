@@ -19,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 type SubscriptionFilters struct {
@@ -82,9 +82,7 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		StartedAt:             s.StartedAt,
-		FirstSeenAt:           s.FirstSeenAt,
 		EndedAt:               s.EndedAt,
-		LastSeenAt:            s.LastSeenAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		Rail:                  string(s.Rail),
@@ -118,18 +116,16 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 		return terr
 	}
 	params.MerchantID = tid.UUID()
-	params.HistoryAttribution = history.Bind(ctx, tid.UUID(), s.ID, "insert", 0, "created")
 	if params.PspID == uuid.Nil {
 		if params.PspID, err = db.RequirePSPID(ctx); err != nil {
 			return fmt.Errorf("create subscription %s/%s: %w", s.Rail, s.RailSubscriptionID, err)
 		}
 	}
-	rows, err := r.db.Gen(ctx).CreateSubscription(ctx, params)
-	if err != nil {
+	if _, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, "created"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		row, err := q.CreateSubscription(ctx, params)
+		return []gen.BillingSubscription{row}, err
+	}); err != nil {
 		return err
-	}
-	if rows < 1 {
-		return errors.New("no rows affected")
 	}
 	// The model is the row: its PSP and the provider's collection when none
 	// was named.
@@ -220,10 +216,10 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		UpdatedAt:             s.UpdatedAt,
 		ExpectedVersion:       s.RowVersion,
-		HistoryAttribution:    history.Bind(ctx, scopeMerchantID.UUID(), s.ID, "update", s.RowVersion, s.HistoryDecision()),
 		DunningPolicy:         s.DunningPolicy,
 		ResumedAt:             s.ResumedAt,
 	}
+	by := subscriptionlog.By(ctx, s.HistoryDecision())
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the revision it was decided on.
@@ -231,12 +227,13 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 			return fmt.Errorf("%w: subscription %s (caller %s)", ErrLifecycleUndecided, s.ID, callerName(2))
 		}
 		dp := decidedParams(p, s.LifecycleRev)
-		dp.Decision = s.LifecycleDecision()
-		rows, err := r.db.Gen(ctx).UpdateSubscriptionDecided(ctx, dp)
+		rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.UpdateSubscriptionDecided(ctx, dp)
+		})
 		if err != nil {
 			return fmt.Errorf("save %s decision on subscription %s (caller %s): %w", s.LifecycleDecision(), s.ID, callerName(2), err)
 		}
-		if rows < 1 {
+		if len(rows) < 1 {
 			return fmt.Errorf("%w: subscription %s changed since it was read (%s, caller %s)", ErrSubscriptionMoved, s.ID, s.LifecycleDecision(), callerName(2))
 		}
 		if (s.LoadedStatus() == models.StatusPastDue || s.LoadedStatus() == models.StatusAwaitingMethod || s.LoadedStatus() == models.StatusUnverified) &&
@@ -250,11 +247,13 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		s.RememberLifecycle()
 		return convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID)
 	}
-	rows, err := r.db.Gen(ctx).UpdateSubscriptionAt(ctx, p)
+	rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.UpdateSubscriptionAt(ctx, p)
+	})
 	if err != nil {
 		return fmt.Errorf("update subscription %s (caller %s): %w", s.ID, callerName(2), err)
 	}
-	if rows < 1 {
+	if len(rows) < 1 {
 		return fmt.Errorf("%w: subscription %s changed since it was read (caller %s)", ErrSubscriptionMoved, s.ID, callerName(2))
 	}
 	s.RowVersion++
@@ -577,18 +576,20 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 		return nil, err
 	}
 	if models.DerefStr(row.RailSubscriptionID) != railSubscriptionID {
-		healed, err := q.RespellSubscription(ctx, gen.RespellSubscriptionParams{MerchantID: row.MerchantID, ID: row.ID, RailSubscriptionID: railSubscriptionID})
+		healed, err := subscriptionlog.Write(ctx, q, row.MerchantID, []uuid.UUID{row.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RespellSubscription(ctx, gen.RespellSubscriptionParams{MerchantID: row.MerchantID, ID: row.ID, RailSubscriptionID: railSubscriptionID})
+		})
 		switch {
-		case err == nil:
+		case err != nil:
+			return nil, fmt.Errorf("respell subscription %s to the provider's %q: %w", row.ID, railSubscriptionID, err)
+		case len(healed) == 1:
 			r.Log.InfoContext(ctx, "Respelled the provider subscription id to the provider's spelling", "subscription_id", row.ID, "rail", rail, "stored", models.DerefStr(row.RailSubscriptionID), "provider", railSubscriptionID)
-			row = healed
-		case db.IsNotFound(err):
+			row = healed[0]
+		default:
 			// A concurrent contact respelled it first.
 			if row, err = get(q, p); err != nil {
 				return nil, err
 			}
-		default:
-			return nil, fmt.Errorf("respell subscription %s to the provider's %q: %w", row.ID, railSubscriptionID, err)
 		}
 	}
 	return r.oneWithDetails(ctx, row, false)
@@ -942,7 +943,7 @@ func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscr
 		LastRetryAt: p.LastRetryAt, RetryAttempts: p.RetryAttempts, TransientRetries: p.TransientRetries, NextRetryAt: p.NextRetryAt,
 		GraceEndsAt: p.GraceEndsAt, RetryAdvisedAt: p.RetryAdvisedAt, CancelFeedback: p.CancelFeedback, CancelType: p.CancelType, CanceledAt: p.CanceledAt,
 		DeletionScheduledAt: p.DeletionScheduledAt, GatewayResponse: p.GatewayResponse, Quantity: p.Quantity,
-		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion, HistoryAttribution: p.HistoryAttribution, DunningPolicy: p.DunningPolicy,
+		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion, DunningPolicy: p.DunningPolicy,
 		ResumedAt: p.ResumedAt,
 	}
 }

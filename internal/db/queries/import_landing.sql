@@ -6,36 +6,38 @@ INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status,
     ended_at, rail, rail_subscription_id, cancel_feedback, cancel_type, canceled_at,
-    psp_id, collection_policy
+    psp_id, collection_policy, unverified_reason, tier_group
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
     r.ended_at, r.rail, r.rail_subscription_id, r.cancel_feedback, r.cancel_type, r.canceled_at,
-    r.psp_id, r.collection_policy
+    r.psp_id, r.collection_policy, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
+    (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_feedback text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
-RETURNING id;
+RETURNING *;
 
 -- name: EndUnreadSubscriptions :many
 -- An end a book records on subscriptions no read of their provider has
 -- settled: they end as their source ended them.
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
-    cancel_feedback = e.cancel_feedback, lifecycle_rev = s.lifecycle_rev + 1, updated_at = now()
+    cancel_feedback = e.cancel_feedback, unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now(),
+    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.status = 'unverified'
   AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
-RETURNING s.id;
+RETURNING s.*;
 
 -- name: DateImportedCancellations :exec
 -- The cancel decisions those ends recorded are dated as their source dated
--- them, else undated since the end was recorded.
+-- them, else by the earliest evidence: the end, or when it was recorded.
 UPDATE billing.subscription_cancellations c
-SET decided_at = s.canceled_at, first_seen_at = CASE WHEN s.canceled_at IS NULL THEN COALESCE(c.first_seen_at, c.decided_at) END
+SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
 FROM billing.subscriptions s
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND c.reversed_at IS NULL
   AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
@@ -45,14 +47,14 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sq
 -- feedback and when the cancel was decided, as the book records them; and,
 -- on a row no read of its provider has settled, when it ended. A decision
 -- never lands after the end.
-WITH e AS (
-    SELECT id, ended_at, canceled_at, cancel_type, cancel_feedback
-    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
+WITH book AS (
+    SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 ), ended AS (
     SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
         CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
             THEN e.ended_at ELSE s.ended_at END AS ended_at
-    FROM billing.subscriptions s JOIN e ON e.id = s.id
+    FROM billing.subscriptions s JOIN book e ON e.id = s.id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'canceled' AND s.deleted_at IS NULL
 ), n AS (
     SELECT s.id,
@@ -65,13 +67,13 @@ WITH e AS (
 )
 UPDATE billing.subscriptions s
 SET cancel_type = n.cancel_type, cancel_feedback = n.cancel_feedback, ended_at = n.ended_at, canceled_at = n.canceled_at,
-    lifecycle_rev = s.lifecycle_rev + 1, updated_at = now()
+    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM n
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = n.id
   AND ROW(s.cancel_type, s.cancel_feedback, s.ended_at, s.canceled_at) IS DISTINCT FROM ROW(n.cancel_type, n.cancel_feedback, n.ended_at, n.canceled_at)
-RETURNING s.id, s.cancel_type;
+RETURNING s.id;
 
--- name: ApplyPendingImportEnd :one
+-- name: ApplyPendingImportEnd :many
 -- A read ended a subscription a book had ended while its provider held it
 -- live: the book's reason, feedback and decision date apply now.
 WITH pending AS (
@@ -86,10 +88,10 @@ SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
     cancel_feedback = COALESCE(NULLIF(p.e->>'cancel_feedback', ''), s.cancel_feedback),
     canceled_at = CASE WHEN (p.e->>'canceled_at')::timestamptz <= COALESCE(s.ended_at, (p.e->>'canceled_at')::timestamptz)
         THEN (p.e->>'canceled_at')::timestamptz ELSE s.canceled_at END,
-    lifecycle_rev = s.lifecycle_rev + 1, updated_at = now()
+    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM pending p
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
-RETURNING s.cancel_type;
+RETURNING s.*;
 
 -- name: SetCancellationTypes :exec
 -- The open cancel decisions of these subscriptions take their reason.
@@ -112,11 +114,12 @@ SELECT * FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(object_id)::uuid AND kind = 'subscription'
 FOR UPDATE;
 
--- name: ResolveImportedSchedule :execrows
+-- name: ResolveImportedSchedule :many
 -- A subscription a book named only by one of its charges takes the schedule a
 -- read found that charge billed.
-UPDATE billing.subscriptions SET rail_subscription_id = sqlc.arg(rail_subscription_id)::text, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND rail_subscription_id IS NULL AND deleted_at IS NULL;
+UPDATE billing.subscriptions SET rail_subscription_id = sqlc.arg(rail_subscription_id)::text, row_version = row_version + 1, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND rail_subscription_id IS NULL AND deleted_at IS NULL
+RETURNING *;
 
 -- name: SetImportScheduleResolved :exec
 UPDATE billing.import_records SET state = 'awaiting_read', provider_ref = sqlc.arg(provider_ref)::text, reason = NULL, updated_at = now()
@@ -130,7 +133,7 @@ WITH d AS (
     SELECT id, created_at FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS d(id uuid, created_at timestamptz)
 ), e AS (
     SELECT d.id, LEAST(d.created_at,
-        (SELECT min(COALESCE(s.started_at, s.first_seen_at)) FROM billing.subscriptions s
+        (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
         (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = d.id),
         (SELECT min(g.starts_at) FROM billing.grants g WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = d.id),

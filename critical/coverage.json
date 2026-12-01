@@ -1195,7 +1195,12 @@
     {
       "id": "OR-J31-S16",
       "journey": "J31",
-      "name": "A restored archive keeps what an import brought of each PSP and when: the destination reads the PSP stale from the import's as_of, known through it, never undated, and none of the source's reads move"
+      "name": "A restored archive's PSPs are stale from the restore until the destination reads them: known through nothing, and none of the source's reads move"
+    },
+    {
+      "id": "OR-J31-S17",
+      "journey": "J31",
+      "name": "A restore refuses a destination holding rows of any merchant table of the schema, a table added later included, and takes it once emptied"
     },
     {
       "id": "OR-J32-S01",
@@ -3013,6 +3018,11 @@
       "name": "At-risk MRR follows a change of the subscription's MRR during its case: past reads give the new amount after the change, the case's episodes end at the old amount and begin at the new, and the recovery rate counts the amount recovered"
     },
     {
+      "id": "OR-J42-S57",
+      "journey": "J42",
+      "name": "A subscription history a read of its provider writes from its stated start is the history its live changes wrote: the same movements, kinds, causes, levels, logos and instants, a cancel's end ahead scheduled"
+    },
+    {
       "id": "OR-J42-S44",
       "journey": "J42",
       "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
@@ -3145,7 +3155,7 @@
     {
       "id": "OR-J39-S02",
       "journey": "J39",
-      "name": "A fact written inside a billing restore queues no customer message and no send job; the same fact outside one queues one of each"
+      "name": "A billing restore of a merchant whose source logged a customer message logs and queues none at the destination"
     },
     {
       "id": "OR-J39-S03",
@@ -4398,6 +4408,16 @@
       "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
     },
     {
+      "id": "OR-J40-S64",
+      "journey": "J40",
+      "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
+    },
+    {
+      "id": "OR-J40-S65",
+      "journey": "J40",
+      "name": "Rollups are kept at commit: a posting in a savepoint rolled back leaves no rollup and one released keeps its own; a posting in a host's transaction writes its rollups as it posts and ledger-audit is clean"
+    },
+    {
       "id": "OR-J40-S63",
       "journey": "J40",
       "name": "Recording a payment reads its and its reversals' general-ledger legs without a scan of the merchant's legs per leg: among 400 imported payments the read touches fewer buffers than there are payments, under a custom or a generic plan, before the tables are analyzed"
@@ -5150,7 +5170,7 @@
     {
       "id": "OR-J60-S13",
       "journey": "J60",
-      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each deleted one ended at its last charge, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
     },
     {
       "id": "OR-J60-S18",
@@ -5160,7 +5180,7 @@
     {
       "id": "OR-J60-S15",
       "journey": "J60",
-      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended with its end unknown) with its charges as its payments"
+      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended at its last charge, why unknown) with its charges as its payments"
     },
     {
       "id": "OR-J60-S19",
@@ -5191,6 +5211,11 @@
       "id": "OR-J60-S24",
       "journey": "J60",
       "name": "The first read of an imported subscription its source holds live but whose schedule NMI deleted ends it on NMI's word (provider) with its access, its charges in its history notwithstanding: each is a payment of the cycle it began, and nothing is written to NMI"
+    },
+    {
+      "id": "OR-J60-S25",
+      "journey": "J60",
+      "name": "A live schedule the history names on a member's vault lands with access whose start no source recorded: its window starts when OpenRails recorded it, its grant and the wire state that start, and its tenure counts from it"
     },
     {
       "id": "OR-J60-S40",
@@ -5256,6 +5281,16 @@
       "id": "OR-J61-S12",
       "journey": "J61",
       "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job, NMI naming no schedule on the charge: it is tied to the one schedule on the charge's vault, or to the one of two whose report filtered by it returns the charge, and the read this queues settles it; a one-off sale no schedule billed, and a charge NMI holds no transaction of, leave the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding per cause, and nothing ended or written to NMI"
+    },
+    {
+      "id": "OR-J61-S13",
+      "journey": "J61",
+      "name": "A read that dates nothing dates an import by its evidence: a subscription NMI never held, ended by its book, starts no later than its end once read; a book's end of an unread row with no cancel date dates its cancel decision by that end"
+    },
+    {
+      "id": "OR-J61-S14",
+      "journey": "J61",
+      "name": "An import a read dates without a paid period derives no access, even for a product whose access never ends: an ended one gains none, and a live one keeps only the window its landing opened"
     },
     {
       "id": "OR-J04-S99",

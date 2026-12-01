@@ -10,7 +10,10 @@ SELECT
     c.changed_by,
     c.reason,
     c.changed_at,
-    billing.book_armed()::boolean AS book_armed
+    EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
+        WHERE b.singleton AND b.system_identifier = s.system_identifier::text
+          AND d.datname = current_database() AND b.database_oid = d.oid
+          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed
 FROM (SELECT 1) AS one
 LEFT JOIN billing.merchant_controls c ON c.merchant_id = sqlc.arg(merchant_id)::uuid;
 
@@ -56,10 +59,24 @@ WHERE m.deleted_at IS NULL
 ORDER BY m.slug;
 
 -- name: GetBookArmed :one
-SELECT billing.book_armed()::boolean AS book_armed;
+-- Whether this cluster, database and schema are the ones the book was armed in.
+SELECT EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
+        WHERE b.singleton AND b.system_identifier = s.system_identifier::text
+          AND d.datname = current_database() AND b.database_oid = d.oid
+          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed;
 
 -- name: ArmBook :exec
-SELECT billing.arm_book(sqlc.arg(armed_by)::text, sqlc.arg(armed_at)::timestamptz);
+-- Records this cluster, database and schema as the book's one live copy.
+INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
+SELECT true, s.system_identifier::text, d.oid, c.relnamespace, sqlc.arg(armed_by)::text, sqlc.arg(armed_at)::timestamptz
+FROM pg_control_system() s, pg_database d, pg_class c
+WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass
+ON CONFLICT (singleton) DO UPDATE SET
+    system_identifier = EXCLUDED.system_identifier,
+    database_oid = EXCLUDED.database_oid,
+    schema_oid = EXCLUDED.schema_oid,
+    armed_by = EXCLUDED.armed_by,
+    armed_at = EXCLUDED.armed_at;
 
 -- name: GetBookTag :one
 SELECT book_id, tagging_started_at FROM billing.book_identity WHERE singleton;

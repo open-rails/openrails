@@ -18,11 +18,9 @@ usage costs is [usage billing](usage-billing.md).
   (`product_access`) from a `purchase`, `subscription`, `grace` or free `grant`,
   each projected from one access grant in the append-only `grants` ledger. It is
   live when `starts_at <= T < ends_at` (or no end), not revoked and not deleted;
-  windows may overlap and reads take their union. A window's `starts_at` is when
-  it is known held from: its grant's start, or, for a grant whose start no source
-  recorded (`grants.starts_at` NULL), the grant's `first_seen_at`. Readers of the
-  start itself read the grant. A **held key** is one some live window's product
-  grants at T.
+  windows may overlap and reads take their union. A window starts at its grant's
+  `starts_at`; a grant no source dates starts when it is recorded. A **held key**
+  is one some live window's product grants at T.
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
@@ -87,9 +85,7 @@ grant a requested key.
   `ListEntitlements` (`GET /v1/admin/entitlements`), `ListProductAccess`,
   `CreateProductAccess` (`GET`/`POST /v1/admin/product-access`),
   `RevokeProductAccess` (`POST /v1/admin/product-access/{id}/revoke`),
-  `GetAccessTenure` (`GET /v1/admin/customers/{customer_id}/access-tenure`:
-  a key's seconds are null when a span of its access opens on a grant of
-  unknown start (`grants.starts_at` NULL), whose window reads `starts_at` null);
+  `GetAccessTenure` (`GET /v1/admin/customers/{customer_id}/access-tenure`);
   `UpdateCustomer` (`limits`, `credit_limits`, `billing_policy`);
   `AdjustCustomerLimit` (`POST /v1/admin/customers/{customer_id}/limit-adjustments`).
 - **Customer**: `GET /v1/me/entitlements`, `/v1/me/access-tenure`, `/v1/me/limits`.
@@ -216,7 +212,8 @@ Checks:
 ## Tests
 
 Critical journeys, over real PostgreSQL, Redis and Vault:
-- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05 to S09 (subscription closure and repair), S10 to S12 and S18 (imported grants; S18 an unknown start), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S17 (a window wider than its grant).
+- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05 to S09 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S17 (a window wider than its grant).
+- **J60**, imported access: OR-J60-S25 (a window no source dates starts when it is recorded, and its grant states that start).
 - **J23**, limits and the gate: OR-J23-S04, S05 (a host transaction), S07 to S18 (declarations, capacity, windows, overruns, spend caps), S19 to S22, S24, S27, S37, S38, S40, S41 (the gate: lost replies, outbox, closing, in-flight reports, the bound, offline shares and resends, idle stop, window resets), S33 (a window in the policy's `policy_currency`), S35 (a limit counting two meters by weight), S36 (a field a limit does not take refused), S42 (one policy's cap on what is owed and its spend window, and a customer's own credit limit over the cap).
 - **J24**, leases and views: OR-J24-S03, S14, S16, S18 to S20, S23 to S27, S29, S31 to S34, S37, S38, S42, S43, S45 (lease lifetime, views, limit sets, admission windows, bounded syncs, view refusals, lock order).
 - Also OR-J22-S06 and OR-J22-S50 (lapsed credit), OR-J29-S08, OR-J31-S14.

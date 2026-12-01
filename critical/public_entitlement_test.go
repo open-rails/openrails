@@ -107,7 +107,7 @@ func TestPublicEntitlements(t *testing.T) {
 		start := a.clock.Now()
 		a.clock.Advance(12 * time.Hour)
 		grant := publicGrant(t, a, "overlapping-comp", 24)
-		require.Equal(t, start.Add(12*time.Hour), *grant.StartsAt)
+		require.Equal(t, start.Add(12*time.Hour), grant.StartsAt)
 		require.Equal(t, start.Add(36*time.Hour), *grant.EndsAt)
 		for _, hours := range []int{0, 12, 24, 35} {
 			publicAccess(t, a, start.Add(time.Duration(hours)*time.Hour), true)
@@ -116,7 +116,7 @@ func TestPublicEntitlements(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		tenure, err := a.alphaRemote.GetAccessTenure(t.Context(), invoice.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
-		require.EqualValues(t, 129600, *tenure.Seconds["library:read"], "36 hours, not the sum of two overlapping 24-hour sources")
+		require.EqualValues(t, 129600, tenure.Seconds["library:read"], "36 hours, not the sum of two overlapping 24-hour sources")
 	})
 	t.Run("OR-J27-S02/revoking-one-source-preserves-the-other", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
@@ -197,7 +197,7 @@ func TestPublicEntitlements(t *testing.T) {
 		}
 		window(wide.ID, wide.StartsAt.Add(-24*time.Hour), wide.EndsAt.Add(30*24*time.Hour))
 		window(outside.ID, outside.EndsAt.Add(24*time.Hour), outside.EndsAt.Add(48*time.Hour))
-		window(narrowed.ID, *narrowed.StartsAt, narrowed.EndsAt.Add(-12*time.Hour))
+		window(narrowed.ID, narrowed.StartsAt, narrowed.EndsAt.Add(-12*time.Hour))
 		publicAccess(t, a, wide.EndsAt.Add(time.Hour), true)
 
 		database, err := producerDB(a.pool, a.schema)
@@ -232,7 +232,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, row := range rows.Items {
 			require.Nil(t, row.RevokedAt)
 			if row.ID == wide.ID {
-				require.True(t, row.StartsAt.Equal(*wide.StartsAt), "starts at the grant's start: %s", row.StartsAt)
+				require.True(t, row.StartsAt.Equal(wide.StartsAt), "starts at the grant's start: %s", row.StartsAt)
 				require.True(t, row.EndsAt.Equal(*wide.EndsAt), "ends at the grant's end: %s", row.EndsAt)
 			} else {
 				require.True(t, row.StartsAt.Equal(outside.EndsAt.Add(24*time.Hour)), "an operator's window is left as found: %s", row.StartsAt)
@@ -247,18 +247,18 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, sample := range []struct {
 			at      time.Time
 			allowed bool
-		}{{grant.StartsAt.Add(-time.Microsecond), false}, {*grant.StartsAt, true}, {grant.EndsAt.Add(-time.Microsecond), true}, {*grant.EndsAt, false}} {
+		}{{grant.StartsAt.Add(-time.Microsecond), false}, {grant.StartsAt, true}, {grant.EndsAt.Add(-time.Microsecond), true}, {*grant.EndsAt, false}} {
 			publicAccess(t, a, sample.at, sample.allowed)
 		}
 		exactCheckCacheMetadata(t, a, grant)
 		for _, sample := range []struct {
 			at      time.Time
 			seconds int64
-		}{{*grant.StartsAt, 0}, {grant.StartsAt.Add(3 * time.Hour), 10800}, {*grant.EndsAt, 21600}} {
+		}{{grant.StartsAt, 0}, {grant.StartsAt.Add(3 * time.Hour), 10800}, {*grant.EndsAt, 21600}} {
 			tenure, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read", "never:granted"}, At: sample.at})
 			require.NoError(t, err)
-			require.Equal(t, sample.seconds, *tenure.Seconds["library:read"])
-			require.Zero(t, *tenure.Seconds["never:granted"])
+			require.Equal(t, sample.seconds, tenure.Seconds["library:read"])
+			require.Zero(t, tenure.Seconds["never:granted"])
 		}
 		_, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}, At: a.clock.Now().Add(time.Hour)})
 		require.ErrorIs(t, err, billing.ErrInvalid)
@@ -368,7 +368,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	movie, err := a.alphaRemote.CreateProduct(ctx, billing.CreateProductParams{Key: "scheduled-movie", DisplayName: "Scheduled movie", Entitlements: []string{"movie:rental"}})
 	require.NoError(t, err)
-	start := *grant.StartsAt
+	start := grant.StartsAt
 	_, err = service.PushAccess(ctx, entitlements.PushAccessParams{
 		UserID: a.alice.ID, CustomerID: grant.CustomerID.UUID(), ProductID: movie.ID.UUID(),
 		SourceType: models.AccessSourceGrant, SourceID: "scheduled-movie", Actor: a.alice.ID, GrantReason: grants.ReasonComp,

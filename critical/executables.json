@@ -793,7 +793,10 @@
       "TestBillingArchive/OR-J31-S15/canceled-renewal-retains-revocation-evidence-through-restore"
     ],
     "OR-J31-S16": [
-      "TestBillingArchive/OR-J31-S16/a-restored-psp-keeps-what-its-import-brought-and-when"
+      "TestBillingArchive/OR-J31-S16/a-restored-psp-is-stale-from-the-restore-until-the-destination-reads-it"
+    ],
+    "OR-J31-S17": [
+      "TestBillingArchive/OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty"
     ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
@@ -1693,6 +1696,9 @@
     "OR-J42-S36": [
       "TestMRRFacts/OR-J42-S36/at-risk-mrr-follows-a-price-change-during-a-case"
     ],
+    "OR-J42-S57": [
+      "TestMRRFacts/OR-J42-S57/a-history-a-provider-read-writes-is-the-history-the-live-changes-wrote"
+    ],
     "OR-J42-S35": [
       "TestMRRFacts/OR-J42-S35/an-add-on-bought-before-the-end-turns-the-churn-into-contraction"
     ],
@@ -1757,7 +1763,7 @@
       "TestCustomerMessages/OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries"
     ],
     "OR-J39-S02": [
-      "TestCustomerMessages/OR-J39-S02/a-fact-a-billing-restore-writes-queues-no-message"
+      "TestCustomerMessages/OR-J39-S02/a-billing-restore-sends-customers-nothing-again"
     ],
     "OR-J39-S03": [
       "TestCustomerMessages/OR-J39-S03/a-customer-without-an-address-is-no-contact-and-the-fact-is-emitted"
@@ -3278,6 +3284,12 @@
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
     ],
+    "OR-J40-S64": [
+      "TestBooks/OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards"
+    ],
+    "OR-J40-S65": [
+      "TestBooks/OR-J40-S65/a-savepoint-rolled-back-keeps-no-rollup-and-a-host-transaction-keeps-its-own"
+    ],
     "OR-J40-S63": [
       "TestImportThroughput/OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg"
     ],
@@ -3353,6 +3365,9 @@
     "OR-J60-S24": [
       "TestFirstRead/OR-J60-S24/a-first-read-ends-an-import-whose-schedule-nmi-deleted-and-records-its-charges"
     ],
+    "OR-J60-S25": [
+      "TestUndeclaredScheduleLands/OR-J60-S25/a-live-schedule-the-history-names-holds-its-access-from-when-it-is-recorded"
+    ],
     "OR-J60-S40": [
       "TestReadShutdown/OR-J60-S40/a-read-waiting-out-nmis-backoff-ends-with-its-job-and-the-fleet-stops-in-time"
     ],
@@ -3394,6 +3409,12 @@
     ],
     "OR-J61-S12": [
       "TestImportBook/OR-J61-S12/a-member-named-by-a-charge-finds-its-schedule-through-its-read"
+    ],
+    "OR-J61-S13": [
+      "TestImportBook/OR-J61-S13/a-read-that-dates-nothing-dates-an-import-by-its-evidence"
+    ],
+    "OR-J61-S14": [
+      "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"

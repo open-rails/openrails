@@ -47,7 +47,7 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
-// MRRCause is the MRR cause of a cancel of this type (billing.mrr_cancel_cause).
+// MRRCause is the MRR cause of a cancel of this type (mrrhistory.CancelCause).
 func (c CancelType) MRRCause() string {
 	switch c {
 	case CancelTypeUser:
@@ -128,15 +128,13 @@ type Subscription struct {
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
 	Status SubscriptionStatus `json:"status"`
-	// StartedAt is when it began; nil when no source recorded it, and
-	// FirstSeenAt, the earliest evidence that it had begun, bounds it.
-	StartedAt   *time.Time `json:"started_at"`
-	FirstSeenAt *time.Time `json:"first_seen_at,omitempty"`
-	// EndedAt is when it ended; nil on a canceled row whose source recorded
-	// that it ended, not when: LastSeenAt, the latest evidence that it was
-	// live, bounds it.
-	EndedAt    *time.Time `json:"ended_at"`
-	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// StartedAt is when it began: as its provider states it, else the
+	// earliest evidence OpenRails holds. nil only until a read of its
+	// provider settles it (an import awaiting its first read).
+	StartedAt *time.Time `json:"started_at"`
+	// EndedAt is when it ended or ends: as stated, else the last evidence that
+	// it was live. nil on a canceled row only until a read settles it.
+	EndedAt *time.Time `json:"ended_at"`
 	// CurrentPeriodStartsAt is nil with CurrentPeriodEndsAt set when no source
 	// recorded when the period began: its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
@@ -348,18 +346,6 @@ func (s *Subscription) HistoryDecision() string {
 		return s.decision
 	}
 	return s.historyDecision
-}
-
-// KnownFrom is when the subscription is known to exist from: its start, else
-// the earliest evidence that it had begun. It is never its start.
-func (s *Subscription) KnownFrom() time.Time {
-	if s.StartedAt != nil {
-		return *s.StartedAt
-	}
-	if s.FirstSeenAt != nil {
-		return *s.FirstSeenAt
-	}
-	return time.Time{}
 }
 
 // ProviderTerms are what a provider charges each cycle for all a

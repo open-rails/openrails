@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -74,7 +76,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant_effect:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String()},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String()},
 			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
 		})
 	}
@@ -109,7 +111,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant_effect:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
 			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
 		})
 	}
@@ -232,7 +234,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
 			// surface-only: revoking access on a refund is an operator decision.
 		})
 	}
@@ -424,7 +426,7 @@ func (p *derivePass) lockedMaterialize(ctx context.Context, scope Scope, g gen.B
 		if err := gl.LockCustomer(ctx, g.CustomerID); err != nil {
 			return err
 		}
-		if g.Kind == string(grants.Access) && g.SourceType == string(grants.Subscription) {
+		if g.SourceType == string(grants.Subscription) {
 			closed, err := q.AccessGrantPastChargebackBoundary(ctx, gen.AccessGrantPastChargebackBoundaryParams{
 				MerchantID: scope.Merchant.UUID(), GrantID: g.ID,
 			})
@@ -447,10 +449,13 @@ func (p *derivePass) lockedBoundWindow(ctx context.Context, scope Scope, custome
 		if err := grants.New(q, scope.Merchant.UUID()).LockCustomer(ctx, customer); err != nil {
 			return err
 		}
-		_, err := q.BoundProductAccessToGrant(ctx, gen.BoundProductAccessToGrantParams{
+		bounded, err := q.BoundProductAccessToGrant(ctx, gen.BoundProductAccessToGrantParams{
 			MerchantID: scope.Merchant.UUID(), ID: access, Now: p.e.Now(),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, scope.Merchant.UUID(), bounded)
 	})
 }
 
@@ -566,7 +571,9 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Evidence:   map[string]any{"provider_intent_id": pi.ID.String(), "intent_type": pi.IntentType, "intent_status": pi.Status, "provider": pi.Rail},
 		})
 	}
-	if _, err := q.AutoResolveRecoveredAbandonedIntentFindings(ctx, gen.AutoResolveRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now}); err != nil {
+	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.AutoResolveRecoveredAbandonedIntentFindings(ctx, gen.AutoResolveRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now})
+	}); err != nil {
 		return nil, fmt.Errorf("health: resolve recovered abandoned-intent findings: %w", err)
 	}
 
@@ -590,8 +597,10 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	}
 	// Stuck findings close subject-first once their intent no longer meets
 	// the stuck criteria.
-	if _, err := q.AutoResolveRecoveredStuckIntentFindings(ctx, gen.AutoResolveRecoveredStuckIntentFindingsParams{
-		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
+	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.AutoResolveRecoveredStuckIntentFindings(ctx, gen.AutoResolveRecoveredStuckIntentFindingsParams{
+			MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
+		})
 	}); err != nil {
 		return nil, fmt.Errorf("health: resolve recovered stuck-intent findings: %w", err)
 	}
@@ -997,10 +1006,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 			refundPay = id
 		}
 	}
-	productID, subjectProduct := "", ""
-	if d.ProductID != nil {
-		productID, subjectProduct = billing.ProductID(*d.ProductID).String(), d.ProductID.String()
-	}
+	productID, subjectProduct := billing.ProductID(d.ProductID).String(), d.ProductID.String()
 	purchasesJSON, err := json.Marshal(purchases)
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: encode duplicate ownership purchases: %w", err)

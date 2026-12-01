@@ -301,16 +301,16 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 	}
 	// The charges it recorded are paid periods: their MRR history is written.
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return mrrhistory.Settle(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
+		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
 }
 
 // landNMISchedule lands a schedule NMI charged on a known customer's vault
 // from NMI's own record (read by id: NMI lists no deleted schedule): its
 // start, the PSP's price mapping its plan, its terms and state. A live one
-// is materialized with its access; a deleted one lands ended, its end
-// unknown, live until at least its last approved charge. Without a mapped
-// price it lands nowhere: the reason is answered.
+// is materialized with its access; a deleted one lands ended at its last
+// approved charge, why unknown. Without a mapped price it lands nowhere: the
+// reason is answered.
 func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
 	rec, live, err := client.GetSubscription(nmi.Bulk(ctx), schedule)
 	if err != nil {
@@ -336,12 +336,13 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 			}
 		}
 	}
+	// Without NMI's start, its earliest approved charge dates it.
 	start := terms.StartedAt
-	seen := first
-	if start != nil {
-		seen = nil
-	} else if seen == nil {
-		return uuid.Nil, "NMI's record states no start and no approved charge bounds it", nil
+	if start == nil {
+		if first == nil {
+			return uuid.Nil, "NMI's record states no start and no approved charge dates it", nil
+		}
+		start = first
 	}
 	var id uuid.UUID
 	if live {
@@ -351,20 +352,22 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 		}
 		res, err := (&PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, MaterializeSubscriptionAction{Provider: ProviderNMI, PspID: psp,
 			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
-			PeriodEndsAt: terms.NextBillingAt, StartedAt: start, FirstSeenAt: seen})
+			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: terms.StartedAt != nil})
 		if err != nil {
 			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
 		}
 		id = res.SubscriptionID
 	} else {
-		liveUntil := last
-		if liveUntil == nil {
-			liveUntil = start
+		// NMI states no end of a deleted schedule: it ends at its last
+		// approved charge, else its start, why unknown.
+		end := start
+		if last != nil && last.After(*start) {
+			end = last
 		}
 		unknownEnd := models.CancelTypeUnknown
 		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
 			RailSubscriptionID: schedule, Status: models.StatusCanceled, CollectionPolicy: models.CollectionPolicyNMISchedule,
-			StartedAt: start, FirstSeenAt: seen, LastSeenAt: liveUntil, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
+			StartedAt: start, EndedAt: end, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
 		}); err != nil {
@@ -381,14 +384,10 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 	return id, "", nil
 }
 
-// spans reports whether the subscription's life spans at: from its start, or
-// its earliest evidence, to its end; an unknown bound spans.
+// spans reports whether the subscription's life spans at: from its start to
+// its end; an unknown bound spans.
 func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
-	begin := s.StartedAt
-	if begin == nil {
-		begin = s.FirstSeenAt
-	}
-	if begin != nil && at.Before(begin.Add(-boundarySlack)) {
+	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-boundarySlack)) {
 		return false
 	}
 	return s.EndedAt == nil || !at.After(s.EndedAt.Add(boundarySlack))

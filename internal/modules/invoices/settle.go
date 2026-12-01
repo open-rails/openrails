@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Charge is money a provider took for an invoice, as its qualified receipt
@@ -434,7 +435,9 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		// Its bills name the checkout that bought it.
 		if invoice.PurchaseNumber != nil {
-			if _, err := q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, q, invoice.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID})
+			}); err != nil {
 				return err
 			}
 		}

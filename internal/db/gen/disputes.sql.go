@@ -870,11 +870,11 @@ func (q *Queries) ListOpenThresholdFindings(ctx context.Context, arg ListOpenThr
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var subject_key string
-		if err := rows.Scan(&subject_key); err != nil {
+		var cause_key string
+		if err := rows.Scan(&cause_key); err != nil {
 			return nil, err
 		}
-		items = append(items, subject_key)
+		items = append(items, cause_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1128,27 +1128,6 @@ type PaymentDisputeDecidesParams struct {
 // chargeback whose reversal was not booked.
 func (q *Queries) PaymentDisputeDecides(ctx context.Context, arg PaymentDisputeDecidesParams) (bool, error) {
 	row := q.db.QueryRow(ctx, paymentDisputeDecides, arg.MerchantID, arg.PaymentID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const paymentPreventionRefunded = `-- name: PaymentPreventionRefunded :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.disputes
-    WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
-      AND kind = 'prevented' AND reversal_payment_id IS NOT NULL
-)::boolean
-`
-
-type PaymentPreventionRefundedParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
-}
-
-// Whether a prevented dispute already returned the charge's money.
-func (q *Queries) PaymentPreventionRefunded(ctx context.Context, arg PaymentPreventionRefundedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, paymentPreventionRefunded, arg.MerchantID, arg.PaymentID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

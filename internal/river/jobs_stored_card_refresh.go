@@ -287,7 +287,9 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	case err != nil:
 		return intents.Retryable(err.Error())
 	}
-	if _, err := h.DB.Gen(ctx).ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()}); err != nil {
+	if _, err := findings.CloseWith(ctx, h.DB.Gen(ctx), m.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()})
+	}); err != nil {
 		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key finding", logx.Err(err))
 	}
 	change, err := h.apply(ctx, in, m, update)

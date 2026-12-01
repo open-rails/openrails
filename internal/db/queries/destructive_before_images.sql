@@ -85,7 +85,19 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = b.row_id
   AND s.deleted_at IS NULL;
 
--- name: RestoreSubscriptionsFromBeforeImages :execrows
+-- name: ListRestorableSubscriptionIDs :many
+-- The subscriptions RestoreSubscriptionsFromBeforeImages would restore.
+SELECT b.row_id AS id
+FROM billing.destructive_run_before_images b
+JOIN billing.subscriptions s ON s.merchant_id = b.merchant_id AND s.id = b.row_id
+WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND b.destructive_run_id = sqlc.arg(run_id)::uuid
+  AND b.table_name = 'subscriptions'
+  AND b.restored_at IS NULL
+  AND s.lifecycle_rev = b.after_lifecycle_rev
+  AND s.deleted_at IS NULL;
+
+-- name: RestoreSubscriptionsFromBeforeImages :many
 -- Re-asserts the columns an approval can move, only on rows
 -- unchanged since the run's own write: a row a renewal, cancel or payment moved
 -- later keeps its state (restoring could make a paid period due again) and its
@@ -102,6 +114,7 @@ WITH restorable AS (
       AND s.lifecycle_rev = b.after_lifecycle_rev
       -- A row prune has since tombstoned is prune's to reverse.
       AND s.deleted_at IS NULL
+      AND s.id = ANY(sqlc.arg(ids)::uuid[])
     FOR UPDATE OF s
 ), marked AS (
     UPDATE billing.destructive_run_before_images i
@@ -131,15 +144,19 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     product_id               = (b.before->>'product_id')::uuid,
     access_duration_hours_snapshot   = (b.before->>'access_duration_hours_snapshot')::integer,
     provider_access_default_snapshot = (b.before->>'provider_access_default_snapshot')::boolean,
-    started_at               = (b.before->>'started_at')::timestamptz,
-    first_seen_at            = (b.before->>'first_seen_at')::timestamptz,
-    last_seen_at             = (b.before->>'last_seen_at')::timestamptz,
+    -- A start a read has settled stays: a read row always has one.
+    started_at               = COALESCE((b.before->>'started_at')::timestamptz, CASE WHEN s.provider_read_at IS NOT NULL THEN s.started_at END),
+    unverified_reason        = CASE WHEN b.before->>'status' = 'unverified'
+        THEN COALESCE(CASE WHEN s.status = 'unverified' THEN s.unverified_reason END, 'awaiting_provider') END,
+    tier_group               = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = (b.before->>'product_id')::uuid FOR SHARE),
+    row_version              = s.row_version + 1,
     updated_at               = sqlc.arg(now)::timestamptz
 FROM restorable b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND s.id = b.row_id;
+  AND s.id = b.row_id
+RETURNING s.*;
 
--- name: InvalidateAccessFromBeforeImages :execrows
+-- name: InvalidateAccessFromBeforeImages :many
 -- Soft-deletes and stamps the access windows this run captured; Converge then
 -- rebuilds them from the grant log (a re-derived window cannot disagree with its
 -- grant, a restored one can). Left in place, a bounded but unrevoked window
@@ -155,7 +172,8 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
   AND b.table_name = 'product_access'
   AND e.merchant_id = b.merchant_id
   AND e.id = b.row_id
-  AND e.deleted_at IS NULL;
+  AND e.deleted_at IS NULL
+RETURNING e.id;
 
 -- name: CountBeforeImagesForRun :one
 SELECT

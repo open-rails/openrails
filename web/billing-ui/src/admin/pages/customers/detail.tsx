@@ -670,9 +670,7 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                     {accessSource(g, adminText)}
                   </p>
                   <p className="text-xs text-muted-foreground tabular-nums">
-                    {g.starts_at
-                      ? `From ${formatDate(g.starts_at)}`
-                      : "Start unknown"}
+                    {`From ${formatDate(g.starts_at)}`}
                     {" · "}
                     {g.ends_at
                       ? `Ends ${formatDate(g.ends_at)}`

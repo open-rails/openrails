@@ -738,7 +738,7 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
   await note.click()
   const psp = page.locator('[data-psp="nmi"]')
   await expect(psp).toContainText(": data through ")
-  await expect(psp).toContainText("imported, not connected")
+  await expect(psp).toContainText("no credentials")
   await expect(psp).toContainText("MRR awaiting nmi")
   await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
 })

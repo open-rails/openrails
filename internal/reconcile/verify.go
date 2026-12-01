@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Verifier resolves unverified subscriptions from provider reads. The
@@ -473,7 +474,9 @@ func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, s
 	if readErr != nil {
 		return
 	}
-	if _, err := database.Gen(ctx).MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: ids, ReadAt: now}); err != nil {
+	if _, err := subscriptionlog.Write(ctx, database.Gen(ctx), mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: ids, ReadAt: now})
+	}); err != nil {
 		database.Log.WarnContext(ctx, "verify: could not mark the reads unconfirmed", logx.Err(err))
 	}
 }

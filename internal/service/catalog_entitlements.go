@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 )
@@ -169,7 +170,9 @@ func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 		if err != nil {
 			return err
 		}
-		if err := q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data}); err != nil {
+		if _, err := hostevents.With(ctx, q, func(q *gen.Queries) ([]gen.BillingHostOutbox, error) {
+			return q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data})
+		}); err != nil {
 			return err
 		}
 	}

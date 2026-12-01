@@ -206,11 +206,11 @@ type MaterializeSubscriptionAction struct {
 	Status         models.SubscriptionStatus
 	PeriodStartsAt *time.Time
 	PeriodEndsAt   *time.Time
-	// StartedAt is the subscription's start as its provider states it; nil
-	// when it states none, FirstSeenAt then the earliest evidence it had
-	// begun: its earliest charge in the read, else the read itself.
-	StartedAt     *time.Time
-	FirstSeenAt   *time.Time
+	// StartedAt is the subscription's start: as its provider states it
+	// (StartStated), else the earliest evidence it had begun, its earliest
+	// charge in the read, else the read itself.
+	StartedAt     time.Time
+	StartStated   bool
 	CustomerEmail string
 	// IdentityVia documents how identity resolved (vault_id | email) for the
 	// resolution evidence.

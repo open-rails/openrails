@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // WriteProviderTerms records the terms a read of the provider states for a
@@ -50,6 +51,8 @@ func WriteProviderTerms(ctx context.Context, q *gen.Queries, merchant, subscript
 		hours := int32(r.IntervalDays * 24) // #nosec G115 -- bounded above
 		arg.IntervalHours = &hours
 	}
-	n, err := q.SetSubscriptionProviderTerms(ctx, arg)
-	return n > 0, err
+	n, err := subscriptionlog.Write(ctx, q, arg.MerchantID, []uuid.UUID{arg.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.SetSubscriptionProviderTerms(ctx, arg)
+	})
+	return len(n) > 0, err
 }

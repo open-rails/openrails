@@ -54,3 +54,10 @@ ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET
     name = COALESCE(EXCLUDED.name, b.name), last4 = COALESCE(EXCLUDED.last4, b.last4),
     updated_at = CASE WHEN EXCLUDED.name IS DISTINCT FROM b.name OR EXCLUDED.last4 IS DISTINCT FROM b.last4 THEN now() ELSE b.updated_at END
 RETURNING id;
+
+-- name: RequeueParkedStripePayoutReads :exec
+-- A parked read (due at infinity) whose unread finding a person cleared is
+-- read again now, its failures forgotten.
+UPDATE billing.stripe_payout_reads r SET due_at = now(), attempts = 0, last_error = NULL
+FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(payout_ids)::text[]) AS k (psp_id, payout_id)
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = k.psp_id AND r.payout_id = k.payout_id AND r.due_at = 'infinity';

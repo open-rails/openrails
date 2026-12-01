@@ -52,25 +52,23 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 }
 
 func TestBillingArchive(t *testing.T) {
-	t.Run("OR-J31-S16/a-restored-psp-keeps-what-its-import-brought-and-when", func(t *testing.T) {
+	t.Run("OR-J31-S16/a-restored-psp-is-stale-from-the-restore-until-the-destination-reads-it", func(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI)
-		b := importNMIBook(t, a, p, 3*24*time.Hour)
+		importNMIBook(t, a, p, 3*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
-			"the import finds its PSP cannot be read")
 		catchUpsSettled(t, fleet)
 		archive := archiveBytes(t, a.alpha)
 		_, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		before := time.Now()
 		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
 		f := pspFreshness(t, client, "nmi")
 		require.True(t, f.HasData)
 		require.False(t, f.Current, "the destination has read none of it")
-		require.NotNil(t, f.KnownThrough, "never undated after a restore")
-		require.True(t, f.KnownThrough.Equal(b.asOf), "known through the import's as_of, not %s", f.KnownThrough)
-		require.Equal(t, billing.KnownThroughImport, f.Source)
 		require.NotNil(t, f.StaleSince)
-		require.True(t, f.StaleSince.Equal(b.asOf), "stale from the import until the destination reads the gap")
+		require.False(t, f.StaleSince.Before(before.Truncate(time.Microsecond)), "stale from the restore, not %s", f.StaleSince)
+		require.Nil(t, f.KnownThrough, "nothing the destination read dates it")
+		require.Equal(t, billing.KnownThroughNone, f.Source)
 		require.Nil(t, f.LastReadAt, "the source's reads stay behind")
 		require.Nil(t, f.FailingSince)
 	})
@@ -221,6 +219,31 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, grants.Items, 1)
 		require.Equal(t, ptr("already-here"), grants.Items[0].SourceID)
+	})
+	t.Run("OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty", func(t *testing.T) {
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+		merchant := client.MerchantID().UUID()
+		// A landed book the destination imported, and nothing else of it.
+		imports := pgx.Identifier{target.schema, "imports"}.Sanitize()
+		_, err = target.pool.Exec(t.Context(), "INSERT INTO "+imports+" (merchant_id,kind,status,as_of,imported,updated,skipped,blocked) VALUES ($1,'book','landed',now(),0,0,0,0)", merchant)
+		require.NoError(t, err)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refused.Code)
+		require.Equal(t, "imports", refused.Metadata["table"], "a restore refuses a destination holding any merchant table, a table added later included")
+		items, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, items.Items)
+		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
+		require.NoError(t, err)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err, "the same destination emptied takes the restore")
 	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)

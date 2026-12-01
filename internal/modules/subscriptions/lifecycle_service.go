@@ -38,6 +38,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // SubscriptionLifecycleService handles the complete lifecycle of subscriptions
@@ -474,11 +475,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			CurrentPeriodEndsAt:   &periodEndsAt,
 			StartedAt:             &periodStartsAt,
 		}
-		switch {
-		case params.StartUnknown:
-			seen := periodStartsAt
-			subscription.StartedAt, subscription.FirstSeenAt = nil, &seen
-		case params.StartedAt != nil && params.StartedAt.Before(periodStartsAt):
+		// A start its provider states none of is its first period's, the
+		// earliest evidence.
+		if params.StartedAt != nil && params.StartedAt.Before(periodStartsAt) {
 			started := params.StartedAt.UTC()
 			subscription.StartedAt = &started
 		}
@@ -538,7 +537,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err := dbb.Gen(ctx).InheritSubscriptionCheckout(ctx, gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, dbb.Gen(ctx), mid.UUID(), []uuid.UUID{subscription.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.InheritSubscriptionCheckout(ctx, gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from})
+			}); err != nil {
 				return nil, nil, err
 			}
 		}

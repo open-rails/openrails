@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // TypeStripeCancelSubscription stops Stripe billing a membership whose access
@@ -122,13 +123,15 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 	case sub.ProviderEndedAt == nil && (rec.Status == "active" || rec.Status == "trialing"):
 		method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
 	case sub.ProviderEndedAt == nil:
-		ended, err := h.DB.Gen(ctx).MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
-			At: timeutil.FirstClock(h.Clock).Now().UTC(), ID: sub.ID, MerchantID: sub.MerchantID,
+		ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
+				At: timeutil.FirstClock(h.Clock).Now().UTC(), ID: sub.ID, MerchantID: sub.MerchantID,
+			})
 		})
 		if err != nil {
 			return Retryable("make the cancel final before Stripe ends it: " + err.Error())
 		}
-		if ended == 0 {
+		if len(ended) == 0 {
 			return Retryable("the subscription is no longer canceled; Stripe is not told to end it")
 		}
 	}

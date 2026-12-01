@@ -15063,14 +15063,7 @@
               {
                 "type": "object",
                 "additionalProperties": {
-                  "oneOf": [
-                    {
-                      "type": "integer"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "type": "integer"
                 }
               },
               {
@@ -24473,8 +24466,6 @@
           "source": {
             "type": "string",
             "enum": [
-              "import",
-              "import_records",
               "none",
               "now",
               "read",
@@ -24500,7 +24491,6 @@
             "enum": [
               "catching_up",
               "credentials_refused",
-              "imported",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -24978,8 +24968,6 @@
           "source": {
             "type": "string",
             "enum": [
-              "import",
-              "import_records",
               "none",
               "now",
               "read",
@@ -25005,7 +24993,6 @@
             "enum": [
               "catching_up",
               "credentials_refused",
-              "imported",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -27454,15 +27441,8 @@
             "type": "string"
           },
           "starts_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "format": "date-time"
           },
           "ends_at": {
             "oneOf": [
@@ -29957,15 +29937,8 @@
             ]
           },
           "starts_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "format": "date-time"
           },
           "ends_at": {
             "type": "string",

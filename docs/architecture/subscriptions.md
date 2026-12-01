@@ -24,8 +24,12 @@ effects, no clock, database or provider. Callers lock the row
 `ApplyEffects` (grant, end access, dunning, provider cancel, notify) and persist
 in one transaction. Only a payment extends the period; only a decline or a
 proven NMI skip opens dunning; a clock alone reaches only `unverified`. Creation
-sets the first state directly (`createMembershipCore`); a trigger logs each
-status change to `subscription_status_transitions`.
+sets the first state directly (`createMembershipCore`). Every write of a
+subscription goes through `subscriptionlog.Write`, which records what it changed
+in the same transaction: status and paid-period changes in
+`subscription_status_transitions`, card and retry changes in
+`subscription_billing_changes`, cancel decisions, verification rows, released
+ownership claims, the stored-card check and a landed park.
 
 **Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live membership per tier group. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
 

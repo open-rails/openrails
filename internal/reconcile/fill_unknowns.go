@@ -15,15 +15,18 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-// FillSubscriptionUnknowns sets a subscription's price or start where no
-// source recorded them, as its provider's record states them, in d's
-// transaction, and restates its MRR history from its start. A price of
-// another product, or OpenRails' own, is refused with the reason; a start
-// after a paid bill of it is not its start and is left.
+// FillSubscriptionUnknowns sets a subscription's price where no source
+// recorded it, and its start where none is recorded or the evidence put it
+// later, as its provider's record states them, in d's transaction, and
+// restates its MRR history from its start. A price of another product, or
+// OpenRails' own, is refused with the reason; a start after a paid bill of it
+// is not its start and is left.
 func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
@@ -46,15 +49,17 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		}
 		changed = true
 	}
-	if start != nil && sub.StartedAt == nil {
-		n, err := q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{MerchantID: sub.MerchantID, ID: sub.ID, StartedAt: start.UTC(), Now: now})
+	if start != nil && (sub.StartedAt == nil || start.Before(*sub.StartedAt)) {
+		n, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{MerchantID: sub.MerchantID, ID: sub.ID, StartedAt: start.UTC(), Now: now})
+		})
 		if err != nil {
 			return "", err
 		}
-		changed = changed || n > 0
+		changed = changed || len(n) > 0
 	}
 	if changed && (sub.PriceID != uuid.Nil || price != nil) {
-		return "", q.RestateMRRHistory(ctx, gen.RestateMRRHistoryParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}, AsOf: now})
+		return "", mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now)
 	}
 	return "", nil
 }

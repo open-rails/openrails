@@ -280,7 +280,8 @@ type Posting struct {
 	Invoker, Resource *string
 }
 
-// Post appends one general-ledger transfer, once at its coordinate. applied
+// Post appends one general-ledger transfer through Write, once at its
+// coordinate. applied
 // is false when the coordinate already posted the same transfer: nothing
 // moved, and the row is the one that landed. A different transfer there is
 // ErrCoordinateReused.
@@ -297,33 +298,30 @@ func (b *Books) Post(ctx context.Context, p Posting) (tr gen.BillingLedgerTransf
 		return tr, false, err
 	}
 	at := p.EffectiveAt.UTC().Truncate(time.Microsecond)
-	tr, err = b.q.InsertGeneralLedgerTransfer(ctx, gen.InsertGeneralLedgerTransferParams{
-		MerchantID: b.merchant, DebitAccountID: debit, CreditAccountID: credit,
+	tr, applied, err = Write(ctx, b.q, gen.InsertLedgerTransferParams{
+		MerchantID: b.merchant, Book: string(General), DebitAccountID: debit, CreditAccountID: credit,
 		Amount: p.Amount, Currency: p.Currency, TransferType: string(p.Type),
 		Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
 		CreditGrantID: p.CreditGrant, CustomerID: p.Customer, InvokerID: p.Invoker, Resource: p.Resource,
-		InvoiceID: p.Invoice, InvoiceLineID: p.InvoiceLine, ProductID: p.Product, EffectiveAt: at, RevenueScheduleID: p.RevenueSchedule,
+		InvoiceID: p.Invoice, InvoiceLineID: p.InvoiceLine, ProductID: p.Product, EffectiveAt: &at, RevenueScheduleID: p.RevenueSchedule,
 	})
-	if err == nil {
-		return tr, true, nil
+	if err != nil || applied {
+		return tr, applied, err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		tr, err = b.q.GetLedgerTransferAtCoordinate(ctx, gen.GetLedgerTransferAtCoordinateParams{
-			MerchantID: b.merchant, Book: string(General), CustomerID: p.Customer, Currency: p.Currency, TransferType: string(p.Type),
-			Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
-			CreditGrantID: p.CreditGrant, InvoiceLineID: p.InvoiceLine,
-		})
-		if err != nil {
-			return tr, false, fmt.Errorf("books: resolve transfer at %s: %w", p.Coord, err)
-		}
-		if tr.DebitAccountID != debit || tr.CreditAccountID != credit || tr.Amount != p.Amount || !tr.EffectiveAt.Equal(at) ||
-			!sameUUID(tr.InvoiceID, p.Invoice) || !sameUUID(tr.ProductID, p.Product) || !sameUUID(tr.RevenueScheduleID, p.RevenueSchedule) ||
-			!sameText(tr.InvokerID, p.Invoker) || !sameText(tr.Resource, p.Resource) {
-			return tr, false, fmt.Errorf("%w at %s", ErrCoordinateReused, p.Coord)
-		}
-		return tr, false, nil
+	tr, err = b.q.GetLedgerTransferAtCoordinate(ctx, gen.GetLedgerTransferAtCoordinateParams{
+		MerchantID: b.merchant, Book: string(General), CustomerID: p.Customer, Currency: p.Currency, TransferType: string(p.Type),
+		Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
+		CreditGrantID: p.CreditGrant, InvoiceLineID: p.InvoiceLine,
+	})
+	if err != nil {
+		return tr, false, fmt.Errorf("books: resolve transfer at %s: %w", p.Coord, err)
 	}
-	return tr, false, err
+	if tr.DebitAccountID != debit || tr.CreditAccountID != credit || tr.Amount != p.Amount || !tr.EffectiveAt.Equal(at) ||
+		!sameUUID(tr.InvoiceID, p.Invoice) || !sameUUID(tr.ProductID, p.Product) || !sameUUID(tr.RevenueScheduleID, p.RevenueSchedule) ||
+		!sameText(tr.InvokerID, p.Invoker) || !sameText(tr.Resource, p.Resource) {
+		return tr, false, fmt.Errorf("%w at %s", ErrCoordinateReused, p.Coord)
+	}
+	return tr, false, nil
 }
 
 func (p Posting) check() error {

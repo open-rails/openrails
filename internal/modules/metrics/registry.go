@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/cadence"
 )
 
 // The registry is the single source of truth for the metrics vocabulary:
@@ -70,7 +71,7 @@ const (
 	FamBalances       Family = "balances"        // an account's ledger_type_totals less its ledger_daily flows from t
 	FamRunoff         Family = "runoff"          // live revenue_schedules' recognitions still to post, computed in Go
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
-	FamWebhookHealth  Family = "webhook_health"  // snapshot over webhook_health watermarks
+	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
 	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
@@ -234,12 +235,6 @@ func typedDimValue(parse func(string) (fmt.Stringer, error)) func(string) (strin
 }
 
 const (
-	// A subscription's MRR is billing.price_mrr, the one MRR the subscription
-	// rows and movements count; the coarse cycle labels never set a billing
-	// boundary.
-	priceMRRExpr     = `billing.price_mrr(pr, s.quantity)`
-	billingCycleExpr = `billing.billing_cycle_label(COALESCE(pr.billing_interval_hours, pr.billing_interval_months * 730))`
-
 	// A sale row has no refunded_payment_id; a reversal (refund, chargeback,
 	// won dispute) names its sale and its reversal_kind. Settled rows count;
 	// a pending or failed refund does not.
@@ -249,6 +244,9 @@ const (
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
 		ELSE 'dispute_won' END`
 )
+
+// billingCycleExpr is a price's analytics cadence bucket (cadence.CycleLabel).
+var billingCycleExpr = cadence.CycleLabelSQL("COALESCE(pr.billing_interval_hours, pr.billing_interval_months * 730)")
 
 // Dimensions is the dimension registry.
 var Dimensions = []Dimension{
@@ -450,7 +448,7 @@ func paymentDimExprs() map[string]string {
 		"discount_code": `COALESCE(p.discount_code, '')`,
 		"cash_kind":     fmt.Sprintf(reversalKindOf, "payment"),
 		"payment_kind":  fmt.Sprintf(reversalKindOf, "sale"),
-		"network":       `billing.card_network(p.card_brand)`,
+		"network":       disputerules.NetworkSQL("p.card_brand"),
 		"refund_reason": `COALESCE(p.refund_reason, '')`,
 		// A renewal's payment bought nothing new: no customer type.
 		"customer_type": `COALESCE(CASE WHEN co.id = paid_invoice.id THEN co.customer_type END, '')`,
@@ -624,7 +622,7 @@ var families = map[Family]familySpec{
 	},
 	// At-risk MRR at a past t is its episodes open at t (reason any counts a
 	// subscription once); at t from the as-of instant on, state says
-	// (billing.mrr_risk_now), card_expiring and delinquent included.
+	// (riskNowSQL), card_expiring and delinquent included.
 	FamRisk: {
 		Kind: "risk",
 		From: `billing.mrr_risk_episodes e`,
@@ -846,7 +844,7 @@ var families = map[Family]familySpec{
 	},
 	FamWebhookHealth: {
 		Kind: "snapshot",
-		From: `billing.webhook_health wh
+		From: `billing.psp_sync_state wh
 		LEFT JOIN billing.psps whp ON whp.merchant_id = wh.merchant_id AND whp.id = wh.psp_id
 		LEFT JOIN billing.custodians whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.custodian_id`,
 		DimExprs: map[string]string{
@@ -1144,7 +1142,7 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 
 // renewalsFrom is each renewal still ahead of a live subscription: at its
 // period's end and every cycle after it until the range's end (@to), its
-// price's cycle as billing.price_mrr reads it, d.k counting them from 0,
+// price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change in force at it.
 const renewalsFrom = `billing.subscriptions s
 		JOIN billing.subscription_mrr sm ON sm.merchant_id = s.merchant_id AND sm.subscription_id = s.id
@@ -1695,7 +1693,7 @@ var declared = []Measure{
 	{Name: "webhook_silence_age_seconds", Class: ClassSnapshot, Family: FamWebhookHealth, Unit: "seconds", Group: GroupOps, Direction: DownIsGood,
 		Description: "seconds since the last signature-VERIFIED inbound webhook per PSP at t (since tracking began when none was ever accepted); rejects never advance it",
 		Formula:     "t - the last accepted webhook (or the PSP's creation), per PSP",
-		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_accepted_at, wh.created_at))), 0))::float8`,
+		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_webhook_at, wh.created_at))), 0))::float8`,
 		Dims:        webhookDims},
 	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), UTC-day buckets — a spike means webhooks arrive but the signing secret is wrong",

@@ -1,8 +1,8 @@
 -- name: RecordNotification :one
 -- A customer billing fact, once by its id, with its email message queued: none
--- in a billing restore, or when the fact's message was logged before. No row
--- when the fact was recorded before. Only billingfact.Record runs it, queueing
--- the message's send job in the same transaction.
+-- when the fact's message was logged before. No row when the fact was recorded
+-- before. Only billingfact.Record runs it, appending the fact to the event log
+-- and queueing the message's send job in the same transaction.
 WITH fact AS (
     INSERT INTO billing.notification_events (id,merchant_id,customer_id,event_type,data,created_at)
     VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,sqlc.arg(event_type)::text,COALESCE(sqlc.narg(data)::jsonb,'{}'::jsonb),
@@ -13,7 +13,6 @@ WITH fact AS (
     INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
     SELECT f.merchant_id, f.customer_id, f.id, f.event_type, 'email', 'queued', 0
     FROM fact f
-    WHERE NOT billing.billing_restore_active(f.merchant_id)
     ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
     RETURNING id
 )

@@ -12,12 +12,13 @@ import (
 	"github.com/google/uuid"
 )
 
-const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :execrows
+const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND cause_key = $4::text
   AND status IN ('reconcile_required', 'requires_review')
+RETURNING id
 `
 
 type AutoResolveProviderFindingParams struct {
@@ -29,17 +30,29 @@ type AutoResolveProviderFindingParams struct {
 
 // ResolveFindingCause for a PSP-scoped cause: the same cause on another PSP
 // is another finding.
-func (q *Queries) AutoResolveProviderFinding(ctx context.Context, arg AutoResolveProviderFindingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, autoResolveProviderFinding,
+func (q *Queries) AutoResolveProviderFinding(ctx context.Context, arg AutoResolveProviderFindingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, autoResolveProviderFinding,
 		arg.MerchantID,
 		arg.FindingType,
 		arg.PspID,
 		arg.CauseKey,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const closeOpenPark = `-- name: CloseOpenPark :one

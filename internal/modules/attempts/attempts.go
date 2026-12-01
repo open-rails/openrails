@@ -6,7 +6,6 @@ package attempts
 import (
 	"context"
 	"errors"
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -117,17 +116,14 @@ type Attempt struct {
 type Cycle struct {
 	SubscriptionID uuid.UUID
 	DueAt          time.Time
-	// Quantity is the seats the cycle bills; nil unless per seat.
-	Quantity *int
 	// Terms is what the cycle bills, nil for the attempt's own amount and
 	// currency.
 	Terms *CycleTerms
 }
 
-// CycleTerms is what a cycle bills: the subscription's terms. Amount nil is
-// a cycle of no known terms, counted in the outcome rates only.
+// CycleTerms is what a cycle bills: the subscription's terms.
 type CycleTerms struct {
-	Amount   *int64
+	Amount   int64
 	Currency string
 }
 
@@ -224,20 +220,19 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		row.AdviceCode, row.NetworkAdviceCode = optional(truncate(a.Answer.Advice, 32)), optional(truncate(a.Answer.NetworkAdvice, 8))
 	}
 	if a.Cycle != nil {
-		terms := CycleTerms{Amount: &a.Amount}
+		terms := CycleTerms{Amount: a.Amount}
 		if row.Currency != nil {
 			terms.Currency = *row.Currency
 		}
 		if a.Cycle.Terms != nil {
 			terms = *a.Cycle.Terms
 		}
-		if terms.Currency == "" || row.Owner == string(OwnerNone) || a.Cycle.Quantity != nil && (*a.Cycle.Quantity < 1 || *a.Cycle.Quantity > math.MaxInt32) {
+		if terms.Currency == "" || row.Owner == string(OwnerNone) {
 			return errors.New("attempt: a rebill needs its currency and owner")
 		}
 		cycle, err := q.UpsertRebillCycle(ctx, gen.UpsertRebillCycleParams{
 			ID: uuidutil.NewV7(), MerchantID: a.MerchantID, SubscriptionID: a.Cycle.SubscriptionID, CustomerID: a.CustomerID, PspID: a.PSPID,
 			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: terms.Amount, Currency: strings.ToUpper(terms.Currency),
-			Quantity: models.IntPtrTo32(a.Cycle.Quantity),
 		})
 		if err != nil {
 			return err

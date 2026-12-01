@@ -240,15 +240,36 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	}
 	limits := map[string]int64{}
 	minimums := map[string]int64{}
-	thresholds := map[string]int64{}
+	thresholds := map[string]*int64{}
+	currencies := []string{}
 	for _, cur := range settings.Config.UsageBilling.Currencies {
 		limits[string(cur.Currency)] = cur.CreditLimit
 		minimums[string(cur.Currency)] = cur.MinimumInvoiceAmount
-		if cur.CollectionThreshold != nil {
-			thresholds[string(cur.Currency)] = *cur.CollectionThreshold
-		}
+		thresholds[string(cur.Currency)] = cur.CollectionThreshold
+		currencies = append(currencies, string(cur.Currency))
 	}
-	encodedLimits, err := json.Marshal(limits)
+	q := s.db.Gen(ctx)
+	inputs, err := q.ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: currencies})
+	if err != nil {
+		return err
+	}
+	type account struct {
+		CustomerID uuid.UUID `json:"customer_id"`
+		Currency   string    `json:"currency"`
+		Threshold  *int64    `json:"effective_threshold"`
+	}
+	now := s.now()
+	accounts := make([]account, 0, len(inputs))
+	for _, in := range inputs {
+		policy, bound := settings.AccountPolicy(in.Currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now)
+		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, bound, in.CreditLimitOverride, in.CreditLimitAmount, limits[in.Currency])
+		threshold := &limit
+		if t := merchantconfig.UsageCollectionThreshold(in.Currency, policy, bound, thresholds[in.Currency]); t != nil && *t < limit {
+			threshold = t
+		}
+		accounts = append(accounts, account{CustomerID: in.CustomerID, Currency: in.Currency, Threshold: threshold})
+	}
+	encodedAccounts, err := json.Marshal(accounts)
 	if err != nil {
 		return err
 	}
@@ -256,13 +277,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	if err != nil {
 		return err
 	}
-	encodedThresholds, err := json.Marshal(thresholds)
-	if err != nil {
-		return err
-	}
-	return s.db.Gen(ctx).MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{
-		MerchantID: mid.UUID(), Limits: encodedLimits, Minimums: encodedMinimums, Thresholds: encodedThresholds, Policies: settings.PoliciesParam(), Now: s.now(),
-	})
+	return q.MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{MerchantID: mid.UUID(), Accounts: encodedAccounts, Minimums: encodedMinimums, Now: now})
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:

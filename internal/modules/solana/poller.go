@@ -30,7 +30,7 @@ const (
 	// solanaPayPollInterval floors a wait for a reference that is due but held by another
 	// replica's pass, so the poller never spins on it.
 	solanaPayPollInterval = 500 * time.Millisecond
-	// wakeChannel is where a reference added or rescheduled says so (trigger solana_pay_references_wake).
+	// wakeChannel is where a reference registered says so (PayLedger.Register).
 	wakeChannel = "openrails_solana_pay:"
 	// pollBatch bounds one replica's claim per tick; pollLease is how long a
 	// claimed reference stays with this replica if it dies mid-read.
@@ -70,7 +70,7 @@ var ErrSolanaSubscribePending = errors.New("solana: recurring subscribe pending 
 
 // SolanaPayPoller reads the chain for every watched reference. Replicas share
 // the work through ClaimDue; all state is in PostgreSQL. Between passes it sleeps
-// until the earliest next_poll_at, or until a reference is added or rescheduled
+// until the earliest next_poll_at, or until a reference is registered
 // (wakeChannel); with none watched it does nothing.
 type SolanaPayPoller struct {
 	db         *db.DB

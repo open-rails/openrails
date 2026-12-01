@@ -30,10 +30,11 @@ func TestBatchedProviderReads(t *testing.T) {
 		start := c.now.Add(-60 * claimDay)
 		book := billing.DeclaredBilling{}
 		var ms []claimed
+		lastCharge := map[string]time.Time{}
 		for i := range members {
 			m := c.schedule(t, start, c.now.Add(claimDay))
 			c.p.core.AddScheduleSale(m.schedule, start)
-			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(1+i%5)*7*claimDay).Truncate(time.Second))
+			lastCharge[m.schedule] = c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(1+i%5)*7*claimDay).Truncate(time.Second)).At
 			c.p.core.DeleteSchedule(m.schedule)
 			ms = append(ms, m)
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
@@ -49,15 +50,18 @@ func TestBatchedProviderReads(t *testing.T) {
 		reads, searches := c.p.core.Reads(), len(c.p.core.Searches())
 		c.readAll(t, ms...)
 
+		require.Eventually(t, func() bool {
+			return c.count(t, "payments", "status = 'succeeded' AND amount = 10000000 AND currency = 'USD'") == 2*members
+		}, time.Minute, 100*time.Millisecond, "each paid cycle is recorded, $10.00 exactly")
 		for _, m := range ms {
 			s := c.stored(t, m)
 			require.NotNil(t, s.Started, "NMI's record states its start")
 			require.WithinDuration(t, start, *s.Started, claimDay, "schedule %s", m.schedule)
+			// NMI records no end of a deleted schedule: it ended at its last
+			// charge, the last evidence it was live.
+			require.NotNil(t, s.Ended, "schedule %s", m.schedule)
+			require.WithinDuration(t, lastCharge[m.schedule], *s.Ended, time.Second, "schedule %s", m.schedule)
 		}
-		require.Equal(t, members, c.count(t, "subscriptions", "ended_at IS NULL"), "NMI records no end of a deleted schedule: none is invented")
-		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "status = 'succeeded' AND amount = 10000000 AND currency = 'USD'") == 2*members
-		}, time.Minute, 100*time.Millisecond, "each paid cycle is recorded, $10.00 exactly")
 
 		// One transaction search for each fifty schedules, never one alone;
 		// a schedule's own record is the read NMI makes one by one.
@@ -271,16 +275,73 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared schedule lands")
-		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'canceled' AND price_id IS NOT NULL AND ended_at IS NULL AND started_at = $4",
-			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, its end unknown")
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'canceled' AND price_id IS NOT NULL AND cancel_type = 'unknown' AND started_at = $4",
+			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, why unknown")
 		require.Eventually(t, func() bool {
 			return c.count(t, "payments", "subscription_id = (SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2) AND amount = 10000000", later) == 2
 		}, time.Minute, 100*time.Millisecond, "both its charges are its payments, $10.00 each")
-		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND last_seen_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
-			"it was live until at least its last charge")
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND ended_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
+			"NMI states no end: it ended at its last charge")
 		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
 		require.Zero(t, c.count(t, "payments", "subscription_id IS NULL"), "no charge of it is a customer payment")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+	t.Run("OR-J60-S25/a-live-schedule-the-history-names-holds-its-access-from-when-it-is-recorded", func(t *testing.T) {
+		c := newClaimWorld(t)
+		c.p.core.NameSchedules()
+		start := c.now.Add(-120 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(m.vault)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		c.p.core.DeleteSchedule(m.schedule)
+		// The member came back on the same card to a schedule NMI still bills;
+		// the import does not declare it, and no source records when its
+		// paid period began.
+		again := c.now.Add(-10 * claimDay).Truncate(time.Second)
+		later := c.p.core.AddSchedule(nmimock.Schedule{Vault: m.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: again, NextBilling: c.now.Add(4 * claimDay).Truncate(time.Second)})
+		c.p.core.AddScheduleSale(later, again)
+		c.p.core.AddScheduleSale(later, again.Add(7*claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active'", later) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
+
+		// Its window has no stated start: it starts when OpenRails recorded it,
+		// and that is its grant's start, never null.
+		var started, granted, held time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, g.starts_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
+			pgx.Identifier{c.a.schema, "grants"}.Sanitize()+" g ON g.merchant_id = s.merchant_id AND g.source_type = 'subscription' AND g.source_id = s.id::text AND g.event = 'grant' JOIN "+
+			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = g.merchant_id AND pa.grant_id = g.id WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted, &held), "its grant states a start")
+		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
+		require.False(t, granted.Before(c.now), "recorded when it landed, not dated by NMI: %s", granted)
+		require.True(t, held.Equal(granted), "the window starts where its grant does")
+		windows, err := c.a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
+		require.NoError(t, err)
+		paid := 0
+		for _, w := range windows.Items {
+			if w.SourceType == billing.ProductAccessSourceSubscription {
+				paid++
+				require.True(t, w.StartsAt.Equal(granted), "the wire states it: %s", w.StartsAt)
+			}
+		}
+		require.Equal(t, 1, paid)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+		tenure, err := c.a.alpha.GetAccessTenure(t.Context(), m.customer, billing.GetAccessTenureParams{Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		_, counted := tenure.Seconds["nmi:member"]
+		require.True(t, counted, "its tenure counts from when it was recorded")
 	})
 }
 

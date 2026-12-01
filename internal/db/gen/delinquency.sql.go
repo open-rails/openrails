@@ -47,46 +47,29 @@ func (q *Queries) GetCustomerDelinquency(ctx context.Context, arg GetCustomerDel
 }
 
 const getOverdueInvoiceAggregate = `-- name: GetOverdueInvoiceAggregate :one
-WITH pol AS (
-    SELECT (bound.body ->> 'delinquency_grace_days')::int AS grace_days,
-           CASE WHEN bound.body ->> 'policy_currency' = $4::text
-                THEN (bound.body ->> 'delinquency_amount_floor')::bigint END AS amount_floor
-    FROM billing.customers c
-    LEFT JOIN billing.money_settings ms
-      ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = $4
-    LEFT JOIN billing.customer_paid_totals pt
-      ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = $4
-    CROSS JOIN LATERAL (
-        SELECT $5::jsonb -> 'policies' -> COALESCE(
-            CASE WHEN $5::jsonb -> 'policies' -> c.billing_policy IS NOT NULL THEN c.billing_policy END,
-            $5::jsonb -> 'tiers' ->> billing.trust_tier($5::jsonb -> 'trust', $4::text, ms.tier,
-                pt.net_paid_amount, pt.first_paid_at, $1::timestamptz),
-            $5::jsonb ->> 'default') AS body
-    ) bound
-    WHERE c.merchant_id = $2 AND c.id = $3
-)
 SELECT COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at < $1::timestamptz), $1::timestamptz)::timestamptz AS overdue_started_at,
        COALESCE(SUM(o.total - o.amount_paid) FILTER (WHERE o.due_at < $1::timestamptz), 0)::bigint AS overdue_amount,
        (COUNT(*) FILTER (WHERE o.due_at < $1::timestamptz))::bigint AS overdue_invoices,
        COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at >= $1::timestamptz), $1::timestamptz)::timestamptz AS next_due_at,
        (COUNT(*) FILTER (WHERE o.due_at >= $1::timestamptz))::bigint AS pending_invoices,
-       COALESCE((SELECT grace_days FROM pol), -1)::int AS grace_days,
-       COALESCE((SELECT amount_floor FROM pol), -1)::bigint AS amount_floor
+       $2::int AS grace_days,
+       $3::bigint AS amount_floor
 FROM billing.invoices o
-WHERE o.merchant_id = $2
-  AND o.customer_id = $3
-  AND o.currency = $4
+WHERE o.merchant_id = $4
+  AND o.customer_id = $5
+  AND o.currency = $6
   AND o.origin = 'usage'
   AND o.status IN ('open', 'processing')
   AND o.amount_paid < o.total
 `
 
 type GetOverdueInvoiceAggregateParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Policies   []byte
+	Now         time.Time
+	GraceDays   int32
+	AmountFloor int64
+	MerchantID  uuid.UUID
+	CustomerID  uuid.UUID
+	Currency    string
 }
 
 type GetOverdueInvoiceAggregateRow struct {
@@ -103,20 +86,18 @@ type GetOverdueInvoiceAggregateRow struct {
 // since when, and when the next one falls due. Every evaluation and the
 // admission gate's live recompute read it, so the stored state and the gate
 // agree. grace_days and amount_floor are the bound billing policy's overrides,
-// -1 for none; its floor is in its policy_currency, and overrides only there. policies is the merchant's settings, {policies: {name: body},
-// tiers: {tier: name}, default: name, trust}; the customer's policy is its own
-// assignment while the settings still declare it, else its trust tier's
-// (billing.trust_tier), else the default.
+// -1 for none (delinquency.readExposure binds the policy).
 //
 // overdue_started_at and next_due_at are COALESCEd to now so the row is total:
 // they mean nothing when their count is 0, and every caller reads it first.
 func (q *Queries) GetOverdueInvoiceAggregate(ctx context.Context, arg GetOverdueInvoiceAggregateParams) (GetOverdueInvoiceAggregateRow, error) {
 	row := q.db.QueryRow(ctx, getOverdueInvoiceAggregate,
 		arg.Now,
+		arg.GraceDays,
+		arg.AmountFloor,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
-		arg.Policies,
 	)
 	var i GetOverdueInvoiceAggregateRow
 	err := row.Scan(

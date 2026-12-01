@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
 type Result struct {
@@ -212,6 +214,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		var previousDigest *string
 		var previousRows *int64
+		var receipt uuid.UUID
 		var restoredCatalogRevision int64
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
@@ -225,15 +228,13 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if err := destructiveArchiveBarrier(ctx, tx, id, &undoSince); err != nil {
 				return err
 			}
-			receipt, err := q.BeginBillingRestore(ctx, id.UUID())
-			if err != nil {
+			var done *gen.GetCompletedBillingRestoreRow
+			if receipt, done, err = beginRestore(ctx, tx, q, id); err != nil {
 				return err
 			}
-			previous, err := q.GetBillingRestoreReceipt(ctx, gen.GetBillingRestoreReceiptParams{MerchantID: id.UUID(), ID: receipt})
-			if err != nil {
-				return err
+			if done != nil {
+				previousDigest, previousRows = done.Digest, &done.Rows
 			}
-			previousDigest, previousRows = previous.Digest, previous.Rows
 			return nil
 		}, func(p contract.Profile, values []*string) error {
 			if previousDigest != nil {
@@ -298,9 +299,8 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// A PSP an import brought is stale from it until the destination
-		// reads the gap.
-		if err := q.OpenRestoredPSPEpisodes(ctx, id.UUID()); err != nil {
+		// Its PSPs are stale from the restore until the destination reads them.
+		if err := q.OpenRestoredPSPEpisodes(ctx, gen.OpenRestoredPSPEpisodesParams{MerchantID: id.UUID(), RestoredAt: restoreNow}); err != nil {
 			return err
 		}
 		// The source's wakes stay in its River schema.
@@ -314,7 +314,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
 			return err
 		}
-		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {
+		// The archive carries no rollups or totals: they are rebuilt from
+		// the transfers and payments it restored, and proved at commit.
+		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
+			return err
+		}
+		if err := paymentlog.Rebuild(ctx, q, id.UUID()); err != nil {
+			return err
+		}
+		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {
 			return err
 		}
 		return restartInvoiceNumbers(ctx, tx, q, id)
@@ -418,7 +426,7 @@ func exportQuery(p contract.Profile) string {
 		parent, childParent = "refunded_payment_id", "c.refunded_payment_id"
 	}
 	if p.Name == "grants" {
-		parent, childParent = "COALESCE(import_root_id,supersedes_id)", "COALESCE(c.import_root_id,c.supersedes_id)"
+		parent, childParent = "supersedes_id", "c.supersedes_id"
 	}
 	if parent != "" {
 		prefix = "WITH RECURSIVE lineage AS (SELECT id,0 depth FROM billing." + p.Name + " WHERE merchant_id=$1 AND " + parent + " IS NULL UNION ALL SELECT c.id,l.depth+1 FROM billing." + p.Name + " c JOIN lineage l ON " + childParent + "=l.id WHERE c.merchant_id=$1) "
@@ -437,10 +445,6 @@ func exportWhere(table string) string {
 	// limits, carry their usage and staff adjustments to the destination.
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
-	}
-	// Only what an import brought: reads are the source's.
-	if table == "psp_freshness" {
-		where += " AND t.imported_through IS NOT NULL"
 	}
 	return where
 }

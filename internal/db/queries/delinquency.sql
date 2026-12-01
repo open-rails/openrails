@@ -20,38 +20,17 @@ LIMIT sqlc.arg(row_limit)::int;
 -- since when, and when the next one falls due. Every evaluation and the
 -- admission gate's live recompute read it, so the stored state and the gate
 -- agree. grace_days and amount_floor are the bound billing policy's overrides,
--- -1 for none; its floor is in its policy_currency, and overrides only there. policies is the merchant's settings, {policies: {name: body},
--- tiers: {tier: name}, default: name, trust}; the customer's policy is its own
--- assignment while the settings still declare it, else its trust tier's
--- (billing.trust_tier), else the default.
+-- -1 for none (delinquency.readExposure binds the policy).
 --
 -- overdue_started_at and next_due_at are COALESCEd to now so the row is total:
 -- they mean nothing when their count is 0, and every caller reads it first.
-WITH pol AS (
-    SELECT (bound.body ->> 'delinquency_grace_days')::int AS grace_days,
-           CASE WHEN bound.body ->> 'policy_currency' = sqlc.arg(currency)::text
-                THEN (bound.body ->> 'delinquency_amount_floor')::bigint END AS amount_floor
-    FROM billing.customers c
-    LEFT JOIN billing.money_settings ms
-      ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = sqlc.arg(currency)
-    LEFT JOIN billing.customer_paid_totals pt
-      ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = sqlc.arg(currency)
-    CROSS JOIN LATERAL (
-        SELECT sqlc.arg(policies)::jsonb -> 'policies' -> COALESCE(
-            CASE WHEN sqlc.arg(policies)::jsonb -> 'policies' -> c.billing_policy IS NOT NULL THEN c.billing_policy END,
-            sqlc.arg(policies)::jsonb -> 'tiers' ->> billing.trust_tier(sqlc.arg(policies)::jsonb -> 'trust', sqlc.arg(currency)::text, ms.tier,
-                pt.net_paid_amount, pt.first_paid_at, sqlc.arg(now)::timestamptz),
-            sqlc.arg(policies)::jsonb ->> 'default') AS body
-    ) bound
-    WHERE c.merchant_id = sqlc.arg(merchant_id) AND c.id = sqlc.arg(customer_id)
-)
 SELECT COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at < sqlc.arg(now)::timestamptz), sqlc.arg(now)::timestamptz)::timestamptz AS overdue_started_at,
        COALESCE(SUM(o.total - o.amount_paid) FILTER (WHERE o.due_at < sqlc.arg(now)::timestamptz), 0)::bigint AS overdue_amount,
        (COUNT(*) FILTER (WHERE o.due_at < sqlc.arg(now)::timestamptz))::bigint AS overdue_invoices,
        COALESCE(MIN(o.due_at) FILTER (WHERE o.due_at >= sqlc.arg(now)::timestamptz), sqlc.arg(now)::timestamptz)::timestamptz AS next_due_at,
        (COUNT(*) FILTER (WHERE o.due_at >= sqlc.arg(now)::timestamptz))::bigint AS pending_invoices,
-       COALESCE((SELECT grace_days FROM pol), -1)::int AS grace_days,
-       COALESCE((SELECT amount_floor FROM pol), -1)::bigint AS amount_floor
+       sqlc.arg(grace_days)::int AS grace_days,
+       sqlc.arg(amount_floor)::bigint AS amount_floor
 FROM billing.invoices o
 WHERE o.merchant_id = sqlc.arg(merchant_id)
   AND o.customer_id = sqlc.arg(customer_id)

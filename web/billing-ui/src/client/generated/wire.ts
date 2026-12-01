@@ -8,7 +8,7 @@ export type ListPage<T> = {
 
 export type AccessTenure = {
   as_of: string
-  seconds: Record<string, number | null> | null
+  seconds: Record<string, number> | null
 }
 
 export type AccountingSettings = {
@@ -1849,10 +1849,10 @@ export type PSPCredential = {
 
 export type PSPFreshness = {
   known_through: string | null
-  source: "import" | "import_records" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "imported" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -1927,10 +1927,10 @@ export type PSPKnownThrough = {
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   known_through: string | null
-  source: "import" | "import_records" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "imported" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -2348,7 +2348,7 @@ export type ProductAccessGrant = {
   granted_by: string | null
   note: string | null
   status: string
-  starts_at: string | null
+  starts_at: string
   ends_at: string | null
   revoked_at: string | null
   revoke_reason: string | null
@@ -2809,7 +2809,7 @@ export type SubscriptionAccess = {
   source_id?: string
   subscription_id?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  starts_at: string | null
+  starts_at: string
   ends_at?: string
 }
 

@@ -96,14 +96,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 
 -- The start of the customer's earliest live subscription to a product that
 -- gives the limit capacity: what a subscription-anchored window tiles from.
--- A start no source recorded anchors at its period's end, on its own cycle.
+-- One no read has dated anchors at its period's end, on its own cycle.
 -- name: GetLimitSubscriptionAnchor :one
-SELECT COALESCE(s.started_at, s.current_period_ends_at, s.first_seen_at)::timestamptz AS anchor_at
+SELECT COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.catalog_product_limits pl
   ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.limit_key = sqlc.arg(limit_key)::text
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND s.ended_at IS NULL AND s.last_seen_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
+  AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
 ORDER BY anchor_at
 LIMIT 1;
 
@@ -139,14 +139,6 @@ VALUES (
 ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO UPDATE SET
     adjusted = w.adjusted + EXCLUDED.adjusted, capacity = EXCLUDED.capacity, updated_at = now();
 
--- A window a hold writes, locked; holds lock their windows in key order.
--- name: GetLimitWindowForUpdate :one
-SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
-FROM billing.limit_windows
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
-FOR UPDATE;
-
 -- name: EnsureLimitWindow :exec
 INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, capacity, adjusted, created_at, updated_at)
 VALUES (
@@ -180,3 +172,11 @@ VALUES (
 )
 ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, amount = EXCLUDED.amount,
     window_starts_at = EXCLUDED.window_starts_at, created_at = EXCLUDED.created_at;
+
+-- A limit window's row; holds lock their windows in key order.
+-- name: GetLimitWindowForUpdate :one
+SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
+FROM billing.limit_windows
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
+FOR UPDATE;

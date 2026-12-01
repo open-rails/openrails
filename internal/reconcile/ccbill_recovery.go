@@ -18,9 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // What an import did not know of a CCBill subscription, CCBill's own records
@@ -244,14 +246,16 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 		return err
 	}
 	mid := m.UUID()
-	n, err := q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
-	if err != nil || n == 0 {
+	n, err := subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
+	})
+	if err != nil || len(n) == 0 {
 		return err
 	}
 	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: mid, SubscriptionID: id}); err != nil {
 		return err
 	}
-	return q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: kind.MRRCause(), MerchantID: mid, SubscriptionID: id})
+	return mrrhistory.RecoverCause(ctx, q, mid, id, kind.MRRCause())
 }
 
 // CCBillHistoryTypes are the DataLink rows the history backfill reads: one
@@ -265,7 +269,7 @@ var CCBillHistoryTypes = []ccbill.DataLinkTxnType{ccbill.DataLinkTxnNew, ccbill.
 // expiry, its end's reason.
 func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
 	byKey := map[string][]ccbill.DataLinkExportRow{}
-	var keys []string
+	var keys, signed []string
 	for _, row := range rows {
 		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
 		if key == "" {
@@ -275,11 +279,14 @@ func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uu
 			keys = append(keys, key)
 		}
 		byKey[key] = append(byKey[key], row)
+		if row.TransactionType == ccbill.DataLinkTxnNew {
+			signed = append(signed, key)
+		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys})
+	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys, Signed: signed})
 	if err != nil {
 		return err
 	}
@@ -311,7 +318,8 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if err != nil {
 				continue
 			}
-			if sub.StartedAt == nil {
+			// A signup dates a start none recorded, or the evidence put later.
+			if sub.StartedAt == nil || at.Before(*sub.StartedAt) {
 				if _, err := FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, now, nil); err != nil {
 					return err
 				}

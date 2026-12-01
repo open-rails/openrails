@@ -13,7 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
 
 // claimWorld is a merchant importing a book of weekly NMI schedules.
@@ -695,6 +698,99 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND subject_count = 1"), "one finding per cause")
 		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.subscription.provider_absent'"))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
+	})
+	t.Run("OR-J61-S13/a-read-that-dates-nothing-dates-an-import-by-its-evidence", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// NMI never held Gus's schedule; his book ended it a week ago, saying
+		// neither when it began nor why. Hal's is live until a later book ends
+		// it three days ago, not saying when he decided.
+		gus := claimed{customer: billing.CustomerID(uuid.New()), schedule: "4040404040"}
+		hal := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		gusEnd, halEnd := c.now.Add(-7*claimDay).Truncate(time.Second), c.now.Add(-3*claimDay).Truncate(time.Second)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(gus, "sub-gus", &billing.DeclaredEnd{At: gusEnd}), c.subscription(hal, "sub-hal", nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(hal, "sub-hal", &billing.DeclaredEnd{At: halEnd})}})
+		require.Equal(t, []string{"sub-hal"}, res.Updated, "%v", res.Reasons)
+
+		// Hal's cancel was decided by the end his book dates: that is its
+		// date, not when the book landed.
+		var decided *time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT c.decided_at FROM "+pgx.Identifier{c.a.schema, "subscription_cancellations"}.Sanitize()+
+			" c JOIN "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id WHERE c.merchant_id = $1 AND s.rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), hal.schedule).Scan(&decided))
+		require.NotNil(t, decided, "every cancel decision is dated")
+		require.WithinDuration(t, halEnd, *decided, time.Second, "by its earliest evidence, the end")
+
+		// Before a read, Gus's start is unknown; NMI's answer dates nothing,
+		// so his evidence does: he began, and ended, no later than his end.
+		require.Nil(t, c.stored(t, gus).Started, "no read has dated it")
+		c.p.core.DeleteSchedule(hal.schedule)
+		c.readAll(t, gus, hal)
+		s := c.stored(t, gus)
+		require.Equal(t, "canceled", s.Status)
+		require.NotNil(t, s.Started, "a read that settles it dates its start")
+		require.WithinDuration(t, gusEnd, *s.Started, time.Second, "its earliest evidence: its end")
+		require.NotNil(t, s.Ended)
+		require.WithinDuration(t, gusEnd, *s.Ended, time.Second, "the end its book stated stands")
+		require.Equal(t, "unknown", s.CancelType)
+		require.False(t, entitled(t, c.a.alpha, gus.customer, "nmi:member"), "an ended import grants nothing")
+	})
+
+	t.Run("OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access", func(t *testing.T) {
+		c := newClaimWorld(t)
+		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
+		// A lifetime product: its access has no end.
+		c.p.core.AddPlan(nmimock.Plan{ID: "forever", Name: "Forever", Amount: "10.00", Days: 7})
+		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-forever", DisplayName: "NMI forever", Entitlements: []string{"nmi:forever"}})
+		require.NoError(t, err)
+		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-forever", PSP: "nmi", PlanID: "forever",
+			Currency: "USD", AccessDurationHours: catalog.Null[int]()})
+		require.NoError(t, err)
+		member := func(start, next time.Time) claimed {
+			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "forever", Amount: "10.00", Days: 7, Created: start, NextBilling: next, Order: "legacy-" + vault})
+			return claimed{customer: billing.CustomerID(uuid.New()), schedule: id, vault: vault, start: start}
+		}
+		row := func(m claimed, end *billing.DeclaredEnd) billing.DeclaredSubscription {
+			return billing.DeclaredSubscription{SourceID: "sub-" + m.schedule, Customer: m.customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: m.schedule, End: end}
+		}
+		// Ivy left before the import: NMI deleted her schedule and her book
+		// says it ended, not when. Jay's schedule is live, and NMI states no
+		// period he paid for.
+		start := c.now.Add(-40 * claimDay).Truncate(time.Second)
+		ivy, jay := member(start, start.Add(7*claimDay)), member(start, c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(ivy.schedule, start)
+		c.p.core.DeleteSchedule(ivy.schedule)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{row(ivy, &billing.DeclaredEnd{}), row(jay, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		// NMI's records date their starts; Ivy's read dates her end too.
+		c.readAll(t, ivy, jay)
+		s := c.stored(t, ivy)
+		require.Equal(t, "canceled", s.Status)
+		require.NotNil(t, s.Started, "NMI's record states its start")
+		require.NotNil(t, s.Ended, "a read that settles it dates its end")
+		s = c.stored(t, jay)
+		require.Equal(t, "unverified", s.Status, "NMI states no paid period of Jay's")
+		require.NotNil(t, s.Started)
+		require.Nil(t, s.PeriodEnd)
+
+		// Converging their access derives none: a subscription with no paid
+		// period holds what its landing or its read gave, whatever dates its
+		// start. Ivy holds nothing; Jay holds only the window his landing
+		// opened, which his read's end will close.
+		database, err := producerDB(c.a.pool, c.a.schema)
+		require.NoError(t, err)
+		for _, m := range []claimed{ivy, jay} {
+			customer := m.customer.UUID()
+			_, err = converge.NewConvergeEngine(database, c.a.clock).Converge(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), converge.Scope{Merchant: c.a.alpha.MerchantID(), Customer: &customer})
+			require.NoError(t, err)
+			require.Zero(t, c.count(t, "grants", "customer_id = $2 AND source_type = 'subscription'", customer), "no subscription window is derived")
+		}
+		require.False(t, entitled(t, c.a.alpha, ivy.customer, "nmi:forever"), "an ended import gains no access from its read")
+		require.True(t, entitled(t, c.a.alpha, jay.customer, "nmi:forever"), "unverified keeps access")
+		require.NotZero(t, c.count(t, "grants", "customer_id = $2 AND source_type = 'grace'", jay.customer.UUID()), "his landing's window")
 	})
 }
 

@@ -1168,14 +1168,10 @@ export const billingAdminMessages = {
   "As of ": "As of ",
   ": data through ": ": data through ",
   " days old; ": " days old; ",
-  " (latest imported record)": " (latest imported record)",
   ": data through an unknown date; ": ": data through an unknown date; ",
   " since ": " since ",
   " subscriptions, ": " subscriptions, ",
   " MRR awaiting ": " MRR awaiting ",
-  "imported, not connected": "imported, not connected",
-  "Connect it to bring the data up to date.":
-    "Connect it to bring the data up to date.",
   "no credentials": "no credentials",
   "Add its credentials.": "Add its credentials.",
   "the provider refuses its credentials":

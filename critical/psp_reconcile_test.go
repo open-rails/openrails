@@ -265,7 +265,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			ledger := grants.New(database.NewWithPgxTx(tx).Gen(ctx), a.alpha.MerchantID().UUID())
 			for _, source := range []grants.SourceType{grants.Purchase, grants.Subscription} {
-				g, _, err := ledger.GrantAccessOnce(ctx, grants.GrantInput{Customer: customer.UUID(), Product: ptr(product.ID.UUID()), Source: source, SourceID: "legacy-comp", StartsAt: start})
+				g, _, err := ledger.GrantAccessOnce(ctx, grants.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start})
 				if err != nil {
 					return err
 				}

@@ -13,7 +13,7 @@ import (
 )
 
 const listCustomerPSPSubscriptions = `-- name: ListCustomerPSPSubscriptions :many
-SELECT id, customer_id, rail_subscription_id, started_at, first_seen_at, ended_at, last_seen_at
+SELECT id, customer_id, rail_subscription_id, started_at, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND customer_id = ANY($3::uuid[])
   AND deleted_at IS NULL
@@ -31,9 +31,7 @@ type ListCustomerPSPSubscriptionsRow struct {
 	CustomerID         uuid.UUID
 	RailSubscriptionID *string
 	StartedAt          *time.Time
-	FirstSeenAt        *time.Time
 	EndedAt            *time.Time
-	LastSeenAt         *time.Time
 }
 
 // The named customers' subscriptions at the PSP, ended ones included.
@@ -51,9 +49,7 @@ func (q *Queries) ListCustomerPSPSubscriptions(ctx context.Context, arg ListCust
 			&i.CustomerID,
 			&i.RailSubscriptionID,
 			&i.StartedAt,
-			&i.FirstSeenAt,
 			&i.EndedAt,
-			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}

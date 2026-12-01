@@ -214,12 +214,12 @@ func (q *Queries) GetLimitAdjustment(ctx context.Context, arg GetLimitAdjustment
 }
 
 const getLimitSubscriptionAnchor = `-- name: GetLimitSubscriptionAnchor :one
-SELECT COALESCE(s.started_at, s.current_period_ends_at, s.first_seen_at)::timestamptz AS anchor_at
+SELECT COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.catalog_product_limits pl
   ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.limit_key = $1::text
 WHERE s.merchant_id = $2::uuid AND s.customer_id = $3::uuid
-  AND s.ended_at IS NULL AND s.last_seen_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
+  AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
 ORDER BY anchor_at
 LIMIT 1
 `
@@ -232,7 +232,7 @@ type GetLimitSubscriptionAnchorParams struct {
 
 // The start of the customer's earliest live subscription to a product that
 // gives the limit capacity: what a subscription-anchored window tiles from.
-// A start no source recorded anchors at its period's end, on its own cycle.
+// One no read has dated anchors at its period's end, on its own cycle.
 func (q *Queries) GetLimitSubscriptionAnchor(ctx context.Context, arg GetLimitSubscriptionAnchorParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getLimitSubscriptionAnchor, arg.LimitKey, arg.MerchantID, arg.CustomerID)
 	var anchor_at time.Time
@@ -307,7 +307,7 @@ type GetLimitWindowForUpdateRow struct {
 	UpdatedAt      time.Time
 }
 
-// A window a hold writes, locked; holds lock their windows in key order.
+// A limit window's row; holds lock their windows in key order.
 func (q *Queries) GetLimitWindowForUpdate(ctx context.Context, arg GetLimitWindowForUpdateParams) (GetLimitWindowForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getLimitWindowForUpdate,
 		arg.MerchantID,

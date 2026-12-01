@@ -173,7 +173,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 			require.NoError(t, err)
 			ended, revoked := 0, 0
 			for _, g := range grants {
-				if g.SourceType != "subscription" || g.SourceID == nil || *g.SourceID != sub.ID.UUID().String() {
+				if g.SourceType != "subscription" || g.SourceID != sub.ID.UUID().String() {
 					continue
 				}
 				require.NotNil(t, g.EndsAt)

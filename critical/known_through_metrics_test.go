@@ -12,9 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// undateKnownThrough leaves alpha's PSP key as a book imported before its
-// as_of was recorded does once a read fails: stale, with no evidence.
+// undateKnownThrough leaves alpha's PSP key never read and failing since
+// failed: stale, with no evidence.
 func undateKnownThrough(t *testing.T, a *authorityWorld, key string, failed time.Time) {
+	t.Helper()
+	staleKnownThrough(t, a, key, nil, failed)
+}
+
+// readThrough leaves alpha's PSP key last read at at and failing since: stale,
+// known through at.
+func readThrough(t *testing.T, a *authorityWorld, key string, at time.Time) {
+	t.Helper()
+	staleKnownThrough(t, a, key, &at, at)
+}
+
+func staleKnownThrough(t *testing.T, a *authorityWorld, key string, readAt *time.Time, failed time.Time) {
 	t.Helper()
 	var psp billing.PSPID
 	page, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -25,11 +37,11 @@ func undateKnownThrough(t *testing.T, a *authorityWorld, key string, failed time
 		}
 	}
 	require.False(t, psp.IsZero(), "no PSP %s", key)
-	table := pgx.Identifier{a.schema, "psp_freshness"}.Sanitize()
+	table := pgx.Identifier{a.schema, "psp_sync_state"}.Sanitize()
 	_, err = a.pool.Exec(t.Context(), "DELETE FROM "+table+" WHERE merchant_id = $1 AND psp_id = $2", a.alpha.MerchantID().UUID(), psp.UUID())
 	require.NoError(t, err)
-	_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, psp_id, failing_since, failed_at, failure, stale_since) VALUES ($1, $2, $3, $3, 'not_configured', $3)",
-		a.alpha.MerchantID().UUID(), psp.UUID(), failed)
+	_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, psp_id, read_at, failing_since, failed_at, failure, stale_since) VALUES ($1, $2, $3, $4, $4, 'not_configured', $4)",
+		a.alpha.MerchantID().UUID(), psp.UUID(), readAt, failed)
 	require.NoError(t, err)
 }
 
@@ -118,11 +130,11 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 	}
 	live = importNMIBookAs(t, a, p, liveKey, 3*24*time.Hour)
 	fleet := quietFleet(t, a.world)
-	if stale {
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
-			"the import finds nmi cannot be read")
-	}
 	catchUpsSettled(t, fleet)
+	if stale {
+		// nmi was last read at its book's as_of and cannot be read since.
+		readThrough(t, a, "nmi", nmi.asOf)
+	}
 	a.clock.Advance(24 * 24 * time.Hour)
 	p.core.RunDue()
 	require.NoError(t, p.persist(t.Context()))
@@ -275,13 +287,10 @@ func TestKnownThroughMetrics(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		b := importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		for _, key := range []string{"nmi", "legacy"} {
-			require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, key).Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
-				"the import finds %s cannot be read", key)
-		}
 		catchUpsSettled(t, fleet)
+		readThrough(t, a, "nmi", b.asOf)
 		require.True(t, legacy.asOf.Before(b.asOf))
-		// The legacy book's as_of was never recorded.
+		// legacy was never read.
 		undateKnownThrough(t, a, "legacy", a.clock.Now().UTC())
 		f := pspFreshness(t, a.alpha, "legacy")
 		require.True(t, f.HasData)
@@ -354,7 +363,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.Equal(t, "nmi", f.Key)
 		require.False(t, f.Current)
 		require.True(t, f.HasData)
-		require.Equal(t, billing.PSPImported, f.Cause)
+		require.Equal(t, billing.PSPNotConfigured, f.Cause)
 		require.True(t, f.KnownThrough.Equal(b.asOf))
 		require.NotNil(t, res.KnownThrough, "incomplete from the known-through")
 		require.True(t, res.KnownThrough.Equal(b.asOf))

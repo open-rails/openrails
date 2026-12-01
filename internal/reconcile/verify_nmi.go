@@ -397,7 +397,7 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 		}
 	}
 	since = maxTime(since, earliest)
-	cp, err := loadCheckpoint(ctx, v.DB, mid, psp, since, now)
+	cp, err := loadCheckpoint(ctx, v.DB, mid, psp, since)
 	if err != nil {
 		return err
 	}
@@ -531,8 +531,8 @@ type bulkCheckpoint struct {
 }
 
 // loadCheckpoint resumes an interrupted bulk read, or starts a new one.
-func loadCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID, since, until time.Time) (bulkCheckpoint, error) {
-	row, err := database.Gen(ctx).StartNMIBulkCheckpoint(ctx, gen.StartNMIBulkCheckpointParams{MerchantID: mid.UUID(), PspID: psp, WindowStartsAt: since, WindowEndsAt: until})
+func loadCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID, since time.Time) (bulkCheckpoint, error) {
+	row, err := database.Gen(ctx).StartNMIBulkCheckpoint(ctx, gen.StartNMIBulkCheckpointParams{MerchantID: mid.UUID(), PspID: psp, WindowStartsAt: since})
 	if err != nil {
 		return bulkCheckpoint{since: since, next: 1}, fmt.Errorf("verify: bulk checkpoint: %w", err)
 	}
@@ -540,7 +540,7 @@ func loadCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID
 }
 
 func saveCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID, next int) error {
-	return database.Gen(ctx).SetNMIBulkCheckpointPage(ctx, gen.SetNMIBulkCheckpointPageParams{MerchantID: mid.UUID(), PspID: psp, NextPage: int64(next)})
+	return database.Gen(ctx).SetNMIBulkCheckpointPage(ctx, gen.SetNMIBulkCheckpointPageParams{MerchantID: mid.UUID(), PspID: psp, NextPage: int32(next)})
 }
 
 func clearCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID) error {

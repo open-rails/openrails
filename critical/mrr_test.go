@@ -21,8 +21,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -189,7 +191,7 @@ func ccbillBook(price billing.PriceID, asOf time.Time, from, n int) billing.Decl
 }
 
 // ghostCCBillMembership writes the customer a CCBill membership, its MRR
-// history recorded as an import records it, that a legacy book left behind
+// history written as a read of its provider writes it, that a legacy book left behind
 // without its access: no grant came of it, so a prune may remove it (a
 // subscription that granted access is surfaced, never pruned). It is
 // canceled at its paid end.
@@ -211,9 +213,15 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			w.alpha.MerchantID().UUID(), customer.UUID(), product, price, ref, psp, start, paid, canceled, w.clock.Now()).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "SELECT billing.record_mrr_history($1, ARRAY[$2]::uuid[], ARRAY[$2]::uuid[], ARRAY[$3]::timestamptz[], $4)",
-			w.alpha.MerchantID().UUID(), id, paid, w.clock.Now())
-		return err
+		q := gen.New(tx)
+		written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: w.alpha.MerchantID().UUID(), Ids: []uuid.UUID{id}})
+		if err != nil {
+			return err
+		}
+		if err := mrrhistory.Track(ctx, q, nil, &written[0], false); err != nil {
+			return err
+		}
+		return mrrhistory.Restate(ctx, q, w.alpha.MerchantID().UUID(), []uuid.UUID{id}, w.clock.Now())
 	}))
 }
 

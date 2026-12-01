@@ -45,8 +45,8 @@ func ListConnections(r *httprequest.Request) {
 		}
 		row := health[p.ID.UUID()]
 		var received *time.Time
-		if row.LastAcceptedAt != nil {
-			received = new(row.LastAcceptedAt.UTC())
+		if row.LastWebhookAt != nil {
+			received = new(row.LastWebhookAt.UTC())
 		}
 		out.Items = append(out.Items, billing.Connection{PSP: p,
 			Webhooks: billing.ConnectionWebhooks{LastReceivedAt: received, Errors: row.WebhookErrors, ErrorsSince: since},

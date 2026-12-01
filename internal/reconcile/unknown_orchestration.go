@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"log/slog"
 	"sort"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"

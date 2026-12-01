@@ -1725,7 +1725,7 @@ func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
 		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
 		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
-		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity, Terms: &attempts.CycleTerms{Amount: &amount, Currency: sub.Price.Currency}},
+		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Terms: &attempts.CycleTerms{Amount: amount, Currency: sub.Price.Currency}},
 	})
 }
 

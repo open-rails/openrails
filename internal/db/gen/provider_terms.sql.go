@@ -32,11 +32,11 @@ func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMi
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var subject_key string
-		if err := rows.Scan(&subject_key); err != nil {
+		var cause_key string
+		if err := rows.Scan(&cause_key); err != nil {
 			return nil, err
 		}
-		items = append(items, subject_key)
+		items = append(items, cause_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -44,58 +44,77 @@ func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMi
 	return items, nil
 }
 
-const listSubscriptionTermsAgainstPrice = `-- name: ListSubscriptionTermsAgainstPrice :many
-SELECT s.id, s.psp_id, p.id AS price_id, s.provider_amount, s.provider_currency,
-       COALESCE(billing.cadence(s.provider_interval_months, s.provider_interval_hours), '')::text AS provider_cycle,
-       p.public_id AS price, p.amount AS price_amount, p.currency AS price_currency,
-       COALESCE(billing.price_cadence(p), '')::text AS price_cycle, billing.terms_differ(s, p)::boolean AS differs
-FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
-WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[]) AND s.deleted_at IS NULL
-ORDER BY s.id
+const listPriceTermsSubscriptions = `-- name: ListPriceTermsSubscriptions :many
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND price_id = $2::uuid AND deleted_at IS NULL
+  AND status <> 'canceled' AND provider_amount IS NOT NULL
+ORDER BY id
 `
 
-type ListSubscriptionTermsAgainstPriceParams struct {
+type ListPriceTermsSubscriptionsParams struct {
 	MerchantID uuid.UUID
-	Ids        []uuid.UUID
+	PriceID    uuid.UUID
 }
 
-type ListSubscriptionTermsAgainstPriceRow struct {
-	ID               uuid.UUID
-	PspID            uuid.UUID
-	PriceID          uuid.UUID
-	ProviderAmount   *int64
-	ProviderCurrency *string
-	ProviderCycle    string
-	Price            string
-	PriceAmount      int64
-	PriceCurrency    string
-	PriceCycle       string
-	Differs          bool
-}
-
-// The named subscriptions' stated provider terms beside their mapped price.
-func (q *Queries) ListSubscriptionTermsAgainstPrice(ctx context.Context, arg ListSubscriptionTermsAgainstPriceParams) ([]ListSubscriptionTermsAgainstPriceRow, error) {
-	rows, err := q.db.Query(ctx, listSubscriptionTermsAgainstPrice, arg.MerchantID, arg.Ids)
+// A price's live subscriptions whose provider states their terms.
+func (q *Queries) ListPriceTermsSubscriptions(ctx context.Context, arg ListPriceTermsSubscriptionsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listPriceTermsSubscriptions, arg.MerchantID, arg.PriceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListSubscriptionTermsAgainstPriceRow
+	var items []BillingSubscription
 	for rows.Next() {
-		var i ListSubscriptionTermsAgainstPriceRow
+		var i BillingSubscription
 		if err := rows.Scan(
 			&i.ID,
-			&i.PspID,
 			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
-			&i.ProviderCycle,
-			&i.Price,
-			&i.PriceAmount,
-			&i.PriceCurrency,
-			&i.PriceCycle,
-			&i.Differs,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -107,74 +126,15 @@ func (q *Queries) ListSubscriptionTermsAgainstPrice(ctx context.Context, arg Lis
 	return items, nil
 }
 
-const priceTermsMismatch = `-- name: PriceTermsMismatch :one
-SELECT count(*)::bigint AS subscriptions,
-       COALESCE((array_agg(s.id ORDER BY s.id))[1:20], '{}')::uuid[] AS examples,
-       COALESCE(array_agg(DISTINCT s.psp_id), '{}')::uuid[] AS psp_ids
-FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
-WHERE s.merchant_id = $1::uuid AND s.price_id = $2::uuid AND s.deleted_at IS NULL AND s.status <> 'canceled'
-  AND s.provider_amount = $3::bigint AND s.provider_currency = $4::text
-  AND billing.cadence(s.provider_interval_months, s.provider_interval_hours) = $5::text
-  AND billing.terms_differ(s, p)
-`
-
-type PriceTermsMismatchParams struct {
-	MerchantID uuid.UUID
-	PriceID    uuid.UUID
-	Amount     int64
-	Currency   string
-	Cycle      string
-}
-
-type PriceTermsMismatchRow struct {
-	Subscriptions int64
-	Examples      []uuid.UUID
-	PspIds        []uuid.UUID
-}
-
-// The live subscriptions of a price its provider bills at the given terms,
-// which differ from it: how many, the first of them and their PSPs.
-func (q *Queries) PriceTermsMismatch(ctx context.Context, arg PriceTermsMismatchParams) (PriceTermsMismatchRow, error) {
-	row := q.db.QueryRow(ctx, priceTermsMismatch,
-		arg.MerchantID,
-		arg.PriceID,
-		arg.Amount,
-		arg.Currency,
-		arg.Cycle,
-	)
-	var i PriceTermsMismatchRow
-	err := row.Scan(&i.Subscriptions, &i.Examples, &i.PspIds)
-	return i, err
-}
-
-const refreshSubscriptionsMRR = `-- name: RefreshSubscriptionsMRR :exec
-SELECT billing.refresh_subscription_mrr(s, $1::timestamptz, 'renewed')
-FROM billing.subscriptions s
-WHERE s.merchant_id = $2::uuid AND s.id = ANY($3::uuid[])
-`
-
-type RefreshSubscriptionsMRRParams struct {
-	At         time.Time
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// The named subscriptions' MRR recomputed at at from what is now recorded of
-// them, as their own writer would.
-func (q *Queries) RefreshSubscriptionsMRR(ctx context.Context, arg RefreshSubscriptionsMRRParams) error {
-	_, err := q.db.Exec(ctx, refreshSubscriptionsMRR, arg.At, arg.MerchantID, arg.Ids)
-	return err
-}
-
-const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :execrows
+const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :many
 UPDATE billing.subscriptions
 SET provider_amount = $1::bigint, provider_currency = $2::text,
     provider_interval_months = $3::integer, provider_interval_hours = $4::integer,
-    updated_at = $5::timestamptz
+    row_version = row_version + 1, updated_at = $5::timestamptz
 WHERE merchant_id = $6::uuid AND id = $7::uuid AND deleted_at IS NULL
   AND ROW(provider_amount, provider_currency, provider_interval_months, provider_interval_hours)
       IS DISTINCT FROM ROW($1::bigint, $2::text, $3::integer, $4::integer)
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type SetSubscriptionProviderTermsParams struct {
@@ -189,8 +149,8 @@ type SetSubscriptionProviderTermsParams struct {
 
 // The terms a read of the provider states for a subscription; the same terms
 // write nothing.
-func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubscriptionProviderTermsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setSubscriptionProviderTerms,
+func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubscriptionProviderTermsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, setSubscriptionProviderTerms,
 		arg.Amount,
 		arg.Currency,
 		arg.IntervalMonths,
@@ -200,7 +160,68 @@ func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubsc
 		arg.ID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
