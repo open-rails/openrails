@@ -3613,6 +3613,11 @@
       "name": "Alice subscribes on day 1 and Bob on day 3, two hours before the read: MRR, subscribers and members by day read each day as it ended, named by its start, and the day in progress as of the read (nothing on day 0, Alice on days 1 and 2, both on day 3), so a level's last point is its figure"
     },
     {
+      "id": "OR-J53-S32",
+      "journey": "J53",
+      "name": "A product sells $10 a month as the merchant's own price and as two CCBill FlexForms on the same terms: one plan, so the overview has no Plans section; a member imported on a FlexForm began on the merchant's plan and holds it (entries and plan holders by plan); a FlexForm at $15 is a second plan and the section shows"
+    },
+    {
       "id": "OR-J53-S40",
       "journey": "J53",
       "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; the tier group reads as one product as nrr does (the whole, its entries and first upgrades too), each product apart has none; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; Erin is the one entry, on Basic at $10 of entry ARPA; Alice's, Erin's and Dave's first upgrades 10, 1 and 15 days after they first paid have a median of 10, and a window with none is unknown; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"

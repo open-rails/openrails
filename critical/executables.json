@@ -2013,6 +2013,9 @@
     "OR-J53-S31": [
       "TestReportingMRR/OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure"
     ],
+    "OR-J53-S32": [
+      "TestPlanVariants/OR-J53-S32/a-providers-price-on-a-plans-terms-is-that-plan"
+    ],
     "OR-J38-S61": [
       "TestPlans/OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info"
     ],

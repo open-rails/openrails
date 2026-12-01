@@ -82,6 +82,29 @@ func compileExpansion(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	return stmt{family: FamExpansion, sql: sql, args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
 }
 
+// planPrices is each price's plan (id, plan): its product and price keys
+// (product:price), a price's revisions one plan. A provider's price on the
+// terms of another of its product is a variant of that one's plan, sold
+// through another PSP: the plan of the merchant's own price on those terms,
+// else of the first provider price on them by key. The dashboard profile's
+// plan count (GetDashboardProfile) counts the same plans.
+func planPrices(m string) string {
+	return `SELECT p.id, split_part(r.public_id, ':', 1) || ':' || split_part(r.public_id, ':', 2) AS plan
+  FROM billing.prices p
+  CROSS JOIN LATERAL (
+    SELECT o.public_id FROM billing.prices o
+    WHERE o.merchant_id = p.merchant_id AND o.product_id = p.product_id
+      AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
+        AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
+        AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
+        AND o.trial_unit_amount IS NOT DISTINCT FROM p.trial_unit_amount
+        AND o.trial_duration_hours IS NOT DISTINCT FROM p.trial_duration_hours
+        AND o.quantity IS NOT DISTINCT FROM p.quantity)
+    ORDER BY o.provider_owned, o.key, o.revision LIMIT 1
+  ) r
+  WHERE p.merchant_id = ` + m
+}
+
 // planLines is the CTEs every plan read starts from: each line to the range's
 // end (by the as-of instant) with its plan (its price's product and price
 // keys, product:price: a price's revisions are one plan), the plan its
@@ -97,8 +120,7 @@ func planLines(m, e, to, asOf, scope, key string) string {
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + to + ` AND l.occurred_at <= ` + asOf + scope + `
 ), pl AS MATERIALIZED (
-  SELECT p.id, split_part(p.public_id, ':', 1) || ':' || split_part(p.public_id, ':', 2) AS plan
-  FROM billing.prices p WHERE p.merchant_id = ` + m + `
+  ` + planPrices(m) + `
 ), sl AS MATERIALIZED (
   SELECT ln.*, pl.plan, width_bucket(ln.occurred_at, ` + e + `::timestamptz[]) AS k,
          lag(pl.plan) OVER w AS prev_plan, lead(ln.occurred_at) OVER w AS until,
@@ -255,8 +277,7 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
   SELECT COALESCE(l.movement_id, l.id) AS attach, l.price_id, l.mrr_before + l.delta AS mrr` + key + ` FROM billing.mrr_movement_lines l
   WHERE ` + bounds("l") + ` AND l.mrr_before = 0` + sc.in("l") + `
 ), pl AS MATERIALIZED (
-  SELECT p.id, split_part(p.public_id, ':', 1) || ':' || split_part(p.public_id, ':', 2) AS plan
-  FROM billing.prices p WHERE p.merchant_id = ` + m + `
+  ` + planPrices(m) + `
 )`
 		x = `SELECT mv.*, mv.id AS movement, ln.mrr, pl.plan
   FROM mv JOIN ln ON ln.attach = mv.id` + same + ` JOIN pl ON pl.id = ln.price_id`
