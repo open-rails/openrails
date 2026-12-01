@@ -1236,8 +1236,8 @@ func (c *Client) ListEvents(ctx context.Context, params billing.EventListParams)
 	return &out, nil
 }
 
-// ListDestructiveHolds lists incident episodes that originated at this
-// merchant.
+// ListDestructiveHolds lists the destructive-action breaker's trips and the
+// erasure holds that originated at this merchant.
 func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.DestructiveHoldListParams) (*billing.ListPage[billing.DestructiveHold], error) {
 	var out billing.ListPage[billing.DestructiveHold]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/destructive-holds", query: params}, &out); err != nil {
@@ -1246,10 +1246,12 @@ func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.Destru
 	return &out, nil
 }
 
-// ClearDestructiveHold clears an incident after review, recording who and
-// why. It needs a person other than the one whose action opened it, holding
-// merchant configuration authority and root:admin-rate-limits:unlock, or for
-// the merchant's contact-erasure hold merchant:provisioning:manage: over
+// ClearDestructiveHold resets a breaker trip, or clears an erasure hold,
+// after review, recording who and why; a reset restarts the scope's windows.
+// It needs a person other than the one whose action opened it: for the
+// merchant's trip one holding merchant:config:manage, for its
+// contact-erasure hold merchant:provisioning:manage, for any
+// root:admin-rate-limits:unlock, which alone resets a deployment trip. Over
 // HTTP a self-acting human's own credential; in process the handle ActingFor
 // names them, once the host has authenticated them.
 func (c *Client) ClearDestructiveHold(ctx context.Context, id billing.DestructiveHoldID, params billing.ClearDestructiveHoldParams) (*billing.DestructiveHold, error) {

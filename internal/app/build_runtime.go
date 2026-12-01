@@ -38,8 +38,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
@@ -476,29 +474,25 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	//     full write posture. The window-expiry path no longer deletes inline — every
 	//     terminal cancellation funnels through the one ledger, so no
 	//     double-delete is possible.
-	// #732: every destructive cancel passes the rate ceiling before its
-	// write-ahead intent is created — user/admin on the deployment-wide
-	// anti-credential-compromise ceilings, system on the per-merchant automation
-	// ceiling (or#842: the system scheduler used to pass nil, so the paths that
-	// queue the most irreversible work were the only ungated ones).
-	rateCeiling := runtime.RateCeiling()
-	userDeferredDeletes := newProviderCancelScheduler(database, rateCeiling, intents.OriginUser,
+	// Every irreversible provider write passes the destructive-action breaker
+	// at execution.
+	userDeferredDeletes := newProviderCancelScheduler(database, intents.OriginUser,
 		"user cancellation; the provider schedule must stop billing")
-	systemDeferredDeletes := newProviderCancelScheduler(database, rateCeiling, intents.OriginSystem,
+	systemDeferredDeletes := newProviderCancelScheduler(database, intents.OriginSystem,
 		"terminal lifecycle outcome; the provider schedule must stop billing")
 	runtime.DeferredDeletes = systemDeferredDeletes
 	if runtime.CustomerSubscriptionService != nil {
 		runtime.CustomerSubscriptionService.SetProviderCancelScheduler(userDeferredDeletes)
+		runtime.CustomerSubscriptionService.Breaker = runtime.DestructiveAdmissions
 	}
 	if runtime.SubscriptionLifecycleService != nil {
 		runtime.SubscriptionLifecycleService.SetProviderCancelScheduler(systemDeferredDeletes)
 	}
-	// or#896: a merchant-initiated cancel goes through the same durable
-	// intents as the user path — admin-origin (a human asked for it, so it
-	// executes under a limited write posture like the user cancel) and
-	// rate-ceiling gated.
+	// A merchant-initiated cancel goes through the same durable intents as the
+	// user path, admin-origin: a human asked for it, so it executes under a
+	// limited write posture like the user cancel.
 	if runtime.AdminSubscriptionService != nil {
-		runtime.AdminSubscriptionService.SetProviderCancelScheduler(newProviderCancelScheduler(database, rateCeiling, intents.OriginAdmin,
+		runtime.AdminSubscriptionService.SetProviderCancelScheduler(newProviderCancelScheduler(database, intents.OriginAdmin,
 			"merchant-initiated cancellation; the provider schedule must stop billing"))
 	}
 
@@ -529,11 +523,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// User card removals execute only in the explicit request. The retained
 	// operation supplies idempotency and fences, without a background retry.
 	if runtime.RailPaymentMethodService != nil {
-		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner,
-			BeforeUserDelete: func(ctx context.Context, pm *models.PaymentMethod) error {
-				return destructive.NewCustomerActionLimiter(runtime.DB).Reserve(ctx, destructive.DeletePaymentMethod, "method-delete:"+pm.ID.String(), pm.CustomerID)
-			},
-		}
+		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
+		runtime.RailPaymentMethodService.Discards = intents.VaultDiscardThrough{DB: database}
 		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
 	}
 	// #674: user/admin payment-method swaps route through the durable

@@ -1706,8 +1706,7 @@
       "type Subscription struct {\n\tCollectionPolicy CollectionPolicy `json:\"collection_policy\"`\n\tID               uuid.UUID        `json:\"id\"`\n\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\n\tCustomerID uuid.UUID `json:\"customer_id,omitempty\"`\n\tProductID  uuid.UUID `json:\"product_id\"`\n\n\tPriceID uuid.UUID `json:\"price_id\"`\n\n\tScheduledChange *ScheduledChange `json:\"-\"`\n\n\tQuantity *int `json:\"quantity\"`\n\n\tAccessDurationHoursSnapshot   *int `json:\"access_duration_hours_snapshot\"`\n\tProviderAccessDefaultSnapshot bool `json:\"provider_access_default_snapshot\"`\n\n\tStatus SubscriptionStatus `json:\"status\"`\n\n\tStartedAt *time.Time `json:\"started_at\"`\n\n\tEndedAt *time.Time `json:\"ended_at\"`\n\n\tCurrentPeriodStartsAt *time.Time `json:\"current_period_starts_at\"`\n\tCurrentPeriodEndsAt   *time.Time `json:\"current_period_ends_at\"`\n\n\tRail               Rail   `json:\"rail\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\n\tPspID uuid.UUID `json:\"psp_id\"`\n\n\tPaymentMethodID *uuid.UUID `json:\"payment_method_id\"`\n\n\tLastRetryAt   *time.Time `json:\"last_retry_at\"`\n\tRetryAttempts *int       `json:\"retry_attempts\"`\n\n\tTransientRetries int        `json:\"transient_retries\"`\n\tNextRetryAt      *time.Time `json:\"next_retry_at\"`\n\tGraceEndsAt      *time.Time `json:\"grace_ends_at\"`\n\n\tRetryAdvisedAt *time.Time `json:\"retry_advised_at\"`\n\n\tCancelFeedback *string     `json:\"cancel_feedback\"`\n\tCancelType     *CancelType `json:\"cancel_type\"`\n\tCanceledAt     *time.Time  `json:\"canceled_at\"`\n\n\tUnverifiedReason *string `json:\"unverified_reason\"`\n\n\tDeletionScheduledAt *time.Time `json:\"deletion_scheduled_at,omitempty\"`\n\n\tProviderEndedAt *time.Time `json:\"provider_ended_at,omitempty\"`\n\n\tProviderTerms *ProviderTerms `json:\"-\"`\n\n\tLifecycleRev int64 `json:\"-\"`\n\n\tRowVersion int64 `json:\"-\"`\n\n\tDunningPolicy []byte `json:\"-\"`\n\n\tResumedAt *time.Time `json:\"-\"`\n\n\tPrice         *Price         `json:\"price,omitempty\"`\n\tPaymentMethod *PaymentMethod `json:\"payment_method,omitempty\"`\n\n\tProduct *Product `json:\"product,omitempty\"`\n\n\tMetadata json.RawMessage `json:\"gateway_response,omitempty\"`\n\n\tCreatedAt time.Time `json:\"created_at\"`\n\tUpdatedAt time.Time `json:\"updated_at\"`\n}"
     ],
     "internal/destructive": [
-      "type DrainErasuresArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\n\tFollows int64 `json:\"follows,omitempty\" river:\"unique\"`\n\n\tRecovers string `json:\"recovers,omitempty\" river:\"unique\"`\n}",
-      "type customerActionRateEvidence struct {\n\tWindow                 string    `json:\"window\"`\n\tHourlyCustomers        int64     `json:\"hourly_customers\"`\n\tMaximumHourlyCustomers int64     `json:\"maximum_hourly_customers\"`\n\tDailyCustomers         int64     `json:\"daily_customers\"`\n\tMaximumDailyCustomers  int64     `json:\"maximum_daily_customers\"`\n\tCancellations          int64     `json:\"cancellations\"`\n\tCardRemovals           int64     `json:\"card_removals\"`\n\tWaveStartedAt          time.Time `json:\"wave_started_at\"`\n\tRetryAfterSeconds      int64     `json:\"retry_after_seconds\"`\n}"
+      "type DrainErasuresArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\n\tFollows int64 `json:\"follows,omitempty\" river:\"unique\"`\n\n\tRecovers string `json:\"recovers,omitempty\" river:\"unique\"`\n}"
     ],
     "internal/disputejob": [
       "type MonitorArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitempty\" river:\"unique\"`\n}",
@@ -1821,6 +1820,7 @@
       "type NMIPaymentMethodDeletePayload struct {\n\tBillingEntryOnly bool      `json:\"billing_entry_only\"`\n\tUserID           string    `json:\"user_id\"`\n\tPaymentMethodID  uuid.UUID `json:\"payment_method_id\"`\n\tRailCustomerRef  string    `json:\"rail_customer_ref,omitempty\"`\n\tRailMethodRef    string    `json:\"rail_method_ref,omitempty\"`\n}",
       "type NMIPaymentSourceUpdatePayload struct {\n\tUserID             string     `json:\"user_id\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id,omitempty\"`\n\tNewPaymentMethodID uuid.UUID  `json:\"new_payment_method_id\"`\n\tNewRailCustomerRef string     `json:\"new_vault_id\"`\n\tNewPspID           uuid.UUID  `json:\"new_psp_id\"`\n\tOldPaymentMethodID *uuid.UUID `json:\"old_payment_method_id,omitempty\"`\n\tOldRailCustomerRef string     `json:\"old_vault_id,omitempty\"`\n\n\tFollow bool `json:\"follow,omitempty\"`\n\n\tVerifiedTransactionID string `json:\"verified_transaction_id,omitempty\"`\n}",
       "type NMISchedulePausePayload struct {\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\tPaused             bool   `json:\"paused\"`\n}",
+      "type NMIVaultDiscardPayload struct {\n\tVaultID   string `json:\"vault_id\"`\n\tBillingID string `json:\"billing_id,omitempty\"`\n}",
       "type PlatformMethodDeletePayload struct {\n\tCustomerID      uuid.UUID               `json:\"customer_id\"`\n\tPaymentMethodID uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument      charge.FrozenInstrument `json:\"instrument\"`\n\tTenantID        string                  `json:\"tenant_id\"`\n\tEnvironment     string                  `json:\"environment\"`\n}",
       "type PriceMigrationPushPayload struct {\n\tScheduledChangeID uuid.UUID `json:\"scheduled_change_id\"`\n}",
       "type RefundPayload struct {\n\tOriginalPaymentID uuid.UUID `json:\"original_payment_id\"`\n\n\tReservationID uuid.UUID `json:\"reservation_id\"`\n\n\tAmountCents moneyutil.Cents `json:\"amount_cents\"`\n\tCurrency    string          `json:\"currency\"`\n\tReason      string          `json:\"reason,omitempty\"`\n\n\tRefundReason billing.RefundReason `json:\"refund_reason,omitempty\"`\n\tRevokeAccess bool                 `json:\"revoke_access\"`\n\n\tProviderTarget string `json:\"provider_target\"`\n\n\tProviderTransactionID string `json:\"provider_transaction_id,omitempty\"`\n}",
@@ -2923,21 +2923,6 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
-    "internal/destructive/customer_actions.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "context": "context",
-      "db": "github.com/open-rails/openrails/internal/db",
-      "errors": "errors",
-      "findings": "github.com/open-rails/openrails/internal/findings",
-      "fmt": "fmt",
-      "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "json": "encoding/json",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
-      "strings": "strings",
-      "time": "time",
-      "uuid": "github.com/google/uuid",
-      "v5": "github.com/jackc/pgx/v5"
-    },
     "internal/destructive/erasure.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
@@ -3058,6 +3043,7 @@
       "catalog": "github.com/open-rails/openrails/catalog",
       "charge": "github.com/open-rails/openrails/internal/modules/payments/charge",
       "db": "github.com/open-rails/openrails/internal/db",
+      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
@@ -3633,6 +3619,19 @@
       "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
       "strings": "strings",
       "unicode": "unicode"
+    },
+    "internal/intents/nmi_vault_discard.go": {
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
+      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
     },
     "internal/intents/platform_method_delete.go": {
       "basistheory": "github.com/open-rails/openrails/internal/integrations/basistheory",
@@ -5384,7 +5383,6 @@
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
-      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "errors": "errors",
       "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",

@@ -494,8 +494,8 @@ products:
 	})
 	t.Run("OR-J05-S14/meter-edits-preserve-document-keys-and-aggregations", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
-			// The meter edits share one actor and exceed its default hourly budget.
-			w.limits = func(l *destructive.Limits) { l.ActorPerHour = l.ActorPerDay }
+			// The meter edits are many: the merchant's hourly quota is its daily one.
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour = l.Merchant.Day }
 		})
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"meters":{"Mixed Case":{"event_type":"x","aggregation":"count"},"maximum":{"event_type":"x","value_property":"units","aggregation":"max"}}}`))
 		require.NoError(t, err)

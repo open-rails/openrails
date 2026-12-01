@@ -133,7 +133,7 @@ func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscr
 		return nil
 	}
 	err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return intents.NewProviderCancelScheduler(database.NewWithPgxTx(tx), nil, intents.OriginSystem, "the member canceled; the provider charged it since").
+		return intents.NewProviderCancelScheduler(database.NewWithPgxTx(tx), intents.OriginSystem, "the member canceled; the provider charged it since").
 			ScheduleProviderCancel(ctx, sub, now)
 	})
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" {

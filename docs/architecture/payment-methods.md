@@ -82,8 +82,8 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 ### Removal
 
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
-operation or an in-flight charge uses the card. The customer's own removal spends the customer-action
-budget (`customer_destructive_reservations`); a staff or host removal is admitted as
+operation or an in-flight charge uses the card. The customer's own removal is admitted against the
+destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
 `delete_payment_method` instead. `FencePaymentMethodDeletion` locks the card (its
 `park_reason` names the operation), then a request-only operation
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
@@ -175,12 +175,11 @@ Checks:
 
 `payment_method_versions` and
 `mandates` are `Permanent`; `payment_methods`, `custodians`, `psp_customers` and
-`stored_card_checks` are `State`; `customer_destructive_reservations` rows go after
-24 hours. A removed card is a `removed` row, not a deletion. None is partitioned.
+`stored_card_checks` are `State`. A removed card is a `removed` row, not a deletion. None is partitioned.
 
 Checks:
 - Each table is in `internal/retention/tables.go` and `internal/merchantarchive/owned_tables.go`.
-- `payment_method_versions_payment_method_id_fkey` is `ON DELETE RESTRICT`; `CleanupPaymentMethodBestEffort` leaves a `removed` row (`DiscardPaymentMethod`), so a card's versions stay (OR-J12-S72).
+- `payment_method_versions_payment_method_id_fkey` is `ON DELETE RESTRICT`; `DiscardDeclinedCard` leaves a `removed` row (`DiscardPaymentMethod`), so a card's versions stay (OR-J12-S72); the declined card's vault goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
 
 ### 7. Work scales with activity
 
@@ -206,8 +205,8 @@ Checks:
 ### 9. Destructive-action safeguards
 
 OpenRails never removes a card on its own: a closed card ends its mandates and
-asks the customer. A customer's removal spends the merchant-wide customer-action budget
-(`destructive.CustomerActionLimiter`), a staff one a destructive admission (OR-J34-S34); it
+asks the customer. A customer's removal and a staff one (a destructive admission,
+OR-J34-S34) both count against the destructive-action breaker; it
 is attributed by `origin` and `actor`, and a user-origin removal must be the
 signed-in customer's (`validatePaymentMethodDeleteAuthority`).
 

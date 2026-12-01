@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -558,11 +559,8 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail}))
-	case errors.Is(err, intents.ErrRateCeilingTripped):
-		// #732: the operator alert is raised by the destructive-operation
-		// ceiling; this surface returns a stable refusal and never deletes locally.
-		r.Log.With(fields...).WarnContext(r.Request.Context(), "Payment method delete refused by destructive-operation rate ceiling", logx.Err(err))
-		r.ErrorCode(billing.CodeRateLimitExceeded, "Destructive operation rate limit reached; try again later or contact support")
+	case errors.Is(err, destructive.ErrHeld):
+		writeRefusal(r, err, "payment method delete refused")
 	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, paymentmethods.ErrPaymentMethodProviderUnavailable):
 		r.Log.With(fields...).WarnContext(r.Request.Context(), "Payment method delete unavailable because provider credentials could not be loaded", logx.Err(err))
 		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")

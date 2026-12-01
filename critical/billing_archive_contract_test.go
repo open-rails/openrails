@@ -271,8 +271,21 @@ func TestBillingArchive(t *testing.T) {
 		require.Empty(t, items.Items)
 		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
 		require.NoError(t, err)
+		controls := pgx.Identifier{target.schema, "merchant_controls"}.Sanitize()
+		var writes string
+		var rebillsHeld, destructiveArmed, inboxHeld bool
+		readControls := func() error {
+			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+controls+" WHERE merchant_id=$1", merchant).
+				Scan(&writes, &rebillsHeld, &destructiveArmed, &inboxHeld)
+		}
+		require.ErrorIs(t, readControls(), pgx.ErrNoRows, "the prepared destination has implicit controls")
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
+		require.NoError(t, readControls())
+		require.Equal(t, "readonly", writes)
+		require.True(t, rebillsHeld)
+		require.False(t, destructiveArmed)
+		require.True(t, inboxHeld)
 	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)

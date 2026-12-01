@@ -132,11 +132,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S10/a-migration-admits-every-subscriber-before-reading-any-and-reaches-them-a-page-at-a-time", func(t *testing.T) {
 		const members = 101
-		c := newNMIAccounts(t, func(w *world) {
-			w.limits = func(l *destructive.Limits) {
-				*l = destructive.Limits{ActorPerHour: 150, ActorPerDay: 300, MerchantPerHour: 150, MerchantPerDay: 300, DeploymentPerHour: 300, DeploymentPerDay: 600, ErasurePerHour: l.ErasurePerHour, ErasurePerDay: l.ErasurePerDay}
-			}
-		})
+		c := newNMIAccounts(t, nil)
 		a := c.a
 		c.price = nmiPlanPrice(t, c, "nmi", "weekly", "10.00", 7)
 		source := c.price
@@ -144,8 +140,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		customers := nmiMembers(t, c, members)
 		params := billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true,
 			FallbackPolicy: billing.MigrationCancelAtPeriodEnd, ArchiveSource: ptr(false)}
-		// Staff, whose destructive ceilings count it (the in-process host's own
-		// work is never counted).
+		// Staff's; the host's own would count the same.
 		staff := a.alphaRemote
 		preview, err := staff.PreviewPriceMigration(t.Context(), params)
 		require.NoError(t, err)
@@ -160,7 +155,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, members, migration.Matched)
 		require.True(t, migration.Preparing, "the rest are reached after the call")
 		require.Equal(t, 100, migration.Blocked, "one page, in one transaction")
-		require.EqualValues(t, members, migrationUnits(t, a.world, migration.ID), "every subscriber counted is admitted before any is read")
+		require.EqualValues(t, members, migrationUnits(t, a.world, migration.ID), "its command names every subscriber before any is read")
 		manualFleet(t, a.world)
 		var result *billing.PriceMigration
 		require.Eventually(t, func() bool {
@@ -184,8 +179,9 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.Nil(t, subs.Items[0].ScheduledChange)
 		}
 
-		// Another migration of the same cohort is refused whole past the
-		// actor's ceiling: nothing is recorded.
+		// With the hour's one action spent, another migration of the same
+		// cohort is refused whole: nothing is recorded.
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
 		params.FallbackPolicy = billing.MigrationKeepGrandfathered
 		_, err = staff.CreatePriceMigration(t.Context(), params)
 		var refused *billing.StatusError
@@ -197,24 +193,28 @@ func TestPriceMigrationScale(t *testing.T) {
 	})
 
 	t.Run("OR-J19-S15", func(t *testing.T) {
-		// Staff whose hourly ceiling is or is one short of what the migration
-		// spends: two subscribers and the source it archives.
+		// A migration is one destructive action, whatever its subscribers and
+		// the source it archives: the irreversible provider writes it causes
+		// are each gated as they execute. With room for one action it is
+		// admitted; with the hour spent it is refused whole.
 		for _, c := range []struct {
-			name    string
-			ceiling int64
-		}{{"one-short", 2}, {"exactly", 3}} {
+			name  string
+			spent bool
+		}{{"hour-spent", true}, {"room-for-one", false}} {
 			t.Run(c.name, func(t *testing.T) {
-				a, p, alice := purchasedMembershipWith(t, 24, func(w *world) {
-					w.limits = func(l *destructive.Limits) { l.ActorPerHour = c.ceiling }
-				})
+				a, p, alice := purchasedMembershipWith(t, 24, merchantHourly(1))
 				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
 				target := migrationPrice(t, a, alice, "ceiling-target", 30_000_000)
+				if c.spent {
+					grants := accessGrants(t, a.alpha, 1, "ceiling-spent")
+					require.NoError(t, revokeAccess(t.Context(), a.alpha, grants[0]))
+				}
 				migration, err := a.alphaRemote.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				source, readErr := a.alpha.GetPrice(t.Context(), *alice.PriceID)
 				require.NoError(t, readErr)
 				migrations, listErr := a.alpha.ListPriceMigrations(t.Context(), billing.PriceMigrationListParams{})
 				require.NoError(t, listErr)
-				if c.name == "one-short" {
+				if c.spent {
 					var refused *billing.StatusError
 					require.ErrorAs(t, err, &refused)
 					require.Equal(t, http.StatusTooManyRequests, refused.Status)
@@ -232,10 +232,10 @@ func TestPriceMigrationScale(t *testing.T) {
 				require.Empty(t, migration.Warnings)
 				require.True(t, source.Archived, "the source stops selling under the same command")
 				require.Len(t, migrations.Items, 1)
-				require.EqualValues(t, 3, migrationUnits(t, a.world, migration.ID), "one command: two subscribers and the source")
+				require.EqualValues(t, 3, migrationUnits(t, a.world, migration.ID), "its command names two subscribers and the source")
 				holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 				require.NoError(t, err)
-				require.Empty(t, holds.Items)
+				require.Empty(t, holds.Items, "one action within a quota of one trips nothing")
 			})
 		}
 	})
@@ -244,6 +244,8 @@ func TestPriceMigrationScale(t *testing.T) {
 		const members = 101
 		c := newClaimWorld(t)
 		a := c.a
+		// The host's migration of every member is one action: the default
+		// quotas admit it.
 		source := c.price
 		target := nmiMigrationTarget(t, c, source)
 		nmiMembers(t, c, members)

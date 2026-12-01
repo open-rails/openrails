@@ -477,7 +477,7 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		}
 		// The new card is on the schedule: whoever paused it on the old one,
 		// NMI or OpenRails, it may bill again. The resume reads first.
-		return NewProviderCancelScheduler(h.DB.NewWithPgxTx(tx), nil, Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
+		return NewProviderCancelScheduler(h.DB.NewWithPgxTx(tx), Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
 	})
 }
 

@@ -387,6 +387,26 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       page.locator(`a[href*="/${kind}/"]`, { hasText: "Membership" })
     ).toHaveCount(1)
 
+  // The breaker is tripped: reset it before the cancel, which it would refuse.
+  await open(page, "/ops")
+  // At 1440, in the 1230px column a host mounts it in, the findings table
+  // fits: a long recommendation leaves Resolve on screen, not scrolled off.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addStyleTag({
+    content: "#app { max-width: 1230px; margin: auto }",
+  })
+  await expect(
+    page
+      .getByRole("row", { name: /accounts\/nmi\/0000000/ })
+      .getByRole("button", { name: "Resolve" })
+  ).toBeInViewport({ ratio: 1 })
+  await page.getByRole("button", { name: "Clear hold" }).click()
+  const clear = page.getByRole("dialog")
+  await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
+  await clear.getByRole("button", { name: "Clear hold" }).click()
+  await expect(page.getByText("Hold cleared")).toBeVisible()
+  await expect(page.getByText("Holds on refunds and cancels")).toHaveCount(0)
+
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
     page.getByRole("button", { name: "Change payment method" })
@@ -417,24 +437,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
 
-  await open(page, "/ops")
-  // At 1440, in the 1230px column a host mounts it in, the findings table
-  // fits: a long recommendation leaves Resolve on screen, not scrolled off.
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.addStyleTag({
-    content: "#app { max-width: 1230px; margin: auto }",
-  })
-  await expect(
-    page
-      .getByRole("row", { name: /accounts\/nmi\/0000000/ })
-      .getByRole("button", { name: "Resolve" })
-  ).toBeInViewport({ ratio: 1 })
-  await page.getByRole("button", { name: "Clear hold" }).click()
-  const clear = page.getByRole("dialog")
-  await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
-  await clear.getByRole("button", { name: "Clear hold" }).click()
-  await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(page.getByText("Holds on refunds and cancels")).toHaveCount(0)
 
   // A record that is not there is reported once, by its page: no toast too.
   for (const [path, title] of [

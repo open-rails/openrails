@@ -39,16 +39,13 @@ type ProviderCancelScheduler struct {
 	reason string
 }
 
-// NewProviderCancelScheduler builds the scheduler. ceiling (may be nil) is the
-// rate ceiling; user/admin-origin schedulers must pass it so self-service and
-// admin cancels are gated.
-func NewProviderCancelScheduler(d *db.DB, ceiling *RateCeiling, origin Origin, reason string) *ProviderCancelScheduler {
-	return &ProviderCancelScheduler{db: d, store: NewStoreGated(d, ceiling), origin: origin, reason: reason}
+// NewProviderCancelScheduler builds the scheduler.
+func NewProviderCancelScheduler(d *db.DB, origin Origin, reason string) *ProviderCancelScheduler {
+	return &ProviderCancelScheduler{db: d, store: NewStore(d), origin: origin, reason: reason}
 }
 
 // WithTx rebinds the scheduler onto the caller's transaction: the intent
 // enqueue and the caller's subscription update commit or roll back together.
-// The rate ceiling (its own pool-backed DB) is preserved across the rebind.
 func (s *ProviderCancelScheduler) WithTx(tx pgx.Tx) subscriptions.ProviderCancelScheduler {
 	if s == nil {
 		return s
