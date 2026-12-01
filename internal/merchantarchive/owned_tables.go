@@ -9,7 +9,7 @@ var ownedTables = []string{
 	"carts",
 	"catalog_applications",
 	"catalog_meters",
-	"catalog_product_limits",
+	"catalog_limits",
 	"change_log",
 	"credit_grants",
 	"credit_reversal_shares",

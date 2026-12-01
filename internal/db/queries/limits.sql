@@ -1,37 +1,46 @@
 -- name: ListCatalogLimits :many
-SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_product_limits l
-JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+SELECT l.key, COALESCE(l.product_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS product_id,
+       COALESCE(p.key, '')::text AS product_key, COALESCE(l.tier, '')::text AS tier,
+       COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
+       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_limits l
+LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY l.key;
 
 -- name: PageCatalogLimits :many
-SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_product_limits l
-JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+SELECT l.key, COALESCE(l.product_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS product_id,
+       COALESCE(p.key, '')::text AS product_key, COALESCE(l.tier, '')::text AS tier,
+       COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
+       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_limits l
+LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(after_key)::text IS NULL OR l.key > sqlc.narg(after_key)::text)
 ORDER BY l.key
 LIMIT sqlc.arg(fetch_limit)::int;
 
 -- name: GetCatalogLimit :one
-SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_product_limits l
-JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+SELECT l.key, COALESCE(l.product_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS product_id,
+       COALESCE(p.key, '')::text AS product_key, COALESCE(l.tier, '')::text AS tier,
+       COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
+       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_limits l
+LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.key = sqlc.arg(limit_key)::text;
 
 -- name: UpsertCatalogLimit :execrows
-INSERT INTO billing.catalog_product_limits AS prior (merchant_id, key, product_id, meter_key, capacity, unit, reset_kind, window_seconds, reset_anchor, overrun)
+INSERT INTO billing.catalog_limits AS prior (merchant_id, key, product_id, tier, meter_key, capacity, unit, reset_kind, window_seconds, reset_anchor, overrun)
 VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(limit_key)::text, sqlc.arg(product_id)::uuid, sqlc.narg(meter_key)::text, sqlc.arg(capacity)::bigint,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(limit_key)::text, sqlc.narg(product_id)::uuid, sqlc.narg(tier)::text, sqlc.narg(meter_key)::text, sqlc.arg(capacity)::bigint,
     sqlc.arg(unit)::text, sqlc.arg(reset_kind)::text, sqlc.narg(window_seconds)::int, sqlc.narg(reset_anchor)::text, sqlc.arg(overrun)::text
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET
-    product_id = EXCLUDED.product_id, meter_key = EXCLUDED.meter_key, capacity = EXCLUDED.capacity, unit = EXCLUDED.unit,
+    product_id = EXCLUDED.product_id, tier = EXCLUDED.tier, meter_key = EXCLUDED.meter_key, capacity = EXCLUDED.capacity, unit = EXCLUDED.unit,
     reset_kind = EXCLUDED.reset_kind, window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor,
     overrun = EXCLUDED.overrun, updated_at = now(), revision = prior.revision + 1
-WHERE ROW(prior.product_id, prior.meter_key, prior.capacity, prior.unit, prior.reset_kind, prior.window_seconds, prior.reset_anchor, prior.overrun)
-    IS DISTINCT FROM ROW(EXCLUDED.product_id, EXCLUDED.meter_key, EXCLUDED.capacity, EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun);
+WHERE ROW(prior.product_id, prior.tier, prior.meter_key, prior.capacity, prior.unit, prior.reset_kind, prior.window_seconds, prior.reset_anchor, prior.overrun)
+    IS DISTINCT FROM ROW(EXCLUDED.product_id, EXCLUDED.tier, EXCLUDED.meter_key, EXCLUDED.capacity, EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun);
 
 -- name: CatalogLimitHasWindows :one
 SELECT EXISTS (
@@ -40,12 +49,12 @@ SELECT EXISTS (
 );
 
 -- name: ListCatalogLimitsUsingMeters :many
-SELECT l.key FROM billing.catalog_product_limits l
+SELECT l.key FROM billing.catalog_limits l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.meter_key = ANY(sqlc.arg(meter_keys)::text[])
 ORDER BY l.key;
 
--- The customer's allowance per limit. A higher live tier replaces lower tiers in its group.
--- name: ListCustomerProductLimitCapacities :many
+-- The customer's limits from its live products and effective tiers. A higher product tier replaces lower tiers in its product group.
+-- name: ListCustomerLimitCapacities :many
 WITH active AS (
     SELECT p.id, p.tier_group, p.tier_rank
     FROM billing.products p
@@ -57,10 +66,12 @@ WITH active AS (
             AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz))
 )
 SELECT pl.key AS limit_key, pl.capacity
-FROM billing.catalog_product_limits pl
-JOIN active p ON p.id = pl.product_id
+FROM billing.catalog_limits pl
+LEFT JOIN active p ON p.id = pl.product_id
 WHERE pl.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND NOT EXISTS (SELECT 1 FROM active higher WHERE higher.tier_group = p.tier_group AND higher.tier_rank > p.tier_rank)
+  AND (pl.tier = ANY(sqlc.arg(tiers)::text[]) OR
+       (p.id IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM active higher WHERE higher.tier_group = p.tier_group AND higher.tier_rank > p.tier_rank)))
 ORDER BY pl.key;
 
 -- The start of the customer's earliest live subscription to a product that
@@ -69,7 +80,7 @@ ORDER BY pl.key;
 -- name: GetLimitSubscriptionAnchor :one
 SELECT COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
-JOIN billing.catalog_product_limits pl
+JOIN billing.catalog_limits pl
   ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.key = sqlc.arg(limit_key)::text
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
