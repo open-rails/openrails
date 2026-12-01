@@ -54,6 +54,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if req.TrialUnitAmount != nil || req.TrialDurationHours != nil || *req.BillingIntervalHours <= 0 {
 		return nil, apperr.Invalidf("Solana recurring references require a positive period without a trial")
 	}
+	periodHours := uint64(*req.BillingIntervalHours) // #nosec G115 -- the period was checked positive above
 	if plan == nil || reader == nil {
 		return nil, fmt.Errorf("Solana plan and mint readers must be configured before applying recurring references")
 	}
@@ -127,7 +128,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if err := plan.PaysInto(ctx, mid, pda, account.Destinations); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
-	if account.PeriodHours != uint64(*req.BillingIntervalHours) || account.EndTs != 0 || (!req.Archived && account.Status != subscriptions.PlanStatusActive) {
+	if account.PeriodHours != periodHours || account.EndTs != 0 || (!req.Archived && account.Status != subscriptions.PlanStatusActive) {
 		return nil, apperr.Invalidf("Solana plan period, expiry or active state does not match the catalog")
 	}
 	token, err := resolveSolanaTokenFromMint(ctx, plan, account.Mint.String())
