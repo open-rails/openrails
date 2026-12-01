@@ -34,6 +34,7 @@ func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency", piecedAndUnitRefunds)
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
+	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column", retiredPaymentSnapshot)
 	t.Run("OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
 		s := newCreditShop(t)
 		a, w := s.a, s.a.world
@@ -481,4 +482,34 @@ func unfundedLotRaisesAFinding(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	balance(t, s.a.alpha, s.customer, 20_000_000, 0, 20_000_000)
 	booksAudited(t, w)
+}
+
+// payments.credit_grant_snapshot is gone: a pack sells, its payment reads,
+// and the merchant's archive exports and restores without it.
+func retiredPaymentSnapshot(t *testing.T) {
+	s := newCreditShop(t)
+	a, w := s.a, s.a.world
+	var columns int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name='payments' AND column_name='credit_grant_snapshot'",
+		w.schema).Scan(&columns))
+	require.Zero(t, columns)
+	price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
+	var bought []billing.PaymentID
+	for _, key := range []string{"first-pack", "second-pack"} {
+		payment, _ := s.buy(t, price, 50_000_000, key)
+		read, err := a.alpha.GetPayment(t.Context(), payment)
+		require.NoError(t, err)
+		require.EqualValues(t, 50_000_000, read.Amount)
+		bought = append(bought, payment)
+	}
+	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
+
+	_, client := archiveTarget(t, w)
+	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, a.alpha)))
+	require.NoError(t, err)
+	for _, payment := range bought {
+		_, err := client.GetPayment(t.Context(), payment)
+		require.NoError(t, err)
+	}
+	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)
 }

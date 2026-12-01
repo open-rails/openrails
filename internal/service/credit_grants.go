@@ -70,7 +70,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		}
 		key, err := money.NewIdempotencyKey(money.OpDeposit, item.Source, item.SourceID)
 		if err != nil {
-			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source_id"))
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
 		}
 		sourceID := key.SourceID()
 		if seen[[2]string{item.CustomerID.String(), sourceID}] {

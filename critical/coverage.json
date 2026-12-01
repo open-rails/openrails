@@ -3188,6 +3188,11 @@
       "name": "A staff member grants a full batch of credit at once, one batch a minute; the merchant's own application is not metered"
     },
     {
+      "id": "OR-J22-S59",
+      "journey": "J22",
+      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
+    },
+    {
       "id": "OR-J39-S01",
       "journey": "J39",
       "name": "A paid one-off invoice sends one receipt: a replayed settlement queues no second message and a refused send is retried once"
