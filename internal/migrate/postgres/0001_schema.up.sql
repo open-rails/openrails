@@ -2579,7 +2579,7 @@ COMMENT ON TABLE billing.product_access IS 'Each access grant and its window: a 
 COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
 COMMENT ON COLUMN billing.product_access.starts_at IS 'The grant''s start, when it is recorded where no source states one.';
 COMMENT ON COLUMN billing.product_access.ends_at IS 'Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.';
-COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave, never changed; replay and accepted-period matching read it. NULL: indefinite.';
+COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave; replay and accepted-period matching read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.';
 COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started; it never granted access.';
 COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives: its per-seat subscription''s quantity; NULL otherwise.';
 COMMENT ON COLUMN billing.product_access.actor IS 'Who granted a free product: the operator or credential.';
