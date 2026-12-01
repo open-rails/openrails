@@ -5438,6 +5438,11 @@
       "name": "A book's future end keeps access until then, a later book moves an unread end and its access together, and a read never treats a future end as a start"
     },
     {
+      "id": "OR-J61-S19",
+      "journey": "J61",
+      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"

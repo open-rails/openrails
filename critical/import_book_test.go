@@ -917,6 +917,37 @@ func TestImportBook(t *testing.T) {
 		require.NotNil(t, s.Started, "NMI's record dates the start")
 		require.False(t, s.Started.After(c.a.clock.Now()), "a future end is no start; NMI's record dates it")
 	})
+
+	t.Run("OR-J61-S19/an-unknown-start-stays-unknown", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// NMI never held either schedule; only Gus's book dates an end.
+		live := claimed{customer: billing.CustomerID(uuid.New()), schedule: "5050505050"}
+		gus := claimed{customer: billing.CustomerID(uuid.New()), schedule: "4040404040"}
+		end := c.now.Add(-7 * claimDay).Truncate(time.Second)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(live, "sub-live", nil), c.subscription(gus, "sub-gus", &billing.DeclaredEnd{At: end})}})
+		require.Empty(t, res.Blocked, "both rows land: %v", res.Reasons)
+		require.Len(t, res.Imported, 2, "both unknown schedules are imported")
+		require.Nil(t, c.stored(t, live).Started, "the live book states no start")
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
+
+		// The verifier retries the inconclusive live row on the next hour.
+		c.a.clock.Advance(time.Hour + time.Minute)
+		require.False(t, runPass(t, fleet), "the hourly pass retries the unknown schedule")
+		sub := onlySubscription(t, c.a.alpha, live.customer)
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscription_verifications", "subscription_id = $2 AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1 && c.count(t, "psp_reads", "true") == 0
+		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes without a start")
+		require.Equal(t, "unverified", c.stored(t, live).Status, "provider absence proves no end")
+		require.NotNil(t, c.stored(t, live).Read, "the live row was stamped by a read")
+		require.Nil(t, c.stored(t, live).Started, "no evidence dates the start; the landing time is not a start")
+		s := c.stored(t, gus)
+		require.Equal(t, "canceled", s.Status, "Gus's book still ends him")
+		require.NotNil(t, s.Started, "Gus's end is evidence of his start")
+		require.True(t, end.Equal(*s.Started), "Gus starts at his end, never at landing: got %s, want %s", *s.Started, end)
+	})
 }
 
 // heldCancel imports paid members and reads their deleted schedules while disarmed.

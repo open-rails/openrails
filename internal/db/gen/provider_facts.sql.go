@@ -267,18 +267,25 @@ WITH charges AS (
       FROM billing.payments p
      WHERE p.merchant_id = $2::uuid AND p.subscription_id = $3::uuid
        AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+), dates AS (
+    SELECT s.id,
+        COALESCE(s.started_at, LEAST(s.current_period_starts_at,
+            CASE WHEN s.canceled_at <= $1::timestamptz THEN s.canceled_at END,
+            CASE WHEN s.ended_at <= $1::timestamptz THEN s.ended_at END, c.first_at)) AS started_at,
+        CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
+            GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
+            ELSE s.ended_at END AS ended_at
+    FROM billing.subscriptions s CROSS JOIN charges c
+    WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
 )
 UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
-    started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
-    ended_at = CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
-        GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
-        ELSE s.ended_at END,
+    started_at = d.started_at, ended_at = d.ended_at,
     lifecycle_rev = s.lifecycle_rev + CASE WHEN s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL
+    row_version = s.row_version + CASE WHEN ROW(s.started_at, s.ended_at) IS DISTINCT FROM ROW(d.started_at, d.ended_at) THEN 1 ELSE 0 END,
+    updated_at = CASE WHEN ROW(s.started_at, s.ended_at) IS DISTINCT FROM ROW(d.started_at, d.ended_at)
         THEN GREATEST(s.updated_at, $1::timestamptz) ELSE s.updated_at END
-  FROM charges c
- WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
+  FROM dates d
+ WHERE s.merchant_id = $2::uuid AND s.id = d.id
    AND (s.provider_read_at IS NULL OR s.provider_read_at <= $1::timestamptz)
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
@@ -291,7 +298,7 @@ type StampProviderReadParams struct {
 
 // A read of its provider settled the subscription at read_at. A start the
 // provider stated none of is the earliest evidence (its period, a charge, its
-// cancel decision, its end, its record); an end of a canceled one, the last
+// cancel decision, its end), or stays NULL; an end of a canceled one, the last
 // (its start, its cancel decision, its paid period, a charge).
 func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, stampProviderRead, arg.ReadAt, arg.MerchantID, arg.ID)
