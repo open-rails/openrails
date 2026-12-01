@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,59 @@ const (
 	// FindingImportConflict: a book contradicts what OpenRails holds of an
 	// imported subscription (it ended one a read holds live).
 	FindingImportConflict = "import.subscription.conflict"
+	// FindingImportAwaitingReads: how many of an import's subscriptions still
+	// wait for a read of their provider; one per import, closed at zero.
+	FindingImportAwaitingReads = "import.reads.awaiting"
 )
+
+// RefreshImportReads states on one finding per import how many of its
+// subscriptions still wait for a read of their provider, and closes it when
+// none does. Its count is read from the records' indexed states.
+func RefreshImportReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, imports []uuid.UUID) error {
+	if len(imports) == 0 {
+		return nil
+	}
+	rows, err := q.CountImportReads(ctx, gen.CountImportReadsParams{MerchantID: merchantID, Ids: imports})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		subject := "import:" + r.ImportID.String()
+		if r.AwaitingRead+r.AwaitingSchedule == 0 {
+			if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: FindingImportAwaitingReads, SubjectKey: subject}); err != nil {
+				return err
+			}
+			continue
+		}
+		evidence, err := json.Marshal(map[string]any{"import_id": billing.PSPImportID(r.ImportID).String(),
+			"awaiting_read": r.AwaitingRead, "awaiting_schedule": r.AwaitingSchedule})
+		if err != nil {
+			return err
+		}
+		action := fmt.Sprintf("%d imported subscriptions wait for a read of their provider, %d of them for the schedule a charge names. Nothing to do: the count falls as reads land and this closes at zero; a subscription a read cannot settle raises its own finding.",
+			r.AwaitingRead+r.AwaitingSchedule, r.AwaitingSchedule)
+		id := r.ImportID
+		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
+			FindingType: FindingImportAwaitingReads, SubjectKey: subject, Severity: string(SeverityLow),
+			Status: string(FindingStatusReconcileRequired), RecommendedAction: &action, Evidence: evidence, ImportID: &id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RefreshSubscriptionImports refreshes the imports the subscriptions landed
+// from (RefreshImportReads).
+func RefreshSubscriptionImports(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subscriptions []uuid.UUID) error {
+	if len(subscriptions) == 0 {
+		return nil
+	}
+	imports, err := q.ListImportsOfSubscriptions(ctx, gen.ListImportsOfSubscriptionsParams{MerchantID: merchantID, Ids: subscriptions})
+	if err != nil {
+		return err
+	}
+	return RefreshImportReads(ctx, q, merchantID, imports)
+}
 
 // RaiseImportFinding opens or refreshes an import finding on a subscription,
 // naming the import that raised it.

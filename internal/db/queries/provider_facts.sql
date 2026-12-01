@@ -13,7 +13,7 @@ WITH stamped AS (
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = waiting.id
-RETURNING waiting.state::text AS prior_state;
+RETURNING waiting.state::text AS prior_state, r.import_id;
 
 -- name: RecoverSubscriptionStart :execrows
 -- A start no source had recorded, as its provider's record states it: never

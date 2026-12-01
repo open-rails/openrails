@@ -331,6 +331,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		failed.Add("history", err)
 	}
+	// What the batch settled counts down its imports' waiting reads.
+	var read []uuid.UUID
+	for id := range settled {
+		read = append(read, id)
+	}
+	if err := RefreshSubscriptionImports(ctx, q, mid.UUID(), read); err != nil {
+		failed.Add("import reads", err)
+	}
 	var done []uuid.UUID
 	for _, row := range due {
 		if settled[row.SubscriptionID] {

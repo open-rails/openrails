@@ -27,7 +27,7 @@ WITH stamped AS (
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting
 WHERE r.merchant_id = $2::uuid AND r.id = waiting.id
-RETURNING waiting.state::text AS prior_state
+RETURNING waiting.state::text AS prior_state, r.import_id
 `
 
 type StampProviderReadParams struct {
@@ -36,16 +36,21 @@ type StampProviderReadParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadParams) ([]string, error) {
+type StampProviderReadRow struct {
+	PriorState string
+	ImportID   uuid.UUID
+}
+
+func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadParams) ([]StampProviderReadRow, error) {
 	rows, err := q.db.Query(ctx, stampProviderRead, arg.ReadAt, arg.MerchantID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []StampProviderReadRow
 	for rows.Next() {
-		var i string
-		if err := rows.Scan(&i); err != nil {
+		var i StampProviderReadRow
+		if err := rows.Scan(&i.PriorState, &i.ImportID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

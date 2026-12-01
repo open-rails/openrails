@@ -138,6 +138,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := reconcile.QueueImportReads(ctx, txdb, merchantID.UUID(), l.reads, l.now); err != nil {
 			return fmt.Errorf("queue the book's provider reads: %w", err)
 		}
+		if err := reconcile.RefreshImportReads(ctx, q, merchantID.UUID(), []uuid.UUID{run}); err != nil {
+			return fmt.Errorf("count the book's waiting reads: %w", err)
+		}
 		return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FailpointKind})
 	})
 	if err != nil {

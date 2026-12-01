@@ -5041,6 +5041,11 @@
       "id": "OR-J61-S07",
       "journey": "J61",
       "name": "A customer a book dates is created when the source says, not at the import; a later book never moves the date later but may move it earlier, and a customer is never created after its first record (a payment or subscription start a provider read recorded)"
+    },
+    {
+      "id": "OR-J61-S08",
+      "journey": "J61",
+      "name": "An import's subscriptions waiting for their provider's read are one open finding counting them, none per subscription, closed once every read has landed"
     }
   ]
 }

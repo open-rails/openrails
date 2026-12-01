@@ -23,7 +23,7 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 - **Comps** (`AdminGrants`): a product window with no payment behind it. A later book may move or end it; a row naming only its source id and `ends_at` ends it.
 - **Purchases**: the access each line of a one-off sale grants from `paid_at`. Its money is the provider's.
 
-A book never cancels anything at a provider, records no payment, invoice, ledger entry or provider intent, and never deletes: a row it omits is not visited. Each source id's outcome is `Imported`, `Updated`, `Skipped` or `Blocked`; `Reasons` begins with a stable `billing.ImportReason` (`ImportReasonOf`; `Transient` for a refusal a later book may land).
+A book never cancels anything at a provider, records no payment, invoice, ledger entry or provider intent, and never deletes: a row it omits is not visited. An import's subscriptions still waiting for their provider's read are one finding (`import.reads.awaiting`) counting them, refreshed as each read batch settles and closed at zero; only a subscription a person must act on has its own: one a read cannot settle (`import.subscription.unreadable`) or a book end of one a read holds live (`import.subscription.conflict`). Each source id's outcome is `Imported`, `Updated`, `Skipped` or `Blocked`; `Reasons` begins with a stable `billing.ImportReason` (`ImportReasonOf`; `Transient` for a refusal a later book may land).
 
 ### Roster import
 

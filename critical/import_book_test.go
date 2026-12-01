@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -455,6 +456,39 @@ func TestImportBook(t *testing.T) {
 		s := c.stored(t, m)
 		require.NotNil(t, s.Started)
 		require.False(t, created(m.customer).After(s.Started.UTC()), "nor after its subscription began")
+	})
+
+	t.Run("OR-J61-S08/an-imports-waiting-reads-are-one-finding-that-closes-at-zero", func(t *testing.T) {
+		c := newClaimWorld(t)
+		var book billing.DeclaredBilling
+		var members []claimed
+		for i := range 6 {
+			m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+			c.p.core.AddScheduleSale(m.schedule, m.start)
+			members = append(members, m)
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, fmt.Sprintf("sub-%d", i), nil))
+		}
+		res := c.post(t, book)
+		require.Len(t, res.Imported, 6, "%v", res.Reasons)
+		type finding struct {
+			Status   string
+			Awaiting int
+		}
+		open := func() []finding {
+			rows, err := c.a.pool.Query(t.Context(), "SELECT status, COALESCE((evidence->>'awaiting_read')::int, 0) FROM "+pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
+				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review')", c.a.alpha.MerchantID().UUID())
+			require.NoError(t, err)
+			out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (finding, error) {
+				var f finding
+				return f, r.Scan(&f.Status, &f.Awaiting)
+			})
+			require.NoError(t, err)
+			return out
+		}
+		require.Equal(t, []finding{{Status: "reconcile_required", Awaiting: 6}}, open(), "one finding counts the import's waiting reads, none per subscription")
+		c.readAll(t, members...)
+		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "it closes once every read has landed")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.reads.awaiting' AND status = 'fixed'"))
 	})
 }
 

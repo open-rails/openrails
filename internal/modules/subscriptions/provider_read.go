@@ -13,8 +13,13 @@ import (
 )
 
 // findingImportUnreadable is reconcile.FindingImportUnreadable, which a read
-// that finds the subscription resolves.
-const findingImportUnreadable = "import.subscription.unreadable"
+// that finds the subscription resolves; findingImportAwaitingReads is
+// reconcile.FindingImportAwaitingReads, closed by the read of an import's
+// last waiting subscription.
+const (
+	findingImportUnreadable    = "import.subscription.unreadable"
+	findingImportAwaitingReads = "import.reads.awaiting"
+)
 
 // StampProviderRead records that a read of its provider settled the
 // subscription at readAt (subscriptions.provider_read_at): an import no
@@ -27,11 +32,23 @@ func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscrip
 	if err != nil {
 		return err
 	}
-	for _, state := range prior {
-		if state == "unresolved" {
+	for _, r := range prior {
+		switch r.PriorState {
+		case "unresolved":
 			if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: findingImportUnreadable,
 				SubjectKey: "subscription:" + subscriptionID.String()}); err != nil {
 				return err
+			}
+		case "awaiting_read":
+			awaits, err := q.ImportAwaitsReads(ctx, gen.ImportAwaitsReadsParams{MerchantID: merchantID, ImportID: r.ImportID})
+			if err != nil {
+				return err
+			}
+			if !awaits {
+				if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: findingImportAwaitingReads,
+					SubjectKey: "import:" + r.ImportID.String()}); err != nil {
+					return err
+				}
 			}
 		}
 	}
