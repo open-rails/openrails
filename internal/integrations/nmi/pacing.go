@@ -41,8 +41,6 @@ const (
 	// instant; beyond it, it is not sent.
 	writeWait = 10 * time.Second
 	readWait  = 30 * time.Second
-	// bulkWait is the longest a bulk read waits, yielding, for its instant.
-	bulkWait = 10 * time.Minute
 	// A rate-limited account waits Retry-After, at most maxRetryAfter, or
 	// backoffBase doubling to backoffMax, jittered.
 	backoffBase   = 2 * time.Second
@@ -56,6 +54,22 @@ const (
 // account's backoff kept from being sent: unprocessed, never a decline, and
 // safe to send again later.
 var ErrRateLimited = fmt.Errorf("nmi: rate limit: %w", transient.ErrUnavailable)
+
+// Backoff is a request the account's pacing kept from being sent, unsent: it
+// may be sent at Until (wall clock). It is ErrRateLimited. A job meeting it
+// sleeps until Until rather than waiting in process.
+type Backoff struct {
+	Until time.Time
+	Cause string
+}
+
+func (b *Backoff) Error() string { return "nmi: rate limit: " + b.Cause }
+
+// Unwrap makes a backoff ErrRateLimited, which is transient.
+func (b *Backoff) Unwrap() error { return ErrRateLimited }
+
+// BackoffUntil is when the request may be sent.
+func (b *Backoff) BackoffUntil() time.Time { return b.Until }
 
 // Schedule keeps each account's next send instant, shared by every process
 // that reaches the account (abusestate.Store).
@@ -179,11 +193,8 @@ func (p *pacer) admit(ctx context.Context, write bool) (release func(), err erro
 func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 	start := time.Now()
 	limit := start.Add(readWait)
-	switch {
-	case write:
+	if write {
 		limit = start.Add(writeWait)
-	case bulk:
-		limit = start.Add(bulkWait)
 	}
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(limit) {
 		limit = deadline
@@ -193,7 +204,7 @@ func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 		if bulk && p.waiting.Load() > 0 {
 			// Another request waits: the bulk read lets it go first.
 			if now.After(limit) {
-				return fmt.Errorf("%w: the account's other requests kept a bulk read waiting", ErrRateLimited)
+				return &Backoff{Until: now.Add(readWait), Cause: "the account's other requests kept a bulk read waiting"}
 			}
 			if err := sleepUntil(ctx, now.Add(readSpacing/2+time.Duration(rand.Int64N(int64(25*time.Millisecond))))); err != nil {
 				return errors.Join(ErrRateLimited, err)
@@ -206,7 +217,9 @@ func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 		}
 		at, ok := schedule().Reserve(ctx, p.key, now, spacing, ahead)
 		if !ok && (write || at.After(limit)) {
-			return fmt.Errorf("%w: the account's next request is at %s", ErrRateLimited, at.UTC().Format(time.RFC3339Nano))
+			// The account backs off, or is busy, past what a request waits
+			// in process: the caller may send it at Until.
+			return &Backoff{Until: at, Cause: "the account's next request is at " + at.UTC().Format(time.RFC3339Nano)}
 		}
 		if !ok {
 			// Readers wake a little apart so one does not lose every race.

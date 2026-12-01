@@ -74,6 +74,10 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		wait, err = nmiHistoryStep(ctx, v.DB, client, mid.UUID(), psp, now)
 		return err
 	})
+	if until, ok := BackoffUntil(err); ok {
+		// The provider's pacing holds the account: read again once it may.
+		return max(time.Until(until), time.Second), nil
+	}
 	return wait, err
 }
 

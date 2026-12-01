@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -56,7 +57,12 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 			return psphold.Park(ctx, w.Verifier.DB.Log, held)
 		}
 	}
-	return w.Verifier.ReadNewTransactions(ctx, mid, psp)
+	err := w.Verifier.ReadNewTransactions(ctx, mid, psp)
+	if until, ok := reconcile.BackoffUntil(err); ok {
+		// The provider's pacing holds the account: read again once it may.
+		return river.JobSnooze(max(time.Until(until), time.Second))
+	}
+	return err
 }
 
 // daily queues the read of every armed NMI PSP, a page of merchants at a

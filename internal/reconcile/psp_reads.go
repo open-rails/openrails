@@ -178,6 +178,7 @@ func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids [
 func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*time.Duration, error) {
 	v.init()
 	var next *time.Time
+	var backoff *time.Time
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		now := v.Clock.Now().UTC()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
@@ -203,6 +204,12 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		for len(due) > 0 {
 			n := min(len(due), reader.Batch())
 			read, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now)
+			if until, ok := BackoffUntil(err); ok {
+				// The provider's pacing holds the account: the run stops, its
+				// rows still due, and sleeps until it may read again.
+				backoff = &until
+				break
+			}
 			if err != nil {
 				return err
 			}
@@ -211,6 +218,9 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		// The recurring terms the run read are accepted as a pull's are,
 		// once a run: its live subscriptions bill on them.
+		if backoff != nil {
+			return nil
+		}
 		if len(roster) > 0 {
 			w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
 			if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: roster}, false, nil); err != nil {
@@ -229,8 +239,16 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		next = &at
 		return nil
 	})
-	if err != nil || next == nil {
+	if err != nil {
 		return nil, err
+	}
+	if backoff != nil {
+		// A backoff is the pacing's, on the wall clock.
+		wait := max(time.Until(*backoff), time.Second)
+		return &wait, nil
+	}
+	if next == nil {
+		return nil, nil
 	}
 	wait := max(next.Sub(v.Clock.Now()), 0)
 	return &wait, nil
@@ -260,6 +278,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		subs = append(subs, sub)
 	}
 	reads := reader.Read(ctx, subs, now)
+	for _, r := range reads {
+		if r != nil {
+			if _, ok := BackoffUntil(r.Err); ok {
+				// Nothing of the batch is settled or deferred: its rows stay due.
+				return nil, r.Err
+			}
+		}
+	}
 	failed := failures.New("subscriptions")
 	settled := map[uuid.UUID]bool{}
 	for _, row := range gone {
@@ -542,4 +568,14 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 		return nil
 	}
 	return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
+}
+
+// BackoffUntil is when a read its provider's pacing held back may be sent
+// again, when err is such a hold.
+func BackoffUntil(err error) (time.Time, bool) {
+	var b interface{ BackoffUntil() time.Time }
+	if err == nil || !errors.As(err, &b) {
+		return time.Time{}, false
+	}
+	return b.BackoffUntil(), true
 }
