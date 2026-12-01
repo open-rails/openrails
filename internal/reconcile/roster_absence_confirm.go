@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -70,9 +71,9 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 	}
 	action := providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID)
 	source := string(billing.ProposalSourceVerification)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
 		FindingType: FindingProviderRecordAbsent, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

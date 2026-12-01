@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -469,10 +470,7 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 func (h *NMIUpgradeIntentHandler) closeFinding(ctx context.Context, merchantID uuid.UUID, findingType, subject string) {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	q := h.Purchases.SubscriptionService.Database().Gen(wctx)
-	if row, err := q.GetReconciliationFindingByIdentity(wctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject}); err == nil {
-		_, _ = q.MarkReconciliationFindingVanished(wctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: merchantID, ID: row.ID})
-	}
+	_, _ = findings.Clear(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), merchantID, findingType, subject)
 }
 
 func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) {
@@ -480,8 +478,8 @@ func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, 
 	action := fmt.Sprintf("A tier change charge (order %s) cannot be settled from NMI: %s. Nothing further is charged while this stands. Confirm at NMI, then run `openrails intents resolve --intent %s --step proration --receipt <transaction id>` if it was charged. An empty provider lookup cannot establish non-execution.", in.ID, reason, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, _ = h.Purchases.SubscriptionService.Database().Gen(wctx).UpsertReconciliationFinding(wctx, gen.UpsertReconciliationFindingParams{MerchantID: in.MerchantID, FindingType: ProrationUnresolvedFinding,
-		SubjectKey: in.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	_, _ = findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProrationUnresolvedFinding,
+		SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
 }
 
 func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) {
@@ -490,8 +488,8 @@ func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.B
 	action := "A tier change could not move the NMI schedule to its new amount; NMI still bills the previous amount. If the schedule is on a named NMI plan, link the target price to an NMI plan of the same amount and cycle; the operation keeps retrying and completes once NMI accepts the change."
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, _ = h.Purchases.SubscriptionService.Database().Gen(wctx).UpsertReconciliationFinding(wctx, gen.UpsertReconciliationFindingParams{MerchantID: in.MerchantID, FindingType: ProviderUpdateStuckFinding,
-		SubjectKey: p.OldSubscriptionID.String(), Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	_, _ = findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProviderUpdateStuckFinding,
+		SubjectKey: p.OldSubscriptionID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
 }
 
 // Resolve accepts exact provider evidence for a submitted proration that has
@@ -582,11 +580,7 @@ func (h *NMIUpgradeIntentHandler) finalize(ctx context.Context, in gen.BillingPr
 			return err
 		}
 		for finding, subject := range map[string]string{ProviderUpdateStuckFinding: p.OldSubscriptionID.String(), ProrationUnresolvedFinding: in.ID.String()} {
-			if row, err := txDB.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: in.MerchantID, FindingType: finding, SubjectKey: subject}); err == nil {
-				if _, err := txDB.Gen(ctx).MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: in.MerchantID, ID: row.ID}); err != nil {
-					return err
-				}
-			} else if !errors.Is(err, pgx.ErrNoRows) {
+			if _, err := findings.Clear(ctx, txDB.Gen(ctx), in.MerchantID, finding, subject); err != nil {
 				return err
 			}
 		}

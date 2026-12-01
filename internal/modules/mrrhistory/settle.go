@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -125,7 +126,7 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		return err
 	}
 	if found.Subscriptions == 0 {
-		_, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: m.subject()})
+		_, err := findings.Clear(ctx, q, merchant, FindingTermsMismatch, m.subject())
 		return err
 	}
 	examples := make([]string, 0, len(found.Examples))
@@ -150,8 +151,8 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		"Map them to the price they are charged, or correct the price. Their MRR counts what the provider charges.",
 		found.Subscriptions, price.Price, moneyutil.FormatAmount(m.amount, m.currency), every(m.cycle),
 		moneyutil.FormatAmount(price.PriceAmount, price.PriceCurrency), every(price.PriceCycle))
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: m.subject(),
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: m.subject(),
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

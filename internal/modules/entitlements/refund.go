@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -50,8 +51,8 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 				return err
 			}
 			action := "Refund recorded. Review this payment's access after the seat or plan change; unrelated paid access and renewal were preserved."
-			_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
-				MerchantID: mid.UUID(), FindingType: "consistency.refund_access", SubjectKey: billing.PaymentID(paymentID).String(), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			_, err = findings.Raise(ctx, q, findings.Observation{
+				MerchantID: mid.UUID(), FindingType: "consistency.refund_access", SubjectKey: billing.PaymentID(paymentID).String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 			})
 			return err
 		}

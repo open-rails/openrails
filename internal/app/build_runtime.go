@@ -388,7 +388,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 
 	runtime.Disputes = disputes.New(database, clock)
-	runtime.Disputes.Notifier, runtime.Disputes.Log = alertService, logger
+	runtime.Disputes.Log = logger
 	runtime.Disputes.Limits = runtime.disputeRatioLimit
 	if serviceInstances.WebhookDispatcher != nil {
 		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes

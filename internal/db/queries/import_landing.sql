@@ -198,37 +198,3 @@ WITH b AS (
     RETURNING customer_id
 )
 SELECT customer_id FROM taken;
-
--- name: CountImportCause :one
--- How many of the merchant's imported subscriptions on the PSP share one
--- cause (state and reason), and the first hundred of them.
-SELECT count(*)::bigint AS affected,
-    COALESCE((SELECT array_agg(x.object_id ORDER BY x.object_id) FROM (
-        SELECT c.object_id FROM billing.import_records c
-        WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.psp_id = sqlc.arg(psp_id)::uuid AND c.state = sqlc.arg(state)::text
-          AND c.reason = sqlc.arg(reason)::text AND c.kind = 'subscription'
-        ORDER BY c.object_id LIMIT 100) x), '{}')::uuid[] AS sample
-FROM billing.import_records r
-WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.state = sqlc.arg(state)::text
-  AND r.reason = sqlc.arg(reason)::text AND r.kind = 'subscription';
-
--- name: ListOpenImportCauses :many
--- The merchant's open findings of one cause of its imported subscriptions.
-SELECT f.finding_type, f.psp_id, f.subject_key, f.evidence FROM billing.reconciliation_findings f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND f.finding_type IN ('import.subscription.unreadable', 'import.subscription.conflict')
-  AND f.status IN ('reconcile_required', 'requires_review');
-
--- name: ListOpenScheduleCauses :many
--- The merchant's open unresolved-schedule causes on one PSP.
-SELECT f.subject_key FROM billing.reconciliation_findings f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = 'life.schedule.unresolved'
-  AND f.subject_key LIKE sqlc.arg(prefix)::text || '%' AND f.status IN ('reconcile_required', 'requires_review');
-
--- name: ResolveFindingCause :execrows
--- A cause no subject shows any more closes, and its next episode alerts again.
-UPDATE billing.reconciliation_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), notified_at = NULL, notified_severity = NULL, updated_at = now()
- WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-   AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND subject_key = sqlc.arg(subject_key)::text
-   AND status IN ('reconcile_required', 'requires_review');

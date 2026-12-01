@@ -31,10 +31,9 @@ func (q *Queries) NotifyMerchantConfig(ctx context.Context, arg NotifyMerchantCo
 
 const resolveConfigFinding = `-- name: ResolveConfigFinding :execrows
 UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND subject_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
+  AND cause_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
 `
 
 type ResolveConfigFindingParams struct {

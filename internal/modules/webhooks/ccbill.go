@@ -40,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -1610,7 +1611,7 @@ func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) 
 	if err != nil {
 		return false, err
 	}
-	_, err = d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
+	_, err = findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ccbillReactivationUnappliedFinding, "subscription:"+sub.ID.String())
 	return err == nil, err
 }
 

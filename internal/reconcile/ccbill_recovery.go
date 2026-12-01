@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -228,7 +229,7 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err := observed.DeclareSchedule(ctx, d, CCBillRenewal+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
-	if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingScheduleUnresolved, SubjectKey: "subscription:" + sub.ID.String()}); err != nil {
+	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
 		return false, err
 	}
 	return true, nil

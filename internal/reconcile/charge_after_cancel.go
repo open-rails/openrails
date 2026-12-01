@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
@@ -84,8 +85,8 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 		return err
 	}
 	action := f.RecommendedAction
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Severity: string(f.Severity), Status: string(f.Status), RecommendedAction: &action,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
 }
@@ -161,8 +162,8 @@ func proposeScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscr
 		return err
 	}
 	action := f.RecommendedAction
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Severity: string(f.Severity), Status: string(f.Status), RecommendedAction: &action,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
 }

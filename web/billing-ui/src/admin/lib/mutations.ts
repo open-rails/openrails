@@ -117,6 +117,8 @@ export function createMutations(
     refundPayment,
     createPriceMigration,
     resolveFinding,
+    acknowledgeFindings,
+    snoozeFindings,
     clearDestructiveHold,
     decidePendingActions,
     resumeSubscription,
@@ -228,11 +230,45 @@ export function createMutations(
           id,
           outcome,
           notes,
+          subjectKey,
         }: {
           id: string
-          outcome: "approve" | "ignore"
+          outcome: "approve" | "resolve"
           notes: string
-        }) => resolveFinding(id, outcome, notes),
+          subjectKey?: string
+        }) => resolveFinding(id, outcome, notes, subjectKey),
+        onSuccess: () =>
+          Promise.all(
+            [opsKey, keys.notifications()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey })
+            )
+          ),
+      })
+    },
+    // Acknowledged findings leave the bell; they alert again only when they
+    // open anew.
+    acknowledgeFindings: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const opsKey = keys.ops()
+      return mutationOptions({
+        mutationKey: [...opsKey, "findings", "acknowledge"],
+        mutationFn: (ids: string[]) => acknowledgeFindings(ids),
+        onSuccess: () =>
+          Promise.all(
+            [opsKey, keys.notifications()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey })
+            )
+          ),
+      })
+    },
+    // Snoozed findings hide until until (null wakes them).
+    snoozeFindings: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const opsKey = keys.ops()
+      return mutationOptions({
+        mutationKey: [...opsKey, "findings", "snooze"],
+        mutationFn: ({ ids, until }: { ids: string[]; until: string | null }) =>
+          snoozeFindings(ids, until),
         onSuccess: () =>
           Promise.all(
             [opsKey, keys.notifications()].map((queryKey) =>

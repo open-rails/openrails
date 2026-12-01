@@ -19,6 +19,9 @@ import type {
   DestructiveHold,
   Finding,
   FindingResolution,
+  FindingResults,
+  FindingSubject,
+  FindingSummary,
   Forecast,
   ListPage,
   MerchantConfigurationState,
@@ -630,28 +633,66 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Ops ---
 
-  // listFindings reads the findings queue; type is one finding type or a prefix
-  // ending in ".*" (pull.*).
+  // listFindings reads the findings queue, one finding per cause: the open
+  // issues unless a class, type or status is named; type is one finding type
+  // or a prefix ending in ".*" (pull.*).
   const listFindings = (
-    filters: { status?: string; severity?: string; type?: string },
+    filters: {
+      status?: string
+      severity?: string
+      type?: string
+      class?: "issue" | "info" | "proposal"
+      include_snoozed?: boolean
+    },
     limit: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    cursor?: string
   ) =>
     api<ListPage<Finding>>("/merchant/findings", {
-      query: { ...filters, limit },
+      query: { ...filters, limit, cursor },
       signal,
     })
 
   const getFinding = (id: string) => api<Finding>(`/merchant/findings/${id}`)
 
+  // listFindingSubjects pages the records a finding's cause affects.
+  const listFindingSubjects = (
+    id: string,
+    limit: number,
+    cursor?: string,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<FindingSubject>>(`/merchant/findings/${id}/subjects`, {
+      query: { limit, cursor },
+      signal,
+    })
+
+  // getFindingSummary is what the bell counts.
+  const getFindingSummary = (signal?: AbortSignal) =>
+    api<FindingSummary>("/merchant/findings/summary", { signal })
+
+  const acknowledgeFindings = (ids: string[]) =>
+    api<FindingResults>("/merchant/findings/acknowledge", {
+      method: "POST",
+      body: { ids },
+    })
+
+  // snoozeFindings hides findings until until; null wakes them.
+  const snoozeFindings = (ids: string[], until: string | null) =>
+    api<FindingResults>("/merchant/findings/snooze", {
+      method: "POST",
+      body: { ids, until },
+    })
+
   const resolveFinding = (
     id: string,
-    outcome: "approve" | "ignore",
-    notes: string
+    outcome: "approve" | "resolve",
+    notes: string,
+    subjectKey?: string
   ) =>
     api<FindingResolution>(`/merchant/findings/${id}/resolve`, {
       method: "POST",
-      body: { outcome, notes },
+      body: { outcome, notes, ...(subjectKey ? { subject_key: subjectKey } : {}) },
     })
 
   // listDestructiveHolds reads the holds the destructive-action limit opened.
@@ -867,6 +908,10 @@ export function createEndpoints(client: AdminClient) {
     getCatalogDocument,
     listFindings,
     getFinding,
+    listFindingSubjects,
+    getFindingSummary,
+    acknowledgeFindings,
+    snoozeFindings,
     resolveFinding,
     listDestructiveHolds,
     clearDestructiveHold,

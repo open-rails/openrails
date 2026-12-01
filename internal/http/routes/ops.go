@@ -58,14 +58,31 @@ var opsRoutes = []Route{
 		Doc:     "SetDashboard replaces the merchant's widget layout.",
 		Request: billing.SetDashboardParams{}, Responses: []Reply{{200, billing.Dashboard{}}}, Errors: codes("dashboard_invalid", "service_unavailable"), Handler: h(handlers.PutMerchantDashboard)},
 	{Method: GET, Path: "/v1/merchant/findings", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListFindings", Level: LevelRead,
-		Doc: "ListFindings pages the findings queue: open findings unless params.Status names another, most severe " +
-			"first, then oldest. params.Type is one finding type or a prefix ending in \".*\" (\"pull.*\" lists the " +
-			"pull's proposals).",
-		Query: billing.FindingListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "service_unavailable"), Handler: h(handlers.AdminListFindings)},
+		Doc: "ListFindings pages the findings queue, one finding per cause: open findings unless params.Status names " +
+			"another, issues unless params.Class or params.Type names others, snoozed ones only with " +
+			"params.IncludeSnoozed; most severe first, then oldest. params.Type is one finding type or a prefix ending " +
+			"in \".*\" (\"pull.*\" lists the proposals).",
+		Query: billing.FindingListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "service_unavailable"), Handler: h(handlers.AdminListFindings)},
+	{Method: GET, Path: "/v1/merchant/findings/summary", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetFindingSummary", Level: LevelRead,
+		Doc:       "GetFindingSummary counts what the bell shows: open issues that need a person, neither acknowledged nor snoozed.",
+		Responses: []Reply{{200, billing.FindingSummary{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.AdminFindingSummary)},
+	{Method: POST, Path: "/v1/merchant/findings/acknowledge", Group: MerchantConfig, Auth: AuthMerchant, Name: "AcknowledgeFindings", Level: LevelUpdate,
+		Doc: "AcknowledgeFindings acknowledges the current episode of 1 to 100 open findings, every record of each: " +
+			"they leave the bell and alert no more until one opens again.",
+		Request: billing.AcknowledgeFindingsParams{}, Responses: []Reply{{200, billing.FindingResults{}}}, Errors: codes("invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.AdminAcknowledgeFindings)},
+	{Method: POST, Path: "/v1/merchant/findings/snooze", Group: MerchantConfig, Auth: AuthMerchant, Name: "SnoozeFindings", Level: LevelUpdate,
+		Doc: "SnoozeFindings hides the current episode of 1 to 100 open findings from the bell and the queue until " +
+			"params.Until (null wakes them), unless one grows graver or opens again; an alert not yet sent waits " +
+			"for the end.",
+		Request: billing.SnoozeFindingsParams{}, Responses: []Reply{{200, billing.FindingResults{}}}, Errors: codes("invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.AdminSnoozeFindings)},
 	{Method: GET, Path: "/v1/merchant/findings/{id}", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetFinding", Level: LevelRead,
 		Args:      []any{billing.FindingID{}},
 		Doc:       "GetFinding returns one finding with its evidence and recommendation.",
 		Responses: []Reply{{200, billing.Finding{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminGetFinding)},
+	{Method: GET, Path: "/v1/merchant/findings/{id}/subjects", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListFindingSubjects", Level: LevelRead,
+		Args:  []any{billing.FindingID{}},
+		Doc:   "ListFindingSubjects pages the records a finding's cause affects, the open ones unless params.IncludeCleared, in key order.",
+		Query: billing.FindingSubjectListParams{}, Responses: []Reply{{200, billing.ListPage[billing.FindingSubject]{}}}, Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminListFindingSubjects)},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
@@ -75,7 +92,8 @@ var opsRoutes = []Route{
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	{Method: POST, Path: "/v1/merchant/findings/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveFinding", Level: LevelUpdate,
 		Args: []any{billing.FindingID{}},
-		Doc: "ResolveFinding approves (runs the recommendation) or ignores one open finding. Approving a " +
+		Doc: "ResolveFinding approves the recommendation of one open finding, or of one of its records " +
+			"(params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a " +
 			"refund, cancellation or product-access recommendation also needs what that action's own route " +
 			"needs: merchant:customer:manage.",
 		Request: billing.ResolveFindingParams{}, Responses: []Reply{{200, billing.FindingResolution{}}}, Errors: codes("finding_action_failed", "finding_not_actionable", "finding_requires_merchant_config", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "provider_cancel_held", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.AdminResolveFinding(e.staffCan)) }},

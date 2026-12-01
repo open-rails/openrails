@@ -317,7 +317,7 @@ var stateRosterFindingTypes = []FindingType{
 func StateRosterFindingTypes() []FindingType { return slices.Clone(stateRosterFindingTypes) }
 
 // SeverityRank orders severities worst-first (critical=0 .. low=3) for sorting
-// and escalation (a FindingNotifier re-fires only when the rank strictly
+// and escalation (an alert re-fires only when the rank strictly
 // decreases).
 func SeverityRank(s Severity) int {
 	switch s {

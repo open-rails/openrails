@@ -959,6 +959,24 @@
     "OR-J06-S10": [
       "TestStripeProviderPSPIdentity/OR-J06-S10/live-and-test-psps-on-one-stripe-account-settle-and-refresh-independently"
     ],
+    "OR-J06-S11": [
+      "TestFindingIncidents/OR-J06-S11/one-unmapped-price-with-many-subscriptions-is-one-finding-and-one-alert"
+    ],
+    "OR-J06-S12": [
+      "TestFindingIncidents/OR-J06-S12/an-ended-subscription-raises-nothing-and-leaves-its-finding"
+    ],
+    "OR-J06-S13": [
+      "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
+    ],
+    "OR-J06-S14": [
+      "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
+    ],
+    "OR-J06-S15": [
+      "TestFindingIncidents/OR-J06-S15/the-bell-counts-findings-not-records-and-no-informational-one"
+    ],
+    "OR-J06-S16": [
+      "TestFindingIncidents/OR-J06-S16/acknowledge-and-snooze-hold-an-episode-and-a-new-one-needs-its-own"
+    ],
     "OR-J06-S30": [
       "TestPSPControls/OR-J06-S30/a-declared-stripe-psp-registers-its-webhook-endpoint"
     ],
@@ -1259,7 +1277,7 @@
       "TestFindingAlerts/OR-J06-S70/a-held-terminal-outcome-alerts-the-operator-once"
     ],
     "OR-J06-S71": [
-      "TestFindingAlerts/OR-J06-S71/distinct-repairs-of-one-transaction-alert-separately"
+      "TestFindingAlerts/OR-J06-S71/repairs-of-one-cause-are-one-finding-and-one-alert"
     ],
     "OR-J14-S70": [
       "TestDueWork/OR-J14-S70/an-engine-renewal-nothing-attempted-reads-as-missed"

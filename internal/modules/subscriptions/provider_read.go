@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
 // findingImportAwaitingReads is reconcile.FindingImportAwaitingReads, closed
@@ -35,8 +36,7 @@ func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscrip
 				return err
 			}
 			if !awaits {
-				if _, err := q.ResolveFindingCause(ctx, gen.ResolveFindingCauseParams{MerchantID: merchantID, FindingType: findingImportAwaitingReads,
-					SubjectKey: "import:" + r.ImportID.String()}); err != nil {
+				if _, err := findings.Resolve(ctx, q, merchantID, findingImportAwaitingReads, nil, "import:"+r.ImportID.String()); err != nil {
 					return err
 				}
 			}

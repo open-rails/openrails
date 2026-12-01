@@ -367,13 +367,12 @@ SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'active'
   AND deleted_at IS NULL;
 
--- The breaker's per-merchant standing finding (stable identity —
--- merchant x finding_type x subject_key is UNIQUE).
+-- The breaker's per-merchant standing finding: one per (type, cause).
 -- name: GetReconciliationFindingByIdentity :one
 SELECT * FROM billing.reconciliation_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND finding_type = sqlc.arg(finding_type)
-  AND subject_key = sqlc.arg(subject_key);
+  AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text;
 
 -- Anti-credential-compromise rate ceiling: every destructive user/admin
 -- operation posts an intent before it executes, so a rolling-window count over

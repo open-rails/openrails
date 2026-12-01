@@ -47,9 +47,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -119,9 +119,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id

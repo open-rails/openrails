@@ -413,7 +413,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book ends nothing a read holds live")
 		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND subject_key = 'live_at_provider' AND (evidence->>'affected')::int = 1"))
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider' AND subject_count = 1"))
 		require.Equal(t, "moved to another site", *c.stored(t, left).Feedback)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
@@ -496,7 +496,7 @@ func TestImportBook(t *testing.T) {
 			Count          int
 		}
 		open := func() []finding {
-			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, COALESCE((evidence->>'affected')::int, (evidence->>'awaiting_read')::int, 0) FROM "+
+			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, CASE WHEN finding_type = 'import.reads.awaiting' THEN (evidence->>'awaiting_read')::int ELSE subject_count END FROM "+
 				pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
 				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review') ORDER BY finding_type", c.a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
@@ -514,11 +514,12 @@ func TestImportBook(t *testing.T) {
 		require.Eventually(t, func() bool { return slices.Equal(open(), cause) }, time.Minute, 100*time.Millisecond,
 			"the live members on the unmapped plan are one finding of that cause; the ended ones raise nothing: %v", open())
 		var listed []string
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ARRAY(SELECT jsonb_array_elements_text(evidence->'subscriptions')) FROM "+pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
-			" WHERE merchant_id = $1 AND finding_type = 'import.subscription.unreadable' AND subject_key = 'plan:monthly'", c.a.alpha.MerchantID().UUID()).Scan(&listed))
-		require.Len(t, listed, 3, "it lists whom it affects")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ARRAY(SELECT s.subject_key FROM "+pgx.Identifier{c.a.schema, "finding_subjects"}.Sanitize()+" s JOIN "+
+			pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+" f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id"+
+			" WHERE s.merchant_id = $1 AND s.finding_type = 'import.subscription.unreadable' AND f.cause_key = 'plan:monthly' AND s.cleared_at IS NULL)", c.a.alpha.MerchantID().UUID()).Scan(&listed))
+		require.Len(t, listed, 3, "its records are whom it affects")
 		for _, m := range ended {
-			require.NotContains(t, listed, onlySubscription(t, c.a.alpha, m.customer).ID.String())
+			require.NotContains(t, listed, "subscription:"+onlySubscription(t, c.a.alpha, m.customer).ID.UUID().String())
 		}
 
 		// Mapped, the plan's members are placed by their next read and the
@@ -527,7 +528,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err)
 		c.post(t, book)
 		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "the cause closes once a read places its members: %v", open())
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND notified_at IS NULL"))
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND subject_count = 0"))
 		for _, m := range unmapped {
 			require.Equal(t, "nmi-monthly", priceKeyOf(t, c, m))
 		}

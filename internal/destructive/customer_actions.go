@@ -13,9 +13,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 )
 
 // CustomerActionRateError is a temporary merchant-wide refusal, not an incident
@@ -79,7 +78,6 @@ func (l *CustomerActionLimiter) Reserve(ctx context.Context, kind Kind, key stri
 		return err
 	}
 	var refusal *CustomerActionRateError
-	var finding gen.BillingReconciliationFinding
 	err = l.db.DataPool().CommittedMerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := q.LockCustomerDestructiveReservations(ctx, mid.UUID()); err != nil {
@@ -138,7 +136,11 @@ func (l *CustomerActionLimiter) Reserve(ctx context.Context, kind Kind, key stri
 				return err
 			}
 			action := "Review the wave of customers' own card removals: a compromised route or credential, or real churn. This temporary limit clears as the rolling windows expire."
-			finding, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), FindingType: "life.customer_action_rate.exceeded", SubjectKey: "merchant", Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+			_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: "life.customer_action_rate.exceeded", SubjectKey: "merchant", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+			return err
+		}
+		// Admitted again: the wave's finding closes (its type holds a flap).
+		if _, err := findings.Clear(ctx, q, mid.UUID(), "life.customer_action_rate.exceeded", "merchant"); err != nil {
 			return err
 		}
 		return q.ReserveCustomerDestructiveAction(ctx, gen.ReserveCustomerDestructiveActionParams{MerchantID: mid.UUID(), ActionKey: key, Kind: string(kind), At: now, CustomerID: customerID})
@@ -147,10 +149,6 @@ func (l *CustomerActionLimiter) Reserve(ctx context.Context, kind Kind, key stri
 		return fmt.Errorf("reserve customer action: %w", err)
 	}
 	if refusal != nil {
-		// Staff hear of the wave once per finding episode.
-		if err := alertjob.Notify(ctx, l.db, alertjob.FindingOf(finding), l.now()); err != nil && ctx.Err() == nil {
-			l.db.Log.WarnContext(ctx, "alerting staff of a customer-action wave failed; the finding stays in the console", logx.Err(err))
-		}
 		return refusal
 	}
 	return nil

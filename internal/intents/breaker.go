@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
@@ -188,11 +189,10 @@ func (b *VolumeBreaker) check(ctx context.Context, d *db.DB, intent gen.BillingP
 	action := fmt.Sprintf(
 		"%d destructive provider intents in %s exceeded budget %d — review the cohort; approve (ack) to resume destructive execution for the merchant",
 		executed, DestructiveWindow, budget)
-	if _, uerr := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, uerr := findings.Raise(ctx, q, findings.Observation{
 		MerchantID:        intent.MerchantID,
 		FindingType:       HeldBulkFindingType,
 		SubjectKey:        heldBulkSubjectKey,
-		Severity:          "critical",
 		Status:            "requires_review",
 		RecommendedAction: &action,
 		Evidence:          evidence,

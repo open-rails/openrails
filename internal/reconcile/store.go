@@ -14,16 +14,19 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 )
 
-// FindingRecord is a persisted finding (one stable identity row).
+// FindingRecord is a persisted finding: one cause and its episode.
 type FindingRecord struct {
-	ID                uuid.UUID      `json:"id"`
-	MerchantID        uuid.UUID      `json:"tenant_id"`
-	Provider          Provider       `json:"provider,omitempty"`
-	Type              FindingType    `json:"finding_type"`
+	ID         uuid.UUID   `json:"id"`
+	MerchantID uuid.UUID   `json:"tenant_id"`
+	Provider   Provider    `json:"provider,omitempty"`
+	Type       FindingType `json:"finding_type"`
+	CauseKey   string      `json:"cause_key"`
+	// SubjectKey is the record the finding last saw.
 	SubjectKey        string         `json:"subject_key"`
 	Severity          Severity       `json:"severity"`
 	Status            FindingStatus  `json:"status"`
@@ -44,13 +47,18 @@ type FindingRecord struct {
 	Notes             string         `json:"operator_notes,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
-	// NotifiedAt/NotifiedSeverity are the operator-notification dedupe
-	// linkage: NotifiedAt nil means this open finding has not pushed a
-	// notification; NotifiedSeverity lets a FindingNotifier tell an escalation
-	// from re-observation. Cleared on every resolution.
-	NotifiedAt       *time.Time `json:"notified_at,omitempty"`
-	NotifiedSeverity string     `json:"notified_severity,omitempty"`
-	// PSPID is set on pull.* findings.
+	// SubjectCount is how many records the cause affects now; Episode and
+	// OpenedAt the current opening. NotifiedAt is when this episode
+	// alerted; AcknowledgedAt/By and SnoozedUntil a person's acknowledgement
+	// of it and snooze of it, while they hold.
+	SubjectCount   int64      `json:"subject_count"`
+	Episode        int32      `json:"episode"`
+	OpenedAt       time.Time  `json:"opened_at"`
+	NotifiedAt     *time.Time `json:"notified_at,omitempty"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
+	AcknowledgedBy string     `json:"acknowledged_by,omitempty"`
+	SnoozedUntil   *time.Time `json:"snoozed_until,omitempty"`
+	// PSPID is the PSP the cause is on, when it is on one.
 	PSPID *uuid.UUID `json:"-"`
 	// Change, Source and ApprovalRunID are a pull.* finding's proposal: what
 	// approving it applies, what raised it, and the approval run that did.
@@ -129,6 +137,7 @@ func nestedEvidence(evidence map[string]any, key string) map[string]any {
 	return nested
 }
 
+// UpsertFinding raises f, one record of its cause, in run runID.
 func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding) (FindingRecord, error) {
 	var action *string
 	if f.RecommendedAction != "" {
@@ -149,11 +158,10 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	row, err := s.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	row, err := findings.Raise(ctx, s.DB.Gen(ctx), findings.Observation{
 		MerchantID:        tid.UUID(),
 		FindingType:       string(f.Type),
 		SubjectKey:        f.SubjectKey,
-		Severity:          string(f.Severity),
 		Status:            string(f.Status),
 		RecommendedAction: action,
 		Evidence:          findingEvidence(f),
@@ -168,7 +176,7 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	})
 	if errors.Is(err, pgx.ErrNoRows) && importID == nil {
 		row, err = s.DB.Gen(ctx).GetPSPFindingByIdentity(ctx, gen.GetPSPFindingByIdentityParams{
-			MerchantID: tid.UUID(), FindingType: string(f.Type), PspID: pspID, SubjectKey: f.SubjectKey})
+			MerchantID: tid.UUID(), FindingType: string(f.Type), PspID: pspID, CauseKey: f.SubjectKey})
 	}
 	if err != nil {
 		return FindingRecord{}, err
@@ -291,18 +299,6 @@ func (s *PGStore) MarkFindingAutoFixed(ctx context.Context, id uuid.UUID, resolu
 	return err
 }
 
-func (s *PGStore) MarkFindingNotified(ctx context.Context, id uuid.UUID, at time.Time, severity Severity) error {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
-	}
-	_, err := s.DB.Gen(ctx).MarkReconciliationFindingNotified(ctx, gen.MarkReconciliationFindingNotifiedParams{
-		MerchantID: scopeMerchantID.UUID(),
-		ID:         id, NotifiedAt: at, Severity: string(severity),
-	})
-	return err
-}
-
 func (s *PGStore) GetFinding(ctx context.Context, id uuid.UUID) (FindingRecord, error) {
 	row, err := s.DB.Gen(ctx).GetReconciliationFinding(ctx, id)
 	if err != nil {
@@ -342,14 +338,37 @@ var (
 )
 
 // QueueFilter narrows the operator work list. Empty Status = open findings
-// only (reconcile_required | requires_review).
+// only (reconcile_required | requires_review). Class selects the types
+// listed: issues unless Type names some; Type is one type or a prefix ending
+// in "*".
 type QueueFilter struct {
 	// IDs, when not nil, reads those findings instead, in one page.
-	IDs      []uuid.UUID
-	Severity string
-	Type     string
-	Status   string
-	Page     billing.PageRequest
+	IDs            []uuid.UUID
+	Class          findings.Class
+	Severity       string
+	Type           string
+	Status         string
+	PSPID          *uuid.UUID
+	IncludeSnoozed bool
+	Page           billing.PageRequest
+}
+
+// queueTypes are the finding types a filter lists.
+func (f QueueFilter) queueTypes() []string {
+	var out []string
+	for _, spec := range findings.Specs() {
+		switch {
+		case f.Class != "" && spec.Class != f.Class:
+		case f.Class == "" && f.Type == "" && spec.Class != findings.ClassIssue:
+		case f.Type == "":
+			out = append(out, spec.Type)
+		default:
+			if prefix, ok := strings.CutSuffix(f.Type, "*"); ok && strings.HasPrefix(spec.Type, prefix) || spec.Type == f.Type {
+				out = append(out, spec.Type)
+			}
+		}
+	}
+	return out
 }
 
 // ListQueueFindings pages the operator work list: most severe first, then
@@ -379,7 +398,8 @@ func (s *PGStore) ListQueueFindings(ctx context.Context, filter QueueFilter) (bi
 	if err != nil {
 		return billing.ListPage[FindingRecord]{}, err
 	}
-	params := gen.AdminListReconciliationFindingsParams{MerchantID: tid.UUID(), RowLimit: pagination.Fetch(limit)}
+	params := gen.ListFindingQueueParams{MerchantID: tid.UUID(), FindingTypes: filter.queueTypes(), PspID: filter.PSPID,
+		IncludeSnoozed: filter.IncludeSnoozed, Now: s.now(), RowLimit: pagination.Fetch(limit)}
 	if present {
 		params.AfterRank, params.AfterAt, params.AfterID = &after.Rank, &after.At, &after.ID
 	}
@@ -389,12 +409,7 @@ func (s *PGStore) ListQueueFindings(ctx context.Context, filter QueueFilter) (bi
 	if filter.Severity != "" {
 		params.Severity = &filter.Severity
 	}
-	if prefix, ok := strings.CutSuffix(filter.Type, "*"); ok {
-		params.TypePrefix = &prefix
-	} else if filter.Type != "" {
-		params.FindingType = &filter.Type
-	}
-	rows, err := s.DB.Gen(ctx).AdminListReconciliationFindings(ctx, params)
+	rows, err := s.DB.Gen(ctx).ListFindingQueue(ctx, params)
 	if err != nil {
 		return billing.ListPage[FindingRecord]{}, err
 	}
@@ -405,6 +420,116 @@ func (s *PGStore) ListQueueFindings(ctx context.Context, filter QueueFilter) (bi
 	return pagination.Cut(out, limit, func(f FindingRecord) any {
 		return queuePosition{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
 	}), nil
+}
+
+func (s *PGStore) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Clock is the store's now.
+func (s *PGStore) Clock() time.Time { return s.now() }
+
+// FindingSubjectEvidence is the evidence of one open record of a finding.
+func (s *PGStore) FindingSubjectEvidence(ctx context.Context, id uuid.UUID, subject string) (map[string]any, error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.DB.Gen(ctx).GetOpenFindingSubject(ctx, gen.GetOpenFindingSubjectParams{MerchantID: tid.UUID(), FindingID: id, SubjectKey: subject})
+	if err != nil {
+		return nil, err
+	}
+	return unmarshalEvidence(row.Evidence), nil
+}
+
+// ClearFindingSubject clears one record of a finding; the finding closes
+// with its last.
+func (s *PGStore) ClearFindingSubject(ctx context.Context, f FindingRecord, subject string) error {
+	_, err := findings.Clear(ctx, s.DB.Gen(ctx), f.MerchantID, string(f.Type), subject)
+	return err
+}
+
+// FindingSubject is one record a finding's cause affects.
+type FindingSubject struct {
+	SubjectKey string
+	Evidence   map[string]any
+	LastSeenAt time.Time
+	ClearedAt  *time.Time
+	CreatedAt  time.Time
+}
+
+// ListFindingSubjects pages the records a finding's cause affects, the open
+// ones unless includeCleared, in key order.
+func (s *PGStore) ListFindingSubjects(ctx context.Context, id uuid.UUID, includeCleared bool, page billing.PageRequest) (billing.ListPage[FindingSubject], error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return billing.ListPage[FindingSubject]{}, err
+	}
+	limit, err := pagination.Limit(page)
+	if err != nil {
+		return billing.ListPage[FindingSubject]{}, err
+	}
+	var after string
+	if _, err := pagination.Decode(page.Cursor, &after); err != nil {
+		return billing.ListPage[FindingSubject]{}, err
+	}
+	rows, err := s.DB.Gen(ctx).ListFindingSubjects(ctx, gen.ListFindingSubjectsParams{MerchantID: tid.UUID(), FindingID: id,
+		IncludeCleared: includeCleared, After: after, RowLimit: pagination.Fetch(limit)})
+	if err != nil {
+		return billing.ListPage[FindingSubject]{}, err
+	}
+	out := make([]FindingSubject, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, FindingSubject{SubjectKey: row.SubjectKey, Evidence: unmarshalEvidence(row.Evidence),
+			LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt, CreatedAt: row.CreatedAt})
+	}
+	return pagination.Cut(out, limit, func(f FindingSubject) any { return f.SubjectKey }), nil
+}
+
+// FindingsNeedingAttention counts what the bell counts: open issues that need
+// a person, unacknowledged and not snoozed; urgent are critical or high.
+func (s *PGStore) FindingsNeedingAttention(ctx context.Context) (total, urgent int64, err error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	row, err := s.DB.Gen(ctx).CountFindingsNeedingAttention(ctx, gen.CountFindingsNeedingAttentionParams{
+		MerchantID: tid.UUID(), FindingTypes: findings.TypesOf(findings.ClassIssue), Now: s.now()})
+	return row.Total, row.Urgent, err
+}
+
+// AcknowledgeFindings acknowledges the current episode of the open findings
+// named: they leave the bell and alert no more this episode.
+func (s *PGStore) AcknowledgeFindings(ctx context.Context, ids []uuid.UUID, actor string) ([]FindingRecord, error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Gen(ctx).AcknowledgeFindings(ctx, gen.AcknowledgeFindingsParams{Now: s.now(), Actor: actor, MerchantID: tid.UUID(), Ids: ids})
+	return recordsOf(rows), err
+}
+
+// SnoozeFindings snoozes the current episode of the open findings named until
+// a time (nil wakes them): hidden until then, unless one grows graver or
+// opens again.
+func (s *PGStore) SnoozeFindings(ctx context.Context, ids []uuid.UUID, until *time.Time, actor string) ([]FindingRecord, error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Gen(ctx).SnoozeFindings(ctx, gen.SnoozeFindingsParams{Until: until, Actor: actor, Now: s.now(), MerchantID: tid.UUID(), Ids: ids})
+	return recordsOf(rows), err
+}
+
+func recordsOf(rows []gen.BillingReconciliationFinding) []FindingRecord {
+	out := make([]FindingRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, FindingRecordFromRow(row))
+	}
+	return out
 }
 
 // queuePosition is the findings queue's keyset: severity rank, then age.
@@ -427,12 +552,15 @@ func severityRank(s Severity) int32 {
 	return 3
 }
 
-// RaisedFinding is a finding raised outside a run: it needs a person.
+// RaisedFinding is one record of a cause, raised outside a run: it needs a
+// person. CauseKey names the cause when its type's is a named one.
 type RaisedFinding struct {
 	Type       FindingType
+	CauseKey   string
 	SubjectKey string
 	// PSPID names the PSP the finding is about, when it is about one.
-	PSPID             *uuid.UUID
+	PSPID *uuid.UUID
+	// Severity escalates the record above its type's severity.
 	Severity          Severity
 	RecommendedAction string
 	Evidence          map[string]any
@@ -448,8 +576,8 @@ func (s *PGStore) RaiseFinding(ctx context.Context, f RaisedFinding) (FindingRec
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	row, err := s.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
-		MerchantID: tid.UUID(), FindingType: string(f.Type), SubjectKey: f.SubjectKey, Severity: string(f.Severity),
+	row, err := findings.Raise(ctx, s.DB.Gen(ctx), findings.Observation{
+		MerchantID: tid.UUID(), FindingType: string(f.Type), CauseKey: f.CauseKey, SubjectKey: f.SubjectKey, Severity: string(f.Severity),
 		Status: string(FindingStatusRequiresReview), RecommendedAction: action, Evidence: marshalEvidence(f.Evidence), PspID: f.PSPID,
 	})
 	if err != nil {
@@ -458,15 +586,15 @@ func (s *PGStore) RaiseFinding(ctx context.Context, f RaisedFinding) (FindingRec
 	return FindingRecordFromRow(row), nil
 }
 
-// ResolveRaisedFinding closes an open finding whose subject recovered.
+// ResolveRaisedFinding clears a record that recovered; its finding closes
+// with its last record.
 func (s *PGStore) ResolveRaisedFinding(ctx context.Context, findingType FindingType, subjectKey string) error {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return s.DB.Gen(ctx).AutoResolveFindingBySubject(ctx, gen.AutoResolveFindingBySubjectParams{
-		MerchantID: tid.UUID(), FindingType: string(findingType), SubjectKey: subjectKey,
-	})
+	_, err = findings.Clear(ctx, s.DB.Gen(ctx), tid.UUID(), string(findingType), subjectKey)
+	return err
 }
 
 // ResolveFindingFixed marks an OPEN finding fixed/admin_fixed with operator
@@ -482,21 +610,6 @@ func (s *PGStore) ResolveFindingFixed(ctx context.Context, id uuid.UUID, notes, 
 		OperatorNotes:      notesPtr,
 		ResolvedBy:         &resolvedBy,
 		ResolutionEvidence: marshalEvidence(resolutionEvidence),
-	})
-	return n > 0, err
-}
-
-// IgnoreFindingWithActor marks an OPEN finding ignored with attribution —
-// permanent silence for the subject (upserts keep ignored identities ignored).
-func (s *PGStore) IgnoreFindingWithActor(ctx context.Context, id uuid.UUID, notes, resolvedBy string) (bool, error) {
-	var notesPtr *string
-	if notes != "" {
-		notesPtr = &notes
-	}
-	n, err := s.DB.Gen(ctx).AdminIgnoreReconciliationFinding(ctx, gen.AdminIgnoreReconciliationFindingParams{
-		ID:            id,
-		OperatorNotes: notesPtr,
-		ResolvedBy:    &resolvedBy,
 	})
 	return n > 0, err
 }
@@ -523,7 +636,8 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 		MerchantID:     row.MerchantID,
 		Provider:       Provider(provider),
 		Type:           FindingType(row.FindingType),
-		SubjectKey:     row.SubjectKey,
+		CauseKey:       row.CauseKey,
+		SubjectKey:     derefString(row.LastSubjectKey),
 		Severity:       Severity(row.Severity),
 		Status:         FindingStatus(row.Status),
 		RequiresReview: requiresReview,
@@ -539,7 +653,9 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 		ResolvedAt:     row.ResolvedAt,
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
-		NotifiedAt:     row.NotifiedAt,
+		SubjectCount:   int64(row.SubjectCount),
+		Episode:        row.Episode,
+		OpenedAt:       row.OpenedAt,
 		ApprovalRunID:  row.ApprovalRunID,
 		ImportID:       row.ImportID,
 
@@ -557,8 +673,17 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 	if row.OperatorNotes != nil {
 		rec.Notes = *row.OperatorNotes
 	}
-	if row.NotifiedSeverity != nil {
-		rec.NotifiedSeverity = *row.NotifiedSeverity
+	if row.NotifiedEpisode != nil && *row.NotifiedEpisode == row.Episode {
+		rec.NotifiedAt = row.NotifiedAt
+	}
+	if findings.Acknowledged(row) {
+		rec.AcknowledgedAt = row.AcknowledgedAt
+		if row.AcknowledgedBy != nil {
+			rec.AcknowledgedBy = *row.AcknowledgedBy
+		}
+	}
+	if findings.Snoozed(row, time.Now()) {
+		rec.SnoozedUntil = row.SnoozedUntil
 	}
 	if row.Source != nil {
 		rec.Source = *row.Source
@@ -570,4 +695,11 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 		rec.Change = change
 	}
 	return rec
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

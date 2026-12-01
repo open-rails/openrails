@@ -14,22 +14,12 @@ import {
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
-  type MetricsCell,
   type MetricsPage,
   type QueryMetricsParams,
-  type MetricsResult,
 } from "#orck/admin/lib/api/metrics"
 import { createMetricsBatcher } from "#orck/admin/lib/metrics-batch"
 
 import type { FindingsGauges } from "#orck/admin/lib/api/types"
-
-// metricsRow reads a query without a group-by: its one row, by column name.
-function metricsRow(result: MetricsResult): Record<string, MetricsCell> {
-  const row = result.rows[0] ?? []
-  return Object.fromEntries(
-    result.columns.map((column, i) => [column.name, row[i] ?? null])
-  )
-}
 
 // Complete collections are explicit: selectors need every eligible record,
 // while catalog screens fetch only their visible page.
@@ -97,6 +87,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomerProductAccess,
     listCustomers,
     listFindings,
+    listFindingSubjects,
+    getFindingSummary,
     listDestructiveHolds,
     getForecast,
     listPendingActions,
@@ -482,12 +474,28 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(key),
         meta: { errorAction: "Load usage meter" },
       }),
-    findings: (enabled = true) =>
+    // findings pages the open findings of a class, one per cause.
+    findings: (
+      filters: { class: "issue" | "info"; include_snoozed: boolean },
+      page: { limit: number; cursor?: string },
+      enabled = true
+    ) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "findings", { limit: 100 }],
-        queryFn: ({ signal }) => listFindings({}, 100, signal),
+        queryKey: [...queryKeys.ops(), "findings", { ...filters, ...page }],
+        queryFn: ({ signal }) =>
+          listFindings(filters, page.limit, signal, page.cursor || undefined),
+        placeholderData: keepPreviousData,
         enabled,
         meta: { errorAction: "Load findings" },
+      }),
+    // findingSubjects pages the records one finding's cause affects.
+    findingSubjects: (id: string, page: { limit: number; cursor?: string }) =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "findings", id, "subjects", page],
+        queryFn: ({ signal }) =>
+          listFindingSubjects(id, page.limit, page.cursor || undefined, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load affected records" },
       }),
     destructiveHolds: (enabled = true) =>
       queryOptions({
@@ -653,9 +661,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listDisputePrograms(at, signal),
         meta: { errorAction: "Load dispute programs" },
       }),
-    // The bell lists the open findings that need a person and counts them.
-    // Nothing polls them: the bell reads them when it opens, on return to the
-    // page and on navigation, and resolving a finding invalidates them.
+    // The bell lists the open issues that need a person and counts them, one
+    // per cause, without acknowledged or snoozed ones. Nothing polls them: the
+    // bell reads them when it opens, on return to the page and on navigation,
+    // and resolving, acknowledging or snoozing a finding invalidates them.
     notifications: (enabled: boolean) =>
       queryOptions({
         queryKey: queryKeys.notifications(),
@@ -667,18 +676,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.notifications(), "count"],
         queryFn: async ({ signal }) =>
-          Number(
-            metricsRow(
-              await metricsQuery(
-                {
-                  measures: ["open_findings"],
-                  range: { last: "1d" },
-                  filters: { finding_status: ["requires_review"] },
-                },
-                signal
-              )
-            ).open_findings ?? 0
-          ),
+          (await getFindingSummary(signal)).needs_attention,
         retry: false,
       }),
   }

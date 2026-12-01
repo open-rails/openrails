@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/credits"
@@ -649,9 +650,9 @@ func unbookedLot(ctx context.Context, q *gen.Queries, g gen.BillingCreditGrant, 
 		return err
 	}
 	action := "The general ledger never booked this credit lot: its reversals withdraw its units, and their money is booked against the payment. Book the lot's price (see books.credit.unapplied) to settle its deferred revenue."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: g.MerchantID, FindingType: UnbookedCreditFindingType, SubjectKey: "credit_grant:" + g.ID.String(),
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("raise %s: %w", UnbookedCreditFindingType, err)

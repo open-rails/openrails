@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -455,7 +456,7 @@ func noteHistory(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID,
 	if err != nil {
 		return err
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID, FindingType: kind, SubjectKey: subject,
-		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: raw})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: kind, SubjectKey: subject,
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: raw})
 	return err
 }

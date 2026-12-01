@@ -1309,12 +1309,46 @@ func (c *Client) SetDashboard(ctx context.Context, params billing.SetDashboardPa
 	return &out, nil
 }
 
-// ListFindings pages the findings queue: open findings unless params.Status
-// names another, most severe first, then oldest. params.Type is one finding
-// type or a prefix ending in ".*" ("pull.*" lists the pull's proposals).
+// ListFindings pages the findings queue, one finding per cause: open findings
+// unless params.Status names another, issues unless params.Class or
+// params.Type names others, snoozed ones only with params.IncludeSnoozed;
+// most severe first, then oldest. params.Type is one finding type or a prefix
+// ending in ".*" ("pull.*" lists the proposals).
 func (c *Client) ListFindings(ctx context.Context, params billing.FindingListParams) (*billing.ListPage[billing.Finding], error) {
 	var out billing.ListPage[billing.Finding]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/findings", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetFindingSummary counts what the bell shows: open issues that need a
+// person, neither acknowledged nor snoozed.
+func (c *Client) GetFindingSummary(ctx context.Context) (*billing.FindingSummary, error) {
+	var out billing.FindingSummary
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/findings/summary"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AcknowledgeFindings acknowledges the current episode of 1 to 100 open
+// findings, every record of each: they leave the bell and alert no more until
+// one opens again.
+func (c *Client) AcknowledgeFindings(ctx context.Context, params billing.AcknowledgeFindingsParams) (*billing.FindingResults, error) {
+	var out billing.FindingResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/acknowledge", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SnoozeFindings hides the current episode of 1 to 100 open findings from the
+// bell and the queue until params.Until (null wakes them), unless one grows
+// graver or opens again; an alert not yet sent waits for the end.
+func (c *Client) SnoozeFindings(ctx context.Context, params billing.SnoozeFindingsParams) (*billing.FindingResults, error) {
+	var out billing.FindingResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/snooze", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1324,6 +1358,16 @@ func (c *Client) ListFindings(ctx context.Context, params billing.FindingListPar
 func (c *Client) GetFinding(ctx context.Context, id billing.FindingID) (*billing.Finding, error) {
 	var out billing.Finding
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/findings/{id}", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListFindingSubjects pages the records a finding's cause affects, the open
+// ones unless params.IncludeCleared, in key order.
+func (c *Client) ListFindingSubjects(ctx context.Context, id billing.FindingID, params billing.FindingSubjectListParams) (*billing.ListPage[billing.FindingSubject], error) {
+	var out billing.ListPage[billing.FindingSubject]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/findings/{id}/subjects", args: []string{id.String()}, query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1343,9 +1387,11 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 	return &out, nil
 }
 
-// ResolveFinding approves (runs the recommendation) or ignores one open
-// finding. Approving a refund, cancellation or product-access recommendation
-// also needs what that action's own route needs: merchant:customer:manage.
+// ResolveFinding approves the recommendation of one open finding, or of one
+// of its records (params.SubjectKey), or resolves the finding's episode: a
+// person handled its cause. Approving a refund, cancellation or product-access
+// recommendation also needs what that action's own route needs:
+// merchant:customer:manage.
 func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error) {
 	var out billing.FindingResolution
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/{id}/resolve", args: []string{id.String()}, body: params}, &out); err != nil {

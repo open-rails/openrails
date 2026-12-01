@@ -53,9 +53,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -920,13 +919,10 @@ func (s *PriceMigrationService) StopWalk(ctx context.Context, args PriceMigratio
 			return err
 		}
 		remedy := "A price migration stopped reaching its subscribers after its page failed every attempt; those it had not reached keep their price. Fix the cause, then migrate them again."
-		row, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
-			SubjectKey: public, Severity: "high", Status: "requires_review", RecommendedAction: &remedy, Evidence: evidence})
+		_, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
+			SubjectKey: public, Status: "requires_review", RecommendedAction: &remedy, Evidence: evidence})
 		if err != nil {
 			return err
-		}
-		if err := alertjob.Notify(ctx, d, alertjob.FindingOf(row), s.now()); err != nil && ctx.Err() == nil {
-			s.Log.WarnContext(ctx, "alerting the operator of a stopped price migration failed; the finding stays in the console", logx.Err(err), "price_migration_id", m.ID)
 		}
 		return nil
 	})

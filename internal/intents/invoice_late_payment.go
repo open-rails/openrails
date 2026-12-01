@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -62,9 +63,9 @@ func RefundLateInvoicePayment(ctx context.Context, d *db.DB, payment *models.Pay
 	if err != nil {
 		return err
 	}
-	_, err = d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
 		MerchantID: mid.UUID(), FindingType: InvoiceLatePaymentFindingType, SubjectKey: payment.ID.String(),
-		Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	return err
 }

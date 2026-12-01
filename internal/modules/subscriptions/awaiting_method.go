@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 )
 
 // DueEnd is an end the due pass decides on a subscription whose wait is over.
@@ -114,13 +112,10 @@ func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d 
 	if err != nil {
 		return err
 	}
-	row, err := d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	if err != nil {
 		return fmt.Errorf("record held terminal outcome for %s: %w", sub.ID, err)
-	}
-	if err := alertjob.Notify(ctx, d, alertjob.FindingOf(row), now); err != nil && ctx.Err() == nil {
-		s.Log.WarnContext(ctx, "alerting the operator of a held terminal outcome failed; the finding stays in the console", logx.Err(err), "subscription_id", sub.ID)
 	}
 	return nil
 }

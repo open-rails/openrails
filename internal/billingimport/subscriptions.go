@@ -290,7 +290,7 @@ func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.Billing
 	o.state, o.pendingEnd = stateConflict, string(pending)
 	l.skipped(o)
 	l.reads = append(l.reads, sub.ID)
-	l.conflicts = append(l.conflicts, f.psp)
+	l.conflicts = append(l.conflicts, importConflict{psp: f.psp, subscription: sub.ID})
 	return nil
 }
 

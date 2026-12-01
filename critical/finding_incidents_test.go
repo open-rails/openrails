@@ -1,0 +1,292 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/merchant"
+	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/stripemock"
+)
+
+// A finding is one cause: the records it affects are listed behind it, the
+// bell counts findings, and an episode alerts once.
+func TestFindingIncidents(t *testing.T) {
+	t.Run("OR-J06-S11/one-unmapped-price-with-many-subscriptions-is-one-finding-and-one-alert", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_gold", "Gold")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		start := tw.clock.Now().Add(-time.Hour)
+		var subs []string
+		for _, user := range []struct{ id, email string }{{tw.alice.ID, tw.alice.Email}, {tw.bob.ID, tw.bob.Email}} {
+			customer := tw.stripe.AddCustomer(user.email, "Member", nil)
+			for range 2 {
+				sub := tw.stripe.AddSubscription(customer, "pm_"+user.id, "price_gold", 1500, start, start.AddDate(0, 1, 0))
+				tw.stripe.TagSubscription(sub, "user_id", user.id, start)
+				subs = append(subs, sub)
+			}
+		}
+		for _, sub := range subs {
+			tw.invoicePaid(t, sub)
+		}
+		completedOnce(t, tw.fleet, kindConverge)
+
+		page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "catalog.price.unmapped"})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1, "one finding for the one unmapped price")
+		finding := page.Items[0]
+		require.Equal(t, "price_gold", finding.CauseKey)
+		records := findingRecords(t, tw.alpha, finding.ID)
+		for _, sub := range subs {
+			require.Contains(t, records, sub, "each parked subscription is a record of the price's finding")
+		}
+		unattributed, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.subscription.unattributed"})
+		require.NoError(t, err)
+		require.Empty(t, unattributed.Items, "the unmapped price is the one cause")
+
+		database := incidentDB(t, tw.world)
+		sweepAlerts(t, tw.world, database)
+		sweepAlerts(t, tw.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, tw.fleet, finding.ID), "one alert for the cause, however many subscriptions it parks")
+	})
+
+	t.Run("OR-J06-S12/an-ended-subscription-raises-nothing-and-leaves-its-finding", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_gold", "Gold")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		start := tw.clock.Now().Add(-time.Hour)
+		customer := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
+		live := tw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
+		tw.stripe.TagSubscription(live, "user_id", tw.alice.ID, start)
+		ended := tw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
+		tw.stripe.TagSubscription(ended, "user_id", tw.alice.ID, start)
+		tw.invoicePaid(t, live)
+		tw.invoicePaid(t, ended)
+		completedOnce(t, tw.fleet, kindConverge)
+		finding := tw.findings(t, "catalog.price.unmapped")["price_gold"]
+		require.Contains(t, findingRecords(t, tw.alpha, finding.ID), ended)
+
+		tw.send(t, "customer.subscription.deleted", tw.stripe.EndSubscription(ended, "cancellation_requested"))
+		completedOnce(t, tw.fleet, kindConverge)
+		records := findingRecords(t, tw.alpha, finding.ID)
+		require.NotContains(t, records, ended, "an ended subscription leaves its cause's finding")
+		require.Contains(t, records, live)
+		for _, kind := range []string{"catalog.price.unmapped", "life.subscription.unattributed"} {
+			page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
+			require.NoError(t, err)
+			for _, f := range page.Items {
+				require.NotContains(t, findingRecords(t, tw.alpha, f.ID), ended, "an ended subscription raises nothing")
+			}
+		}
+	})
+
+	t.Run("OR-J06-S13/a-reopened-finding-alerts-again", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		subscription := uuid.NewString()
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
+		id := onlyFinding(t, a.world, "life.due_pass.refused").ID
+		sweepAlerts(t, a.world, database)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, jobsAlerting(t, a.world, database, id))
+
+		clearRecord(t, a.world, database, "life.due_pass.refused", subscription)
+		closed, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.NotNil(t, closed.ResolvedAt, "its last record cleared: the finding closed")
+
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
+		reopened, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, reopened.Episode, "seen again, it opens a new episode")
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 2, jobsAlerting(t, a.world, database, id), "a reopened finding alerts again")
+	})
+
+	t.Run("OR-J06-S14/a-flapping-threshold-does-not-re-email", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		subject := "psp:psp_" + uuid.NewString() + ":owner:engine"
+		raise(t, a.world, database, findings.Observation{FindingType: "life.payments.system_errors", SubjectKey: subject})
+		id := onlyFinding(t, a.world, "life.payments.system_errors").ID
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, jobsAlerting(t, a.world, database, id))
+		for range 3 {
+			clearRecord(t, a.world, database, "life.payments.system_errors", subject)
+			raise(t, a.world, database, findings.Observation{FindingType: "life.payments.system_errors", SubjectKey: subject})
+			sweepAlerts(t, a.world, database)
+		}
+		flapped, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.EqualValues(t, 4, flapped.Episode)
+		require.Equal(t, 1, jobsAlerting(t, a.world, database, id), "a threshold crossing back and forth within a day alerts once")
+	})
+
+	t.Run("OR-J06-S15/the-bell-counts-findings-not-records-and-no-informational-one", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		for range 5 {
+			raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: uuid.NewString()})
+		}
+		raise(t, a.world, database, findings.Observation{FindingType: "books.account.opened_late", SubjectKey: "receivable/USD"})
+		summary, err := a.alpha.GetFindingSummary(t.Context())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, summary.NeedsAttention, "five records of one cause are one issue; an informational finding is none")
+		issues, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{})
+		require.NoError(t, err)
+		require.Len(t, issues.Items, 1)
+		require.EqualValues(t, 5, issues.Items[0].SubjectCount)
+		require.Equal(t, billing.FindingClassIssue, issues.Items[0].Class)
+		records, err := a.alpha.ListFindingSubjects(t.Context(), issues.Items[0].ID, billing.FindingSubjectListParams{PageRequest: billing.PageRequest{Limit: 2}})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 2)
+		require.NotEmpty(t, records.Next, "the records page")
+		info, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Class: billing.FindingClassInfo})
+		require.NoError(t, err)
+		require.Len(t, info.Items, 1)
+		require.Equal(t, "books.account.opened_late", info.Items[0].Type)
+	})
+
+	t.Run("OR-J06-S16/acknowledge-and-snooze-hold-an-episode-and-a-new-one-needs-its-own", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		subscription := uuid.NewString()
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
+		id := onlyFinding(t, a.world, "life.due_pass.refused").ID
+		acknowledged, err := a.alpha.AcknowledgeFindings(t.Context(), billing.AcknowledgeFindingsParams{IDs: []billing.FindingID{id}})
+		require.NoError(t, err)
+		require.Len(t, acknowledged.Findings, 1)
+		require.NotNil(t, acknowledged.Findings[0].AcknowledgedAt)
+		needing(t, a.world, 0, "an acknowledged episode leaves the bell")
+		sweepAlerts(t, a.world, database)
+		require.Zero(t, jobsAlerting(t, a.world, database, id), "and is not alerted")
+
+		clearRecord(t, a.world, database, "life.due_pass.refused", subscription)
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
+		needing(t, a.world, 1, "a new episode needs its own acknowledgement")
+
+		until := a.clock.Now().Add(time.Hour)
+		snoozed, err := a.alpha.SnoozeFindings(t.Context(), billing.SnoozeFindingsParams{IDs: []billing.FindingID{id}, Until: &until})
+		require.NoError(t, err)
+		require.Len(t, snoozed.Findings, 1)
+		needing(t, a.world, 0, "a snoozed episode leaves the bell")
+		hidden, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{})
+		require.NoError(t, err)
+		require.Empty(t, hidden.Items, "and the queue")
+		shown, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{IncludeSnoozed: true})
+		require.NoError(t, err)
+		require.Len(t, shown.Items, 1)
+		sweepAlerts(t, a.world, database)
+		require.Zero(t, jobsAlerting(t, a.world, database, id), "its alert waits for the snooze's end")
+	})
+}
+
+// incidentDB is a handle on w's database that queues jobs, as the sweep does.
+func incidentDB(t *testing.T, w *world) *db.DB {
+	t.Helper()
+	database, err := producerDB(w.pool, w.schema)
+	require.NoError(t, err)
+	return database
+}
+
+// raise records o on alpha's finding of its cause.
+func raise(t *testing.T, w *world, database *db.DB, o findings.Observation) {
+	t.Helper()
+	o.MerchantID = w.alpha.MerchantID().UUID()
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+		_, err := findings.Raise(ctx, database.Gen(ctx), o)
+		return err
+	}))
+}
+
+// clearRecord clears alpha's record subject of findingType.
+func clearRecord(t *testing.T, w *world, database *db.DB, findingType, subject string) {
+	t.Helper()
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+		_, err := findings.Clear(ctx, database.Gen(ctx), w.alpha.MerchantID().UUID(), findingType, subject)
+		return err
+	}))
+}
+
+func onlyFinding(t *testing.T, w *world, findingType string) billing.Finding {
+	t.Helper()
+	page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingType})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	return page.Items[0]
+}
+
+// sweepAlerts sends the alerts due, as the sweep does after its digest window.
+func sweepAlerts(t *testing.T, w *world, database *db.DB) {
+	t.Helper()
+	require.NoError(t, riverjobs.SweepFindingAlerts(t.Context(), database, time.Nanosecond, w.clock.Now()))
+}
+
+func needing(t *testing.T, w *world, n int64, why string) {
+	t.Helper()
+	summary, err := w.alpha.GetFindingSummary(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, n, summary.NeedsAttention, why)
+}
+
+// findingRecords are the keys of a finding's open records.
+func findingRecords(t *testing.T, client interface {
+	ListFindingSubjects(context.Context, billing.FindingID, billing.FindingSubjectListParams) (*billing.ListPage[billing.FindingSubject], error)
+}, id billing.FindingID) []string {
+	t.Helper()
+	page, err := client.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{PageRequest: billing.PageRequest{Limit: 100}})
+	require.NoError(t, err)
+	out := make([]string, 0, len(page.Items))
+	for _, record := range page.Items {
+		out = append(out, record.SubjectKey)
+	}
+	return out
+}
+
+// fleetFindingAlerts counts the operator alerts queued for a finding on fleet.
+func fleetFindingAlerts(t *testing.T, fleet *river.Client[pgx.Tx], id billing.FindingID) int {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").First(100))
+	require.NoError(t, err)
+	n := 0
+	for _, job := range jobs.Jobs {
+		if alertNames(job.EncodedArgs, id) {
+			n++
+		}
+	}
+	return n
+}
+
+// jobsAlerting counts the operator alerts queued for a finding, on a fleet
+// of w's that runs nothing.
+func jobsAlerting(t *testing.T, w *world, _ *db.DB, id billing.FindingID) int {
+	t.Helper()
+	return fleetFindingAlerts(t, hostFleet(t, w), id)
+}
+
+// alertNames reports whether an operator alert's fanout names the finding.
+func alertNames(args []byte, id billing.FindingID) bool {
+	var a struct {
+		Finding *struct {
+			ID uuid.UUID `json:"id"`
+		} `json:"finding"`
+		Channel json.RawMessage `json:"channel"`
+	}
+	return json.Unmarshal(args, &a) == nil && a.Finding != nil && a.Finding.ID == id.UUID() && a.Channel == nil
+}

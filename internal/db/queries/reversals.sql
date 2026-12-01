@@ -113,9 +113,10 @@ WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = sqlc.arg(c
   AND t.book = 'general' AND t.operation = 'purchased_credit_refund' AND t.source_id = sqlc.arg(reversal_id)::text;
 
 -- name: ResolveVanishedBooksFindings :execrows
--- A posting finding whose subject the audit no longer reports closes.
-UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
+-- A posting finding's record the audit no longer reports clears; the finding
+-- closes with its last.
+UPDATE billing.finding_subjects
+SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND status IN ('reconcile_required', 'requires_review')
+  AND cleared_at IS NULL
   AND NOT (subject_key = ANY(sqlc.arg(reported)::text[]));

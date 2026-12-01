@@ -37,6 +37,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -198,9 +199,9 @@ func (b *Books) unappliedCredit(ctx context.Context, l CreditLot, payment uuid.U
 		return err
 	}
 	action := "The payment that bought this credit lot brought less cash than its price beyond what the books had already applied of it. The lot defers only what fit; review the payment's receipt and applications."
-	_, err = b.q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, b.q, findings.Observation{
 		MerchantID: b.merchant, FindingType: UnappliedCreditFindingType, SubjectKey: "credit_grant:" + l.ID.String(),
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("books: raise %s: %w", UnappliedCreditFindingType, err)

@@ -101,6 +101,7 @@ var ownedTables = []string{
 	"psps",
 	"rebill_cycles",
 	"reconciliation_findings",
+	"finding_subjects",
 	"revenue_schedules",
 	"running_charges",
 	"scheduled_changes",

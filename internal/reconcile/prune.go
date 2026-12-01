@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -329,8 +330,8 @@ func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayme
 		return err
 	}
 	action := "The pruned payment's cash and its application remain in the general ledger; reverse them if the prune stands, or undo the prune."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
-		SubjectKey: "payment:" + p.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
+		SubjectKey: "payment:" + p.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -346,8 +347,8 @@ func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, sub
 		return err
 	}
 	action := "The pruned subscription's revenue schedules keep recognising; end its service if the prune stands, or undo the prune."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid, FindingType: "books.subscription.pruned",
-		SubjectKey: "subscription:" + subID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: "books.subscription.pruned",
+		SubjectKey: "subscription:" + subID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

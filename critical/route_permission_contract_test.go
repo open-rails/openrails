@@ -257,19 +257,19 @@ func TestRoutePermissions(t *testing.T) {
 		require.NoError(t, err)
 
 		config := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-only", billing.MerchantConfigRead, billing.MerchantConfigManage))
-		_, err = config.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "refund the later purchase"})
+		_, err = config.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
 		requireCode(t, err, billing.CodePermissionRequired)
 		after, err := a.alpha.GetFinding(t.Context(), refund)
 		require.NoError(t, err)
 		require.Equal(t, before.Status, after.Status, "a refused approval leaves the finding as it was")
 		// A resolution that touches no customer stays the configuration's.
-		_, err = config.ResolveFinding(t.Context(), ack, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "acknowledged"})
+		_, err = config.ResolveFinding(t.Context(), ack, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:acknowledge", Notes: "acknowledged"})
 		require.NoError(t, err)
 
 		// Holding customer support's manage permission too, the approval runs
 		// its action, which finds no such payment.
 		both := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-and-support", billing.MerchantConfigManage, billing.MerchantCustomerManage))
-		_, err = both.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "refund the later purchase"})
+		_, err = both.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
 		require.NotEqual(t, billing.CodePermissionRequired, refusal.Code, refusal.Error())
@@ -702,7 +702,9 @@ func TestDirectoryAuthority(t *testing.T) {
 	})
 }
 
-// raiseRecommendation opens a finding of alpha's that recommends rec.
+// raiseRecommendation records subject on alpha's duplicate-ownership finding,
+// recommending rec; the records share the one finding, each approved by its
+// subject key.
 func raiseRecommendation(t *testing.T, a *authorityWorld, subject string, rec recommend.Recommendation) billing.FindingID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)

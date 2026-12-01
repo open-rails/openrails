@@ -109,7 +109,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// A customer's convergence, queued by each mutation that changed it.
 	if err := addWorker(workers, &riverjobs.CustomerConvergeWorker{
-		DB: r.DB, Config: r.Config, Clock: clock, Alerts: r.AlertService,
+		DB: r.DB, Config: r.Config, Clock: clock,
 	}); err != nil {
 		return fmt.Errorf("add customer converge worker: %w", err)
 	}
@@ -122,9 +122,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.DisputeResponseWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute response worker: %w", err)
 	}
+	// Findings' alerts, once per episode after the digest window.
+	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
+		return fmt.Errorf("add finding alerts worker: %w", err)
+	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
-		DB: r.DB, Config: r.Config, Clock: clock, Alerts: r.AlertService,
+		DB: r.DB, Config: r.Config, Clock: clock,
 	}); err != nil {
 		return fmt.Errorf("add merchant health worker: %w", err)
 	}
@@ -154,7 +158,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		InvoiceAttemptService:        r.InvoiceAttemptService,
 		Objects:                      r.ProviderObjects,
 		Importer:                     r.PSPImporter,
-		Findings:                     r.findingNotifier(),
 		Log:                          r.Log,
 	}); err != nil {
 		return fmt.Errorf("add subscription converge worker: %w", err)
@@ -466,14 +469,6 @@ func (r *Runtime) buildRiverPeriodicJobs(cfg *river.Config) []*river.PeriodicJob
 	return jobs
 }
 
-// findingNotifier is the alert service as a finding notifier; nil when none.
-func (r *Runtime) findingNotifier() reconcile.FindingNotifier {
-	if r.AlertService == nil {
-		return nil
-	}
-	return r.AlertService
-}
-
 // refreshWorkers are the provider refresh's workers: an operator request runs
 // bounded window pulls, CCBill DataLink and reconciliation for the merchant,
 // and a paced PSP's refresh (a live CCBill account) reads a request per slot
@@ -488,7 +483,6 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 		Merchants:      r.Merchants, // per-merchant store-armed pulls
 		DeferDelete:    r.DeferredDeletes,
 		Contacts:       r.Contacts,
-		Alerts:         r.AlertService, // requires_review findings -> operator notifications
 		NMIClients:     r.NMIClients,
 		Endpoints:      r.ProviderEndpoints,
 		DataLinkPacing: r.DataLinkPacing(),

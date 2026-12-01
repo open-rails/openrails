@@ -1,8 +1,8 @@
 -- name: ListPriceMismatchSubjects :many
 -- The subjects of the merchant's open price-mismatch findings.
-SELECT subject_key::text FROM billing.reconciliation_findings
+SELECT cause_key::text FROM billing.reconciliation_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text AND resolved_at IS NULL
-ORDER BY subject_key;
+ORDER BY cause_key;
 
 -- name: ListSubscriptionTermsAgainstPrice :many
 -- The named subscriptions' stated provider terms beside their mapped price.

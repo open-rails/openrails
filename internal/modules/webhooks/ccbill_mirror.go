@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -133,11 +133,10 @@ func raiseCCBillFinding(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if err != nil {
 		return err
 	}
-	_, err = d.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
 		MerchantID:        sub.MerchantID,
 		FindingType:       findingType,
 		SubjectKey:        "subscription:" + sub.ID.String(),
-		Severity:          "medium",
 		Status:            "requires_review",
 		RecommendedAction: &action,
 		Evidence:          raw,
