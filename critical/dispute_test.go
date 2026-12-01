@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,8 +24,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -1321,7 +1318,8 @@ func absorbedRefund(t *testing.T, a *authorityWorld, dispute string) string {
 }
 
 func disputeNMIAttach(t *testing.T) {
-	a, p, sub := nmiEngineMembership(t)
+	// The host CLI timestamps revocation with its own wall clock.
+	a, p, sub := nmiEngineMembership(t, func(w *world) { w.clock.Advance(time.Since(w.clock.Now())) })
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
@@ -1384,13 +1382,19 @@ func disputeNMIAttach(t *testing.T) {
 	untouched(payment.ID, sub.ID, sub.CustomerID)
 	otherCustomer := billing.CustomerID(uuid.MustParse(a.bob.ID))
 	untouched(otherPayment, otherSubscription, otherCustomer)
-	rt := embedded.Graph(a.engine).Runtime
-	attach := func(disputeID billing.DisputeID, paymentID billing.PaymentID) error {
-		return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-			return rt.WebhookDispatcher.AttachNMIChargeback(ctx, disputeID.UUID(), paymentID.UUID(), "operator", "Identified the charge in NMI")
-		})
-	}
-	require.NoError(t, attach(dispute.ID, payment.ID))
+
+	args := []string{"disputes", "attach", "--merchant", "id:" + a.alpha.MerchantID().String(),
+		"--dispute", dispute.ID.String(), "--actor", "operator", "--reason", "Identified the charge in NMI"}
+	output, err := hostCLIResult(t, a.world, append(args, "--transaction-id", dispute.ProviderRef)...)
+	require.Error(t, err)
+	require.Contains(t, output, "no NMI sale on the dispute's PSP matches the original transaction ID")
+	output, err = hostCLIResult(t, a.world, append(args, "--transaction-id", payment.TransactionID, "--payment", payment.ID.String())...)
+	require.Error(t, err)
+	require.Contains(t, output, "specify exactly one of --payment or --transaction-id")
+	output = hostCLI(t, a.world, append(args, "--transaction-id", payment.TransactionID)...)
+	require.Contains(t, output, `"payment": "`+payment.ID.String()+`"`)
+
+	a.clock.Advance(time.Since(a.clock.Now()))
 	waitDisputeJobs(t, a)
 	linked, err := a.alpha.GetDispute(t.Context(), dispute.ID)
 	require.NoError(t, err)
@@ -1418,8 +1422,11 @@ func disputeNMIAttach(t *testing.T) {
 	require.Equal(t, finding.ID, findings.Items[0].ID)
 	require.Equal(t, "operator", *findings.Items[0].ResolvedBy)
 	require.Equal(t, "Identified the charge in NMI", *findings.Items[0].Notes)
-	require.ErrorContains(t, attach(dispute.ID, otherPayment), "already attached")
-	require.NoError(t, attach(dispute.ID, payment.ID))
+	output, err = hostCLIResult(t, a.world, append(args, "--payment", otherPayment.String())...)
+	require.Error(t, err)
+	require.Contains(t, output, "dispute is already attached")
+	output = hostCLI(t, a.world, append(args, "--payment", payment.ID.String())...)
+	require.Contains(t, output, `"reversal": "`+linked.ReversalPaymentID.String()+`"`)
 	after, err := a.alpha.GetPayment(t.Context(), payment.ID)
 	require.NoError(t, err)
 	require.Equal(t, read, after)
@@ -1460,7 +1467,11 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	before, err := a.alpha.GetPayment(t.Context(), otherPayment)
 	require.NoError(t, err)
-	require.ErrorContains(t, attach(partial.ID, otherPayment), "chargeback of 4.00 does not equal charge 10.00 USD; a partial chargeback is not booked by attach")
+	partialArgs := []string{"disputes", "attach", "--merchant", "id:" + a.alpha.MerchantID().String(), "--dispute", partial.ID.String(),
+		"--actor", "operator", "--reason", "Identified the charge in NMI", "--payment", otherPayment.String()}
+	output, err = hostCLIResult(t, a.world, partialArgs...)
+	require.Error(t, err)
+	require.Contains(t, output, "chargeback of 4.00 does not equal charge 10.00 USD; a partial chargeback is not booked by attach")
 	after, err = a.alpha.GetPayment(t.Context(), otherPayment)
 	require.NoError(t, err)
 	require.Equal(t, before, after)

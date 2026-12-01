@@ -3750,7 +3750,7 @@
     {
       "id": "OR-J46-S17",
       "journey": "J46",
-      "name": "An unmatched NMI chargeback is attached by the operator"
+      "name": "An operator can attach an unmatched NMI chargeback by its original sale transaction ID or OpenRails payment ID. The attachment books one linked reversal, ends what the charge bought, and blocks the card."
     },
     {
       "id": "OR-J46-S18",
