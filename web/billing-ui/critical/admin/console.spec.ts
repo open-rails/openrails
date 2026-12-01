@@ -87,14 +87,18 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
     "via manual"
   )
 
-  await open(page, "/ops/provider-prices")
-  await expect(page.locator('tr[data-ref="gold"]')).toHaveCount(0)
-  const silver = page.locator('tr[data-ref="silver"]')
-  await expect(silver).toContainText("10.00 USD / 30 d")
-  await silver.getByRole("button", { name: "Map to product" }).click()
+  // The unmapped plan is mapped from its product's node in the catalog.
+  await open(page, "/catalog")
+  const silver = page.locator('li[data-node="product"][data-key="silver"]')
+  await silver.getByRole("button", { name: "Map provider price" }).click()
   const map = page.getByRole("dialog")
+  const plans = map.getByLabel("Provider price")
+  await expect(plans.locator('option[value="silver"]')).toContainText(
+    "10.00 USD / 30 d"
+  )
+  await expect(plans.locator('option[value="gold"]')).toHaveCount(0)
+  await plans.selectOption("silver")
   await expect(map.getByTestId("map-terms")).toHaveText("10.00 USD / 30 d")
-  await map.getByLabel("Product").selectOption({ label: "Silver (silver)" })
   await expect(map.getByTestId("map-entitlements")).toContainText(
     "member:silver"
   )
@@ -104,7 +108,12 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   ).not.toBeChecked()
   await map.getByRole("button", { name: "Map", exact: true }).click()
   await expect(page.getByText("Price mapped")).toBeVisible()
-  await expect(silver).toHaveCount(0)
+  // Not offered, it sits with Silver's archived prices.
+  const folded = silver.locator('li[data-node="archived"]')
+  await folded.getByRole("button", { name: "Archived (1)" }).click()
+  await expect(
+    folded.locator('li[data-node="price"][data-key="nmi-silver"]')
+  ).toContainText("nmi")
 
   await page.goto(detail)
   await expect(page.locator('tr[data-ref="silver"]')).not.toContainText(
@@ -128,10 +137,17 @@ test("console-parked-signup-lands-after-mapping", async ({ page }) => {
   const fx = await fixture<{ subscription: string; finding: string }>(page)
   await open(page, `/ops?finding=${fx.finding}`)
   const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
-  await expect(
-    finding.getByRole("link", { name: "Provider prices" })
-  ).toBeVisible()
   await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
+  // Its link opens the price's Map dialog on the catalog.
+  await finding.getByRole("link", { name: "Map in catalog" }).click()
+  const linked = page.getByRole("dialog")
+  await expect(linked).toContainText("price_gold")
+  await expect(linked.getByTestId("map-terms")).toHaveText(
+    /^15\.00 usd \/ 1 mo$/i
+  )
+  await linked.getByRole("button", { name: "Cancel" }).click()
+  await expect(page).toHaveURL((url) => url.pathname === "/console/catalog")
 
   await open(page, "/ops/parked")
   const park = page.locator(`tr[data-ref="${fx.subscription}"]`)
@@ -380,16 +396,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       page.locator(`a[href*="/${kind}/"]`, { hasText: "Membership" })
     ).toHaveCount(1)
 
-  // Customer controls find the customer by name and offer its currencies.
-  await open(page, "/settings?tab=customer-controls")
-  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.who)
-  await page.getByRole("button", { name: "Search", exact: true }).click()
-  await expect(page.getByRole("combobox", { name: "Currency" })).toContainText(
-    "USD"
-  )
-  await page.getByRole("button", { name: "Look up" }).click()
-  await expect(page.getByText("Credit and trust")).toBeVisible()
-
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
     page.getByRole("button", { name: "Change payment method" })
@@ -415,7 +421,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // Ended, it takes neither a plan nor a card.
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Canceled"
+    "Ended · canceled by you"
   )
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
@@ -489,21 +495,12 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
     page.getByRole("button", { name: "Link to customer" })
   ).toHaveCount(0)
 
-  await open(page, "/ops/provider-prices", "reader")
-  await page.getByLabel("PSP").selectOption({ label: "nmi (nmi)" })
-  await expect(page.locator('tr[data-ref="gold"]')).toBeVisible()
-  await expect(
-    page.getByRole("button", { name: "Map to product" })
-  ).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
   await open(page, "/ops/parked", "reader")
   await expect(page.getByText("Nothing is parked.")).toBeVisible()
 
   // Configuration without catalog manage: Map is there, disabled, naming
   // the permission it needs.
-  await open(page, "/ops/provider-prices", "config")
-  await page.getByLabel("PSP").selectOption({ label: "nmi (nmi)" })
-  await expect(page.getByRole("note")).toContainText("merchant:catalog:manage")
+  await open(page, `/ops/imports/${fx.nmiImport}`, "config")
   const map = page
     .locator('tr[data-ref="gold"]')
     .getByRole("button", { name: "Map to product" })
@@ -512,6 +509,66 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await open(page, "/ops/imports", "config")
   await expect(
     page.getByRole("button", { name: "Pull", exact: true })
+  ).toBeVisible()
+})
+
+// The one inbox: a person holding only the pending actions' permissions
+// pages every proposed change on the server and decides it there; the
+// Proposals page is gone.
+test("console-pending-actions-decides-every-proposal", async ({ page }) => {
+  await open(page, "/ops/pending-actions")
+  const proposed = page.getByTestId("proposed-changes")
+  const rows = proposed.locator("tr[data-proposal]")
+  await expect(rows).toHaveCount(25)
+  await expect(proposed).toContainText("Showing 1–25")
+  await proposed.getByRole("button", { name: "Next page" }).click()
+  await expect(rows).toHaveCount(6)
+  await expect(proposed).toContainText("Showing 26–31")
+
+  // Narrowed to the change that ends access, it is denied with a reason.
+  await proposed
+    .getByLabel("Change", { exact: true })
+    .selectOption({ label: "End the subscription" })
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText("Ends access")
+  await rows.getByRole("button", { name: "Deny", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const deny = dialog.getByRole("button", { name: "Deny", exact: true })
+  await expect(deny).toBeDisabled()
+  await dialog.getByLabel("Reason (required)").fill("kept: the member paid us")
+  await deny.click()
+  await expect(page.getByText("Denied 1")).toBeVisible()
+  await expect(proposed).toContainText("No change is proposed.")
+
+  await open(page, "/ops/proposals")
+  await expect(
+    page.getByText("This billing page does not exist.")
+  ).toBeVisible()
+})
+
+// Connections: each payment account's link to its provider in the
+// merchant's words; Signals is gone.
+test("console-connections-say-what-holds-each-account", async ({ page }) => {
+  await open(page, "/ops/connections")
+  const row = page.locator('tr[data-connection="nmi"]')
+  await expect(row).toContainText("NMI · Gateway ID critical-gateway")
+  await expect(row.getByTestId("connection-state")).toHaveText(
+    "Credentials missing: reads and payments are held"
+  )
+  await expect(row).toContainText("Security key not set")
+  await expect(row.getByTestId("connection-webhooks")).toContainText(
+    "None received yet"
+  )
+  await expect(row.getByTestId("connection-webhooks")).toContainText(
+    "1 refused or out of step since"
+  )
+  await expect(row.getByTestId("connection-reads")).toBeVisible()
+  await expect(
+    page.getByRole("link", { name: "Signals", exact: true })
+  ).toHaveCount(0)
+  await open(page, "/ops/signals")
+  await expect(
+    page.getByText("This billing page does not exist.")
   ).toBeVisible()
 })
 
@@ -543,7 +600,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   ).toBeVisible()
   const net = page.locator('[data-widget="kpi-net-expansion"]')
   await expect(net.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion MRR"
+    "Upgrades less downgrades"
   )
   await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
   await expect(net.locator("[data-change]")).toHaveAttribute(
@@ -552,7 +609,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   )
   const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
   await expect(rate.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion rate"
+    "Growth from existing customers"
   )
   await expect(rate).toContainText("150")
   // Alice first upgraded 35 days after she first paid; nobody was new in
@@ -566,9 +623,9 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "—"
   )
   for (const [tile, says] of [
-    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion", "Its standard name: net expansion MRR."],
     ["kpi-net-expansion-rate", "not churn"],
-    ["kpi-entry-arpa", "a new customer began with"],
+    ["kpi-entry-arpa", "Its standard name: entry ARPA"],
     ["kpi-first-upgrade", "first upgrade"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
@@ -616,9 +673,38 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await page.waitForLoadState("networkidle")
   await expect(setup).toHaveCount(0)
   await open(page, "/settings?tab=psps")
-  await expect(page.locator("tbody tr", { hasText: "acct_e2e" })).toContainText(
-    "active"
+  // The row in the provider's words: its account, environment, which
+  // credentials are set, and what its configuration lets it do.
+  const row = page.locator('tr[data-psp="stripe"]')
+  await expect(row.getByTestId("psp-account")).toHaveText(
+    "Stripe · Account acct_e2e"
   )
+  await expect(row).toContainText("Test")
+  await expect(row).toContainText("Secret key: Set")
+  await expect(row).not.toContainText("_previous")
+  await expect(row.getByTestId("psp-status")).toHaveText("Active")
+  await expect(page.locator("#provider-access")).toContainText(
+    "Provider access"
+  )
+  // One Edit dialog: the account fixed, the public key editable, secrets
+  // write-only.
+  await row.getByRole("button", { name: "Edit", exact: true }).click()
+  const edit = page.getByRole("dialog")
+  await expect(edit.getByTestId("psp-identity")).toContainText("acct_e2e")
+  await expect(edit).toContainText(
+    "To use a different account, add a new PSP and archive this one."
+  )
+  await expect(edit.getByLabel("Publishable key")).toHaveValue(
+    "pk_test_critical"
+  )
+  await expect(edit.getByLabel("Secret key")).toHaveAttribute(
+    "placeholder",
+    "Leave blank to keep"
+  )
+  await expect(edit).toContainText("Saved values are never shown.")
+  await expect(
+    page.getByRole("button", { name: "Rotate", exact: true })
+  ).toHaveCount(0)
 })
 
 test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
@@ -1010,6 +1096,89 @@ test("console-member-tiles-count-each-product-apart", async ({ page }) => {
     expect(batch.page?.products).toEqual([silver.id])
 })
 
+test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
+  page,
+}) => {
+  // A renewal due on a month's last day, declined, then collected two days
+  // later: Monthly renewals counts it paid in the month it came due, as the
+  // renewal rates do, not in the month its payment went through.
+  const fx = await fixture<{
+    from: string
+    to: string
+    due: string
+    paid: string
+  }>(page)
+  await open(page, `/reports?from=${fx.from}&to=${fx.to}`)
+  const report = page.locator('[data-report="monthly-renewals"]')
+  await expect(
+    report.locator(`tr[data-month="${fx.due}"] [data-cell="renewals"]`)
+  ).toHaveText("1")
+  await expect(
+    report.locator(`tr[data-month="${fx.paid}"] [data-cell="renewals"]`)
+  ).toHaveText("0")
+})
+
+test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
+  // One rule: a preset counts back in the unit its label names, three
+  // calendar months for Last 3 months and twelve for Last 12 months.
+  await open(page, "/reports?range=3m")
+  const picker = page.getByRole("combobox", { name: "Date range" })
+  await expect(picker).toHaveText("Last 3 months")
+  await picker.click()
+  await expect(page.getByRole("option")).toHaveText([
+    "Last 7 days",
+    "Last 30 days",
+    "Last 3 months",
+    "Last 6 months",
+    "Last 12 months",
+    "Custom range",
+  ])
+})
+
+test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
+  page,
+}) => {
+  // The Explorer names measures and dimensions in words, a value in its
+  // words, and picks a product by its name, never its id.
+  const fx = await fixture<{ product: string }>(page)
+  await open(page, "/reports")
+  const measure = page.getByRole("combobox", { name: "Measure" })
+  await expect(measure).toHaveText("Net cash collected")
+  await measure.click()
+  await expect(
+    page.getByRole("option", {
+      name: "Monthly recurring revenue (MRR)",
+      exact: true,
+    })
+  ).toHaveCount(1)
+  await page.keyboard.press("Escape")
+  const where = page.getByRole("combobox", { name: "Only where" })
+  await where.click()
+  await page.getByRole("option", { name: "Cash movement", exact: true }).click()
+  await expect(
+    page.getByRole("button", { name: "dispute won", exact: true })
+  ).toBeVisible()
+  await where.click()
+  await page.getByRole("option", { name: "Product", exact: true }).click()
+  const product = page.getByRole("button", { name: fx.product, exact: true })
+  await product.click()
+  await expect(product).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
+})
+
+test("console-marks-figures-resting-on-legacy-records", async ({ page }) => {
+  // Renewals known only from what a legacy book reported, no provider read
+  // confirming them: the figures resting on them say so.
+  await open(page, "/")
+  await expect(
+    page.locator('[data-widget="kpi-first-try-rebill"] [data-reported]')
+  ).toHaveText("Legacy records")
+  await open(page, "/reports")
+  await expect(
+    page.locator('[data-report="monthly-renewals"] [data-reported]')
+  ).toHaveText("Legacy records")
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
@@ -1156,4 +1325,288 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
     .toBeGreaterThan(50)
   await expect.poll(async () => Math.round((await box()).y)).toBe(0)
   expect(Math.round((await box()).height)).toBe(400)
+})
+
+test("console-names-customers-by-username-then-email", async ({ page }) => {
+  const fx = await fixture<{
+    named: string[]
+    ids: string[]
+    subscriber: string
+  }>(page)
+  // No list shows a customer's id, whole or begun.
+  const noIds = async () => {
+    const rows = page.locator("tbody").first()
+    await expect(rows.locator("tr").first()).toBeVisible()
+    for (const id of fx.ids) await expect(rows).not.toContainText(id.slice(0, 8))
+  }
+  // The customers list names each by username, else email: the directory's
+  // and the merchant's own copy alike.
+  await open(page, "/customers")
+  for (const name of fx.named)
+    await expect(page.locator("tbody tr", { hasText: name })).toHaveCount(1)
+  await noIds()
+  // Every other list names the subscriber the same way.
+  for (const path of ["/subscriptions", "/invoices"]) {
+    await open(page, path)
+    await expect(
+      page.locator("tbody tr", { hasText: fx.subscriber })
+    ).toHaveCount(1)
+    await noIds()
+  }
+  // A customer's own page is titled by its name and shows its id apart.
+  await open(page, `/customers/${fx.ids[1]}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    fx.named[1]
+  )
+  await expect(page.getByText(fx.ids[1]).first()).toBeVisible()
+})
+
+test("console-customers-are-a-customer-book", async ({ page }) => {
+  const fx = await fixture<{
+    member: string
+    memberId: string
+    spent: string
+    carol: { id: string; username: string; email: string }
+  }>(page)
+  const rows = page.locator("tbody tr")
+  // Who, what they paid, since when: no balance, no id.
+  await open(page, "/customers?limit=25")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Username",
+    "Email",
+    "Total spent",
+    "Created",
+  ])
+  await expect(rows.filter({ hasText: fx.member })).toContainText(fx.spent)
+  // The page is kept in the URL: a customer's page and Back return to it.
+  await page.getByRole("button", { name: "Next page" }).click()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  await expect(page).toHaveURL(/cursor=/)
+  await rows.first().click()
+  await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/)
+  await page.goBack()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  // Members are the customers holding access now.
+  await page.getByRole("tab", { name: "Members" }).click()
+  await expect(page).toHaveURL(/members=true/)
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText(fx.member)
+  // A search finds a customer by its id's start or its email.
+  await page.getByRole("tab", { name: "All customers" }).click()
+  for (const term of [fx.carol.id.slice(0, 8), fx.carol.email]) {
+    await page.getByRole("textbox", { name: "Search customers" }).fill(term)
+    await page.keyboard.press("Enter")
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(fx.carol.username)
+  }
+  // A customer's page: what it paid, where its access comes from, in words.
+  await open(page, `/customers/${fx.memberId}`)
+  await expect(page.locator('[data-tile="total-spent"]')).toContainText(
+    fx.spent
+  )
+  await expect(page.getByText(/last seen/i)).toHaveCount(0)
+  const access = page.locator('[data-slot="card"]', {
+    has: page.getByText("Product access", { exact: true }),
+  })
+  await expect(access.getByText("Subscription", { exact: true })).toBeVisible()
+  await expect(access).not.toContainText("subscription")
+  // A merchant selling subscriptions alone sets no spending limits.
+  await expect(page.locator('[data-section="spending-limits"]')).toHaveCount(0)
+})
+
+test("console-subscriptions-name-product-amount-and-state", async ({
+  page,
+}) => {
+  const fx = await fixture<{ unpriced: string; quit: string; quitId: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // Each row: who, the product it grants, what it bills a month, its state.
+  await open(page, "/subscriptions")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Customer",
+    "Product",
+    "Amount",
+    "Status",
+    "Started",
+    "Period ends",
+    "Billed by",
+  ])
+  await expect(row(fx.unpriced)).toContainText("NMI membership")
+  await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
+  await expect(row(fx.unpriced)).toContainText("Unconfirmed")
+  // Its price bills $10 a week: $43.33 a month, as MRR counts it.
+  await expect(row(fx.quit)).toContainText("$43.33 USD / month")
+  await expect(row(fx.quit)).toContainText("Ended · canceled by member")
+  // The states filter the list, kept in the URL.
+  await page.getByRole("tab", { name: "Ended", exact: true }).click()
+  await expect(page).toHaveURL(/state=ended/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.quit)).toBeVisible()
+  // A subscription's page: why it ended, who ended it, what it billed, and
+  // its renewals and history.
+  await open(page, `/subscriptions/${fx.quitId}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "NMI membership"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Ended · canceled by member"
+  )
+  await expect(page.locator("[data-terms]")).toContainText(
+    "$10.00 USD every week"
+  )
+  await expect(page.getByText("By the member")).toBeVisible()
+  for (const section of ["renewals", "history"])
+    await expect(page.locator(`[data-section="${section}"]`)).toBeVisible()
+})
+
+test("console-payments-list-every-charge", async ({ page }) => {
+  const fx = await fixture<{ paid: string; declined: string; payment: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // One list of every charge: what, for whom, and how it ended.
+  await open(page, "/payments")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Amount",
+    "Status",
+    "Description",
+    "Customer",
+    "Kind",
+    "Card",
+    "Date",
+  ])
+  await expect(row(fx.paid)).toContainText("Succeeded")
+  await expect(row(fx.paid)).toContainText("Membership")
+  await expect(row(fx.declined)).toContainText("Failed")
+  await expect(row(fx.declined)).toContainText("Insufficient funds")
+  await expect(row(fx.declined)).toContainText("Signup")
+  // Failed keeps the failures, in the URL.
+  await page.getByRole("tab", { name: "Failed", exact: true }).click()
+  await expect(page).toHaveURL(/tab=failed/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.declined)).toBeVisible()
+  // Attempts and Renewals are no lists of their own.
+  for (const gone of ["Attempts", "Renewals"])
+    await expect(page.getByRole("link", { name: gone, exact: true })).toHaveCount(0)
+  // A charge's page is titled by its amount.
+  await open(page, `/payments/${fx.payment}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "$10.00 USD"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Succeeded"
+  )
+})
+
+test("console-invoices-name-their-origin-and-find-a-customer", async ({
+  page,
+}) => {
+  const fx = await fixture<{ buyer: string; customer: string }>(page)
+  await open(page, "/invoices")
+  // What each bills, in words.
+  const row = page.locator("tbody tr", { hasText: fx.buyer })
+  await expect(row).toContainText("Purchase")
+  await expect(row).toContainText("Complete")
+  // A customer is found by name, never typed in as an id.
+  await expect(page.getByLabel("Customer ID")).toHaveCount(0)
+  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.buyer)
+  await page.getByRole("button", { name: "Search", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`customer_id=${fx.customer}`))
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row).toBeVisible()
+})
+
+test("console-customer-page-shows-spending-limits-where-credit-is-sold", async ({
+  page,
+}) => {
+  const fx = await fixture<{ customer: string }>(page)
+  await open(page, `/customers/${fx.customer}`)
+  const panel = page.locator('[data-section="spending-limits"]')
+  await expect(panel).toBeVisible()
+  // Per currency: no limit yet, her trust level and what she paid.
+  const usd = panel.locator('tr[data-currency="USD"]')
+  await expect(usd).toContainText("None")
+  await expect(usd).toContainText("$20.00")
+  await panel.getByLabel("New credit limit").fill("25")
+  await panel.getByRole("button", { name: "Set credit limit" }).click()
+  await expect(usd).toContainText("$25.00")
+
+test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
+  page,
+}) => {
+  const fx = await fixture<{ monthly: string; flex: string }>(page)
+  await open(page, "/catalog")
+  const tree = page.locator('[data-tree="catalog"]')
+  const top = tree.locator(":scope > li")
+  // Live first: Gold, then the fold that holds archived Bronze.
+  await expect(top).toHaveCount(2)
+  await expect(top.first()).toHaveAttribute("data-key", "gold")
+  await expect(top.last()).toHaveAttribute("data-node", "archived")
+  const bronze = tree.locator('li[data-node="product"][data-key="bronze"]')
+  await expect(bronze).toHaveCount(0)
+  await top.last().getByRole("button", { name: "Archived (1)" }).click()
+  await expect(bronze).toHaveAttribute("data-state", "archived")
+
+  // Gold's prices on sale, by key; its archived price folds away.
+  const gold = top.first()
+  const prices = gold.locator(':scope > ul > li[data-node="price"]')
+  await expect(prices).toHaveCount(2)
+  await expect(prices.first()).toHaveAttribute("data-key", "ccbill-monthly")
+  await expect(prices.last()).toHaveAttribute("data-key", "monthly")
+  await expect(gold.locator('[data-key="entitlements"]')).toContainText(
+    "member:gold"
+  )
+  const launch = gold.locator('li[data-node="price"][data-key="launch"]')
+  await expect(launch).toHaveCount(0)
+  const folded = gold.locator(':scope > ul > li[data-node="archived"]')
+  await folded.getByRole("button", { name: "Archived (1)" }).click()
+  await expect(launch).toHaveAttribute("data-state", "archived")
+  await expect(launch).toContainText("15.00")
+
+  // Under the provider price: its PSP and the FlexForm.
+  const ccbill = prices.first()
+  await ccbill.getByRole("button", { name: "ccbill-monthly" }).click()
+  await expect(ccbill.locator('li[data-node="provider"]')).toContainText(
+    `flex_id=${fx.flex}`
+  )
+
+  // The price wizard starts from the product's node, and a price's change
+  // from its own.
+  await gold.getByRole("button", { name: "Add price" }).click()
+  const add = page.getByRole("dialog")
+  await expect(add).toContainText("New price for Gold")
+  await add.getByRole("button", { name: "Cancel" }).click()
+  await expect(add).toHaveCount(0)
+  const monthly = prices.last()
+  await monthly.getByRole("button", { name: "Change price" }).click()
+  const change = page.getByRole("dialog")
+  await expect(change).toContainText("Change price for Gold")
+  await page.keyboard.press("Escape")
+  await expect(change).toHaveCount(0)
+
+  // A price's node opens its detail.
+  await monthly.getByRole("link", { name: "Details" }).click()
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/console/catalog/prices/${encodeURIComponent(fx.monthly)}`
+  )
+  await expect(page.locator("h2", { hasText: fx.monthly })).toBeVisible()
+
+  // YAML is the document openrails catalog apply takes, live items first.
+  await open(page, "/catalog")
+  await page.getByRole("tab", { name: "YAML" }).click()
+  const yaml = page.getByTestId("catalog-yaml")
+  await expect(yaml).toContainText("schema_version: 1")
+  await expect(yaml).toContainText("display_name: Gold")
+  await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
+  await expect(yaml).toContainText('unit_amount: "20000000"')
+  await expect(yaml).toContainText("archived: true")
+  const text = (await yaml.textContent()) ?? ""
+  expect(text.indexOf("\n  gold:")).toBeGreaterThan(0)
+  expect(text.indexOf("\n  gold:")).toBeLessThan(text.indexOf("\n  bronze:"))
+  expect(text.indexOf("\n      monthly:")).toBeLessThan(
+    text.indexOf("\n      launch:")
+  )
+  await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
 })

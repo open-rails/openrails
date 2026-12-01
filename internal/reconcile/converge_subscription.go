@@ -52,6 +52,9 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		GraceEndsAt:        sub.GraceEndsAt,
 		NextRetryScheduled: sub.NextRetryAt != nil,
 		AdviceDeferred:     sub.AdviceDeferred(),
+		LastRetryAt:        sub.LastRetryAt,
+		ResumedAt:          sub.ResumedAt,
+		NextRetryAt:        sub.NextRetryAt,
 	}
 }
 

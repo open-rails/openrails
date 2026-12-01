@@ -112,8 +112,14 @@
     "OR-J05-S17": [
       "TestPublicCatalog/OR-J05-S17/catalog-writes-only-changed-state-and-ownership"
     ],
+    "OR-J05-S18": [
+      "TestPublicCatalog/OR-J05-S18/the-catalog-document-applies-back-unchanged"
+    ],
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
+    ],
+    "OR-J06-S120": [
+      "TestConnections/OR-J06-S120/a-psp-says-what-its-configuration-lets-it-do-and-its-connection-what-reaches-it"
     ],
     "OR-J06-S02": [
       "TestPSPControls/OR-J06-S02/invalid-or-unarmed-credentials-cannot-enable-purchases",
@@ -1055,6 +1061,9 @@
     "OR-J15-S16": [
       "TestProviderTrailing/OR-J15-S16/list-parked-subscriptions"
     ],
+    "OR-J15-S120": [
+      "TestProviderTrailing/OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan"
+    ],
     "OR-J15-S17": [
       "TestProviderTrailing/OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding"
     ],
@@ -1102,6 +1111,11 @@
     ],
     "OR-J12-S30": [
       "TestStoredCardRefresh/OR-J12-S30/marked-cards-never-starve-a-planned-check"
+    ],
+    "OR-J12-S31": [
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before",
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before/expiring",
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before/valid-through-the-renewal"
     ],
     "OR-J04-S41": [
       "TestBackgroundJobs/OR-J04-S41/job-health-reads-overrunning-discarded-and-completed-jobs-from-river"
@@ -1601,7 +1615,7 @@
       "TestMRR/OR-J42-S05/ccbill-upgrade-replacing-a-subscription-is-one-expansion"
     ],
     "OR-J42-S06": [
-      "TestMRR/OR-J42-S06/mrr-at-a-past-local-day-equals-the-movements-before-it"
+      "TestMRR/OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it"
     ],
     "OR-J42-S07": [
       "TestMRR/OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion"
@@ -1901,8 +1915,26 @@
     "OR-J53-S30": [
       "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
     ],
+    "OR-J53-S31": [
+      "TestReportingMRR/OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure"
+    ],
+    "OR-J53-S32": [
+      "TestPlanVariants/OR-J53-S32/a-providers-price-on-a-plans-terms-is-that-plan"
+    ],
     "OR-J38-S61": [
       "TestPlans/OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info"
+    ],
+    "OR-J38-S62": [
+      "TestDashboardReports/OR-J38-S62/console-reports-count-renewals-paid-by-the-month-they-came-due"
+    ],
+    "OR-J38-S63": [
+      "TestDashboardReports/OR-J38-S63/console-range-presets-count-back-in-their-own-unit"
+    ],
+    "OR-J38-S64": [
+      "TestDashboardReports/OR-J38-S64/console-explorer-reads-plain-names-and-picks-a-product-by-name"
+    ],
+    "OR-J38-S65": [
+      "TestDashboardReports/OR-J38-S65/console-marks-figures-resting-on-legacy-records"
     ],
     "OR-J53-S40": [
       "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
@@ -2108,7 +2140,7 @@
       "TestDestructiveReservations/OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget"
     ],
     "OR-J01-S22": [
-      "TestRoutePermissions/OR-J01-S22/a-config-only-person-cannot-approve-a-cancel-proposal"
+      "TestRoutePermissions/OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route"
     ],
     "OR-J01-S23": [
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
@@ -2172,6 +2204,12 @@
     ],
     "OR-J01-S43": [
       "TestConsoleFirstRun/OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu"
+    ],
+    "OR-J01-S60": [
+      "TestTeamRoles/OR-J01-S60/a-merchants-preset-roles-reach-what-their-titles-say"
+    ],
+    "OR-J01-S61": [
+      "TestConsoleFirstRun/OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart"
     ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
@@ -2312,6 +2350,12 @@
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-daily-limit-is-retried",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/openrails-retry-reads-its-own-decline-text",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/an-engine-renewal-reads-the-direct-post-text"
+    ],
+    "OR-J45-S18": [
+      "TestCheckoutFailures/OR-J45-S18/a-customer-who-fails-then-pays-is-friction-one-who-gives-up-is-lost"
+    ],
+    "OR-J45-S19": [
+      "TestCheckoutFailures/OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures"
     ],
     "OR-J40-S01": [
       "TestBooks/OR-J40-S01/every-account-type-has-one-book-and-class-and-the-general-ledger-holds-money"
@@ -2679,6 +2723,30 @@
     "OR-J07-S15": [
       "TestCustomerDirectory/OR-J07-S15/a-servers-account-names-a-merchants-customer-only-once-it-signed-in-there"
     ],
+    "OR-J38-S53": [
+      "TestMerchantConsole/OR-J38-S53/console-names-customers-by-username-then-email"
+    ],
+    "OR-J38-S54": [
+      "TestMerchantConsole/OR-J38-S54/console-customers-are-a-customer-book"
+    ],
+    "OR-J38-S55": [
+      "TestMerchantConsole/OR-J38-S55/console-subscriptions-name-product-amount-and-state"
+    ],
+    "OR-J38-S56": [
+      "TestMerchantConsole/OR-J38-S56/console-payments-list-every-charge"
+    ],
+    "OR-J38-S57": [
+      "TestMerchantConsole/OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer"
+    ],
+    "OR-J38-S58": [
+      "TestMerchantConsole/OR-J38-S58/console-customer-page-shows-spending-limits-where-credit-is-sold"
+    ],
+    "OR-J07-S16": [
+      "TestCustomerDirectory/OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest"
+    ],
+    "OR-J07-S17": [
+      "TestCustomerDirectory/OR-J07-S17/a-servers-copy-names-only-the-merchants-own-declared-customer"
+    ],
     "OR-J38-S82": [
       "TestCCBillIdentity/OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain"
     ],
@@ -2915,6 +2983,12 @@
     "OR-J38-S100": [
       "TestMerchantConsole/OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page"
     ],
+    "OR-J38-S101": [
+      "TestMerchantConsole/OR-J38-S101/console-catalog-tree-folds-archived-and-shows-the-document"
+    ],
+    "OR-J38-S120": [
+      "TestMerchantConsole/OR-J38-S120/console-pending-actions-decides-every-proposal"
+    ],
     "OR-J24-S76": [
       "TestUsageSeries/OR-J24-S76/an-hourly-series-across-a-clock-change-has-each-of-the-days-hours"
     ],
@@ -3114,6 +3188,11 @@
     "OR-J39-S28": [
       "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
     ],
+    "OR-J39-S29": [
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most",
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/retries-then-the-end",
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/a-retry-that-needs-a-new-card-sends-nothing-more"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
@@ -3278,6 +3357,29 @@
     ],
     "OR-J04-S99": [
       "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
+    ],
+    "OR-J16-S80": [
+      "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"
+    ],
+    "OR-J16-S81": [
+      "TestResumedCollection/OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once"
+    ],
+    "OR-J16-S82": [
+      "TestResumedCollection/OR-J16-S82/a-resumed-case-charges-only-the-current-period"
+    ],
+    "OR-J16-S83": [
+      "TestResumedCollection/OR-J16-S83/a-subscription-unpaid-past-the-cutoff-ends-without-a-charge"
+    ],
+    "OR-J16-S84": [
+      "TestResumedCollection/OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first"
+    ],
+    "OR-J16-S85": [
+      "TestDunningPage/OR-J16-S85/staff-stop-a-dunning-case-as-a-failed-payment"
+    ],
+    "OR-J16-S86": [
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/planned",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/past-the-cutoff"
     ]
   }
 }

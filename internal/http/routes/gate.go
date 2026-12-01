@@ -529,8 +529,10 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 }
 
 // recordContact keeps what the admitted customer's credential claims as its
-// contact when OpenRails keeps the merchant's directory (identity.Kept); a
-// live directory is read instead. A failure never refuses the request.
+// contact when OpenRails keeps the merchant's directory (identity.Kept). Behind
+// a live directory (identity.Layered) the copy holds only what the merchant
+// declared: a claim there could name an account to a merchant it never signed
+// in at. A failure never refuses the request.
 func (e *Env) recordContact(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, c billingauth.Identity) {
 	kept, ok := e.Runtime.Contacts.(identity.Kept)
 	if !ok {

@@ -128,6 +128,20 @@ func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Applicat
 	return &out, nil
 }
 
+// GetCatalogDocument reads the merchant's catalog as the document
+// ApplyCatalog takes, so applying it changes nothing. Each product, price
+// key, meter and limit is there with the fields that are not empty; a price
+// key is its current version, and an archived key with earlier versions
+// names that version by id. Without the event store it leaves out meters,
+// limits and rate cards.
+func (c *Client) GetCatalogDocument(ctx context.Context) (*catalog.Application, error) {
+	var out catalog.Application
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/document"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListMeters returns one page of the merchant's meters, by key.
 func (c *Client) ListMeters(ctx context.Context, params billing.PageRequest) (*billing.ListPage[billing.Meter], error) {
 	var out billing.ListPage[billing.Meter]
@@ -872,6 +886,18 @@ func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*b
 	return &out, nil
 }
 
+// ListConnections is each PSP still carrying work and its link to the
+// provider: the PSP with its status and how far its record is complete, when
+// its last webhook arrived and how many were refused or out of step since the
+// start of yesterday (UTC), and how many subscriptions wait for a read of it.
+func (c *Client) ListConnections(ctx context.Context) (*billing.ListPage[billing.Connection], error) {
+	var out billing.ListPage[billing.Connection]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/connections"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreatePSP arms a PSP. Credentials are write-only and are checked with the
 // provider before anything is stored. It needs merchant configuration held
 // in Vault.
@@ -1304,39 +1330,6 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 	return &out, nil
 }
 
-// ListProposals lists the merchant's proposals: open pull.* findings unless
-// Status is set, most severe first.
-func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
-	var out billing.ListPage[billing.Finding]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/proposals", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ApproveProposals applies 1 to 100 proposals, each in its own transaction,
-// under one approval run that `openrails undo-run` reverses. Only a person
-// signed in, or the in-process host, approves; a change that refunds,
-// revokes or cancels also needs merchant:customer:manage. idempotencyKey is
-// required: a retry with it answers the first call's results.
-func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, params billing.ApproveProposalsParams) (*billing.ProposalResults, error) {
-	var out billing.ProposalResults
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/proposals/approve", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DismissProposals closes 1 to 100 proposals without applying them; notes
-// are required. Only a person signed in, or the in-process host, dismisses.
-func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error) {
-	var out billing.ProposalResults
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/proposals/dismiss", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // ResolveFinding approves (runs the recommendation) or ignores one open
 // finding. Approving a refund, cancellation or product-access recommendation
 // also needs what that action's own route needs: merchant:customer:manage.
@@ -1401,6 +1394,41 @@ func (c *Client) ApprovePendingActions(ctx context.Context, params billing.Pendi
 func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListProposals pages the changes OpenRails will not make without a person:
+// what a read of the merchant's providers found. Open ones unless Status is
+// set, most severe first, then oldest; params narrow them to a PSP, a change
+// kind or what raised them.
+func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
+	var out billing.ListPage[billing.Finding]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions/proposals", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApproveProposals applies 1 to 100 proposals, each in its own transaction,
+// under one approval run that `openrails undo-run` reverses. Only a person
+// signed in, or the in-process host, approves; a change that refunds,
+// revokes or cancels also needs merchant:customer:manage. idempotencyKey is
+// required: a retry with it answers the first call's results.
+func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, params billing.ApproveProposalsParams) (*billing.ProposalResults, error) {
+	var out billing.ProposalResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/proposals/approve", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DismissProposals closes 1 to 100 proposals without applying them; notes
+// are required. Only a person signed in, or the in-process host, dismisses.
+func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error) {
+	var out billing.ProposalResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/proposals/dismiss", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

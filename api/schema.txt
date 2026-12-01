@@ -24,6 +24,7 @@ migration 0022_risk_product_reads.up.sql sha256:0ed363794cfb2b72f7d88061d68bcea3
 migration 0023_drop_reconciliation_state.up.sql sha256:87312ef50ce0e6ad70a9da7507c8e1054acd89d52a975efbf57df904f54d318c
 migration 0024_psp_transactions_mark.up.sql sha256:487046cf25210b4115e7572268185dfce972d922772298614358027fa532ed10
 migration 0025_no_reported_risk.up.sql sha256:00de1fa7405746fdfba15e544d731a5d5c8ccae18c7af6570a59a701d2a29243
+migration 0027_attempt_client_network.up.sql sha256:34380cd06e058fc8b487ebb083637ae29ec17c33c87ffca80dcccd3b9620dc90
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2012,11 +2013,13 @@ table billing.payment_attempts
   column decline_cause text
   column advice_code text
   column network_advice_code text
+  column client_network text
   constraint payment_attempts_action_check CHECK (((action IS NULL) OR (action = ANY (ARRAY['retry'::text, 'fix_payment_method'::text, 'non_recoverable'::text]))))
   constraint payment_attempts_advice_check CHECK (((advice_code <> ''::text) AND (length(advice_code) <= 32) AND (network_advice_code <> ''::text) AND (length(network_advice_code) <= 8)))
   constraint payment_attempts_amount_check CHECK ((amount >= 0))
   constraint payment_attempts_card_bin_check CHECK ((card_bin ~ '^[0-9]{6,8}$'::text))
   constraint payment_attempts_card_entry_check CHECK ((card_entry = ANY (ARRAY['new'::text, 'saved'::text])))
+  constraint payment_attempts_client_network_check CHECK ((client_network ~ '^[A-Za-z0-9_-]{22}$'::text))
   constraint payment_attempts_currency_check CHECK (((currency ~ '^[A-Z0-9]{3,12}$'::text) OR ((currency IS NULL) AND (amount = 0))))
   constraint payment_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payment_attempts_cycle_check CHECK (((kind = ANY (ARRAY['rebill'::text, 'dunning_retry'::text, 'customer_retry'::text])) = (cycle_id IS NOT NULL)))

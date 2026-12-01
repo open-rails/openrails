@@ -34,6 +34,8 @@ type Options struct {
 // authentication.
 type Card struct {
 	Brand, Last4, Decline string
+	// ExpMonth and ExpYear are its expiry; zero is 12/2035.
+	ExpMonth, ExpYear int
 }
 
 // Call is one request the mock received.

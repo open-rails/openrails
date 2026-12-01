@@ -41,6 +41,9 @@ func TestConsoleFirstRun(t *testing.T) {
 	t.Run("OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu", func(t *testing.T) {
 		consoleFirstRun(t, "one-merchant-switcher-and-the-profile-menu")
 	})
+	t.Run("OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart", func(t *testing.T) {
+		consoleFirstRun(t, "the-team-is-the-merchants-and-server-operators-are-apart")
+	})
 }
 
 // consoleFirstRun starts a fresh server and runs browser cases that begin

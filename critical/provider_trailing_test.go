@@ -751,6 +751,46 @@ func TestProviderTrailing(t *testing.T) {
 		require.False(t, strings.Contains(string(raw), refs[0]), "a customer token reads no park")
 	})
 
+	t.Run("OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan", func(t *testing.T) {
+		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
+		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
+		var gold []string
+		for i, plan := range []string{"gold", "gold", "silver"} {
+			vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: fmt.Sprintf("%04d", 6000+i)})
+			ref := tw.nmiSchedule(t, vault, plan, map[string]string{"gold": "20.00", "silver": "10.00"}[plan])
+			if plan == "gold" {
+				gold = append(gold, ref)
+			}
+			nmiNotice(t, tw.server.URL, "evt_plan_"+ref, "recurring.subscription.add", map[string]any{"subscription_id": ref})
+			completedOnce(t, tw.fleet, kindConverge)
+		}
+		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{Reason: billing.ParkPriceUnmapped}), 3)
+		// An unmapped plan's issue lists the subscriptions it parks: its PSP
+		// and plan name them.
+		list := func(query string) (int, billing.ListPage[billing.ParkedSubscription]) {
+			status, raw := tw.request(t, http.MethodGet, "/v1/merchant/parked-subscriptions?"+query, tw.alphaKey.Secret, nil)
+			var page billing.ListPage[billing.ParkedSubscription]
+			if status == http.StatusOK {
+				require.NoError(t, json.Unmarshal(raw, &page))
+			}
+			return status, page
+		}
+		status, page := list("psp=nmi&price_ref=gold")
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, page.Items, 2)
+		for _, park := range page.Items {
+			require.Equal(t, "gold", *park.PriceRef)
+			require.Contains(t, gold, park.SubscriptionRef)
+		}
+		status, page = list("psp=nmi&price_ref=silver")
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, page.Items, 1)
+		// A plan is a PSP's: without one it names nothing.
+		status, _ = list("price_ref=gold")
+		require.Equal(t, http.StatusBadRequest, status)
+	})
+
 	t.Run("OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")

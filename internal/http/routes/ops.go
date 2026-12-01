@@ -6,8 +6,8 @@ import (
 	"github.com/open-rails/openrails/internal/http/router"
 )
 
-// opsRoutes is how a merchant watches its books: findings (the one inbox),
-// worker health, metrics, the dashboard and host events.
+// opsRoutes is how a merchant watches its books: findings, worker health,
+// metrics, the dashboard and host events.
 var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/app/events", Group: App, Auth: AuthApplication, Permission: needEvents, Name: "ListEvents", Query: billing.EventListParams{}, Responses: []Reply{{200, billing.EventPage{}}}, Errors: codes("invalid_cursor", "invalid_query", "invalid_param", "event_cursor_expired"), Handler: h(handlers.ListEvents),
 		Doc: "ListEvents reads retained facts of the handle's merchant. Reading starts no worker and changes no " +
@@ -73,20 +73,6 @@ var opsRoutes = []Route{
 			"history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the " +
 			"in-process host, cancels.",
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
-	// Proposals: pull.* findings a person approves or dismisses.
-	{Method: GET, Path: "/v1/merchant/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead,
-		Doc:   "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe first.",
-		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
-	{Method: POST, Path: "/v1/merchant/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Person: true, IdempotencyKey: true,
-		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run " +
-			"that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; " +
-			"a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is " +
-			"required: a retry with it answers the first call's results.",
-		Request: billing.ApproveProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("finding_not_actionable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "person_required", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApproveProposals(e.staffCan)) }},
-	{Method: POST, Path: "/v1/merchant/proposals/dismiss", Group: MerchantConfig, Auth: AuthMerchant, Name: "DismissProposals", Level: LevelUpdate, Person: true,
-		Doc: "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person " +
-			"signed in, or the in-process host, dismisses.",
-		Request: billing.DismissProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.DismissProposals)},
 	{Method: POST, Path: "/v1/merchant/findings/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveFinding", Level: LevelUpdate,
 		Args: []any{billing.FindingID{}},
 		Doc: "ResolveFinding approves (runs the recommendation) or ignores one open finding. Approving a " +

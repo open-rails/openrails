@@ -379,16 +379,18 @@ LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id 
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.psp_id = $2::uuid)
   AND ($3::text IS NULL OR p.reason = $3::text)
-  AND (p.released_at IS NOT NULL) = $4::boolean
-  AND ($5::timestamptz IS NULL OR (p.parked_at, p.id) < ($5::timestamptz, $6::uuid))
+  AND ($4::text IS NULL OR p.price_ref = $4::text)
+  AND (p.released_at IS NOT NULL) = $5::boolean
+  AND ($6::timestamptz IS NULL OR (p.parked_at, p.id) < ($6::timestamptz, $7::uuid))
 ORDER BY p.parked_at DESC, p.id DESC
-LIMIT $7::int
+LIMIT $8::int
 `
 
 type ListParkedSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	PspID      *uuid.UUID
 	Reason     *string
+	PriceRef   *string
 	Released   bool
 	AfterAt    *time.Time
 	AfterID    *uuid.UUID
@@ -418,6 +420,7 @@ func (q *Queries) ListParkedSubscriptions(ctx context.Context, arg ListParkedSub
 		arg.MerchantID,
 		arg.PspID,
 		arg.Reason,
+		arg.PriceRef,
 		arg.Released,
 		arg.AfterAt,
 		arg.AfterID,

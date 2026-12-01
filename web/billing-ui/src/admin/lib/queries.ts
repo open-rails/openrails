@@ -7,8 +7,10 @@ import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
   type AttemptFilters,
+  type CustomerFilter,
   type CycleFilters,
   type PaymentFilters,
+  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
@@ -76,6 +78,7 @@ const queryErrorMeta = (errorAction?: string) =>
 export function createQueries(client: AdminClient, api: AdminAPI) {
   const { queryRoot } = client
   const {
+    getCatalogDocument,
     getCustomer,
     getMerchantConfiguration,
     getMerchantControls,
@@ -86,6 +89,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getProduct,
     getRenewal,
     getSubscription,
+    getDunningPlan,
+    getSubscriptionHistory,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
@@ -95,9 +100,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDestructiveHolds,
     getForecast,
     listPendingActions,
-    listVerificationProposals,
+    listProposals,
     listPaymentAttempts,
     listPSPs,
+    listConnections,
     listRails,
     previewPSPRouting,
     listPayments,
@@ -136,10 +142,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const adminQueries = {
-    customers: (search: string, limit: number, cursor: string) =>
+    customers: (filter: CustomerFilter, limit: number, cursor: string) =>
       queryOptions({
-        queryKey: [...queryKeys.customers(), { search, limit, cursor }],
-        queryFn: ({ signal }) => listCustomers(search, limit, cursor, signal),
+        queryKey: [...queryKeys.customers(), { ...filter, limit, cursor }],
+        queryFn: ({ signal }) => listCustomers(filter, limit, cursor, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load customers" },
       }),
@@ -250,6 +256,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getSubscription(id, signal),
         enabled: Boolean(id),
       }),
+    // The resumed backlog as the daily budget will take it.
+    dunningPlan: () =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), "dunning-plan"],
+        queryFn: ({ signal }) => getDunningPlan(signal),
+        meta: { errorAction: "Load the dunning plan" },
+      }),
     // The prices staff can change the subscription to; a refusal says why
     // it cannot change.
     subscriptionChangeOptions: (id: string) =>
@@ -316,6 +329,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load renewals" },
       }),
+    subscriptionHistory: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), id, "history", { limit, cursor }],
+        queryFn: ({ signal }) =>
+          getSubscriptionHistory(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load subscription history" },
+      }),
     cycle: (id: string) =>
       queryOptions({
         queryKey: [...queryKeys.cycles(), id],
@@ -380,6 +402,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         meta: queryErrorMeta(options.errorAction),
+      }),
+    catalogDocument: () =>
+      queryOptions({
+        queryKey: [...queryKeys.catalog(), "document"],
+        queryFn: ({ signal }) => getCatalogDocument(signal),
+        meta: { errorAction: "Load the catalog document" },
       }),
     price: (
       id: string,
@@ -478,14 +506,17 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
       }),
-    verificationProposals: () =>
+    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "pending-actions", "proposals"],
+        queryKey: [
+          ...queryKeys.ops(),
+          "pending-actions",
+          "proposals",
+          { filter, limit, cursor },
+        ],
         queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listVerificationProposals(cursor, signal),
-            signal
-          ),
+          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
         meta: { errorAction: "Load proposed changes" },
       }),
     pendingActions: (
@@ -539,6 +570,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.settings(), "controls"],
         queryFn: ({ signal }) => getMerchantControls(signal),
         meta: { errorAction: "Load the merchant's controls" },
+      }),
+    connections: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "connections"],
+        queryFn: ({ signal }) => listConnections(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load connections" },
       }),
     psps: () =>
       queryOptions({

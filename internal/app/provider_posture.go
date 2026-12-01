@@ -404,6 +404,37 @@ func (r *Runtime) PSPPostureDisarmed(pspID uuid.UUID) bool {
 	return r != nil && r.providerPosture.PSPDisarmed(providerposture.Process(), pspID)
 }
 
+// PSPPostureRefusal is why pspID's credentials failed their last check, in
+// plain words, from the cached verdict alone: it never contacts a provider.
+func (r *Runtime) PSPPostureRefusal(pspID uuid.UUID) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	s, ok := r.providerPosture.PSPStatus(providerposture.Process(), pspID)
+	if !ok || s.Verdict == providerposture.Unknown || s.Armed() {
+		return "", false
+	}
+	why := "the provider refused them"
+	switch s.Verdict {
+	case providerposture.Mismatched:
+		why = "they belong to another account than this PSP's"
+	case providerposture.Unsupported:
+		why = "the provider cannot prove which environment they are for"
+	case providerposture.Live:
+		why = "they are live credentials on a test PSP"
+	case providerposture.Simulated:
+		why = "they are test credentials on a live PSP"
+	}
+	if s.Err != nil {
+		detail := []rune(s.Err.Error())
+		if len(detail) > 160 {
+			detail = append(detail[:160], '…')
+		}
+		why += ": " + string(detail)
+	}
+	return why, true
+}
+
 // postureState summarizes the cached posture of the loaded PSPs without
 // contacting any provider: nil when every one is verified and armed.
 func (r *Runtime) postureState() error {

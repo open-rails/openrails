@@ -1,6 +1,6 @@
 # Customer directory (SCIM)
 
-Who a merchant's customers are: their email, name and username. OpenRails bills a customer by id, the subject UUID the host's auth reports, and reads contacts to email customers their billing messages, to show customers to staff, to match them in reconciliation and imports, and to name the buyer to a provider's own page. Contacts come from the host's directory, read in process on every use, or from a copy OpenRails keeps of what the merchant's directory pushes over SCIM 2.0 (RFC 7643, RFC 7644) and what its customers' verified credentials claim. Integration guide: [customer contacts](../client.md#customers).
+Who a merchant's customers are: their email, name and username. OpenRails bills a customer by id, the subject UUID the host's auth reports, and reads contacts to email customers their billing messages, to show customers to staff, to match them in reconciliation and imports, and to name the buyer to a provider's own page. Contacts come from the host's directory, read in process on every use, and, for every customer it does not name, from a copy OpenRails keeps per merchant: what the merchant declared for its own customers in its import, and without a live directory what its directory pushes over SCIM 2.0 (RFC 7643, RFC 7644) and what its customers' verified credentials claim. Integration guide: [customer contacts](../client.md#customers).
 
 ## Concepts
 
@@ -9,8 +9,9 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
 - **Contact**: `identity.Contact`: email, name, username; `Active` and `SyncedAt`
   only for the kept copy. The API shape is `billing.CustomerContact`.
 - **Directory**: `identity.Directory`, what every reader calls: `Contacts(ctx, merchantID, ids)`, `Search(ctx, merchantID, query, limit)` (people the directory holds, customers or not) and `SearchCustomers` (only the merchant's customers). A customer without a contact is absent, never an error.
-- **Live directory**: `identity.Live` over `Deps.UserInfo` (AuthKit's `userinfo.Lookup`). Nothing is copied.
-- **Kept copy**: `identity.Kept` over `billing.customer_contacts`, written by SCIM, by the customer gate from a verified credential's claims (`Kept.Record`), and by a host's book (`LandBookContacts`, dated its `as_of`).
+- **Live directory**: `identity.Live` over `Deps.UserInfo` (AuthKit's `userinfo.Lookup`). Nothing is copied from it.
+- **Kept copy**: `identity.Kept` over `billing.customer_contacts`: what the merchant's import declared (a host's book, `LandBookContacts`, dated its `as_of`), and without a live directory what SCIM pushed and the customer gate recorded from a verified credential's claims (`Kept.Record`).
+- **Layered directory**: `identity.Layered`, a live directory with the merchant's kept copy behind it.
 - **Provisioning token**: a merchant's SCIM bearer secret (`orscim_…`), kept as its
   SHA-256 in `billing.provisioning_tokens`.
 - **Customer scope**: `customerscope.Scope`, the customer a `/v1/me` route acts
@@ -19,20 +20,22 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
 ## How it works
 
 **The source is chosen once.** `internal/app/build_runtime.go` builds
-`identity.Live` when `Deps.UserInfo` is set, else `identity.Kept`, and records the
+`identity.Layered` (`identity.Live`, the kept copy behind it) when `Deps.UserInfo` is set, else `identity.Kept`, and records the
 choice as `Runtime.HostUserInfo`. The SCIM and provisioning-token routes mount
 only for the kept copy with `RouteGroups.Programmatic` on
 (`FeatureCustomerProvisioning` in `internal/http/routes/mount.go`).
 
 | Deployment | Directory | Copy |
 |---|---|---|
-| Embedded with `Deps.UserInfo` | `identity.Live` over the host's lookup | none; SCIM routes are 404 |
+| Embedded with `Deps.UserInfo` | `identity.Layered`: `identity.Live` over the host's lookup | `customer_contacts`, what the merchant declared, for the customers the host's directory does not name; SCIM routes are 404 |
 | Embedded without | `identity.Kept` | `customer_contacts`, pushed over SCIM and recorded from customers' claims |
-| Standalone server | `identity.Live` over `customerDirectory` (`server/server.go`) | in the server's AuthKit, which records a trusted issuer's token claims itself |
+| Standalone server | `identity.Layered`: `identity.Live` over `customerDirectory` (`server/server.go`) | in the server's AuthKit, which records a trusted issuer's token claims itself; behind it `customer_contacts`, what each merchant declared for its own customers |
 
 The standalone server refuses a host `Engine.UserInfo` and installs `customerDirectory`, an `identity.IssuerLookup` over `ControlPlane.Customers`. A trusted issuer's customers are that merchant's group directory in AuthKit, which the issuer fills over AuthKit's SCIM (`/directory/scim/v2`) and AuthKit fills from its tokens' claims as it verifies them. The merchant's own customers (issuer `""`) are the server's accounts (`IssuerLookup.Accounts`, AuthKit's users) and the users its applications name in assertions (`CreateCustomerToken`, `assertedCustomers`). Every merchant shares the accounts, and any merchant can make a customer row for any id, so an account names a customer only once that customer signed in at the merchant itself (`signed_in_at`); any other is read from the merchant's applications, which AuthKit keeps under the asserting application's issuer, and one two applications hold differently is absent. OpenRails' own SCIM routes are not mounted there.
 
 **Live reads.** `Live.Contacts` reads each id's issuer from `billing.customers` (`ListCustomersByIDs`), asks each issuer's directory for its own subjects, 500 at a time (`liveBatch`), and keeps an answer only from the customer's own issuer. On the standalone server the host's own customers have two sources (`Live.sources`): the accounts for those who signed in at the merchant, then the merchant's applications for the rest. `Live.Search` searches the host's directory, then each issuer the merchant trusts (`IssuerLookup.Issuers`). A directory knows no merchant, so its first matches can all be people who are not the merchant's customers: `Live.SearchCustomers` matches the contacts of the merchant's own customers, newest first, 500 at a time, when it has at most 5,000 (`customerScan`); a larger merchant keeps the customers among up to 999 matches per issuer (`searchWindow`, asking for one more: AuthKit answers at most 1,000), and a search with more matches that finds fewer than its limit is refused (`ErrSearchTooBroad`, `400 invalid_param` on `search`). `Kept.SearchCustomers` joins the merchant's customers in SQL (`SearchCustomerContactsOfCustomers`). Both rank a contact whose username or email is the query first, then the newest customers, and the list keeps that order. A provider's username or email (the CCBill bridge, PSP import links) names whoever holds it exactly (`Holders`): the merchant's customers holding it when any does, else the people among the directory's matches it reads in full; no one when the merchant's customers cannot all be read (`ErrSearchTooBroad`).
+
+**The copy behind a live directory.** `Layered` asks the live sources first and the copy only for the customers none of them names, in reads and searches alike: a customer a live source names is never shown or found by its kept contact, so a stale copy never stands in for a live contact. The copy holds only what was declared for that merchant's own customers, so it names no account to a merchant the account never signed in at; behind a live directory the customer gate records no claims into it (`recordContact` writes only to `identity.Kept` alone). `Layered.SearchCustomers` ranks both answers together, an exact username or email first, then the newest customers; a live search too broad to answer is refused whatever the copy holds.
 
 **SCIM writes.** `scim.Server` (`internal/scim`) serves Users only. `externalId`
 must be a UUID; it is the customer id and the SCIM `id`. Each write is one merchant
@@ -113,7 +116,9 @@ Checks:
   `provisioning_tokens.sql` filters by `merchant_id`, except
   `ResolveProvisioningToken`, which finds the merchant by the hash.
 - `Live.Contacts`, `Live.Search` and `searchDirectories` keep a contact only from a source that may name the customer (`Live.sources`): its own issuer's, and the server's accounts only with `signed_in_at`.
+- `Layered` reads the copy only for the customers no live source names (`Layered.unnamed`); every copy query names the merchant, and the gate records claims only into `identity.Kept` alone.
 - `merchantarchive` omits `customers.signed_in_at`.
+- OR-J07-S17: on a standalone server, a merchant's declared contact names its customer to that merchant alone, never the account's, until the account signs in there.
 - OR-J07-S15: on a standalone server, a customer a merchant made shows no account contact and is not found by its account's username or email; it does once the account signs in there itself; a sign-in at one merchant names it to no other; an id the merchant's backend asserts never shows that account's contact.
 - OR-J07-S03: a provisioning token is refused on `/v1/admin/customers` and is
   `401` on `/v1/app/scim/v2` once deleted.
@@ -186,9 +191,10 @@ Checks:
 - OR-J07-S05: customer reads keep their contact and billing without hosted
   link storage.
 - OR-J38-S41 (console, live directory): staff lists name the customer, still list
-  by id with the directory down, and find a customer by name.
+  with the directory down, and find a customer by name.
+- OR-J38-S53 (console): every list names a customer by username, else email, the merchant's copy behind the directory alike, and shows its id only on its own page.
 - OR-J07-S10: a search finds the merchant's customer after a dozen people of the host's directory who are not its customers match first. OR-J07-S11: a kept search lists the exact match first, then the newest.
-- OR-J07-S12: a customer's verified email in its token becomes its kept contact and its receipt is sent there. OR-J07-S13: an unverified email is not kept, undated claims replace undated claims, and neither a SCIM push nor an erasure is undone by them. OR-J07-S14: on the standalone server, an asserted customer's verified email is its contact and finds it. OR-J07-S15: on the standalone server, an account names only a customer who signed in at the merchant itself. `internal/identity` tests the large-merchant path, the refusal, `Holders`, and the server's sources against fakes.
+- OR-J07-S12: a customer's verified email in its token becomes its kept contact and its receipt is sent there. OR-J07-S13: an unverified email is not kept, undated claims replace undated claims, and neither a SCIM push nor an erasure is undone by them. OR-J07-S14: on the standalone server, an asserted customer's verified email is its contact and finds it. OR-J07-S15: on the standalone server, an account names only a customer who signed in at the merchant itself. OR-J07-S16: behind a live directory, the merchant's copy names a customer no directory holds, in reads, lists and search, and never one the directory names. OR-J07-S17: on the standalone server, a merchant's declared contact names its customer to it alone, and the account wins once it signs in there. `internal/identity` tests the large-merchant path, the refusal, `Holders`, the server's sources and `Layered` against fakes.
 - Gaps: no scenario covers `internal/scim`'s newest-wins dating, PUT, PATCH,
   Bulk, filters, `secrets.scim_token`, or erasure blocking an older replay; nor a
   search across trusted issuers. `internal/scim` and `internal/identity` have no

@@ -161,6 +161,8 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			}
 			if Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window).Kind == TransitionCancel {
 				cancels++
+			} else if r, ok := ResumeDecision(SubscriptionStateOf(sub), snap, now); nmiClient != nil && ok && r.Kind == TransitionCancel && overdueNMICycle(sub, now) {
+				cancels++ // a skipped cycle's cutoff, which settleNMICycles applies
 			}
 		}
 	}

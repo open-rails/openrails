@@ -175,13 +175,14 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 }
 
 // heldBuckets reads the bucket a held PSP's known-through falls in as far
-// as that PSP is known: its flows through the known-through, as a figure of
-// the range reads them, never in full while the figure holds them back.
-// Earlier buckets are whole; later ones markSeries left unknown.
+// as that PSP is known: its flows through the known-through and its levels
+// at it, as a figure of the range reads them, never in full while the figure
+// holds them back. Earlier buckets are whole; later ones markSeries left
+// unknown.
 func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
 	var flows []int
 	for i, m := range plan.Measures {
-		if fromPSPs(m) && !snapshot(m) {
+		if fromPSPs(m) {
 			flows = append(flows, 1+len(plan.Dims)+i)
 		}
 	}

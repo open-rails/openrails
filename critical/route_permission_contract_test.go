@@ -301,7 +301,7 @@ func TestRoutePermissions(t *testing.T) {
 	t.Run("OR-J01-S25/an-approval-is-one-operation-however-many-changes-it-carries", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		approve := func(person string, ids ...billing.FindingID) (int, []byte) {
-			return a.request(t, "POST", "/v1/merchant/proposals/approve", person, billing.ApproveProposalsParams{IDs: ids, Notes: "the provider's terms"},
+			return a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", person, billing.ApproveProposalsParams{IDs: ids, Notes: "the provider's terms"},
 				map[string]string{"Idempotency-Key": uuid.NewString()})
 		}
 		corrections := func(n int) []billing.FindingID {
@@ -313,12 +313,12 @@ func TestRoutePermissions(t *testing.T) {
 		}
 		// The subscription-change route allows ten operations a minute. One
 		// approval of eleven corrections is one operation, and goes through.
-		bulk := consoleStaff(t, a, "bulk-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		bulk := consoleStaff(t, a, "bulk-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage)
 		status, raw := approve(bulk, corrections(11)...)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// Eleven separate approvals in a minute are eleven: the eleventh is
 		// refused.
-		single := consoleStaff(t, a, "single-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		single := consoleStaff(t, a, "single-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage)
 		for i, id := range corrections(11) {
 			status, raw := approve(single, id)
 			if i < 10 {
@@ -351,7 +351,7 @@ func TestRoutePermissions(t *testing.T) {
 			return err
 		})
 		defer remove()
-		status, raw := a.request(t, "POST", "/v1/merchant/proposals/approve", consoleStaff(t, a, "config-person", billing.MerchantConfigManage),
+		status, raw := a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", consoleStaff(t, a, "deciding-person", billing.MerchantPendingActionsManage),
 			billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal}, Notes: "the provider's facts"}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var out billing.ProposalResults
@@ -364,13 +364,26 @@ func TestRoutePermissions(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, f.Resolution)
 	})
-	t.Run("OR-J01-S22/a-config-only-person-cannot-approve-a-cancel-proposal", func(t *testing.T) {
+	t.Run("OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		approve := func(token string, finding billing.FindingID) (int, []byte) {
-			return a.request(t, "POST", "/v1/merchant/proposals/approve", token, billing.ApproveProposalsParams{IDs: []billing.FindingID{finding}, Notes: "the provider's facts"},
+			return a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", token, billing.ApproveProposalsParams{IDs: []billing.FindingID{finding}, Notes: "the provider's facts"},
 				map[string]string{"Idempotency-Key": uuid.NewString()})
 		}
-		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigManage)
+		// The merchant's configuration is not the inbox: it neither lists
+		// nor decides a proposal.
+		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		status, raw := a.request(t, "GET", "/v1/merchant/pending-actions/proposals", configOnly, nil)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		status, raw = approve(configOnly, raiseProposal(t, a, billing.ChangeRecordCharge))
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+
+		// The pending actions' permissions list and decide them, with no
+		// configuration access.
+		decider := consoleStaff(t, a, "deciding-person", billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage)
+		status, raw = a.request(t, "GET", "/v1/merchant/pending-actions/proposals?limit=100", decider, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
 		// A cancel ends access; a correction moves the price and terms a
 		// subscription bills on: each is customer support's too, asked before
 		// anything runs.
@@ -378,7 +391,7 @@ func TestRoutePermissions(t *testing.T) {
 			proposal := raiseProposal(t, a, kind)
 			before, err := a.alpha.GetFinding(t.Context(), proposal)
 			require.NoError(t, err)
-			status, raw := approve(configOnly, proposal)
+			status, raw := approve(decider, proposal)
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", kind, raw)
 			require.Contains(t, string(raw), `"code":"permission_required"`)
 			after, err := a.alpha.GetFinding(t.Context(), proposal)
@@ -386,12 +399,15 @@ func TestRoutePermissions(t *testing.T) {
 			require.Equal(t, before.Status, after.Status, "a refused approval leaves the %s proposal open", kind)
 		}
 		// A recorded charge only records what the provider billed: the
-		// configuration approves it alone.
-		status, raw := approve(configOnly, raiseProposal(t, a, billing.ChangeRecordCharge))
+		// pending actions' permission approves it alone.
+		status, raw = approve(decider, raiseProposal(t, a, billing.ChangeRecordCharge))
+		require.Equal(t, http.StatusOK, status, string(raw))
+		dismissed := raiseProposal(t, a, billing.ChangeCancelSubscription)
+		status, raw = a.request(t, "POST", "/v1/merchant/pending-actions/proposals/dismiss", decider, billing.DismissProposalsParams{IDs: []billing.FindingID{dismissed}, Notes: "kept"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// Holding customer support's manage permission too, the cancel's
 		// approval runs.
-		status, raw = approve(consoleStaff(t, a, "config-support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage), raiseProposal(t, a, billing.ChangeCancelSubscription))
+		status, raw = approve(consoleStaff(t, a, "deciding-support-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage), raiseProposal(t, a, billing.ChangeCancelSubscription))
 		require.Equal(t, http.StatusOK, status, string(raw))
 	})
 }

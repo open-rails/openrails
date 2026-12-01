@@ -54,7 +54,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if !d.ReadAt.IsZero() {
 		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
 	}
-	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionCancel && !d.RemoteGone) {
+	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionResume || d.Kind == TransitionCancel && !d.RemoteGone) {
 		// Without its price OpenRails duns nothing: only the provider's own
 		// renewal or end moves the row.
 		return false, nil
@@ -119,6 +119,12 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 
 	case TransitionAwaitMethod:
 		return applyAdvisedCard(ctx, lc, sub, d)
+
+	case TransitionResume:
+		if d.ResumeDue == nil || sub.Status != models.StatusActive && sub.Status != models.StatusUnverified {
+			return false, nil
+		}
+		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue)
 
 	case TransitionCancel:
 		held, err := cancelHeld(ctx, database, sub, d, now)
@@ -313,7 +319,12 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				return err
 			}
 		}
-		if _, err = lc.ApplyEffects(ctx, txdb, cur, customerNotices(effects, d.RemoteGone), now, subscriptions.EffectOptions{}); err != nil {
+		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
+		if d.Certainty == collection.CertaintyResumeCutoff {
+			// An end for failure to pay, told as one, naming the renewal.
+			notices, opts = effects, subscriptions.UnpaidEndOptions(ctx, txdb, cur)
+		}
+		if _, err = lc.ApplyEffects(ctx, txdb, cur, notices, now, opts); err != nil {
 			return err
 		}
 		if cur.Status == models.StatusPastDue && cur.GraceEndsAt == nil && !d.GraceEndsAt.IsZero() {
@@ -322,6 +333,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		}
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
 			feedback := "provider-confirmed: " + d.Reason
+			if d.Certainty == collection.CertaintyResumeCutoff {
+				feedback = subscriptions.CancelResumeCutoff
+			}
 			cur.CancelFeedback = &feedback
 			// The cancel was decided when the provider says, not when it was read.
 			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {

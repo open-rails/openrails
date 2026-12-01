@@ -61,7 +61,7 @@ import {
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
-import { measureLabel, useRegistry } from "./registry"
+import { useRegistry } from "./registry"
 import { useDashboardProducts, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
@@ -74,6 +74,8 @@ import {
   renewalsQuery,
   resultCsv,
 } from "./reports-model"
+import { VIZ_LABELS } from "./widget-editor"
+import { ReportedMark, reportedOf } from "./reported"
 import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
@@ -287,7 +289,13 @@ function Explorer({ range }: { range: DashboardRange }) {
     >
       <div className="flex flex-col gap-4">
         <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
-          <QueryBuilder draft={draft} onChange={setDraft} registry={registry} />
+          <QueryBuilder
+            draft={draft}
+            onChange={setDraft}
+            registry={registry}
+            range={metricsRange(range)}
+            products={page?.products}
+          />
           <div className="flex flex-col gap-1.5">
             <ProductPicker products={page?.products} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
@@ -296,7 +304,7 @@ function Explorer({ range }: { range: DashboardRange }) {
             <Select
               items={EXPLORE_VIZ.map((v) => ({
                 value: v,
-                label: measureLabel(v),
+                label: VIZ_LABELS[v],
               }))}
               value={viz}
               onValueChange={(v) => v && setViz(v as WidgetViz)}
@@ -307,7 +315,7 @@ function Explorer({ range }: { range: DashboardRange }) {
               <SelectContent>
                 {EXPLORE_VIZ.map((v) => (
                   <SelectItem key={v} value={v}>
-                    {measureLabel(v)}
+                    {VIZ_LABELS[v]}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -465,7 +473,7 @@ function MonthlyReport({
     <ReportCard
       title={adminText("Monthly renewals")}
       description={adminText(
-        "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
+        "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
       )}
       canDownload={rows.length > 0}
       onDownload={() => {
@@ -489,14 +497,19 @@ function MonthlyReport({
           empty={rows.length === 0}
         />
       ) : (
-        <Table>
+        <Table data-report="monthly-renewals">
+          {reportedOf(renewals.data) ? (
+            <caption className="caption-top pb-2 text-left">
+              <ReportedMark result={renewals.data} />
+            </caption>
+          ) : null}
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>
                 <AdminMessage id={"Month"} />
               </TableHead>
               <TableHead className="text-right">
-                <AdminMessage id={"Renewals"} />
+                <AdminMessage id={"Renewals paid"} />
               </TableHead>
               <TableHead className="text-right">
                 <AdminMessage id={"Canceled"} />
@@ -508,9 +521,12 @@ function MonthlyReport({
           </TableHeader>
           <TableBody>
             {[...rows].reverse().map((r) => (
-              <TableRow key={r.month}>
+              <TableRow key={r.month} data-month={r.month}>
                 <TableCell>{utcMonth(r.month)}</TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell
+                  className="text-right tabular-nums"
+                  data-cell="renewals"
+                >
                   {count(r.renewals)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">

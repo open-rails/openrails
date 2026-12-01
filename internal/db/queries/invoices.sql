@@ -411,3 +411,12 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(event_type)::text, 'invoice', sqlc
         sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(occurred_at)::timestamptz,
         sqlc.arg(data)::jsonb, sqlc.arg(dedupe_key)::text)
 ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;
+
+-- name: VoidPassedOverRenewals :execrows
+-- A subscription's open renewal bills of cycles before due, which collection
+-- passed over unbilled when it resumed after a pause: none is owed.
+UPDATE billing.invoices
+SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz, payment_status = 'requires_payment_method'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'
+  AND period_starts_at < sqlc.arg(due)::timestamptz;

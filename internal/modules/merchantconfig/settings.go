@@ -186,6 +186,10 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.DunningPolicy = in.DunningPolicy
 	}
+	if v := in.ResumedAttemptsPerDay; v != nil && (*v < 0 || *v > collection.MaxResumedAttemptsPerDay) {
+		return Settings{}, fmt.Errorf("resumed_attempts_per_day must be between 0 and %d", collection.MaxResumedAttemptsPerDay)
+	}
+	cfg.ResumedAttemptsPerDay = in.ResumedAttemptsPerDay
 	if err := validateCardVault(in); err != nil {
 		return Settings{}, err
 	}

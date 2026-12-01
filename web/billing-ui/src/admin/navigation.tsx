@@ -52,6 +52,10 @@ const billing: Entry[] = [
     path: "/subscriptions",
     icon: RepeatIcon,
     grant: support,
+    items: [
+      { title: "All subscriptions", path: "/subscriptions" },
+      { title: "Dunning", path: "/subscriptions/dunning" },
+    ],
   },
   {
     title: "Payments",
@@ -61,8 +65,6 @@ const billing: Entry[] = [
     items: [
       { title: "Payments", path: "/payments" },
       { title: "Health", path: "/payments/health", grant: metrics },
-      { title: "Attempts", path: "/payments/attempts" },
-      { title: "Renewals", path: "/payments/cycles" },
     ],
   },
   {
@@ -77,8 +79,7 @@ const billing: Entry[] = [
     icon: PackageIcon,
     grant: catalog,
     items: [
-      { title: "Products", path: "/catalog" },
-      { title: "Prices", path: "/catalog/prices" },
+      { title: "Products and prices", path: "/catalog" },
       { title: "Metering", path: "/catalog/metering", grant: metering },
     ],
   },
@@ -94,10 +95,8 @@ const billing: Entry[] = [
         path: "/ops/pending-actions",
         grant: pending,
       },
-      { title: "Signals", path: "/ops/signals", grant: metrics },
-      { title: "Proposals", path: "/ops/proposals", grant: config },
+      { title: "Connections", path: "/ops/connections", grant: config },
       { title: "PSP imports", path: "/ops/imports", grant: config },
-      { title: "Provider prices", path: "/ops/provider-prices", grant: config },
       { title: "Parked", path: "/ops/parked", grant: config },
     ],
   },

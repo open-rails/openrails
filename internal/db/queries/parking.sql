@@ -123,6 +123,7 @@ LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id 
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(psp_id)::uuid IS NULL OR p.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(reason)::text IS NULL OR p.reason = sqlc.narg(reason)::text)
+  AND (sqlc.narg(price_ref)::text IS NULL OR p.price_ref = sqlc.narg(price_ref)::text)
   AND (p.released_at IS NOT NULL) = sqlc.arg(released)::boolean
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (p.parked_at, p.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY p.parked_at DESC, p.id DESC

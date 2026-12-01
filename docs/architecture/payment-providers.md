@@ -195,11 +195,12 @@ Other tables: `provider_bills`, `provider_charge_attributions`, `provider_listed
 
 ## Interfaces
 
-- **Go** (`*Client`): `ListPSPs`, `GetPSP`, `CreatePSP`, `UpdatePSP`,
+- **Go** (`*Client`): `ListPSPs`, `GetPSP`, `ListConnections`, `CreatePSP`, `UpdatePSP`,
   `PreviewPSPRouting`, `ListFindings`, `GetFinding`, `ResolveFinding`,
   `ListProposals`, `ApproveProposals`, `DismissProposals`, `ListParkedSubscriptions`.
-- **HTTP**: one `/v1/merchant` route per method above (under `psps`, `findings`,
-  `proposals`, `parked-subscriptions`) and `POST /v1/webhooks/{rail}/{account_id}`.
+- **HTTP**: one `/v1/merchant` route per method above (under `psps`, `connections`,
+  `findings`, `pending-actions/proposals`, `parked-subscriptions`) and
+  `POST /v1/webhooks/{rail}/{account_id}`.
 - **CLI**: `openrails intents resolve`, `openrails provider-refresh`,
   `openrails book arm`, `openrails merchant controls|writes|rebills|destructive`, `openrails undo-run`,
   `openrails solana-pay resolve`.

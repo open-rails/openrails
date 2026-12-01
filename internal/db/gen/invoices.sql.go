@@ -1984,6 +1984,36 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 	return result.RowsAffected(), nil
 }
 
+const voidPassedOverRenewals = `-- name: VoidPassedOverRenewals :execrows
+UPDATE billing.invoices
+SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, payment_status = 'requires_payment_method'
+WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
+  AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'
+  AND period_starts_at < $4::timestamptz
+`
+
+type VoidPassedOverRenewalsParams struct {
+	Now            time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Due            time.Time
+}
+
+// A subscription's open renewal bills of cycles before due, which collection
+// passed over unbilled when it resumed after a pause: none is owed.
+func (q *Queries) VoidPassedOverRenewals(ctx context.Context, arg VoidPassedOverRenewalsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, voidPassedOverRenewals,
+		arg.Now,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Due,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const voidRenewalInvoice = `-- name: VoidRenewalInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz,

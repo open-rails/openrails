@@ -98,8 +98,9 @@ export function PendingActionsPage() {
   return usePendingActions() ? <PendingActions /> : null
 }
 
-// PendingActions is what the merchant's controls hold: the forecast of what
-// would happen were they open, and the provider operations waiting to run.
+// PendingActions is the merchant's one inbox of decisions: the changes a
+// provider read proposes, the provider operations waiting to run, and the
+// forecast of what would happen were its controls open.
 function PendingActions() {
   const { adminQueries } = useAdminServices()
   const config = useMerchantConfig()
@@ -120,18 +121,18 @@ function PendingActions() {
           <AdminMessage id="Pending actions" />
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run." />
+          <AdminMessage id="Everything waiting for a person: the changes a read of your payment providers proposes, the provider operations waiting to run, and what OpenRails would do were this merchant's controls open." />
         </p>
       </div>
       {forecast.data && <Controls controls={forecast.data.controls} />}
+      <ProposedChanges />
+      <Queue types={types} psp={psp} />
       <ForecastSection
         forecast={forecast.data}
         loading={forecast.isPending}
         error={forecast.error}
         psp={psp}
       />
-      <ProposedChanges />
-      <Queue types={types} psp={psp} />
     </div>
   )
 }

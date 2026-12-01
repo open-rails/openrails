@@ -77,10 +77,13 @@ type ParkedSubscription struct {
 }
 
 // ParkedSubscriptionListParams filters parks, newest first. PSP is a PSP's key
-// or id; Released lists closed parks instead of open ones.
+// or id; PriceRef, with PSP, is the provider plan they bill (an unmapped
+// plan's affected subscriptions); Released lists closed parks instead of open
+// ones.
 type ParkedSubscriptionListParams struct {
 	PageRequest
 	PSP      string     `form:"psp"`
 	Reason   ParkReason `form:"reason"`
+	PriceRef string     `form:"price_ref"`
 	Released bool       `form:"released"`
 }

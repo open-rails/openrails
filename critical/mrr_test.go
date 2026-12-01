@@ -475,7 +475,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, 2, moves[1].Lines, "the subscription leaves its product and enters the upgrade's")
 	})
 
-	t.Run("OR-J42-S06/mrr-at-a-past-local-day-equals-the-movements-before-it", func(t *testing.T) {
+	t.Run("OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it", func(t *testing.T) {
 		zone, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
 		// New York leaves daylight time at 2:00 on 2 November 2025: that day
@@ -520,27 +520,32 @@ func TestMRR(t *testing.T) {
 		}
 		require.Equal(t, map[string]int64{"2025-11-01": 10_000_000, "2025-11-02": 20_000_000, "2025-11-03": -10_000_000}, days, "New York days")
 
-		// MRR at each local day's start is the movements before it.
+		// MRR as each local day ends (the read's instant, for the day in
+		// progress) is the movements before it, the day named by its start.
 		movements := pgx.Identifier{a.schema, "mrr_movements"}.Sanitize()
-		starts := map[string]int64{}
+		ends := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day",
 			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
-			starts[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
+			ends[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
 		}
 		for _, sample := range []struct {
 			day  int
 			want int64
-		}{{1, 0}, {2, 10_000_000}, {3, 30_000_000}, {4, 20_000_000}} {
+		}{{1, 10_000_000}, {2, 30_000_000}, {3, 20_000_000}, {4, 20_000_000}} {
 			start := time.Date(2025, time.November, sample.day, 0, 0, 0, 0, zone)
+			end := time.Date(2025, time.November, sample.day+1, 0, 0, 0, 0, zone)
+			if now := a.clock.Now(); end.After(now) {
+				end = now
+			}
 			var fromMovements int64
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(delta), 0)::bigint FROM "+movements+
-				" WHERE merchant_id = $1 AND currency = $2 AND occurred_at < $3", a.alpha.MerchantID().UUID(), "USD", start).Scan(&fromMovements))
-			require.Equal(t, sample.want, fromMovements, "MRR at the start of New York's %d November", sample.day)
-			if read, ok := starts[start.UTC().Format(time.RFC3339)]; ok {
-				require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
-			}
+				" WHERE merchant_id = $1 AND currency = $2 AND occurred_at < $3", a.alpha.MerchantID().UUID(), "USD", end).Scan(&fromMovements))
+			require.Equal(t, sample.want, fromMovements, "MRR as New York's %d November ended", sample.day)
+			read, ok := ends[start.UTC().Format(time.RFC3339)]
+			require.True(t, ok, "New York's %d November is named by its start", sample.day)
+			require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
 		}
-		require.Len(t, starts, 4)
+		require.Len(t, ends, 4)
 	})
 
 	t.Run("OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion", func(t *testing.T) {

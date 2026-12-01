@@ -67,8 +67,11 @@ Without the default manifest the server boots control-plane only.
   concurrent claim reports the winner with `Created: false`.
 - A hosted product's `MerchantCreation` adds reserved names, a pattern and, with a positive `FreeAllowance`, `operator.MerchantCreationAdmission` (a verified email, then past the allowance `HasVaultedPaymentMethod`). Open self-registration is refused without it (`validate` in `server/internal/controlplane/service.go`).
 - `MerchantScope` is a live merchant's group scope; route gates ask `Can` there or in
-  the root scope. Roles: `MerchantRoles` (`viewer`, `support`, `owner`) plus custom
-  roles (`MerchantRolesRead`, `MerchantRolesManage`).
+  the root scope. Roles: `MerchantRoles` (`owner` and the presets of `billing.TeamRoles`,
+  declared from their permissions in `controlplane/catalog.go`) plus custom roles for
+  restricted API keys (`MerchantRolesRead`, `MerchantRolesManage`). The console's Team
+  assigns one preset per person and has no role editor; the root group's people are
+  **Server → Server operators**, apart from every merchant's team.
 - AuthKit's routes mount selectively: `IntentionalRouteGroups`, registration when
   enabled, and `trustedIssuerRouteGroups` (token endpoint, SCIM directory) for a
   resource server. Browser OIDC and AuthKit's admin surface are never mounted.

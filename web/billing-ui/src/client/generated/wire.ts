@@ -410,6 +410,22 @@ export type ConfirmPaymentMethodParams = {
   capture?: CustodianCaptureReference
 }
 
+export type Connection = {
+  psp: PSP
+  webhooks: ConnectionWebhooks
+  reads: ConnectionReads
+}
+
+export type ConnectionReads = {
+  queued: number
+}
+
+export type ConnectionWebhooks = {
+  last_received_at: string | null
+  errors: number
+  errors_since: string
+}
+
 export type CreateAlertWebhookParams = {
   name?: string
   url?: string
@@ -1742,6 +1758,8 @@ export type PSP = {
   archived: boolean
   open_obligations: number
   armed: boolean
+  status: "active" | "archived" | "credentials_rejected" | "draining" | "not_configured"
+  status_reason: string | null
   freshness: PSPFreshness
   gateway_id?: string
   account_id?: string
@@ -1777,6 +1795,7 @@ export type PSPCatchUp = {
 
 export type PSPCredential = {
   configured: boolean
+  required: boolean
   validated_at: string | null
 }
 
@@ -1998,6 +2017,7 @@ export type PaymentAttempt = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   psp_id: string
   customer_id: string
+  customer_contact?: CustomerContact
   amount: string
   currency: string
   attempted_at: string
@@ -2666,6 +2686,8 @@ export type Subscription = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id: string | null
   status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  state: "active" | "ended" | "ending" | "needs_payment_method" | "overdue" | "pending" | "unconfirmed"
+  terms: SubscriptionTerms | null
   unverified_reason: "awaiting_provider" | "unconfirmed" | null
   scheduled_change: ScheduledChange | null
   payment_method_id: string | null
@@ -2841,6 +2863,15 @@ export type SubscriptionRetryNowResult = {
   subscription: Subscription
   status: string
   replayed: boolean
+}
+
+export type SubscriptionTerms = {
+  amount: string
+  currency: string
+  interval_months: number | null
+  interval_hours: number | null
+  monthly_amount: string
+  source: "price" | "provider"
 }
 
 export type SyncLeasesParams = {

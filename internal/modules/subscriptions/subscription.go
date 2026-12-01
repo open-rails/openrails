@@ -40,6 +40,11 @@ type GetSubscriptionsFilters struct {
 	RiskReason billing.MRRRiskReason
 	// Dunning keeps the subscriptions past_due or awaiting_method.
 	Dunning bool
+	// State keeps the subscriptions in that state as of the read.
+	State     billing.SubscriptionState
+	ProductID billing.ProductID
+	// StartedAfter and StartedBefore bound a recorded start.
+	StartedAfter, StartedBefore *time.Time
 	// Sort is the list's order; empty is created_at.
 	Sort billing.SubscriptionSort
 	// IDs, when not nil, reads those subscriptions instead, in one page.
@@ -218,14 +223,71 @@ func (s *SubscriptionService) filters(ctx context.Context, f GetSubscriptionsFil
 	if !f.CustomerID.IsZero() {
 		customer = f.CustomerID.String()
 	}
-	return SubscriptionFilters{
+	now := s.now()
+	out := SubscriptionFilters{
 		UserID: customer, Status: f.Status, PriceID: priceID, Rail: f.Rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore,
 		CanceledAfter: f.CanceledAfter, CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore,
 		ScheduledChangeBefore: f.ScheduledChangeBefore, AtRisk: f.AtRisk || f.RiskReason != "", RiskReason: string(f.RiskReason),
-		Dunning: f.Dunning, Sort: f.Sort, At: s.now(),
-	}, nil
+		Dunning: f.Dunning, Sort: f.Sort, At: now, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore,
+	}
+	if !f.ProductID.IsZero() {
+		id := f.ProductID.UUID()
+		out.ProductID = &id
+	}
+	if f.State != "" {
+		status, ok := stateStatus[f.State]
+		if !ok {
+			return SubscriptionFilters{}, ErrInvalidSubscriptionState
+		}
+		if out.Status != "" && out.Status != string(status) {
+			return SubscriptionFilters{}, errKeepsNothing
+		}
+		out.Status = string(status)
+		switch f.State {
+		case billing.SubscriptionStateEnding:
+			out.EndsAfter = &now
+		case billing.SubscriptionStateEnded:
+			out.EndedBy = &now
+		}
+	}
+	return out, nil
 }
+
+// stateStatus is the stored status each state reads; ending and ended split
+// canceled by whether its period runs (CancelScheduled).
+var stateStatus = map[billing.SubscriptionState]models.SubscriptionStatus{
+	billing.SubscriptionStateActive:             models.StatusActive,
+	billing.SubscriptionStateOverdue:            models.StatusPastDue,
+	billing.SubscriptionStateNeedsPaymentMethod: models.StatusAwaitingMethod,
+	billing.SubscriptionStateEnding:             models.StatusCanceled,
+	billing.SubscriptionStateEnded:              models.StatusCanceled,
+	billing.SubscriptionStateUnconfirmed:        models.StatusUnverified,
+	billing.SubscriptionStatePending:            models.StatusPending,
+}
+
+// StateOf is sub's state at now, as stateStatus reads it.
+func StateOf(sub *models.Subscription, now time.Time) billing.SubscriptionState {
+	if sub.Status == models.StatusCanceled {
+		if CancelScheduled(sub, now) {
+			return billing.SubscriptionStateEnding
+		}
+		return billing.SubscriptionStateEnded
+	}
+	for state, status := range stateStatus {
+		if status == sub.Status {
+			return state
+		}
+	}
+	return billing.SubscriptionState(sub.Status)
+}
+
+// errKeepsNothing is filters no subscription can match: a status and a state
+// that disagree.
+var errKeepsNothing = errors.New("subscriptions: the filters keep nothing")
+
+// ErrInvalidSubscriptionState is a state the subscription list does not know.
+var ErrInvalidSubscriptionState = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, "state is invalid").WithParam("state")
 
 // ListSubscribers is one page of the merchant's subscriptions matching f, in
 // f.Sort's order. A cursor of another invoice is refused.
@@ -258,7 +320,7 @@ func (s *SubscriptionService) ListSubscribers(ctx context.Context, f GetSubscrip
 		return billing.ListPage[*models.Subscription]{}, err
 	}
 	filter, err := s.filters(ctx, f)
-	if db.IsNotFound(err) {
+	if db.IsNotFound(err) || errors.Is(err, errKeepsNothing) {
 		return billing.ListPage[*models.Subscription]{Items: []*models.Subscription{}}, nil
 	}
 	if err != nil {
@@ -282,8 +344,23 @@ func subscriptionSortKey(sort billing.SubscriptionSort) func(*models.Subscriptio
 		return func(sub *models.Subscription) *time.Time { return sub.CurrentPeriodEndsAt }
 	case billing.SubscriptionSortCanceledAt:
 		return func(sub *models.Subscription) *time.Time { return sub.CanceledAt }
+	case billing.SubscriptionSortStartedAt:
+		return startedKey
 	}
 	return nil
+}
+
+// startedKey is the time the started_at order sorts by: the recorded start,
+// else the earliest evidence of it, else when OpenRails recorded it.
+func startedKey(sub *models.Subscription) *time.Time {
+	switch {
+	case sub.StartedAt != nil:
+		return sub.StartedAt
+	case sub.FirstSeenAt != nil:
+		return sub.FirstSeenAt
+	}
+	at := sub.CreatedAt
+	return &at
 }
 
 func (s *SubscriptionService) GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {

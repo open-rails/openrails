@@ -32,6 +32,12 @@ var catalogRoutes = []Route{
 			"the original receipt even after later catalog edits. It is an operator action, never a side effect " +
 			"of starting: run it from a command (openrails catalog apply, or the host's own) or the console.",
 		Request: &catalog.Application{}, Query: billing.ApplyCatalogParams{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "meter_in_use", "price_not_sellable"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
+	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
+		Doc: "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it " +
+			"changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a " +
+			"price key is its current version, and an archived key with earlier versions names that version by id. " +
+			"Without the event store it leaves out meters, limits and rate cards.",
+		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 
 	{Method: GET, Path: "/v1/catalog/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,
 		Cache: billing.ReadMeters,

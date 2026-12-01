@@ -79,7 +79,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	switch {
 	case empty:
 	case p.Subscriptions:
-		charts = append(charts, fixed("scheduled-mrr", "Scheduled churn and contraction by effective week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
+		charts = append(charts, fixed("scheduled-mrr", "Scheduled cancels and downgrades by week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
 			By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}))
 	default:
 		accrual := []Widget{
@@ -115,19 +115,23 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	var tiles []Widget
 	charts = nil
 	if subscriptions {
-		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "First-try rebill approval", "first_try_rebill_approval_rate", nil), RenewalsPaid))
+		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "Renewals paid at the first try", "first_try_rebill_approval_rate", nil), RenewalsPaid))
 	}
 	if cards {
 		tiles = append(tiles,
+			kpi("kpi-failed-first-payments", "Failed first payments", "failed_first_payments", nil),
+			kpi("kpi-customers-lost", "Customers lost at checkout", "buyers", map[string][]string{"checkout_outcome": {"lost"}}),
+			kpi("kpi-checkout-loss-rate", "Checkout loss rate", "checkout_loss_rate", nil),
+			kpi("kpi-card-testers", "Suspected card testers", "card_testers", nil),
 			kpi("kpi-authorization-rate", "Authorization rate", "authorization_rate", nil),
-			kpi("kpi-issuer-discretion", "Issuer-discretion decline rate", "issuer_discretion_decline_rate", nil),
+			kpi("kpi-issuer-discretion", "Declines by the card's bank", "issuer_discretion_decline_rate", nil),
 			kpi("kpi-chargeback-ratio", "Visa chargeback ratio (VAMP)", "vamp_ratio", nil),
 			kpi("kpi-refund-rate", "Refund rate", "refund_rate", nil))
 	}
 	if p.Subscriptions {
 		charts = append(charts,
 			chart("rebills-by-outcome", "Renewals by outcome", "bar", series([]string{"rebills"}, "outcome")),
-			chart("dunning-recovery", "Dunning recovery rate", "line", series([]string{"dunning_recovery_rate"})),
+			chart("dunning-recovery", "Failed renewals recovered", "line", series([]string{"dunning_recovery_rate"})),
 			chart("at-risk-recovery", "At-risk MRR recovered, by the reason it entered with", "line", series([]string{"at_risk_recovery_rate"}, "risk_reason")),
 			fixed("renewals-paid", "Renewals paid by month: first try and after retries", "line", monthly(RenewalsPaid.Measures)),
 		)
@@ -139,15 +143,17 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 				Order: []metrics.OrderTerm{{Measure: "attempts", Dir: "desc"}}, Limit: intp(10)})
 		}
 		charts = append(charts,
+			chart("failed-first-payments", "Failed first payments by cause", "bar", series([]string{"failed_first_payments"}, "decline_cause")),
+			chart("checkout-outcomes", "Checkouts by outcome", "bar", series([]string{"buyers"}, "checkout_outcome")),
+			chart("card-testing", "Card attempts: customers and suspected testers", "bar", series([]string{"card_trying_attempts", "card_test_attempts"})),
+			chart("card-testers", "Customers trying cards and suspected testers", "line", series([]string{"card_trying_customers", "card_testers"})),
 			chart("vamp-ratio", "Visa VAMP ratio against its levels", "line", metrics.Query{Measures: []string{"vamp_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("ecm-ratio", "Mastercard ECM ratio against its levels", "line", metrics.Query{Measures: []string{"ecm_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("chargeback-rate", "Chargeback rate", "line", series([]string{"chargeback_rate"})),
 			chart("refund-rate", "Refund rate", "line", series([]string{"refund_rate"})),
 			Widget{ID: "dispute-programs", Title: "Dispute programs by PSP and network", Viz: Programs},
 			chart("attempts-by-psp", "Attempts by PSP and outcome", "table", metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "outcome"}}),
-			chart("authorization-rates", "Authorization and issuer-discretion decline rate", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
-			chart("declines-by-cause", "Declines by cause", "bar", metrics.Query{Measures: []string{"attempts"}, By: []string{"time", "decline_cause"}, Grain: "auto",
-				Filters: map[string][]string{"outcome": {"declined"}}}),
+			chart("authorization-rates", "Authorization rate and declines by the card's bank", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
 			by("authorization-by-psp", "Authorization by PSP", "psp"),
 			by("authorization-by-brand", "Authorization by card brand", "card_brand"),
 			by("authorization-by-bin", "Authorization by BIN", "card_bin"),
@@ -218,9 +224,9 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 // customers began with; and how long customers took to first upgrade.
 func PlanTiles() []Widget {
 	return []Widget{
-		kpi("kpi-net-expansion", "Net expansion MRR", "net_expansion_mrr", nil),
-		kpi("kpi-net-expansion-rate", "Net expansion rate", "net_expansion_rate", nil),
-		kpi("kpi-entry-arpa", "Entry ARPA", "entry_arpa", nil),
+		kpi("kpi-net-expansion", "Upgrades less downgrades", "net_expansion_mrr", nil),
+		kpi("kpi-net-expansion-rate", "Growth from existing customers", "net_expansion_rate", nil),
+		kpi("kpi-entry-arpa", "New customers' average MRR", "entry_arpa", nil),
 		kpi("kpi-first-upgrade", "Time to first upgrade", "first_upgrade_days", nil),
 	}
 }

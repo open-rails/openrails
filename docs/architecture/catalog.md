@@ -122,7 +122,7 @@ Tables: `price_migrations`; moves are `scheduled_changes` ([subscriptions](subsc
   included), meter and limit methods and `ApplyCatalog`;
   `CatalogApplicationReceipt.String`, `catalog.ReadFile`, `billing.BuyerPrices`.
   Reads are cached per handle (`ReadCatalog`, `ReadMeters`).
-- HTTP: `POST /v1/catalog/apply`, `/v1/catalog/products`, `/v1/catalog/prices`, `POST /v1/catalog/provider-prices`, `/v1/catalog/meters`, `/v1/catalog/limits`; reads need `merchant:catalog:read`, writes `merchant:catalog:manage` (or `root:` twins). No public route reads the catalog.
+- HTTP: `POST /v1/catalog/apply`, `GET /v1/catalog/document`, `/v1/catalog/products`, `/v1/catalog/prices`, `POST /v1/catalog/provider-prices`, `/v1/catalog/meters`, `/v1/catalog/limits`; reads need `merchant:catalog:read`, writes `merchant:catalog:manage` (or `root:` twins). No public route reads the catalog.
 - Price migrations: `PreviewPriceMigration`, `CreatePriceMigration`, `ListPriceMigrations`, `GetPriceMigration`, `CancelPriceMigration` on `POST /v1/catalog/price-migrations/preview`, `POST /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations/{id}`, `POST /v1/catalog/price-migrations/{id}/cancel`, with the catalog permissions (preview is a read); events `subscription_reprice_scheduled`, `subscription_plan_change_scheduled` ([events](../client.md#events)); configuration `reprice_notice_window_days`.
 - CLI: `openrails catalog apply FILE --merchant NAME [--force-conflicts]`;
   `openrails billing export|import` preserves the catalog in the billing archive.

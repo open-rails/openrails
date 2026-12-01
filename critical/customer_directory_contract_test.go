@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
@@ -350,6 +352,102 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alice, found.Items[0].ID)
 	})
+	t.Run("OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
+		tag := uuid.NewString()[:8]
+		for _, id := range []billing.CustomerID{alice, carol} {
+			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
+			require.NoError(t, err)
+		}
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
+		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
+			named, err := client.GetCustomer(t.Context(), carol)
+			require.NoError(t, err)
+			require.NotNil(t, named.Contact, "no directory holds her: the merchant's copy names her")
+			require.Equal(t, "carol-"+tag, deref(named.Contact.Username))
+			require.Equal(t, "carol-"+tag+"@declared.invalid", deref(named.Contact.Email))
+			live, err := client.GetCustomer(t.Context(), alice)
+			require.NoError(t, err)
+			require.NotNil(t, live.Contact)
+			require.Equal(t, a.alice.Username, deref(live.Contact.Username), "the host's directory wins over the copy")
+			list, err := client.ListCustomers(t.Context(), billing.CustomerListParams{IDs: []billing.CustomerID{alice, carol}})
+			require.NoError(t, err)
+			require.Len(t, list.Items, 2)
+			for _, c := range list.Items {
+				require.NotNil(t, c.Contact, "every list row is named")
+			}
+			for query, want := range map[string][]billing.CustomerID{"carol-" + tag: {carol}, "carol-" + tag + "@declared.invalid": {carol}, "stale-" + tag: nil, a.alice.Username: {alice}} {
+				found, err := client.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+				require.NoError(t, err)
+				var got []billing.CustomerID
+				for _, c := range found.Items {
+					got = append(got, c.ID)
+				}
+				require.Equal(t, want, got, "search %q", query)
+			}
+		}
+	})
+	t.Run("OR-J07-S17/a-servers-copy-names-only-the-merchants-own-declared-customer", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		signIn := func(merchant, account string) {
+			t.Helper()
+			var native struct {
+				Value string `json:"value"`
+			}
+			w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": merchant, "Account": account}, &native)
+			status, raw := w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		search := func(client *openrails.Client, query string) []billing.Customer {
+			t.Helper()
+			found, err := client.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+			require.NoError(t, err)
+			return found.Items
+		}
+		// Both merchants make a customer of Alice, who signed in at neither;
+		// beta declares her contact, in words her account's hold none of.
+		record := "beta-own-record-" + uuid.NewString()[:8]
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		for _, client := range []*openrails.Client{w.alpha, w.beta} {
+			_, err := client.UpdateCustomer(t.Context(), alice, settings)
+			require.NoError(t, err)
+		}
+		declareContact(t, w.pool, w.schema, w.Merchants["beta"].ID, alice, record, record+"@beta.invalid")
+		declared, err := w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, declared.Contact, "beta's own declaration names its customer")
+		require.Equal(t, record, deref(declared.Contact.Username))
+		require.Len(t, search(w.beta, record), 1)
+		other, err := w.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Nil(t, other.Contact, "beta's declaration names her to no other merchant")
+		require.Empty(t, search(w.alpha, record))
+		// Her sign-in at alpha names her account there, and still not at beta.
+		signIn("alpha", "alice")
+		own, err := w.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, own.Contact)
+		username, email := deref(own.Contact.Username), deref(own.Contact.Email)
+		require.NotEmpty(t, username)
+		require.NotEmpty(t, email)
+		declared, err = w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Equal(t, record, deref(declared.Contact.Username), "the copy never stands in with her account")
+		for _, query := range []string{username, email} {
+			require.Empty(t, search(w.beta, query), "beta finds no account that never signed in there")
+		}
+		// Her own sign-in at beta: her account wins over the declared copy.
+		signIn("beta", "alice")
+		hers, err := w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Equal(t, username, deref(hers.Contact.Username))
+		require.Equal(t, email, deref(hers.Contact.Email))
+		require.Empty(t, search(w.beta, record), "a copy her account replaced finds her no more")
+	})
 	t.Run("OR-J07-S04/live-host-directory-exposes-no-copied-write-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		id := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -369,4 +467,14 @@ func TestCustomerDirectory(t *testing.T) {
 		balance(t, a.alpha, id, 1000, 0, 1000)
 	})
 
+}
+
+// declareContact keeps a merchant's declared contact for its customer, as a
+// book's declared customer lands it; an empty value is none.
+func declareContact(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID, customer billing.CustomerID, username, email string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{schema, "customer_contacts"}.Sanitize()+
+		" (merchant_id, customer_id, email, user_name, directory_updated_at) VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), now())",
+		merchant.UUID(), customer.UUID(), email, username)
+	require.NoError(t, err)
 }

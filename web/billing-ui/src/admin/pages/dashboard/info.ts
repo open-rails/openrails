@@ -25,6 +25,7 @@ import {
   type ProductView,
   type ShownProduct,
 } from "./products"
+import { termOf } from "./names"
 import { measureLabel, type Registry } from "./registry"
 
 export interface TileInfo {
@@ -339,6 +340,8 @@ export function tileInfo(
         "Churn with no recorded reason and chargebacks show beneath, when there are any."
       )
     )
+  const term = termOf(first)
+  if (term) info.notes.push(`${text("Its standard name:")} ${text(term)}.`)
   if (widget.viz === "kpi" || widget.viz === "stat") {
     if (widget.query.compare && !series)
       info.notes.push(

@@ -231,6 +231,46 @@ func writes(counts map[string]int) map[string]int {
 }
 
 func TestMerchantConsole(t *testing.T) {
+	t.Run("OR-J38-S101/console-catalog-tree-folds-archived-and-shows-the-document", func(t *testing.T) {
+		iw := bootImportWorld(t, "ccbill")
+		flex := "681cb38f-afb9-4665-931f-2b896072178a"
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  gold:
+    display_name: Gold
+    entitlements: [member:gold]
+    prices:
+      monthly: {amount: 20 USD, billing_interval: 1 month}
+      launch: {amount: 15 USD, billing_interval: 1 month, archived: true}
+    provider_prices:
+      ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
+  bronze:
+    display_name: Bronze
+    entitlements: [member:bronze]
+    prices:
+      monthly: {amount: 5 USD, billing_interval: 1 month}
+`))
+		require.NoError(t, err)
+		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		require.NoError(t, err)
+		require.Empty(t, receipt.Conflicts)
+		require.Empty(t, receipt.Warnings)
+		products, err := iw.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"bronze"}})
+		require.NoError(t, err)
+		require.Len(t, products.Items, 1)
+		_, err = iw.alpha.UpdateProduct(t.Context(), products.Items[0].ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "gold", Key: "monthly"})
+		require.NoError(t, err)
+		require.Len(t, prices.Items, 1)
+
+		counts := consoleBrowser(t, iw.authorityWorld,
+			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "monthly": prices.Items[0].ID, "flex": flex},
+			nil, "console-catalog-tree-folds-archived-and-shows-the-document")
+		require.NotZero(t, counts["GET /v1/catalog/document"], "the YAML tab reads the catalog's document")
+		require.Empty(t, writes(counts), "browsing the tree and opening its dialogs writes nothing")
+	})
+
 	t.Run("OR-J38-S30/console-pull-link-map-apply-lands-once", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
@@ -373,10 +413,10 @@ func TestMerchantConsole(t *testing.T) {
 			require.NotNil(t, contact)
 			require.Equal(t, a.alice.Email, *contact.Email)
 		}
-		// The console names a customer by name, else email.
+		// The console names a customer by username, else email.
 		who := a.alice.Email
-		if named[0].Name != nil {
-			who = *named[0].Name
+		if named[0].Username != nil {
+			who = *named[0].Username
 		}
 		// The customer's own lists carry no contact.
 		for _, path := range []string{"/v1/me/subscriptions", "/v1/me/payments", "/v1/me/invoices"} {
@@ -460,12 +500,237 @@ func TestMerchantConsole(t *testing.T) {
 		require.True(t, psps.Data[0].Armed, "the PSP the fixture added is armed: %s", raw)
 	})
 
+	t.Run("OR-J38-S53/console-names-customers-by-username-then-email", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		require.NotNil(t, alice.Contact)
+		// Two customers no directory holds, named by the merchant's own copy:
+		// one by username, one by email alone.
+		tag := uuid.NewString()[:8]
+		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		for _, id := range []billing.CustomerID{carol, dave} {
+			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
+			require.NoError(t, err)
+		}
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), dave, "", "dave-"+tag+"@declared.invalid")
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"named":      []string{deref(alice.Contact.Username), "carol-" + tag, "dave-" + tag + "@declared.invalid"},
+			"ids":        []string{sub.CustomerID.String(), carol.String(), dave.String()},
+			"subscriber": deref(alice.Contact.Username)}, nil,
+			"console-names-customers-by-username-then-email")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
+	t.Run("OR-J38-S54/console-customers-are-a-customer-book", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		require.NotNil(t, alice.Contact)
+		// Carol and thirty more customers hold credit, not access: no member.
+		tag := uuid.NewString()[:8]
+		carol := billing.CustomerID(uuid.New())
+		grants := []billing.CreateCreditGrantParams{{CustomerID: carol, Currency: "USD", Amount: 100, Source: "host", SourceID: "book-carol"}}
+		for i := range 30 {
+			grants = append(grants, billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
+		}
+		_, err = a.alpha.CreateCreditGrants(t.Context(), grants)
+		require.NoError(t, err)
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers?members=true", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var members billing.ListPage[billing.Customer]
+		require.NoError(t, json.Unmarshal(raw, &members))
+		require.Len(t, members.Items, 1, "only the customer holding access now")
+		require.Equal(t, sub.CustomerID, members.Items[0].ID)
+		byPrefix, err := a.alphaRemote.ListCustomers(t.Context(), billing.CustomerListParams{Search: carol.String()[:8]})
+		require.NoError(t, err)
+		require.NotEmpty(t, byPrefix.Items)
+		require.Equal(t, carol, byPrefix.Items[0].ID, "the customer whose id begins with it first")
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"member": deref(alice.Contact.Username), "memberId": sub.CustomerID.String(), "spent": "$10.00",
+			"carol": map[string]string{"id": carol.String(), "username": "carol-" + tag, "email": "carol-" + tag + "@declared.invalid"}}, nil,
+			"console-customers-are-a-customer-book")
+		require.NotZero(t, counts["GET /v1/admin/customers"])
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
+	t.Run("OR-J38-S55/console-subscriptions-name-product-amount-and-state", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		start := c.now.Add(-20 * claimDay)
+		// A member whose source kept the product, not the price, and one who
+		// canceled herself.
+		unpriced := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(unpriced.vault)
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
+			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
+			"customers": []any{map[string]any{"customer": unpriced.customer}},
+			"payment_methods": []any{map[string]any{"customer": unpriced.customer, "rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID,
+				"created_at": start}},
+			"subscriptions": []any{map[string]any{"source_id": "unpriced", "customer": unpriced.customer, "product": price.ProductID, "rail": "nmi",
+				"rail_subscription_id": unpriced.schedule, "started_at": start, "paid_through": c.now.Add(claimDay),
+				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID}}},
+		}))
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		quit := c.schedule(t, start.Add(-30*claimDay), start)
+		c.land(t, string(billing.EndUserCanceled), quit)
+		tag := uuid.NewString()[:8]
+		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), unpriced.customer, "unpriced-"+tag, "")
+		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), quit.customer, "quit-"+tag, "")
+
+		// The API names each one's product, state and terms.
+		listed := func(query string) []map[string]any {
+			t.Helper()
+			status, raw := c.a.request(t, http.MethodGet, "/v1/admin/subscriptions?"+query, c.a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var page struct {
+				Data []map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &page))
+			return page.Data
+		}
+		one := func(query string) map[string]any {
+			t.Helper()
+			rows := listed(query)
+			require.Len(t, rows, 1, query)
+			return rows[0]
+		}
+		held := one("customer_id=" + unpriced.customer.String())
+		product, _ := held["product"].(map[string]any)
+		require.NotNil(t, product, "the product it grants, though its price is unknown")
+		require.Equal(t, "NMI membership", product["display_name"])
+		require.Equal(t, "unconfirmed", held["state"])
+		require.Contains(t, held, "terms")
+		require.Nil(t, held["terms"], "no terms until its provider is read")
+		ended := one("customer_id=" + quit.customer.String())
+		require.Equal(t, "ended", ended["state"])
+		require.Equal(t, "user", ended["cancel_type"])
+		require.Equal(t, ended["id"], one("state=ended")["id"])
+		require.Equal(t, held["id"], one("state=unconfirmed&product_id=" + price.ProductID.String())["id"])
+		require.Empty(t, listed("state=ending"))
+		require.Len(t, listed("sort=started_at"), 2)
+
+		staff := consoleStaff(t, c.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, c.a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"unpriced": "unpriced-" + tag, "quit": "quit-" + tag, "quitId": ended["id"]}, nil,
+			"console-subscriptions-name-product-amount-and-state")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+
+		// Read from NMI: what the schedule bills, a week, over a month.
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.import_recovery")
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", uuid.MustParse(strings.TrimPrefix(held["id"].(string), "sub_"))) == 1
+		}, 20*time.Second, 20*time.Millisecond)
+		terms, _ := one("customer_id=" + unpriced.customer.String())["terms"].(map[string]any)
+		require.NotNil(t, terms)
+		require.Equal(t, "10000000", terms["amount"])
+		require.Equal(t, "USD", terms["currency"])
+		require.EqualValues(t, 168, terms["interval_hours"])
+		require.Equal(t, "43333333", terms["monthly_amount"], "a week is 52/12 to a month")
+	})
+
+	t.Run("OR-J38-S56/console-payments-list-every-charge", func(t *testing.T) {
+		a, provider, sub := purchasedMembershipWith(t, 24)
+		require.NotNil(t, sub.PriceID)
+		// Bob's card is declined buying the same membership.
+		declined := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
+		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{Token: declined}}
+		_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
+		attempts := func(query string) []map[string]any {
+			t.Helper()
+			status, raw := a.request(t, http.MethodGet, "/v1/admin/payment-attempts?"+query, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var page struct {
+				Data []map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &page))
+			return page.Data
+		}
+		charges := attempts("kind=initial")
+		require.Len(t, charges, 2, "the approved purchase and the declined one")
+		var paid map[string]any
+		for _, c := range charges {
+			contact, _ := c["customer_contact"].(map[string]any)
+			require.NotNil(t, contact, "each names its customer")
+			if c["outcome"] == "approved" {
+				paid = c
+			}
+		}
+		require.NotNil(t, paid)
+		found := attempts("transaction_id=" + paid["transaction_id"].(string))
+		require.Len(t, found, 1, "a transaction id finds its charge")
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		bob, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(a.bob.ID)))
+		require.NoError(t, err)
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"paid": deref(alice.Contact.Username), "declined": deref(bob.Contact.Username), "payment": paid["payment_id"]}, nil,
+			"console-payments-list-every-charge")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
+	t.Run("OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"buyer": deref(alice.Contact.Username), "customer": sub.CustomerID.String()}, nil,
+			"console-invoices-name-their-origin-and-find-a-customer")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
+	t.Run("OR-J38-S58/console-customer-page-shows-spending-limits-where-credit-is-sold", func(t *testing.T) {
+		// A merchant selling credit: Alice's page shows what she may run up
+		// and spend, and staff set her limit there.
+		s, _ := unitPaymentWorld(t, 0)
+		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
+		s.buy(t, credits["usd"], 20_000_000, "limits-buy-credits")
+		staff := consoleStaff(t, s.a, "console-support", billing.MerchantCustomerRead, billing.MerchantCustomerManage, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}, "customer": s.alice.String()}, nil,
+			"console-customer-page-shows-spending-limits-where-credit-is-sold")
+		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
+		customer, err := s.a.alpha.GetCustomer(t.Context(), s.alice)
+		require.NoError(t, err)
+		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: 25_000_000})
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-sidebar-is-the-viewports-height-whatever-the-page")
 		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
+	t.Run("OR-J38-S120/console-pending-actions-decides-every-proposal", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		for range 30 {
+			raiseProposal(t, a, billing.ChangeRecordCharge)
+		}
+		ends := raiseProposal(t, a, billing.ChangeCancelSubscription)
+		// The inbox's own permissions, without the merchant's configuration.
+		staff := consoleStaff(t, a, "console-inbox", billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-pending-actions-decides-every-proposal")
+		require.GreaterOrEqual(t, counts["GET /v1/merchant/pending-actions/proposals"], 2, "the inbox pages its proposals on the server")
+		require.NotZero(t, counts["POST /v1/merchant/pending-actions/deny"], "the inbox decides through the pending actions")
+		denied, err := a.alpha.GetFinding(t.Context(), ends)
+		require.NoError(t, err)
+		require.NotNil(t, denied.Resolution)
+		require.Equal(t, "dismissed", *denied.Resolution)
+		open, err := a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		require.Len(t, open.Items, 30, "only the denied change closed")
 	})
 
 	t.Run("OR-J38-S34/console-failed-pull-and-read-only-access", func(t *testing.T) {

@@ -337,6 +337,13 @@ func firstUnsettledCycle(ctx context.Context, q *gen.Queries, sub *models.Subscr
 	case !db.IsNotFound(err):
 		return 0, err
 	}
+	// The cycles before the renewal the subscription is due were passed over
+	// unbilled when collection resumed after a pause: none is unsettled.
+	if due := sub.CurrentPeriodEndsAt; due != nil {
+		if floor, err := scheduleBoundaryIndex(anchor, hours, months, *due); err == nil && floor-offset > index {
+			index = floor - offset
+		}
+	}
 	for ; index < maxCycleSkip+1; index++ {
 		complete, err := cycleComplete(ctx, q, sub, scheduleBoundary(anchor, hours, months, offset+index))
 		if err != nil || !complete {
@@ -418,12 +425,17 @@ func declinedReceiptCycle(schedule gen.BillingProviderSchedule, unpaid int, rece
 		}
 		return scheduleBoundary(first, hours, months, index), nil
 	}
-	receipt.NextBillingAt = scheduleBoundary(first, hours, months, offset+unpaid)
-	due, err := scheduleReceiptCycle(first, hours, months, receipt)
-	if err != nil {
+	// NMI declines each cycle on its own day while nothing pays the earlier
+	// ones: the attempt is the unpaid cycle its day falls in.
+	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
+	index := offset + unpaid
+	if day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)) {
 		return time.Time{}, errNoCycle
 	}
-	return due, nil
+	for !day.Before(scheduleBoundary(first, hours, months, index+1).Truncate(24 * time.Hour)) {
+		index++
+	}
+	return scheduleBoundary(first, hours, months, index), nil
 }
 
 // scheduleTimebase separates the original calendar anchor from the first cycle
@@ -542,26 +554,6 @@ func scheduleBoundaryIndex(first time.Time, hours, months int, boundary time.Tim
 		return 0, errors.New("provider schedule boundary differs from accepted billing day")
 	}
 	return index, nil
-}
-
-func scheduleReceiptCycle(firstDue time.Time, cadenceHours, cadenceMonths int, receipt ScheduleReceipt) (time.Time, error) {
-	index, err := scheduleBoundaryIndex(firstDue, cadenceHours, cadenceMonths, receipt.NextBillingAt)
-	if err != nil {
-		return time.Time{}, err
-	}
-	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
-	if receipt.Approved {
-		index--
-	}
-	if index < 0 {
-		return time.Time{}, errors.New("provider receipt predates the first accepted renewal")
-	}
-	due := scheduleBoundary(firstDue, cadenceHours, cadenceMonths, index)
-	end := scheduleBoundary(firstDue, cadenceHours, cadenceMonths, index+1)
-	if day.Before(due.Truncate(24*time.Hour)) || !day.Before(end.Truncate(24*time.Hour)) {
-		return time.Time{}, errors.New("provider receipt and schedule cannot prove one accepted cycle")
-	}
-	return due, nil
 }
 
 // SourceUnpricedRenewal is the bill identity of a provider renewal of a
