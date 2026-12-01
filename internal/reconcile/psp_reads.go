@@ -422,7 +422,13 @@ func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusCan
 // is an import.subscription.unreadable finding.
 func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
 	if read.Unheld {
-		return ImportUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "the provider holds no subscription "+sub.RailSubscriptionID+" under this account")
+		// An ended subscription its provider no longer holds is history: read.
+		if !liveStatus(sub.Status) {
+			return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return subscriptions.StampProviderRead(ctx, d.NewWithPgxTx(tx).Gen(ctx), sub.MerchantID, sub.ID, now)
+			})
+		}
+		return importUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "absent", "its provider holds no such subscription under the PSP's credentials")
 	}
 	var price *models.Price
 	reason := ""
@@ -454,6 +460,9 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			return err
 		}
 		if reason != "" {
+			if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {
+				return importUnreadable(ctx, q, sub.MerchantID, sub.ID, "plan:"+plan, reason)
+			}
 			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
 		}
 		return nil

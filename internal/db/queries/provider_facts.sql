@@ -5,10 +5,11 @@ WITH stamped AS (
     UPDATE billing.subscriptions SET provider_read_at = sqlc.arg(read_at)::timestamptz
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
        AND (provider_read_at IS NULL OR provider_read_at < sqlc.arg(read_at)::timestamptz)
-    RETURNING id
+    RETURNING id, status
 ), waiting AS (
     SELECT r.id, r.state FROM billing.import_records r JOIN stamped ON r.object_id = stamped.id
-     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription' AND r.state IN ('awaiting_read', 'unresolved')
+     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription'
+       AND (r.state IN ('awaiting_read', 'unresolved') OR r.state = 'conflict' AND stamped.status = 'canceled')
 )
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting

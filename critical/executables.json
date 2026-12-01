@@ -3262,7 +3262,7 @@
       "TestImportBook/OR-J61-S07/a-customer-is-created-when-the-book-says-never-after-its-first-record"
     ],
     "OR-J61-S08": [
-      "TestImportBook/OR-J61-S08/an-imports-waiting-reads-are-one-finding-that-closes-at-zero"
+      "TestImportBook/OR-J61-S08/an-imports-findings-are-one-per-cause-and-none-for-ended-rows"
     ],
     "OR-J61-S09": [
       "TestImportBook/OR-J61-S09/a-book-keeps-who-its-customers-are-newest-first"

@@ -266,8 +266,11 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::u
   AND s.rail_subscription_id <> r.ref;
 
 -- name: MarkImportUnresolved :one
--- A read of its provider could not find an imported subscription.
-UPDATE billing.import_records SET state = 'unresolved', reason = sqlc.arg(reason)::text, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(object_id)::uuid AND kind = 'subscription'
-  AND state IN ('awaiting_schedule', 'awaiting_read', 'unresolved')
-RETURNING import_id;
+-- A read of its provider could not settle an imported subscription that has
+-- not ended: one that has is history, and nothing is raised for it.
+UPDATE billing.import_records r SET state = 'unresolved', reason = sqlc.arg(reason)::text, updated_at = now()
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(object_id)::uuid AND r.kind = 'subscription'
+  AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
+  AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id
+      AND s.status <> 'canceled' AND s.deleted_at IS NULL)
+RETURNING r.import_id, r.psp_id;

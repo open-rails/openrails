@@ -5045,7 +5045,7 @@
     {
       "id": "OR-J61-S08",
       "journey": "J61",
-      "name": "An import's subscriptions waiting for their provider's read are one open finding counting them, none per subscription, closed once every read has landed"
+      "name": "An import's findings are one per cause, never per subscription: its waiting reads are one finding counting them that closes at zero; its live members on a plan no price maps are one medium finding of that cause listing them, which closes (alerting again should it return) once a read places them; its ended members raise nothing"
     },
     {
       "id": "OR-J61-S09",

@@ -413,7 +413,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book ends nothing a read holds live")
 		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND subject_key = $2", "subscription:"+l.ID.String()))
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND subject_key = 'live_at_provider' AND (evidence->>'affected')::int = 1"))
 		require.Equal(t, "moved to another site", *c.stored(t, left).Feedback)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
@@ -458,37 +458,79 @@ func TestImportBook(t *testing.T) {
 		require.False(t, created(m.customer).After(s.Started.UTC()), "nor after its subscription began")
 	})
 
-	t.Run("OR-J61-S08/an-imports-waiting-reads-are-one-finding-that-closes-at-zero", func(t *testing.T) {
+	t.Run("OR-J61-S08/an-imports-findings-are-one-per-cause-and-none-for-ended-rows", func(t *testing.T) {
 		c := newClaimWorld(t)
+		c.p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "30.00", Days: 30})
+		product := onlySubscriptionProduct(t, c)
 		var book billing.DeclaredBilling
 		var members []claimed
-		for i := range 6 {
+		for i := range 4 {
 			m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
 			c.p.core.AddScheduleSale(m.schedule, m.start)
 			members = append(members, m)
 			book.Subscriptions = append(book.Subscriptions, c.subscription(m, fmt.Sprintf("sub-%d", i), nil))
 		}
+		// Members on a plan no price maps, three live and two long gone.
+		var unmapped, ended []claimed
+		for i := range 5 {
+			start := c.now.Add(-40 * claimDay)
+			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "30.00", Days: 30, Created: start, NextBilling: c.now.Add(5 * claimDay), Order: "monthly-" + vault})
+			c.p.core.AddScheduleSale(id, start)
+			m := claimed{customer: billing.CustomerID(uuid.New()), schedule: id, vault: vault, start: start}
+			row := billing.DeclaredSubscription{SourceID: fmt.Sprintf("monthly-%d", i), Customer: m.customer, Product: product, Rail: "nmi", RailSubscriptionID: id}
+			if i >= 3 {
+				c.p.core.DeleteSchedule(id)
+				row.End = &billing.DeclaredEnd{At: c.now.Add(-10 * claimDay)}
+				ended = append(ended, m)
+			} else {
+				unmapped = append(unmapped, m)
+			}
+			members = append(members, m)
+			book.Subscriptions = append(book.Subscriptions, row)
+		}
 		res := c.post(t, book)
-		require.Len(t, res.Imported, 6, "%v", res.Reasons)
+		require.Len(t, res.Imported, 9, "%v", res.Reasons)
 		type finding struct {
-			Status   string
-			Awaiting int
+			Type, Severity string
+			Count          int
 		}
 		open := func() []finding {
-			rows, err := c.a.pool.Query(t.Context(), "SELECT status, COALESCE((evidence->>'awaiting_read')::int, 0) FROM "+pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
-				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review')", c.a.alpha.MerchantID().UUID())
+			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, COALESCE((evidence->>'affected')::int, (evidence->>'awaiting_read')::int, 0) FROM "+
+				pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
+				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review') ORDER BY finding_type", c.a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
 			out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (finding, error) {
 				var f finding
-				return f, r.Scan(&f.Status, &f.Awaiting)
+				return f, r.Scan(&f.Type, &f.Severity, &f.Count)
 			})
 			require.NoError(t, err)
 			return out
 		}
-		require.Equal(t, []finding{{Status: "reconcile_required", Awaiting: 6}}, open(), "one finding counts the import's waiting reads, none per subscription")
+		require.Equal(t, []finding{{"import.reads.awaiting", "low", 9}}, open(), "one finding counts the import's waiting reads, none per subscription")
+
 		c.readAll(t, members...)
-		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "it closes once every read has landed")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.reads.awaiting' AND status = 'fixed'"))
+		cause := []finding{{"import.subscription.unreadable", "medium", 3}}
+		require.Eventually(t, func() bool { return slices.Equal(open(), cause) }, time.Minute, 100*time.Millisecond,
+			"the live members on the unmapped plan are one finding of that cause; the ended ones raise nothing: %v", open())
+		var listed []string
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ARRAY(SELECT jsonb_array_elements_text(evidence->'subscriptions')) FROM "+pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
+			" WHERE merchant_id = $1 AND finding_type = 'import.subscription.unreadable' AND subject_key = 'plan:monthly'", c.a.alpha.MerchantID().UUID()).Scan(&listed))
+		require.Len(t, listed, 3, "it lists whom it affects")
+		for _, m := range ended {
+			require.NotContains(t, listed, onlySubscription(t, c.a.alpha, m.customer).ID.String())
+		}
+
+		// Mapped, the plan's members are placed by their next read and the
+		// cause closes, to alert again should it return.
+		_, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
+		require.NoError(t, err)
+		c.post(t, book)
+		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "the cause closes once a read places its members: %v", open())
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND notified_at IS NULL"))
+		for _, m := range unmapped {
+			require.Equal(t, "nmi-monthly", priceKeyOf(t, c, m))
+		}
 	})
 
 	t.Run("OR-J61-S09/a-book-keeps-who-its-customers-are-newest-first", func(t *testing.T) {
@@ -549,6 +591,16 @@ func kindsOf(m map[string]time.Time) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// priceKeyOf is the key of the price the member's subscription bills.
+func priceKeyOf(t *testing.T, c *claimWorld, m claimed) string {
+	t.Helper()
+	var key string
+	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT p.key FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
+		pgx.Identifier{c.a.schema, "prices"}.Sanitize()+" p ON p.merchant_id = s.merchant_id AND p.id = s.price_id WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
+		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&key))
+	return key
 }
 
 // onlySubscriptionProduct is the world's membership product.

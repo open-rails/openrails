@@ -64,11 +64,5 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscrip
 	if err := q.SetImportScheduleResolved(ctx, gen.SetImportScheduleResolvedParams{MerchantID: merchantID, ObjectID: subscriptionID, ProviderRef: scheduleID}); err != nil {
 		return err
 	}
-	if rec.State == string(billing.PSPImportUnresolved) {
-		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: FindingImportUnreadable,
-			SubjectKey: "subscription:" + subscriptionID.String()}); err != nil {
-			return err
-		}
-	}
 	return QueueImportReads(ctx, d, merchantID, []uuid.UUID{subscriptionID}, now)
 }

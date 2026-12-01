@@ -157,6 +157,9 @@ COMMENT ON COLUMN billing.import_records.manual_price_id IS 'The provider price 
 CREATE INDEX import_records_import_kind_idx ON billing.import_records (merchant_id, import_id, kind, id);
 CREATE INDEX import_records_import_state_idx ON billing.import_records (merchant_id, import_id, state, kind, id);
 CREATE INDEX import_records_object_id_idx ON billing.import_records (merchant_id, object_id) WHERE object_id IS NOT NULL;
+-- An import finding's cause counts its subscriptions on one PSP.
+CREATE INDEX import_records_cause_idx ON billing.import_records (merchant_id, psp_id, state, reason)
+    WHERE kind = 'subscription' AND state IN ('unresolved', 'conflict');
 
 -- A subscription a book named only by one of its charges is read to find its
 -- schedule.
@@ -170,6 +173,15 @@ ALTER TABLE billing.reconciliation_findings RENAME COLUMN pull_id TO import_id;
 UPDATE billing.reconciliation_findings SET import_id = NULL WHERE import_id IS NOT NULL;
 -- Nothing raises or resolves the old import findings any more.
 DELETE FROM billing.reconciliation_findings WHERE finding_type LIKE 'life.import.%';
+-- An import's findings are one per cause, keyed by its PSP.
+ALTER TABLE billing.reconciliation_findings DROP CONSTRAINT reconciliation_findings_scope_check,
+    ADD CONSTRAINT reconciliation_findings_scope_check CHECK (
+        (finding_type IN ('catalog.price.unmapped', 'life.subscription.unattributed') AND rail IS NOT NULL AND psp_id IS NOT NULL)
+        OR (finding_type NOT LIKE 'catalog.%' AND finding_type <> 'life.subscription.unattributed' AND (
+            (rail IS NULL AND psp_id IS NULL)
+            OR (finding_type LIKE 'pull.%' AND rail IS NOT NULL AND psp_id IS NOT NULL)
+            OR (finding_type LIKE 'life.disputes.%' AND rail IS NOT NULL AND psp_id IS NOT NULL)
+            OR (finding_type LIKE 'import.subscription.%' AND rail IS NOT NULL AND psp_id IS NOT NULL))));
 ALTER TABLE billing.reconciliation_findings DROP CONSTRAINT reconciliation_findings_pull_id_check,
     DROP CONSTRAINT reconciliation_findings_type_check,
     ADD CONSTRAINT reconciliation_findings_type_check CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|books|mrr|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),

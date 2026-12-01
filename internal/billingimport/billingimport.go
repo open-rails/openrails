@@ -178,6 +178,9 @@ type landing struct {
 	reads []uuid.UUID
 	// unresolved is why a read could not settle a held row, by source id.
 	unresolved map[string]string
+	// conflicts are the PSPs of rows the book ends while a read holds them
+	// live, counted on their cause once the records are written.
+	conflicts []uuid.UUID
 }
 
 // outcome is one source id's record in this run.
@@ -214,7 +217,16 @@ func (l *landing) land(ctx context.Context) error {
 	if err := l.dateCustomers(ctx); err != nil {
 		return err
 	}
-	return l.writeRecords(ctx)
+	if err := l.writeRecords(ctx); err != nil {
+		return err
+	}
+	slices.SortFunc(l.conflicts, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	for _, psp := range slices.Compact(l.conflicts) {
+		if err := reconcile.ImportConflict(ctx, l.q, l.merchant, psp, reason(billing.ImportReasonLiveAtProvider, liveAtProviderDetail)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // contacts keeps who each customer is as the book says, dated its as_of. A

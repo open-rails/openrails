@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -58,6 +59,13 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 	return "", nil
 }
 
+// unmappedPlanReason is why a subscription billed on a plan of its PSP that
+// maps to no price is not placed: one reason per (PSP, plan), so the plan's
+// subscriptions are counted together (import.plan.unmapped).
+func unmappedPlanReason(plan string, psp uuid.UUID) string {
+	return fmt.Sprintf("the provider's plan %s maps to no price of PSP %s: map it", plan, billing.PSPID(psp))
+}
+
 // providerPrice is the price the provider's record of a subscription bills:
 // the PSP's provider price bound to its plan, when the record bills that
 // price's amount for the subscription's product; the reason when it does
@@ -69,7 +77,7 @@ func providerPrice(ctx context.Context, q *gen.Queries, sub *models.Subscription
 	}
 	row, err := q.GetPriceByNMIPlan(ctx, gen.GetPriceByNMIPlanParams{MerchantID: sub.MerchantID, PspID: sub.PspID, Rail: string(sub.Rail), PlanID: plan})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Sprintf("the provider's plan %s maps to no price of this PSP: map it", plan), nil
+		return nil, unmappedPlanReason(plan, sub.PspID), nil
 	} else if err != nil {
 		return nil, "", err
 	}

@@ -1030,11 +1030,12 @@ func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSub
 }
 
 const markImportUnresolved = `-- name: MarkImportUnresolved :one
--- A read of its provider could not find an imported subscription.
-UPDATE billing.import_records SET state = 'unresolved', reason = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND object_id = $3::uuid AND kind = 'subscription'
-  AND state IN ('awaiting_schedule', 'awaiting_read', 'unresolved')
-RETURNING import_id
+UPDATE billing.import_records r SET state = 'unresolved', reason = $1::text, updated_at = now()
+WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
+  AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
+  AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id
+      AND s.status <> 'canceled' AND s.deleted_at IS NULL)
+RETURNING r.import_id, r.psp_id
 `
 
 type MarkImportUnresolvedParams struct {
@@ -1043,9 +1044,16 @@ type MarkImportUnresolvedParams struct {
 	ObjectID   uuid.UUID
 }
 
-func (q *Queries) MarkImportUnresolved(ctx context.Context, arg MarkImportUnresolvedParams) (uuid.UUID, error) {
+type MarkImportUnresolvedRow struct {
+	ImportID uuid.UUID
+	PspID    *uuid.UUID
+}
+
+// A read of its provider could not settle an imported subscription that has
+// not ended: one that has is history, and nothing is raised for it.
+func (q *Queries) MarkImportUnresolved(ctx context.Context, arg MarkImportUnresolvedParams) (MarkImportUnresolvedRow, error) {
 	row := q.db.QueryRow(ctx, markImportUnresolved, arg.Reason, arg.MerchantID, arg.ObjectID)
-	var i uuid.UUID
-	err := row.Scan(&i)
+	var i MarkImportUnresolvedRow
+	err := row.Scan(&i.ImportID, &i.PspID)
 	return i, err
 }

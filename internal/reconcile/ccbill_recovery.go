@@ -165,9 +165,10 @@ func BindCCBillPrice(ctx context.Context, d *db.DB, sub *models.Subscription, t 
 		return false, err
 	}
 	if price == nil || reason != "" {
-		// Terms CCBill states that name no one price: an operator picks it.
+		// Terms CCBill states that name no one price: an operator picks it,
+		// once for every subscription billed on them.
 		if reason != "" && strings.TrimSpace(t.Amount) != "" {
-			return false, ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
+			return false, importUnreadable(ctx, q, sub.MerchantID, sub.ID, "terms:"+fmt.Sprint(t), reason)
 		}
 		return false, nil
 	}

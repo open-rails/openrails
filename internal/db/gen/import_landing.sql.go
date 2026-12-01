@@ -512,3 +512,127 @@ func (q *Queries) LandBookContacts(ctx context.Context, arg LandBookContactsPara
 	}
 	return items, nil
 }
+
+const countImportCause = `-- name: CountImportCause :one
+SELECT count(*)::bigint AS affected,
+    COALESCE((SELECT array_agg(x.object_id ORDER BY x.object_id) FROM (
+        SELECT c.object_id FROM billing.import_records c
+        WHERE c.merchant_id = $1::uuid AND c.psp_id = $2::uuid AND c.state = $3::text
+          AND c.reason = $4::text AND c.kind = 'subscription'
+        ORDER BY c.object_id LIMIT 100) x), '{}')::uuid[] AS sample
+FROM billing.import_records r
+WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.state = $3::text
+  AND r.reason = $4::text AND r.kind = 'subscription'
+`
+
+type CountImportCauseParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	State      string
+	Reason     string
+}
+
+type CountImportCauseRow struct {
+	Affected int64
+	Sample   []uuid.UUID
+}
+
+// How many of the merchant's imported subscriptions on the PSP share one
+// cause (state and reason), and the first hundred of them.
+func (q *Queries) CountImportCause(ctx context.Context, arg CountImportCauseParams) (CountImportCauseRow, error) {
+	row := q.db.QueryRow(ctx, countImportCause, arg.MerchantID, arg.PspID, arg.State, arg.Reason)
+	var i CountImportCauseRow
+	err := row.Scan(&i.Affected, &i.Sample)
+	return i, err
+}
+
+const listOpenImportCauses = `-- name: ListOpenImportCauses :many
+SELECT f.finding_type, f.psp_id, f.subject_key, f.evidence FROM billing.reconciliation_findings f
+WHERE f.merchant_id = $1::uuid
+  AND f.finding_type IN ('import.subscription.unreadable', 'import.subscription.conflict')
+  AND f.status IN ('reconcile_required', 'requires_review')
+`
+
+type ListOpenImportCausesRow struct {
+	FindingType string
+	PspID       *uuid.UUID
+	SubjectKey  string
+	Evidence    []byte
+}
+
+// The merchant's open findings of one cause of its imported subscriptions.
+func (q *Queries) ListOpenImportCauses(ctx context.Context, merchantID uuid.UUID) ([]ListOpenImportCausesRow, error) {
+	rows, err := q.db.Query(ctx, listOpenImportCauses, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenImportCausesRow
+	for rows.Next() {
+		var i ListOpenImportCausesRow
+		if err := rows.Scan(&i.FindingType, &i.PspID, &i.SubjectKey, &i.Evidence); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenScheduleCauses = `-- name: ListOpenScheduleCauses :many
+SELECT f.subject_key FROM billing.reconciliation_findings f
+WHERE f.merchant_id = $1::uuid AND f.finding_type = 'life.schedule.unresolved'
+  AND f.subject_key LIKE $2::text || '%' AND f.status IN ('reconcile_required', 'requires_review')
+`
+
+type ListOpenScheduleCausesParams struct {
+	MerchantID uuid.UUID
+	Prefix     string
+}
+
+// The merchant's open unresolved-schedule causes on one PSP.
+func (q *Queries) ListOpenScheduleCauses(ctx context.Context, arg ListOpenScheduleCausesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOpenScheduleCauses, arg.MerchantID, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var subject_key string
+		if err := rows.Scan(&subject_key); err != nil {
+			return nil, err
+		}
+		items = append(items, subject_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resolveFindingCause = `-- name: ResolveFindingCause :execrows
+UPDATE billing.reconciliation_findings
+   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), notified_at = NULL, notified_severity = NULL, updated_at = now()
+ WHERE merchant_id = $1::uuid AND finding_type = $2::text
+   AND psp_id IS NOT DISTINCT FROM $3::uuid AND subject_key = $4::text
+   AND status IN ('reconcile_required', 'requires_review')
+`
+
+type ResolveFindingCauseParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	PspID       *uuid.UUID
+	SubjectKey  string
+}
+
+// A cause no subject shows any more closes, and its next episode alerts again.
+func (q *Queries) ResolveFindingCause(ctx context.Context, arg ResolveFindingCauseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolveFindingCause, arg.MerchantID, arg.FindingType, arg.PspID, arg.SubjectKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

@@ -109,6 +109,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	var fresh []landRow
 	freshFacts := map[uuid.UUID]subFact{}
 	byID := map[uuid.UUID]gen.BillingSubscription{}
+	var retry []uuid.UUID
 	var ends, fills []endRow
 	endFacts := map[uuid.UUID]subFact{}
 	for _, f := range facts {
@@ -126,6 +127,13 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				l.unresolved = map[string]string{}
 			}
 			l.unresolved[f.d.SourceID] = *rec.Reason
+			// A row a read could not settle is read again with each book
+			// that names it: its catalog may have changed since.
+			if exists && sub.RailSubscriptionID != nil {
+				l.reads = append(l.reads, sub.ID)
+			} else if exists {
+				retry = append(retry, sub.ID)
+			}
 		}
 		switch {
 		case recorded && rec.ObjectID != nil && (!exists || *rec.ObjectID != sub.ID):
@@ -154,6 +162,9 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		return err
 	}
 	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
+		return err
+	}
+	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
 		return err
 	}
 	return l.fillCancels(ctx, fills, endFacts, byID)
@@ -274,18 +285,16 @@ func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.Billing
 	if err != nil {
 		return err
 	}
-	o := l.heldOutcome(f, sub, reason(billing.ImportReasonLiveAtProvider, fmt.Sprintf("the book ends it, but OpenRails holds it %s; its provider is read again", sub.Status)))
+	// One reason for every such row: they count on one finding.
+	o := l.heldOutcome(f, sub, reason(billing.ImportReasonLiveAtProvider, liveAtProviderDetail))
 	o.state, o.pendingEnd = stateConflict, string(pending)
 	l.skipped(o)
 	l.reads = append(l.reads, sub.ID)
-	evidence, err := json.Marshal(map[string]any{"source_id": f.d.SourceID, "subscription_id": billing.SubscriptionID(sub.ID).String(),
-		"status": sub.Status, "provider_read_at": sub.ProviderReadAt, "book_end": f.d.End})
-	if err != nil {
-		return err
-	}
-	action := "The host's book ended this subscription, but OpenRails holds it live. Check it at its provider: end it there if the customer left (the book's reason and feedback then apply), or correct the host's book."
-	return reconcile.RaiseImportFinding(ctx, l.q, l.merchant, l.run, reconcile.FindingImportConflict, sub.ID, action, evidence)
+	l.conflicts = append(l.conflicts, f.psp)
+	return nil
 }
+
+const liveAtProviderDetail = "the book ends it, but a read of its provider holds it live; its provider is read again"
 
 // landRow is one new subscription, as LandImportedSubscriptions inserts it.
 type landRow struct {
