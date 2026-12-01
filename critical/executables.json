@@ -1001,6 +1001,9 @@
     "OR-J06-S131": [
       "TestMerchantConfigRecovery/OR-J06-S131/a-new-broken-psp-document-is-reported-until-deleted"
     ],
+    "OR-J06-S132": [
+      "TestMerchantConfigRecovery/OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

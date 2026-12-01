@@ -75,6 +75,11 @@ func (s *store) editWebhooks(ctx context.Context, terms any, edit func([]merchan
 	if !s.config.Writable() {
 		return merchants.ErrConfigReadOnly
 	}
+	unlock, err := s.db.LockMerchantConfiguration(ctx, mid)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, finishEdit, err := s.config.BeginEdit(ctx, terms)
 	if err != nil {
 		return err

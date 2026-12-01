@@ -56,6 +56,84 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		fields := []string{"support_url", "subscribe_url", "billing_url", "terms_url", "privacy_url"}
+		type result struct {
+			status int
+			raw    []byte
+			err    error
+		}
+		start := make(chan struct{})
+		results := make(chan result, 10)
+		for _, field := range fields {
+			go func() {
+				<-start
+				status, raw, err := a.do(t.Context(), http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+					"profile": map[string]any{field: "https://alpha.example/" + field},
+				})
+				results <- result{status, raw, err}
+			}()
+			go func() {
+				<-start
+				status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, map[string]any{
+					"name": field, "url": "https://alerts.example/" + field,
+				})
+				results <- result{status, raw, err}
+			}()
+		}
+		close(start)
+		var created []billing.AlertWebhook
+		for range 10 {
+			r := <-results
+			require.NoError(t, r.err)
+			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, r.status, string(r.raw))
+			if r.status == http.StatusCreated {
+				var hook billing.AlertWebhook
+				require.NoError(t, json.Unmarshal(r.raw, &hook))
+				created = append(created, hook)
+			}
+		}
+		require.Len(t, created, 5)
+		state := recoveryConfiguration(t, a)
+		profile := state["profile"].(map[string]any)
+		for _, field := range fields {
+			require.Equal(t, "https://alpha.example/"+field, profile[field])
+		}
+		hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
+		require.NoError(t, err)
+		require.ElementsMatch(t, created, hooks.Items)
+
+		start = make(chan struct{})
+		for _, field := range fields {
+			go func() {
+				<-start
+				status, raw, err := a.do(t.Context(), http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+					"expected_revision": state["revision"],
+					"profile":           map[string]any{field: "https://alpha.example/revised/" + field},
+				})
+				results <- result{status, raw, err}
+			}()
+		}
+		close(start)
+		succeeded, conflicted := 0, 0
+		for range 5 {
+			r := <-results
+			require.NoError(t, r.err)
+			switch r.status {
+			case http.StatusOK:
+				succeeded++
+			case http.StatusConflict:
+				conflicted++
+				require.Contains(t, string(r.raw), `"code":"revision_mismatch"`)
+			default:
+				t.Fatalf("unexpected status %d: %s", r.status, r.raw)
+			}
+		}
+		require.Equal(t, 1, succeeded)
+		require.Equal(t, 4, conflicted)
+	})
+
 	t.Run("OR-J06-S129/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{
