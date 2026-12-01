@@ -135,8 +135,6 @@ var omittedColumns = map[string]string{
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
 	"psp_refresh_watermarks": "rows_read page",
-	// Canonical price IDs are reconstructed from immutable keys and revision.
-	"prices": "public_id",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	// live is generated from environment.

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -134,6 +135,16 @@ func sha256Value(v any) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
+
+func clientNetworkDigest(v any) bool {
+	s, ok := v.(string)
+	if !ok || len(s) != base64.RawURLEncoding.EncodedLen(16) || !safeText(s) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && len(decoded) == 16
+}
+
 func integerValue(v any) bool {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -373,14 +384,14 @@ var jsonRules = map[string]jsonRule{
 	"payment_methods.capture":    nullable(captureJSON),
 	"payment_methods.metadata":   metadataJSON,
 	"owed_items.metadata":        metadataJSON,
-	// Successful purchase intents prune their submission payloads. Nonempty
-	// payloads remain unqualified; retain only the exact typed replay results.
+	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
-		"instrument": frozenInstrumentJSON,
+		"instrument":     frozenInstrumentJSON,
+		"client_network": clientNetworkDigest,
 		// An invoice's sale: its invoice, and a new card the charge saves.
 		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
