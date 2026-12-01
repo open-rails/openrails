@@ -2028,6 +2028,9 @@
     "OR-J38-S64": [
       "TestDashboardReports/OR-J38-S64/console-explorer-reads-plain-names-and-picks-a-product-by-name"
     ],
+    "OR-J38-S65": [
+      "TestDashboardReports/OR-J38-S65/console-marks-figures-resting-on-legacy-records"
+    ],
     "OR-J53-S40": [
       "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
     ],

@@ -4730,7 +4730,7 @@
     {
       "id": "OR-J38-S61",
       "journey": "J38",
-      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, her first upgrade 35 days after she first paid and entry ARPA unknown with nobody new, each tile saying what it counts, and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
+      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as upgrades less downgrades from nothing before, in one change line with no period phrase, and 150% of what she paid as they began as growth from existing customers, her first upgrade 35 days after she first paid and new customers' average MRR unknown with nobody new, each tile saying what it counts and a plain title's info naming its term (net expansion MRR, entry ARPA), and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
     },
     {
       "id": "OR-J38-S62",
@@ -4746,6 +4746,11 @@
       "id": "OR-J38-S64",
       "journey": "J38",
       "name": "The Reports page's Explorer names every measure and dimension plainly (Net cash collected, Monthly recurring revenue (MRR), Cash movement, Product), a closed value in its words (dispute won) and picks a product by its name, never by a typed prod_ id"
+    },
+    {
+      "id": "OR-J38-S65",
+      "journey": "J38",
+      "name": "A weekly NMI member's renewals are known only from what a legacy book reported, unread at NMI: the overview's Renewals paid at the first try tile and the Reports page's Monthly renewals carry the Legacy records mark, saying how many of their renewals rest on legacy records"
     },
     {
       "id": "OR-J24-S76",

@@ -30,6 +30,23 @@ func TestDashboardReports(t *testing.T) {
 		consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "product": "Gold membership"}, nil,
 			"console-explorer-reads-plain-names-and-picks-a-product-by-name")
 	})
+	t.Run("OR-J38-S65/console-marks-figures-resting-on-legacy-records", legacyMarks)
+}
+
+// A weekly NMI member's renewals 22 and 15 days ago are known only from what
+// a legacy book reported (approved; declined, then approved two days later),
+// unread at NMI: the overview's first-try tile and the Monthly renewals
+// report carry the legacy records mark.
+func legacyMarks(t *testing.T) {
+	c := newClaimWorld(t)
+	m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
+	due := func(k int) time.Time { return m.start.Add(time.Duration(7*k) * claimDay) }
+	res := c.importBook(t, c.reportedBook(m, c.now.Add(3*claimDay), nil, []billing.DeclaredReportedAttempt{
+		renewal(m, "1", "7100001", true, due(14).Add(time.Hour)),
+		renewal(m, "2", "7100002", false, due(15).Add(time.Hour)), renewal(m, "3", "7100003", true, due(15).Add(2*claimDay))}))
+	require.Empty(t, res.Blocked, "%v", res.Reasons)
+	staff := consoleStaff(t, c.a, "console-legacy", billing.MerchantMetricsRead)
+	consoleBrowser(t, c.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-marks-figures-resting-on-legacy-records")
 }
 
 // Alice's monthly renewal comes due at noon on a month's last day and is

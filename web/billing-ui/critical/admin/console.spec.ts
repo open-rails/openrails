@@ -684,7 +684,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   ).toBeVisible()
   const net = page.locator('[data-widget="kpi-net-expansion"]')
   await expect(net.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion MRR"
+    "Upgrades less downgrades"
   )
   await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
   await expect(net.locator("[data-change]")).toHaveAttribute(
@@ -693,7 +693,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   )
   const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
   await expect(rate.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion rate"
+    "Growth from existing customers"
   )
   await expect(rate).toContainText("150")
   // Alice first upgraded 35 days after she first paid; nobody was new in
@@ -707,9 +707,9 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "—"
   )
   for (const [tile, says] of [
-    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion", "Its standard name: net expansion MRR."],
     ["kpi-net-expansion-rate", "not churn"],
-    ["kpi-entry-arpa", "a new customer began with"],
+    ["kpi-entry-arpa", "Its standard name: entry ARPA"],
     ["kpi-first-upgrade", "first upgrade"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
@@ -1219,6 +1219,19 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
   await product.click()
   await expect(product).toHaveAttribute("aria-pressed", "true")
   await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
+})
+
+test("console-marks-figures-resting-on-legacy-records", async ({ page }) => {
+  // Renewals known only from what a legacy book reported, no provider read
+  // confirming them: the figures resting on them say so.
+  await open(page, "/")
+  await expect(
+    page.locator('[data-widget="kpi-first-try-rebill"] [data-reported]')
+  ).toHaveText("Legacy records")
+  await open(page, "/reports")
+  await expect(
+    page.locator('[data-report="monthly-renewals"] [data-reported]')
+  ).toHaveText("Legacy records")
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {

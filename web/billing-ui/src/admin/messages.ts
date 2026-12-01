@@ -1091,6 +1091,10 @@ export const billingAdminMessages = {
   "Then by": "Then by",
   "Only where": "Only where",
   "(none)": "(none)",
+  "Legacy records": "Legacy records",
+  "from legacy records, not yet confirmed by their provider":
+    "from legacy records, not yet confirmed by their provider",
+  "Its standard name:": "Its standard name:",
   "Values, comma separated": "Values, comma separated",
   Explore: "Explore",
   "Chart any measure, split by its dimensions, over the range picked.":

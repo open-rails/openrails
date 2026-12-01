@@ -194,6 +194,22 @@ export const DIM_NAMES: Record<string, string> = {
   checkout_outcome: "Checkout outcome",
 }
 
+// TERMS are the standard names of the measures the overview titles plainly:
+// a tile's info names its term.
+const TERMS = new Map<string, string>([
+  ["first_try_rebill_approval_rate", "first-try rebill approval rate"],
+  ["entry_arpa", "entry ARPA (average revenue per account)"],
+  ["issuer_discretion_decline_rate", "issuer-discretion decline rate"],
+  ["net_expansion_mrr", "net expansion MRR"],
+  ["net_expansion_rate", "net expansion rate"],
+  ["dunning_recovery_rate", "dunning recovery rate"],
+])
+
+// termOf is a measure's standard name, when its title is a plain one.
+export function termOf(measure: string): string | undefined {
+  return TERMS.get(measure)
+}
+
 const PLAIN = new Map<string, string>([
   ...Object.entries(MEASURE_NAMES),
   ...Object.entries(DIM_NAMES),

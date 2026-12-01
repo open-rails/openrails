@@ -75,6 +75,7 @@ import {
   resultCsv,
 } from "./reports-model"
 import { VIZ_LABELS } from "./widget-editor"
+import { ReportedMark, reportedOf } from "./reported"
 import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
@@ -497,6 +498,11 @@ function MonthlyReport({
         />
       ) : (
         <Table data-report="monthly-renewals">
+          {reportedOf(renewals.data) ? (
+            <caption className="caption-top pb-2 text-left">
+              <ReportedMark result={renewals.data} />
+            </caption>
+          ) : null}
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>
