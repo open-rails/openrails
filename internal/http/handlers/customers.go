@@ -3,6 +3,8 @@ package handlers
 import (
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/scim"
 )
 
 // ListCustomers lists the merchant's customers, newest first.
@@ -46,4 +48,27 @@ func GetCustomer(r *httprequest.Request) {
 		return
 	}
 	r.SuccessJSON(out)
+}
+
+// EraseCustomer erases one customer's personal data and keeps its billing.
+func EraseCustomer(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	mid, err := merchant.Require(r.Request.Context())
+	if err != nil {
+		writeRefusal(r, err, "merchant unresolved")
+		return
+	}
+	if r.State.DestructiveAdmissions == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "")
+		return
+	}
+	err = scim.EraseCustomer(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, mid, customer.UUID())
+	if err != nil {
+		writeRefusal(r, err, "customer erasure failed")
+		return
+	}
+	r.NoContent()
 }

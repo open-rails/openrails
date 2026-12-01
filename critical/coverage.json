@@ -5586,6 +5586,11 @@
       "id": "OR-J12-S80",
       "journey": "J12",
       "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
+      "id": "OR-J07-S18",
+      "journey": "J07",
+      "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
     }
   ]
 }

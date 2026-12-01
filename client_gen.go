@@ -529,6 +529,15 @@ func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.Customer
 	return &out, nil
 }
 
+// EraseCustomer erases a customer's personal data the merchant's directory
+// no longer names: its contact, its message log, its notification facts, its
+// checkouts' attribution and what its usage carried. Its billing stays. The
+// host calls it when the account is deleted; a customer the merchant never
+// billed is a no-op.
+func (c *Client) EraseCustomer(ctx context.Context, customerID billing.CustomerID) error {
+	return c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/erase", args: []string{customerID.String()}}, nil)
+}
+
 // ListSharedCards lists the cards two or more customers hold, each with a
 // live subscription, newest shared subscription first: one card by its
 // fingerprint, else by its brand, last four and expiry. It is a view of

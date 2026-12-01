@@ -3599,6 +3599,9 @@
     ],
     "OR-J12-S80": [
       "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
+    ],
+    "OR-J07-S18": [
+      "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
     ]
   }
 }

@@ -159,6 +159,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 | `ListCustomers` | page or search customers (`search` matches email, username or name); `IDs` reads up to 100 |
 | `GetCustomer` | read one: settings, balances, arrears, default cards, contact |
 | `UpdateCustomer` | set its credit limits, trust levels, billing policy, invoice profile, low-balance lines, usage-billing overrides and limit capacity; merges by currency |
+| `EraseCustomer` | erase a deleted account's personal data while keeping its billing; a customer never billed is a no-op |
 | `GetBalance` | its balance in one currency (`GetBalanceParams.Currency`): available, accrued, rate and when it runs out |
 | `ListBalanceTransactions` | its ledger lines, newest first, each usage posting with its per-meter detail |
 | `GetUsage`, `GetUsageSeries` | its usage as the customer reads it: totals over a window, or over time by hour, day, week or month ([usage](#usage-and-running-charges)) |
