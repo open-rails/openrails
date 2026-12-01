@@ -1725,6 +1725,27 @@ test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
   await expect(approve).toHaveCount(0)
 })
 
+test("console-duplicate-records-approve-needs-customer-manage", async ({
+  page,
+}) => {
+  const fx = await fixture<{ finding: string; record: string }>(page)
+  const record = page
+    .getByTestId("duplicate-records")
+    .locator(`[data-duplicate="${fx.record}"]`)
+  // Configuration's manage dismisses a record; approving cancels and refunds,
+  // which need customer support's manage too.
+  await open(page, `/ops?finding=${fx.finding}`)
+  await expect(record.getByTestId("duplicate-refund")).toBeVisible()
+  await expect(record.getByRole("button", { name: "Dismiss" })).toBeVisible()
+  await expect(
+    record.getByRole("button", { name: "Cancel duplicate and refund" })
+  ).toHaveCount(0)
+  // Read-only staff see the record and neither action.
+  await open(page, `/ops?finding=${fx.finding}`, "reader")
+  await expect(record.getByTestId("duplicate-refund")).toBeVisible()
+  await expect(record.getByRole("button")).toHaveCount(0)
+})
+
 test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   type Person = { id: string; email: string }
   const fx = await fixture<{

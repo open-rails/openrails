@@ -5648,6 +5648,11 @@
       "name": "The console's findings page shows each consistency.subscription.duplicate record with its customer, how it matched, both subscriptions' start, last charge and amount and the charges to refund; its X dismisses that record at once, and Cancel duplicate and refund asks first, saying a read-only merchant holds the refunds and the provider cancel, then cancels the duplicate in OpenRails with the writes held"
     },
     {
+      "id": "OR-J38-S123",
+      "journey": "J38",
+      "name": "A duplicate finding's record offers Cancel duplicate and refund only to staff who also hold customer support's manage: configuration's manage alone keeps the X that dismisses it, read-only staff see the record with neither, and looking writes nothing"
+    },
+    {
       "id": "OR-J38-S122",
       "journey": "J38",
       "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"

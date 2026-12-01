@@ -17,6 +17,7 @@ import {
   TableHeader,
   TableRow,
 } from "#orck/admin/components/ui/table"
+import { useAdminUpdates } from "#orck/admin/lib/capabilities"
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { formatDay, formatNativeAmount, shortId } from "#orck/admin/lib/format"
@@ -112,6 +113,8 @@ function writesNote(controls?: MerchantControls): string {
 
 // DuplicateRecords pages a duplicate finding's open records, each with its
 // two actions: cancel the duplicate and refund it, or dismiss the record.
+// canUpdate (merchant configuration's manage) dismisses; approving cancels
+// and refunds, which also need customer support's manage.
 export function DuplicateRecords({
   finding,
   canUpdate,
@@ -120,6 +123,8 @@ export function DuplicateRecords({
   canUpdate: boolean
 }) {
   const { adminQueries } = useAdminServices()
+  const customerWrites = useAdminUpdates()
+  const canApprove = canUpdate && customerWrites
   const pages = useCursorPages(finding.id, 25)
   const { data, isPending, isFetching } = useQuery(
     adminQueries.findingSubjects(finding.id, {
@@ -129,7 +134,7 @@ export function DuplicateRecords({
   )
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),
-    enabled: canUpdate,
+    enabled: canApprove,
   })
   const rows = data?.data ?? []
   if (isPending)
@@ -156,7 +161,8 @@ export function DuplicateRecords({
               finding={finding}
               record={record}
               duplicate={duplicate}
-              canUpdate={canUpdate}
+              canDismiss={canUpdate}
+              canApprove={canApprove}
               controls={controls}
             />
           ) : (
@@ -180,13 +186,15 @@ function DuplicateRecord({
   finding,
   record,
   duplicate: d,
-  canUpdate,
+  canDismiss,
+  canApprove,
   controls,
 }: {
   finding: Finding
   record: FindingSubject
   duplicate: Duplicate
-  canUpdate: boolean
+  canDismiss: boolean
+  canApprove: boolean
   controls?: MerchantControls
 }) {
   const { text } = useAdminUI()
@@ -280,16 +288,18 @@ function DuplicateRecord({
             </span>
           )}
         </div>
-        {canUpdate && (
+        {canDismiss && (
           <div className="flex items-center gap-1">
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={resolve.isPending}
-              onClick={cancelAndRefund}
-            >
-              <AdminMessage id={"Cancel duplicate and refund"} />
-            </Button>
+            {canApprove && (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={resolve.isPending}
+                onClick={cancelAndRefund}
+              >
+                <AdminMessage id={"Cancel duplicate and refund"} />
+              </Button>
+            )}
             <Button
               size="icon-sm"
               variant="ghost"

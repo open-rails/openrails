@@ -606,6 +606,21 @@ products:
 		}
 	})
 
+	t.Run("OR-J38-S123/console-duplicate-records-approve-needs-customer-manage", func(t *testing.T) {
+		w := newDupWorld(t)
+		found, records := w.duplicates(t, "")
+		require.Len(t, found, 1)
+		require.Len(t, records, 1)
+		// Configuration's manage without customer support's: the X, no
+		// approval. Read-only staff: neither.
+		manager := consoleOperator(t, w.a)
+		reader := consoleStaff(t, w.a, "console-reader", billing.MerchantConfigRead, billing.MerchantCustomerRead)
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": manager, "reader": reader},
+			"finding": found[0].ID.String(), "record": w.subject()}, nil, "console-duplicate-records-approve-needs-customer-manage")
+		require.NotZero(t, counts["GET /v1/merchant/findings/"+found[0].ID.String()+"/subjects"])
+		require.Empty(t, writes(counts), "looking writes nothing")
+	})
+
 	t.Run("OR-J38-S122/console-shared-cards-name-each-account-on-a-card", func(t *testing.T) {
 		w := newSharedCardWorld(t)
 		staff := consoleStaff(t, w.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
