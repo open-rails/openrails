@@ -38,8 +38,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (#334: each table has a STATIC generated count/purge query — no runtime
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	// eventlog_events: the customers' notification facts; host facts expire.
-	"eventlog_events", "customer_messages", "usage_deliveries",
+	"customer_messages", "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
@@ -48,6 +47,9 @@ var merchantOwnedTables = []string{
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
+	// eventlog_events: the customers' notification facts, cleared under the
+	// stream lock, which billing takes last too; host facts expire.
+	"eventlog_events",
 	// money ledger (#512 hard cut): the single-entry money_blocks/money_transactions
 	// tables are gone. The append-only ledger_transfers/credit_grants are immutable
 	// (REVOKE DELETE) and intentionally NOT row-purged here — which is also why a
