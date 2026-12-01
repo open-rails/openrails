@@ -522,6 +522,11 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 				return false
 			default:
 				out.ProviderErrors++
+				args := []any{"provider", provider, "since", since, "until", until}
+				if rep := res.Summary.Providers[string(provider)]; rep != nil {
+					args = append(args, "apply_errors", rep.ApplyErrors[:min(len(rep.ApplyErrors), 5)], "aborted", rep.Aborted)
+				}
+				w.Log.WarnContext(ctx, "Provider Refresh: window read but not fully applied; watermark unchanged", args...)
 				return false
 			}
 			if err := w.DB.Gen(ctx).UpsertPSPAppliedRefreshWatermark(ctx, gen.UpsertPSPAppliedRefreshWatermarkParams{MerchantID: mid, PspID: pspID, WatermarkAt: until}); err != nil {
