@@ -5,7 +5,6 @@ package critical_test
 import (
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
