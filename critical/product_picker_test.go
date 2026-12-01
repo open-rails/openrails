@@ -32,7 +32,9 @@ func TestProductPicker(t *testing.T) {
 // comics alone: she keeps MRR) and upgrades basic to premium: within plans no
 // churn, between the two products churn on basic and new on premium.
 func twoProducts(t *testing.T) {
-	a, p := newPaymentWorld(t)
+	// A week back: the scenario's hours ahead stay before the database's now,
+	// which a payment may not pass.
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
 	monthly := func(amount int64) billing.CreatePriceParams {
 		return billing.CreatePriceParams{UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}
 	}
