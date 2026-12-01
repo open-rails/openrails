@@ -411,8 +411,18 @@ func TestTransactionPooler(t *testing.T) {
 			}
 		}
 		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
-		status, _, raw := r.revoke(t, active[0])
-		require.Equal(t, http.StatusTooManyRequests, status, "the merchant stays tripped: %s", raw)
+		// One by one, the rest are admitted only while the hour has room: an
+		// admitted one stopped at its start spent nothing, so its trip may
+		// already have ended.
+		var status int
+		var raw []byte
+		for _, grant := range active {
+			if status, _, raw = r.revoke(t, grant); status == http.StatusNoContent {
+				counts[status]++
+			}
+		}
+		require.Equal(t, http.StatusTooManyRequests, status, "a full hour trips the merchant: %s", raw)
+		require.Equal(t, 2, counts[http.StatusNoContent], "the hour admits exactly its two")
 		requireNoSettingSurvives(t)
 	})
 

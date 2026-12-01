@@ -81,7 +81,7 @@ func TrackAll(ctx context.Context, q *gen.Queries, changes []Change) error {
 			continue
 		}
 		if cause, ok := changeCause(c); ok {
-			work = append(work, levelWork{sub: c.New, at: c.New.UpdatedAt, cause: cause})
+			work = append(work, levelWork{sub: c.New, at: changedAt(c.New, cause), cause: cause})
 		}
 	}
 	changed, err := writeLevels(ctx, q, work)
@@ -94,6 +94,16 @@ func TrackAll(ctx context.Context, q *gen.Queries, changes []Change) error {
 		}
 	}
 	return nil
+}
+
+// changedAt is when a write moved s's MRR: the write, but a subscription adds
+// from its start, which its provider may date before the write recorded it
+// (a provider's sale, a read), as a read's history does.
+func changedAt(s *gen.BillingSubscription, cause string) time.Time {
+	if cause == CauseSubscribed && s.StartedAt != nil && s.StartedAt.Before(s.UpdatedAt) {
+		return *s.StartedAt
+	}
+	return s.UpdatedAt
 }
 
 // refresh recomputes the named subscriptions' levels at at, as their own
