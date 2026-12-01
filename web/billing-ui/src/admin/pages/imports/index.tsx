@@ -183,6 +183,7 @@ function ReadCard({
   onRead?: () => void
 }) {
   const { text } = useAdminUI()
+  const [now] = React.useState(() => Date.now())
   const { psp, catch_up: up, daily_read: daily } = read
   return (
     <Card data-psp={psp.key}>
@@ -208,7 +209,7 @@ function ReadCard({
               <p className="font-medium">
                 <AdminMessage id="Catch-up" />
               </p>
-              <p>{catchUpText(read, text)}</p>
+              <p>{catchUpText(read, now, text)}</p>
             </div>
             <div data-testid="daily-read">
               <p className="font-medium">
@@ -229,7 +230,7 @@ function ReadCard({
             {up.queued > 0 && (
               <p className="text-muted-foreground">
                 {`${up.queued} ${text("reads queued")}`}
-                {up.next_at && Date.parse(up.next_at) > Date.now()
+                {up.next_at && Date.parse(up.next_at) > now
                   ? ` · ${text("the provider holds them until")} ${formatDate(up.next_at)}`
                   : ""}
               </p>
@@ -242,18 +243,22 @@ function ReadCard({
 }
 
 // catchUpText is "120 of 400 subscriptions read · about 3 h left".
-function catchUpText(read: ProviderRead, text: (s: string) => string) {
+function catchUpText(
+  read: ProviderRead,
+  now: number,
+  text: (s: string) => string
+) {
   const up = read.catch_up
   if (up.total === 0) return text("No imported subscription waits for a read.")
   const done = `${up.read} ${text("of")} ${up.total} ${text("subscriptions read")}`
   if (up.read >= up.total) return `${text("Caught up:")} ${done}`
   if (!up.finishes_at) return done
-  return `${done} · ${text("about")} ${timeLeft(up.finishes_at)} ${text("left")}`
+  return `${done} · ${text("about")} ${timeLeft(up.finishes_at, now)} ${text("left")}`
 }
 
-// timeLeft is the time until at, in hours and minutes.
-function timeLeft(at: string) {
-  const minutes = Math.max(1, Math.round((Date.parse(at) - Date.now()) / 60_000))
+// timeLeft is the time from now until at, in hours and minutes.
+function timeLeft(at: string, now: number) {
+  const minutes = Math.max(1, Math.round((Date.parse(at) - now) / 60_000))
   if (minutes < 60) return `${minutes} min`
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
