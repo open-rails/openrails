@@ -153,6 +153,13 @@ export interface AccessReportLineFilter {
   psp_id?: string
 }
 
+// ProposalFilter narrows the proposals: ids alone names up to 100.
+export interface ProposalFilter {
+  ids?: string
+  kind?: NonNullable<Finding["change"]>["kind"]
+  psp_id?: string
+}
+
 export function filtersFrom<K extends string>(
   params: URLSearchParams,
   keys: readonly K[]
@@ -669,12 +676,15 @@ export function createEndpoints(client: AdminClient) {
       signal,
     })
 
-  // listVerificationProposals is the open proposals a by-id read of a record
-  // OpenRails was uncertain of raised: an access report's ends and access
-  // changes, an imported end's schedule delete.
-  const listVerificationProposals = (cursor?: string, signal?: AbortSignal) =>
-    api<ListPage<Finding>>("/merchant/proposals", {
-      query: { source: "verification", limit: 100, cursor },
+  // listProposals pages the changes OpenRails will not make without a
+  // person: open ones, most severe first, then oldest.
+  const listProposals = (
+    filter: ProposalFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<Finding>>("/merchant/pending-actions/proposals", {
+      query: { ...filter, ...page },
       signal,
     })
 
@@ -837,7 +847,7 @@ export function createEndpoints(client: AdminClient) {
     startAccessReport,
     getAccessReport,
     listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,

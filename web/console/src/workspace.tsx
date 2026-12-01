@@ -88,6 +88,8 @@ export function MerchantWorkspace({
       data.catalog === "update" ||
       data.merchant_config === "read" ||
       data.merchant_config === "update" ||
+      data.pending_actions === "read" ||
+      data.pending_actions === "update" ||
       data.metrics === true)
   const alert = directory.data.error ? (
     <div role="alert" className="console-empty">

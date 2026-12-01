@@ -561,99 +561,38 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   ).toBeVisible()
 })
 
-test("console-proposals-group-approve-held-dismiss", async ({
-  page,
-  context,
-}) => {
-  await open(page, "/ops/imports")
-  await page.getByRole("button", { name: "Pull", exact: true }).click()
-  const pull = page.getByRole("dialog")
-  await pull.getByLabel("History since").selectOption({ label: "Full history" })
-  await pull.getByRole("button", { name: "Pull", exact: true }).click()
-  await expect(page.getByTestId("import-progress")).toContainText(
-    "Pulled: ready to apply"
-  )
-  const counts = page.getByTestId("import-proposals")
-  await expect(counts).toContainText(
-    "5 open proposals (4 corrections Apply approves)"
-  )
-  const detail = page.url()
+// The one inbox: a person holding only the pending actions' permissions
+// pages every proposed change on the server and decides it there; the
+// Proposals page is gone.
+test("console-pending-actions-decides-every-proposal", async ({ page }) => {
+  await open(page, "/ops/pending-actions")
+  const proposed = page.getByTestId("proposed-changes")
+  const rows = proposed.locator("tr[data-proposal]")
+  await expect(rows).toHaveCount(25)
+  await expect(proposed).toContainText("Showing 1–25")
+  await proposed.getByRole("button", { name: "Next page" }).click()
+  await expect(rows).toHaveCount(6)
+  await expect(proposed).toContainText("Showing 26–31")
 
-  // A pull's proposals are reviewed in the inbox, never resolved as findings.
-  await open(page, "/ops")
-  const pulls = page.locator("tr", { hasText: "pull." })
-  await expect(pulls).toHaveCount(5)
-  await expect(pulls.getByRole("link", { name: "Review" })).toHaveCount(5)
-  await expect(pulls.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  // Narrowed to the change that ends access, it is denied with a reason.
+  await proposed
+    .getByLabel("Change", { exact: true })
+    .selectOption({ label: "End the subscription" })
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText("Ends access")
+  await rows.getByRole("button", { name: "Deny", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const deny = dialog.getByRole("button", { name: "Deny", exact: true })
+  await expect(deny).toBeDisabled()
+  await dialog.getByLabel("Reason (required)").fill("kept: the member paid us")
+  await deny.click()
+  await expect(page.getByText("Denied 1")).toBeVisible()
+  await expect(proposed).toContainText("No change is proposed.")
 
-  // The pull supersedes the first import: it says so and offers nothing.
-  const fx = await fixture<{ first: string }>(page)
-  await open(page, `/ops/imports/${fx.first}`)
-  await expect(page.getByTestId("superseded")).toContainText(
-    "A newer import of this PSP supersedes this one"
-  )
+  await open(page, "/ops/proposals")
   await expect(
-    page.getByRole("button", { name: "Apply again", exact: true })
-  ).toBeDisabled()
-  await expect(
-    page.getByRole("button", { name: "Re-link", exact: true })
-  ).toBeDisabled()
-  await page.getByTestId("superseded").getByRole("link").click()
-  await expect(page).toHaveURL(detail)
-
-  await page.getByRole("button", { name: "Apply", exact: true }).click()
-  await confirmTyped(page, "nmi", "Apply")
-  await expect(counts).toContainText("1 open proposals")
-  await expect(counts).toContainText("· 2 approved")
-  await counts.getByRole("link").click()
-  const group = page.locator("section[data-group]")
-  await expect(group).toHaveCount(1)
-  await expect(group).toContainText(
-    "nmi · 1 subscriptions ended at the provider"
-  )
-  await expect(group).toContainText("ends access")
-  const inbox = page.url()
-  // Another person's view, loaded before this one decides.
-  const stale = await context.newPage()
-  await stale.goto(inbox)
-  await expect(stale.locator("tr[data-proposal]")).toHaveCount(1)
-
-  const row = page.locator("tr[data-proposal]")
-  await row.getByRole("checkbox").check()
-  await page.getByRole("button", { name: "Approve 1" }).click()
-  const approve = page.getByRole("dialog")
-  const confirm = approve.getByRole("button", { name: "Approve", exact: true })
-  await expect(confirm).toBeDisabled()
-  await approve.getByLabel("Type 1 to confirm").fill("1")
-  await confirm.click()
-  await expect(row.getByTestId("outcome")).toContainText("held")
-  await expect(row.getByTestId("outcome")).toContainText(
-    "destructive_actions_held"
-  )
-
-  await page.getByRole("button", { name: "Reload" }).click()
-  await row.getByRole("checkbox").check()
-  await page.getByRole("button", { name: "Dismiss 1" }).click()
-  const dismiss = page.getByRole("dialog")
-  const confirmDismiss = dismiss.getByRole("button", {
-    name: "Dismiss",
-    exact: true,
-  })
-  await expect(confirmDismiss).toBeDisabled()
-  await dismiss.getByLabel("Notes (required)").fill("kept: the member paid us")
-  await confirmDismiss.click()
-  await expect(row.getByTestId("outcome")).toContainText("Dismissed")
-
-  const late = stale.locator("tr[data-proposal]")
-  await late.getByRole("checkbox").check()
-  await stale.getByRole("button", { name: "Approve 1" }).click()
-  await stale.getByRole("dialog").getByLabel("Type 1 to confirm").fill("1")
-  await stale
-    .getByRole("dialog")
-    .getByRole("button", { name: "Approve", exact: true })
-    .click()
-  await expect(late.getByTestId("outcome")).toContainText("Already resolved")
-  await stale.close()
+    page.getByText("This billing page does not exist.")
+  ).toBeVisible()
 })
 
 test("console-dashboard-shows-merchant-units", async ({ page }) => {

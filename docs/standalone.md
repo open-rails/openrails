@@ -819,7 +819,7 @@ A provider operation that has not run is a pending action (`GET /v1/merchant/pen
 | Approve | A waiting system operation becomes the approver's request, recorded with its reason in the operations history (`approved`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
 | Deny | Cancels an operation that never reached its provider, as `openrails intents cancel` does (`canceled`). A renewal's collection is an obligation and is not denied. |
 
-A decision may also name `proposals`: approving applies each as `openrails proposals approve` does (needing what that route and the change's own route need), denying dismisses it with the reason. The **Pending actions** page lists the open proposals a by-id read raised, the [access report](#access-report)'s among them.
+A decision may also name `proposals`: approving applies each as `openrails proposals approve` does (needing what that route and the change's own route need), denying dismisses it with the reason. The console's **Pending actions** page is the one inbox: it pages every open proposal, whatever read raised it (the [access report](#access-report)'s among them), and decides them this way.
 
 Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-actions:manage` and a person (or their `root:` twins); the merchant's owner holds both.
 
@@ -1000,7 +1000,7 @@ openrails proposals foreign --merchant <name> <fnd_id>… --notes TEXT
 openrails proposals runs    --merchant <name>
 ```
 
-Each proposal applies in its own transaction; a filtered set needs `--expect` equal to its size. One whose basis moved, or that ends access on evidence older than 7 days, is superseded. Disarmed destructive actions hold changes that end access or write to a provider (`destructive_actions_held`); readonly writes hold those that move money or write to a provider (`provider_writes_held`); each held proposal is reported in the results. Over HTTP: `/v1/merchant/proposals` (approving and dismissing need a person: `403 person_required`).
+Each proposal applies in its own transaction; a filtered set needs `--expect` equal to its size. One whose basis moved, or that ends access on evidence older than 7 days, is superseded. Disarmed destructive actions hold changes that end access or write to a provider (`destructive_actions_held`); readonly writes hold those that move money or write to a provider (`provider_writes_held`); each held proposal is reported in the results. Over HTTP: `/v1/merchant/pending-actions/proposals`, with the pending actions' permissions (approving and dismissing need a person: `403 person_required`).
 
 `openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. `prune` and approval runs reverse with one command:
 

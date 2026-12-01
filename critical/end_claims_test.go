@@ -159,7 +159,7 @@ func TestEndClaims(t *testing.T) {
 		require.True(t, c.p.core.ScheduleLive(m.schedule))
 
 		// An application's key is no person; the switch off holds the delete.
-		status, raw := c.a.request(t, http.MethodPost, "/v1/merchant/proposals/approve", c.a.alphaKey.Secret,
+		status, raw := c.a.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", c.a.alphaKey.Secret,
 			billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "legacy void"}, map[string]string{"Idempotency-Key": "claim-approve-key"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodePersonRequired))

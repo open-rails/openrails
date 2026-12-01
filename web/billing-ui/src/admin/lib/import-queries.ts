@@ -10,7 +10,6 @@ import {
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
   ParkedFilters,
-  ProposalFilters,
   ProviderCatalogFilters,
   PSPImportFilters,
   PSPImportRecordFilters,
@@ -55,7 +54,6 @@ const keysOf = (root: () => readonly string[]) => ({
   import: (id: string) => [...root(), "psp-imports", id] as const,
   providerCatalog: () => [...root(), "provider-catalog"] as const,
   parked: () => [...root(), "parked"] as const,
-  proposals: () => [...root(), "proposals"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -158,22 +156,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load parked subscriptions" },
       }),
-    // Every listed proposal: the inbox groups and selects across pages.
-    proposals: (filters: ProposalFilters) =>
-      queryOptions({
-        queryKey: [...importKeys.proposals(), filters],
-        queryFn: ({ signal }) =>
-          collectCursorPages(
-            (cursor) =>
-              api.listProposals(
-                filters,
-                filters.ids ? {} : { limit: 500, cursor },
-                signal
-              ),
-            signal
-          ),
-        meta: { errorAction: "Load proposals" },
-      }),
     customers: (ids: string[]) =>
       queryOptions({
         queryKey: [...queryRoot(), "customers", "ids", ids],
@@ -235,33 +217,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
               keys.ops(),
               keys.notifications(),
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
-          ),
-      })
-    },
-    // One approve or dismiss call; the inbox runs a listed set in batches
-    // and reloads only when asked, so each row keeps its outcome.
-    decide: (queryClient: QueryClient) => {
-      const keys = pinnedKeys()
-      return mutationOptions({
-        mutationFn: ({
-          action,
-          ids,
-          notes,
-          key,
-        }: {
-          action: "approve" | "dismiss"
-          ids: string[]
-          notes: string
-          key: string
-        }) =>
-          action === "approve"
-            ? api.approveProposals(ids, notes, key)
-            : api.dismissProposals(ids, notes),
-        onSettled: () =>
-          Promise.all(
-            [keys.imports(), keys.ops(), keys.notifications()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
-            )
           ),
       })
     },

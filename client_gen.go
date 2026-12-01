@@ -1317,40 +1317,6 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 	return &out, nil
 }
 
-// ListProposals lists the merchant's proposals: open pull.* findings unless
-// Status is set, most severe first. Pull names the PSP import whose pull
-// raised them.
-func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
-	var out billing.ListPage[billing.Finding]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/proposals", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ApproveProposals applies 1 to 100 proposals, each in its own transaction,
-// under one approval run that `openrails undo-run` reverses. Only a person
-// signed in, or the in-process host, approves; a change that refunds,
-// revokes or cancels also needs merchant:customer:manage. idempotencyKey is
-// required: a retry with it answers the first call's results.
-func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, params billing.ApproveProposalsParams) (*billing.ProposalResults, error) {
-	var out billing.ProposalResults
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/proposals/approve", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DismissProposals closes 1 to 100 proposals without applying them; notes
-// are required. Only a person signed in, or the in-process host, dismisses.
-func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error) {
-	var out billing.ProposalResults
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/proposals/dismiss", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // ResolveFinding approves (runs the recommendation) or ignores one open
 // finding. Approving a refund, cancellation or product-access recommendation
 // also needs what that action's own route needs: merchant:customer:manage.
@@ -1415,6 +1381,41 @@ func (c *Client) ApprovePendingActions(ctx context.Context, params billing.Pendi
 func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListProposals pages the changes OpenRails will not make without a person:
+// what a read of the merchant's providers found. Open ones unless Status is
+// set, most severe first, then oldest; params narrow them to a PSP, a change
+// kind or what raised them. Pull names the PSP import whose pull raised them.
+func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
+	var out billing.ListPage[billing.Finding]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions/proposals", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApproveProposals applies 1 to 100 proposals, each in its own transaction,
+// under one approval run that `openrails undo-run` reverses. Only a person
+// signed in, or the in-process host, approves; a change that refunds,
+// revokes or cancels also needs merchant:customer:manage. idempotencyKey is
+// required: a retry with it answers the first call's results.
+func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, params billing.ApproveProposalsParams) (*billing.ProposalResults, error) {
+	var out billing.ProposalResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/proposals/approve", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DismissProposals closes 1 to 100 proposals without applying them; notes
+// are required. Only a person signed in, or the in-process host, dismisses.
+func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error) {
+	var out billing.ProposalResults
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/proposals/dismiss", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

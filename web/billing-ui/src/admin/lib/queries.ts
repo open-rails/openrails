@@ -15,6 +15,7 @@ import {
   type AttemptFilters,
   type CycleFilters,
   type PaymentFilters,
+  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
@@ -103,7 +104,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listPendingActions,
     getAccessReport,
     listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     listPaymentAttempts,
     listPSPs,
     listRails,
@@ -520,14 +521,17 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load the access report" },
       }),
-    verificationProposals: () =>
+    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "pending-actions", "proposals"],
+        queryKey: [
+          ...queryKeys.ops(),
+          "pending-actions",
+          "proposals",
+          { filter, limit, cursor },
+        ],
         queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listVerificationProposals(cursor, signal),
-            signal
-          ),
+          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
         meta: { errorAction: "Load proposed changes" },
       }),
     pendingActions: (

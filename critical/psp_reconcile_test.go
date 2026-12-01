@@ -622,7 +622,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.Equal(t, raised, iw.proposals(t, imp.ID))
 
 		key := iw.alphaKey.Secret
-		status, raw := iw.request(t, http.MethodGet, "/v1/merchant/proposals?pull_id="+imp.ID.String(), key, nil)
+		status, raw := iw.request(t, http.MethodGet, "/v1/merchant/pending-actions/proposals?pull_id="+imp.ID.String(), key, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var page billing.ListPage[billing.Finding]
 		require.NoError(t, json.Unmarshal(raw, &page))
@@ -631,34 +631,34 @@ func TestPSPReconcile(t *testing.T) {
 		cancel := proposalOf(t, page.Items, billing.ChangeCancelSubscription, "")
 
 		approve := map[string]any{"ids": []string{charge.ID.String()}}
-		for _, path := range []string{"/v1/merchant/proposals/approve", "/v1/merchant/proposals/dismiss", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
+		for _, path := range []string{"/v1/merchant/pending-actions/proposals/approve", "/v1/merchant/pending-actions/proposals/dismiss", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
 			status, raw = iw.request(t, http.MethodPost, path, key, map[string]any{"ids": []string{charge.ID.String()}, "notes": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)
 			require.Contains(t, string(raw), billing.CodePersonRequired)
 		}
-		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken, approve)
+		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken, approve)
 		require.Equal(t, http.StatusBadRequest, status, "approve needs an Idempotency-Key: %s", raw)
 		var ids []string
 		for range billing.MaxBatchItems + 1 {
 			ids = append(ids, charge.ID.String())
 		}
-		status, _ = iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken, map[string]any{"ids": ids}, map[string]string{"Idempotency-Key": "too-many"})
+		status, _ = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken, map[string]any{"ids": ids}, map[string]string{"Idempotency-Key": "too-many"})
 		require.Equal(t, http.StatusBadRequest, status)
-		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken, approve, map[string]string{"Idempotency-Key": "approve-charge"})
+		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken, approve, map[string]string{"Idempotency-Key": "approve-charge"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var approved billing.ProposalResults
 		require.NoError(t, json.Unmarshal(raw, &approved))
 		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0].Error)
-		status, again := iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken, approve, map[string]string{"Idempotency-Key": "approve-charge"})
+		status, again := iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken, approve, map[string]string{"Idempotency-Key": "approve-charge"})
 		require.Equal(t, http.StatusOK, status)
 		require.JSONEq(t, string(raw), string(again), "a replay answers the first response")
-		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}}, map[string]string{"Idempotency-Key": "approve-charge"})
+		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}}, map[string]string{"Idempotency-Key": "approve-charge"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), billing.CodeIdempotencyKeyReused)
 
-		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/proposals/dismiss", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}})
+		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/dismiss", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}})
 		require.Equal(t, http.StatusBadRequest, status, "dismissing needs notes: %s", raw)
-		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/proposals/dismiss", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}, "notes": "kept by support"})
+		status, raw = iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/dismiss", iw.aliceToken, map[string]any{"ids": []string{cancel.ID.String()}, "notes": "kept by support"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var dismissed billing.ProposalResults
 		require.NoError(t, json.Unmarshal(raw, &dismissed))
@@ -716,7 +716,7 @@ func TestPSPReconcile(t *testing.T) {
 		two := proposalOf(t, findings, billing.ChangeCancelSubscription, bobSub.ID.String())
 		enableLifecycleMaintenance(t, iw.authorityWorld)
 		approve := func(key string, ids ...billing.FindingID) billing.ProposalResults {
-			status, raw := iw.request(t, http.MethodPost, "/v1/merchant/proposals/approve", iw.aliceToken,
+			status, raw := iw.request(t, http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", iw.aliceToken,
 				billing.ApproveProposalsParams{IDs: ids}, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var results billing.ProposalResults

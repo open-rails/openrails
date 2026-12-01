@@ -1375,7 +1375,7 @@
     {
       "id": "OR-J01-S22",
       "journey": "J01",
-      "name": "A configuration-only person cannot approve a proposal that cancels, revokes, refunds, collects or corrects a subscription"
+      "name": "Proposals are pending actions: a configuration-only person neither lists nor approves one; the pending actions' permissions list and decide them, a proposal that cancels, revokes, refunds, collects or corrects a subscription needing customer support's manage permission too"
     },
     {
       "id": "OR-J01-S23",
@@ -1836,11 +1836,6 @@
       "id": "OR-J38-S31",
       "journey": "J38",
       "name": "A 150-row mappings CSV goes out in two requests and deletes one mapping; re-link links by rule; a CCBill subscription two prices match lands on the price a person picks"
-    },
-    {
-      "id": "OR-J38-S32",
-      "journey": "J38",
-      "name": "After a reconcile and Apply the console groups the open proposal; approving the access-ending change is held, dismissing needs notes, a stale approval answers already resolved; a pull finding offers Review, not Resolve"
     },
     {
       "id": "OR-J38-S33",
@@ -4721,6 +4716,11 @@
       "id": "OR-J38-S100",
       "journey": "J38",
       "name": "The console's sidebar is the viewport's height whatever the page: a short page does not shorten it, and a long page scrolled to its end leaves it at the top"
+    },
+    {
+      "id": "OR-J38-S120",
+      "journey": "J38",
+      "name": "Pending actions is the one inbox: a person holding only the pending actions' permissions pages every proposed change on the server, narrows them by change and denies one with a reason through the pending actions' decision; the Proposals page and its menu entry are gone"
     },
     {
       "id": "OR-J38-S61",

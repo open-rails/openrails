@@ -231,7 +231,7 @@ function ProposalCounts({ imp }: { imp: PSPImport }) {
   if (!p.open && !p.approved && !p.dismissed && !p.superseded) return null
   return (
     <p className="text-sm" data-testid="import-proposals">
-      <Link className="underline" to={`/ops/proposals?pull_id=${imp.id}`}>
+      <Link className="underline" to="/ops/pending-actions">
         {p.open}
         {text(" open proposals")}
       </Link>

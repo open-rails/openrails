@@ -58,9 +58,6 @@ const routes = [
   page("/ops/provider-prices", () =>
     import("./pages/provider-prices").then((m) => m.ProviderPricesPage)
   ),
-  page("/ops/proposals", () =>
-    import("./pages/proposals").then((m) => m.ProposalsPage)
-  ),
   page("/ops/access-report", () =>
     import("./pages/access-report").then((m) => m.AccessReportPage)
   ),

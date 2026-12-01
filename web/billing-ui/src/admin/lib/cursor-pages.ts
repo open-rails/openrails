@@ -50,20 +50,24 @@ export function useCursorPages(filter: string, defaultSize = 50): CursorPages {
 // rows per page in `limit`, the earlier cursors in the history entry, so Back
 // and reload land on the same page. A link without that history goes
 // Previous to the first page. Dropping `cursor` (a filter change) starts over.
-export function useUrlCursor(defaultSize = 50): CursorPages {
+// A second list on the page names its own key: `<key>_cursor`, `<key>_limit`.
+export function useUrlCursor(defaultSize = 50, key = ""): CursorPages {
   const [params, setParams] = useSearchParams()
-  const state = useLocation().state as { cursors?: string[] } | null
-  const cursor = params.get("cursor") ?? ""
-  const limit = Number(params.get("limit"))
+  const location = useLocation().state as Record<string, unknown> | null
+  const cursorParam = key ? `${key}_cursor` : "cursor"
+  const limitParam = key ? `${key}_limit` : "limit"
+  const stateKey = key ? `${key}_cursors` : "cursors"
+  const cursor = params.get(cursorParam) ?? ""
+  const limit = Number(params.get(limitParam))
   const size = PAGE_SIZES.includes(limit) ? limit : defaultSize
-  const earlier = state?.cursors ?? []
+  const earlier = (location?.[stateKey] as string[] | undefined) ?? []
   const go = (to: string, cursors: string[], nextSize = size) => {
     const p = new URLSearchParams(params)
-    if (to) p.set("cursor", to)
-    else p.delete("cursor")
-    if (nextSize === defaultSize) p.delete("limit")
-    else p.set("limit", String(nextSize))
-    setParams(p, { state: { cursors } })
+    if (to) p.set(cursorParam, to)
+    else p.delete(cursorParam)
+    if (nextSize === defaultSize) p.delete(limitParam)
+    else p.set(limitParam, String(nextSize))
+    setParams(p, { state: { ...(location ?? {}), [stateKey]: cursors } })
   }
   return {
     cursor,

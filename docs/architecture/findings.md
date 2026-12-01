@@ -27,7 +27,8 @@ Alert webhooks live in the merchant document (`AlertWebhooks`), not PostgreSQL; 
 ## Interfaces
 
 - Go: `Client.ListFindings`, `GetFinding`, `ResolveFinding`, `ListProposals`, `ApproveProposals`, `DismissProposals`, `ListParkedSubscriptions`, `ListAlertWebhooks`, `CreateAlertWebhook`, `UpdateAlertWebhook`, `DeleteAlertWebhook`.
-- HTTP, all `merchant:config:read` to read and `merchant:config:manage` to change: `GET /v1/merchant/findings`, `GET /v1/merchant/findings/{id}`, `POST /v1/merchant/findings/{id}/resolve`; `GET /v1/merchant/proposals`, `POST /v1/merchant/proposals/approve` and `POST /v1/merchant/proposals/dismiss` (a person only); `GET /v1/merchant/parked-subscriptions`; `GET|POST /v1/merchant/alert-webhooks`, `PATCH|DELETE /v1/merchant/alert-webhooks/{id}`.
+- HTTP, `merchant:config:read` to read and `merchant:config:manage` to change: `GET /v1/merchant/findings`, `GET /v1/merchant/findings/{id}`, `POST /v1/merchant/findings/{id}/resolve`; `GET /v1/merchant/parked-subscriptions`; `GET|POST /v1/merchant/alert-webhooks`, `PATCH|DELETE /v1/merchant/alert-webhooks/{id}`.
+- HTTP, proposals are pending actions, `merchant:pending-actions:read` to read and `merchant:pending-actions:manage` to decide: `GET /v1/merchant/pending-actions/proposals`, `POST /v1/merchant/pending-actions/proposals/approve` and `POST /v1/merchant/pending-actions/proposals/dismiss` (a person only); the console decides them on **Pending actions** through `POST /v1/merchant/pending-actions/approve|deny`.
 - CLI: `openrails proposals` (`list`, `show`, `approve`, `dismiss`, `foreign`), `openrails undo-run`.
 - Configuration: the merchant's `alert_email` and alert webhooks.
 - Jobs: `openrails.operator_alert`.

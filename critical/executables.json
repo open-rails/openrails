@@ -1059,9 +1059,6 @@
     "OR-J38-S31": [
       "TestMerchantConsole/OR-J38-S31/console-mapping-upload-and-ccbill-price"
     ],
-    "OR-J38-S32": [
-      "TestMerchantConsole/OR-J38-S32/console-proposals-group-approve-held-dismiss"
-    ],
     "OR-J38-S33": [
       "TestMerchantConsole/OR-J38-S33/console-parked-signup-lands-after-mapping"
     ],
@@ -2223,7 +2220,7 @@
       "TestDestructiveReservations/OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget"
     ],
     "OR-J01-S22": [
-      "TestRoutePermissions/OR-J01-S22/a-config-only-person-cannot-approve-a-cancel-proposal"
+      "TestRoutePermissions/OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route"
     ],
     "OR-J01-S23": [
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
@@ -3035,6 +3032,9 @@
     ],
     "OR-J38-S100": [
       "TestMerchantConsole/OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page"
+    ],
+    "OR-J38-S120": [
+      "TestMerchantConsole/OR-J38-S120/console-pending-actions-decides-every-proposal"
     ],
     "OR-J24-S76": [
       "TestUsageSeries/OR-J24-S76/an-hourly-series-across-a-clock-change-has-each-of-the-days-hours"

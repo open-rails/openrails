@@ -116,7 +116,7 @@ Tables owned: `psp_imports`, `psp_import_records`, `psp_import_basis`,
   `POST /v1/merchant/psp-imports/{id}/link`,
   `POST /v1/merchant/psp-imports/{id}/apply` (`Person: true`),
   `POST /v1/merchant/psp-import-mappings`, `GET /v1/merchant/provider-catalog`,
-  `POST /v1/merchant/billing-import`; proposals by `GET /v1/merchant/proposals`.
+  `POST /v1/merchant/billing-import`; proposals by `GET /v1/merchant/pending-actions/proposals` (`merchant:pending-actions:read`).
 - **CLI**: `openrails proposals list --pull`, `openrails undo-run`; no import
   command. **Docs**: [PSP import](../client.md#imports-and-archives), [batch import](../client.md#imports-and-archives).
 
