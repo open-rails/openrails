@@ -930,7 +930,7 @@
     {
       "id": "OR-J24-S47",
       "journey": "J24",
-      "name": "A sync that commits and stops before its insert is charged once and counted nowhere in the store; its resend answers the receipts and inserts nothing, and the next item counts once in raw usage, history and its spend window"
+      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate lease never reads incomplete quotas"
     },
     {
       "id": "OR-J24-S48",
@@ -960,7 +960,7 @@
     {
       "id": "OR-J24-S53",
       "journey": "J24",
-      "name": "A SCIM user erasure clears its usage events' invoker and metadata, leaves usage history (which names no invoker) as it was, and keeps quantities and money"
+      "name": "A SCIM erasure clears invoker and metadata from delivered and pending usage, including a late replay, and preserves billing history and amounts"
     },
     {
       "id": "OR-J24-S54",
@@ -4750,7 +4750,7 @@
     {
       "id": "OR-J24-S86",
       "journey": "J24",
-      "name": "A store that refuses a sync's insert after its commit is tried again: once it takes the usage each item counts once; one that refuses every try still answers the receipts and charges each item once, counting none of them, and a resend inserts nothing"
+      "name": "A lost ClickHouse acknowledgment and a prolonged insert refusal both recover. Each settled item contributes once to money, raw usage, history and limits"
     },
     {
       "id": "OR-J24-S87",

@@ -87,7 +87,15 @@ func TestBalanceActions(t *testing.T) {
 			require.Error(t, err)
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
+			pendingDelivery := func() bool {
+				var pending bool
+				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+
+					" WHERE merchant_id=$1 AND lease_id=$2)", w.alpha.MerchantID().UUID(), request.LeaseID.UUID()).Scan(&pending))
+				return pending
+			}
+			require.True(t, pendingDelivery(), "the delivery commits with settlement and the alert")
 			settleUsage(t, w.alpha, request.LeaseID, request.Usage...)
+			require.False(t, pendingDelivery(), "retry delivers the original envelope")
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 		})

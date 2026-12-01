@@ -38,7 +38,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (#334: each table has a STATIC generated count/purge query — no runtime
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	"notification_events", "customer_messages",
+	"notification_events", "customer_messages", "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
@@ -63,6 +63,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantNotificationEvents(ctx, id)
 	case "customer_messages":
 		return q.CountMerchantCustomerMessages(ctx, id)
+	case "usage_deliveries":
+		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
 		return q.CountMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
@@ -121,6 +123,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantNotificationEvents(ctx, id)
 	case "customer_messages":
 		return q.PurgeMerchantCustomerMessages(ctx, id)
+	case "usage_deliveries":
+		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":

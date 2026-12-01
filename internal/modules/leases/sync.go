@@ -47,6 +47,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Bookkeeping constants. None is a setting: only speed depends on them.
@@ -232,6 +233,9 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		if out, err = run.sync(); err != nil {
 			return err
 		}
+		if err := run.settled.Enqueue(ctx, q, mid.UUID(), run.lease.ID); err != nil {
+			return err
+		}
 		if err := run.probe(); err != nil {
 			return err
 		}
@@ -272,29 +276,36 @@ func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error 
 	return err
 }
 
-// probe refuses to commit usage the event store cannot take now: while it is
-// out of reach a sync settles nothing, so the store loses only what fails
-// between a commit and its insert.
+// probe refuses settlement when the event store is out of reach.
 func (r *syncRun) probe() error {
 	ctx, cancel := context.WithTimeout(r.ctx, probeBudget)
 	defer cancel()
 	return r.settled.Ping(ctx)
 }
 
-// insert takes the committed usage into the event store, retried within the
-// request on a context of its own: the gate may stop waiting, the usage is
-// settled either way. What the store never takes is charged and missing from
-// its history and limit usage for good; a resend inserts nothing again.
+// insert tries pending deliveries for this lease after commit, including
+// receipts a client resent. The worker takes anything the request leaves.
 func (r *syncRun) insert(ctx context.Context) {
+	if len(r.p.Usage) == 0 {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertBudget)
 	defer cancel()
-	err := r.settled.Insert(ctx)
-	for attempt, wait := 1, insertRetry; err != nil && attempt < insertAttempts && pause(ctx, wait); attempt, wait = attempt+1, 2*wait {
-		err = r.settled.Insert(ctx)
+	ids, err := r.DB.Gen(ctx).ListLeaseUsageDeliveries(ctx, gen.ListLeaseUsageDeliveriesParams{
+		MerchantID: r.merchant, LeaseID: r.lease.ID, RowLimit: insertAttempts,
+	})
+	for _, id := range ids {
+		args := usagedelivery.Args{MerchantID: r.merchant, DeliveryID: id}
+		err = usagedelivery.Deliver(ctx, r.DB, args)
+		for attempt, wait := 1, insertRetry; err != nil && attempt < insertAttempts && pause(ctx, wait); attempt, wait = attempt+1, 2*wait {
+			err = usagedelivery.Deliver(ctx, r.DB, args)
+		}
+		if err != nil {
+			break
+		}
 	}
 	if err != nil && r.DB.Log != nil {
-		r.DB.Log.ErrorContext(ctx, "lease sync: the event store did not take settled usage; it is charged and missing from history and limit usage",
-			"lease_id", r.lease.ID, "from_n", r.lease.SettledThroughN+1, "through_n", r.result.Usage.ThroughN, "events", r.settled.Events(), logx.Err(err))
+		r.DB.Log.WarnContext(ctx, "lease sync: committed usage is awaiting delivery", "lease_id", r.lease.ID, logx.Err(err))
 	}
 }
 

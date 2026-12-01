@@ -43,6 +43,7 @@ var ownedTables = []string{
 	"idempotency_keys",
 	"lease_in_flight",
 	"leases",
+	"usage_deliveries",
 	"ledger_accounts",
 	"ledger_daily",
 	"ledger_transfers",
