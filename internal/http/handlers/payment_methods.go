@@ -34,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -122,7 +123,7 @@ func CreatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	defer req.Card.Zero()
-	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID) {
+	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID, false) {
 		return
 	}
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
@@ -551,6 +552,9 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
 		r.ErrorCode(billing.CodeResourceConflict, "Payment method cannot be deleted safely; contact support")
+	case errors.Is(err, paymentmethods.ErrPaymentMethodVaultUnqualified):
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion refused for an unqualified vault", logx.Err(err))
+		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it."))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodCustodianUnsupported):
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
@@ -654,15 +658,24 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	}
 	now := time.Now().UTC()
 	for _, pm := range methods {
-		var charge *models.PaymentMethodCharge
+		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
-			charge = &c
+			latest = &c
 		}
-		view := PaymentMethodToAPI(pm, charge, defaults[pm.ID], now)
+		view := PaymentMethodToAPI(pm, latest, defaults[pm.ID], now)
 		view.Mandates = []billing.Mandate{}
 		for _, m := range agreements[pm.ID] {
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
+		}
+		if pm.Custodian == models.CustodianPSP {
+			view.DefaultEligible = pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
+		} else {
+			method, err := r.State.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pm.ID})
+			if err == nil {
+				psp, err := charge.RoutePSP(ctx, charge.CustodyOf(r.State.DB), method)
+				view.DefaultEligible = err == nil && mandates.DefaultCitable(string(pm.Rail), psp, agreements[pm.ID])
+			}
 		}
 		out = append(out, view)
 	}

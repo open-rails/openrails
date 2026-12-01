@@ -210,7 +210,7 @@ rpm, captcha when configured). It checks the card-testing ledger before charging
 (`refuseBlockedCardAttempt`) and counts a refusal (`noteCardDecline`).
 
 Checks:
-- `RetryMySubscriptionNow` answers `card_attempts_blocked` before any charge.
+- `RetryMySubscriptionNow` answers `card_attempts_blocked` before a charge when the customer has declines in either ledger window and the customer or address is blocked.
 - OR-J16-S51 and S52: the retry caps hold the networks' reattempt limits.
 
 ### 9. Destructive-action safeguards

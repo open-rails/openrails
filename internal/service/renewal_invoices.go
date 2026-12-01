@@ -55,7 +55,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, err
 	}
 	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
-	if err := rt.InvoiceAttemptService.GuardCardAttempt(ctx, user); err != nil {
+	if err := rt.InvoiceAttemptService.GuardCardAttempt(ctx, user, true); err != nil {
 		return payment.InvoiceCharge{}, false, err
 	}
 	customer := actor.Customer.UUID()

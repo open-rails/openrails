@@ -2240,7 +2240,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before a provider sees it"
+      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",
@@ -2643,6 +2643,11 @@
       "name": "Exact checks and prefix pages stay on their indexes for a customer holding 10,000 of 40,000 products"
     },
     {
+      "id": "OR-J27-S19",
+      "journey": "J27",
+      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+    },
+    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
@@ -2796,6 +2801,26 @@
       "id": "OR-J29-S37",
       "journey": "J29",
       "name": "A provider operation scheduled ahead is no stuck finding however long ago it was queued; one a day past its attempt, or parked or failing for a day, is"
+    },
+    {
+      "id": "OR-J29-S75",
+      "journey": "J29",
+      "name": "A staff revoke of a customer's last window tells them once at the revoke and files no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S76",
+      "journey": "J29",
+      "name": "A timed grant that lapses is told by the hourly pass as its normal send, with no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S77",
+      "journey": "J29",
+      "name": "A subscription end whose notice went missing is still found and told once by the notify pass"
+    },
+    {
+      "id": "OR-J29-S78",
+      "journey": "J29",
+      "name": "A staff revoke dated ahead is told once by the pass when it takes effect with no missing-notice finding; one dated past the 30-day lookback tells nothing"
     },
     {
       "id": "OR-J18-S06",
@@ -4828,6 +4853,16 @@
       "name": "Three worker processes on a shared billing database settle one NMI renewal"
     },
     {
+      "id": "OR-J14-S17",
+      "journey": "J14",
+      "name": "A vanished NMI vault on a renewal raises one operator finding, keeps the card and keeps retrying until the renewal completes"
+    },
+    {
+      "id": "OR-J14-S18",
+      "journey": "J14",
+      "name": "An unconfirmed NMI vault read on a renewal raises no finding"
+    },
+    {
       "id": "OR-J04-S90",
       "journey": "J04",
       "name": "A submitted renewal with an unknown answer keeps access under suspend, including a late submission, then follows payment or dunning"
@@ -5491,6 +5526,36 @@
       "id": "OR-J23-S51",
       "journey": "J23",
       "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
+    },
+    {
+      "id": "OR-J12-S75",
+      "journey": "J12",
+      "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
+    },
+    {
+      "id": "OR-J12-S76",
+      "journey": "J12",
+      "name": "A removal OpenRails cannot carry out is refused up front and the card stays usable"
+    },
+    {
+      "id": "OR-J12-S77",
+      "journey": "J12",
+      "name": "A saved-card payment is not refused for another customer's declines; new cards and customers with declines still consult the address"
+    },
+    {
+      "id": "OR-J12-S78",
+      "journey": "J12",
+      "name": "Default eligibility matches default agreement acceptance for imported, recurring-only and normally saved NMI cards"
+    },
+    {
+      "id": "OR-J12-S79",
+      "journey": "J12",
+      "name": "A default change NMI never received is retried without pinning the subscription to its old card"
+    },
+    {
+      "id": "OR-J12-S80",
+      "journey": "J12",
+      "name": "A default change whose schedule is gone reports the failure without pinning"
     }
   ]
 }

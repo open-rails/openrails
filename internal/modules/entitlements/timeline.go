@@ -52,13 +52,13 @@ func LockAccessTimeline(ctx context.Context, qx gen.DBTX, userID string, product
 }
 
 // GetAccessTimelineTailEnd returns the latest finite end of the customer's
-// live windows of the product, or nil when it has none.
-func GetAccessTimelineTailEnd(ctx context.Context, qx gen.DBTX, customer, product uuid.UUID) (*time.Time, error) {
+// live product windows, excluding free grants when paidOnly, or nil for none.
+func GetAccessTimelineTailEnd(ctx context.Context, qx gen.DBTX, customer, product uuid.UUID, paidOnly bool) (*time.Time, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	end, err := gen.New(qx).GetAccessTimelineTailEnd(ctx, gen.GetAccessTimelineTailEndParams{MerchantID: mid.UUID(), CustomerID: customer, ProductID: product})
+	end, err := gen.New(qx).GetAccessTimelineTailEnd(ctx, gen.GetAccessTimelineTailEndParams{MerchantID: mid.UUID(), CustomerID: customer, ProductID: product, PaidOnly: paidOnly})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

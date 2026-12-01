@@ -143,8 +143,9 @@ type PushAccessParams struct {
 	ProductID  uuid.UUID
 
 	// NotBefore delays the window. Duration windows start at the latest of
-	// NotBefore, the end of the customer's live windows of the product and
-	// now; fixed-end and indefinite windows start at NotBefore when supplied.
+	// NotBefore, now and the customer's live product window ends, excluding
+	// free grants for paid sources. Fixed-end and indefinite windows start
+	// at NotBefore when supplied.
 	NotBefore *time.Time
 	// StartUnknown is a subscription window whose start no source recorded:
 	// it starts when it is recorded, never at NotBefore.
@@ -180,9 +181,10 @@ func sameSeats(window *int32, seats *int) bool {
 }
 
 // PushAccess records a source's window of a product. Duration purchases
-// append to the customer's finite windows of the product; fixed-end and
-// indefinite windows keep their own interval. Replay consults only the same
-// source, so refunding another source cannot erase this one's access.
+// stack after the customer's live paid windows; free duration grants stack
+// after every live window. Fixed-end and indefinite windows keep their own
+// interval. Replay consults only the same source, so refunding another source
+// cannot erase this one's access.
 func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams) (*models.ProductAccess, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("entitlement service not initialized")
@@ -306,7 +308,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		}
 		var tailEnd *time.Time
 		if p.Duration != nil {
-			if tailEnd, err = GetAccessTimelineTailEnd(ctx, tx, p.CustomerID, p.ProductID); err != nil {
+			if tailEnd, err = GetAccessTimelineTailEnd(ctx, tx, p.CustomerID, p.ProductID, p.SourceType != models.AccessSourceGrant); err != nil {
 				return err
 			}
 		}

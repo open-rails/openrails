@@ -396,7 +396,7 @@ func (s *InvoiceAttemptService) PayInvoice(ctx context.Context, in InvoicePayInp
 	case in.Hosted != nil:
 		return s.payInvoiceHosted(ctx, in)
 	}
-	if err := s.GuardCardAttempt(ctx, in.User); err != nil {
+	if err := s.GuardCardAttempt(ctx, in.User, in.PaymentMethodID != uuid.Nil); err != nil {
 		return InvoiceCharge{}, err
 	}
 	out, err := s.payInvoice(ctx, in)
