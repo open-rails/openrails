@@ -121,8 +121,16 @@ func (w *dupWorld) subscriptionOf(t *testing.T, schedule string) billing.Subscri
 }
 
 // subject is the record the pair raises.
-func (w *dupWorld) subject() string {
-	return "duplicate:" + w.dupSub.UUID().String() + ":" + w.keptSub.UUID().String()
+func (w *dupWorld) subject() string { return duplicatePair(w.dupSub, w.keptSub) }
+
+// duplicatePair is the record of two subscriptions, whichever began first:
+// the lower id first.
+func duplicatePair(a, b billing.SubscriptionID) string {
+	x, y := a.UUID().String(), b.UUID().String()
+	if x > y {
+		x, y = y, x
+	}
+	return "duplicate:" + x + ":" + y
 }
 
 // duplicates are the open duplicate findings and the records of the one there
@@ -288,6 +296,42 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.NotNil(t, records[0].DismissedBy)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: w.second}).Status, "a dismissal changes no subscription")
 		require.True(t, w.p.core.ScheduleLive(w.second))
+
+		// A read finds the duplicate began before the kept one: the same pair
+		// the other way round raises nothing.
+		w.p.core.EditSchedule(w.second, func(s *nmimock.Schedule) { s.Created = w.kept.start.Add(-2 * claimDay) })
+		_, err = w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			started := w.stored(t, claimed{schedule: w.second}).Started
+			return started != nil && started.Before(w.kept.start)
+		}, time.Minute, 100*time.Millisecond, "the read recovers its earlier start")
+		settle(t, w.fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.customer_converge")
+		w.converge(t)
+		open, _ = w.duplicates(t, "")
+		require.Empty(t, open, "the pair reordered is the same pair")
+
+		// A third subscription of the product is another pair: it raises.
+		third := w.p.core.AddSchedule(nmimock.Schedule{Vault: w.kept.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: w.now.Add(-5 * claimDay),
+			NextBilling: w.now.Add(2 * claimDay), Order: "third-" + w.kept.vault})
+		w.p.core.AddScheduleSale(third, w.now.Add(-5*claimDay))
+		book := w.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: w.kept.customer}},
+			Subscriptions: []billing.DeclaredSubscription{w.subscription(claimed{customer: w.kept.customer, schedule: third, vault: w.kept.vault}, "legacy-third", nil)}})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		w.read(t, third)
+		thirdSub := w.subscriptionOf(t, third)
+		open, records = w.duplicates(t, "")
+		require.Len(t, open, 1, "another pair is a new observation")
+		require.Equal(t, found[0].Episode+1, open[0].Episode)
+		require.Len(t, records, 2)
+		for _, record := range records {
+			if record.SubjectKey == w.subject() {
+				require.NotNil(t, record.DismissedAt, "the dismissed pair stays the person's")
+				continue
+			}
+			require.Nil(t, record.ClearedAt)
+			require.Equal(t, thirdSub.String(), record.Evidence["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"])
+		}
 	})
 }
 

@@ -5555,7 +5555,7 @@
     {
       "id": "OR-J15-S25",
       "journey": "J15",
-      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+      "name": "Dismissing a duplicate record closes it as the person's: the pair seen again raises nothing, also once a read finds the other began first, while another pair raises"
     },
     {
       "id": "OR-J15-S26",
