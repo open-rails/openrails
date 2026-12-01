@@ -3,13 +3,16 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -45,6 +48,51 @@ func (c *claimWorld) historyBook(m claimed, price billing.PriceID, started time.
 			Success: true, Amount: amount, Currency: "USD", OccurredAt: s.At})
 	}
 	return book
+}
+
+// earlierUndated adds to book customer's earlier subscription: unpriced, on
+// a schedule NMI no longer holds, begun at start and ended at a date no
+// source recorded, with the checkout its source logged at its start (none
+// when checkout is empty). It answers the schedule.
+func (c *claimWorld) earlierUndated(t *testing.T, book *billing.DeclaredBilling, customer billing.CustomerID, key string, start time.Time, checkout billing.AttemptOutcome) string {
+	t.Helper()
+	price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+	require.NoError(t, err)
+	schedule := "legacy-earlier-" + key
+	book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + schedule, Customer: customer, Product: price.ProductID,
+		Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUserCanceled}})
+	if checkout != "" {
+		book.ReportedAttempts = append(book.ReportedAttempts, billing.DeclaredReportedAttempt{SourceID: "log-checkout-" + key, Customer: customer,
+			Kind: billing.ReportedCheckout, Outcome: checkout, At: start})
+	}
+	return schedule
+}
+
+// subscribeLive writes customer an active subscription to the world's one
+// price outside any import, as a live writer does: its MRR settles at commit.
+func (c *claimWorld) subscribeLive(t *testing.T, customer billing.CustomerID, schedule string, start time.Time) {
+	t.Helper()
+	database, err := producerDB(c.a.pool, c.a.schema)
+	require.NoError(t, err)
+	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at)"+
+			" SELECT $1, $2, p.product_id, p.id, 'active', 'nmi', 'nmi_schedule', $3, k.id, $4, $4, $5"+
+			" FROM billing.prices p JOIN billing.psps k ON k.merchant_id = p.merchant_id AND k.rail = 'nmi' WHERE p.merchant_id = $1",
+			c.a.alpha.MerchantID().UUID(), customer.UUID(), schedule, start, start.Add(7*claimDay))
+		return err
+	}))
+}
+
+// undatedEarlier is the customer's earlier subscription on schedule: its
+// end still unknown, and no MRR line of it.
+func (c *claimWorld) undatedEarlier(t *testing.T, customer billing.CustomerID, schedule string) {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND rail_subscription_id = $3 AND ended_at IS NULL AND last_seen_at IS NOT NULL",
+		c.a.alpha.MerchantID().UUID(), customer.UUID(), schedule).Scan(&id), "its end stays unknown: nothing dates it from the return")
+	require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2", id), "it moves no MRR: no churn is made up for it")
 }
 
 func TestImportInventsNothing(t *testing.T) {
@@ -269,6 +317,63 @@ func TestImportInventsNothing(t *testing.T) {
 		require.Nil(t, mrrRiskOf(t, c.a.alpha, sub.ID), "no renewal is dated before which the card expires")
 		states := split(t, metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"},
 			Range: &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.a.clock.Now().Format(time.RFC3339)}}), "member_state", "members")
-		require.Equal(t, map[string]int64{"unconfirmed": 1}, states, "unconfirmed, not at risk")
+		require.Equal(t, map[string]int64{"unknown": 1}, states, "unconfirmed, not at risk")
+	})
+	t.Run("OR-J59-S12/a-return-after-a-paid-subscription-of-unknown-end-is-a-reactivation-and-that-end-stays-unknown", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Whole seconds: the checkout and the start its source recorded are one instant.
+		before := c.now.Add(-200 * claimDay).Truncate(time.Second)
+		paid := c.now.Add(4 * claimDay)
+		// Each subscribes now (an NMI schedule begun ten days ago); some
+		// subscribed before, the end of that no source recorded.
+		returning := func(t *testing.T, key string, checkout billing.AttemptOutcome) (claimed, billing.DeclaredBilling, string) {
+			m := c.schedule(t, c.now.Add(-10*claimDay), paid)
+			book := c.liveBook(m, paid)
+			schedule := ""
+			if key != "" {
+				schedule = c.earlierUndated(t, &book, m.customer, key, before, checkout)
+			}
+			return m, book, schedule
+		}
+		// Ann paid at the checkout her source logged when her earlier
+		// subscription began; Dee's earlier subscription renewed, approved,
+		// a month on; Cal's checkout was declined and nothing of his earlier
+		// subscription paid; Bea never subscribed before.
+		ann, annBook, annEarlier := returning(t, "ann", billing.AttemptApproved)
+		dee, deeBook, deeEarlier := returning(t, "dee", "")
+		deeBook.ReportedAttempts = append(deeBook.ReportedAttempts, billing.DeclaredReportedAttempt{SourceID: "log-renewal-dee", Customer: dee.customer,
+			Kind: billing.ReportedRenewal, RailSubscriptionID: deeEarlier, Outcome: billing.AttemptApproved, At: before.Add(30 * claimDay), Currency: "USD"})
+		cal, calBook, calEarlier := returning(t, "cal", billing.AttemptDeclined)
+		bea, beaBook, _ := returning(t, "", "")
+		for _, book := range []billing.DeclaredBilling{annBook, deeBook, calBook, beaBook} {
+			res := c.importBook(t, book)
+			require.Empty(t, res.Blocked, "%v", res.Reasons)
+		}
+
+		for name, want := range map[string]struct {
+			m    claimed
+			kind string
+		}{"ann": {ann, "reactivation"}, "dee": {dee, "reactivation"}, "cal": {cal, "new"}, "bea": {bea, "new"}} {
+			kinds := c.movementKinds(t, want.m.customer)
+			require.Contains(t, kinds, want.kind, "%s: %v", name, kinds)
+			require.WithinDuration(t, want.m.start, kinds[want.kind], time.Second, name)
+			require.Len(t, kinds, 1, "%s: one movement, no churn of the earlier subscription: %v", name, kinds)
+		}
+		c.undatedEarlier(t, ann.customer, annEarlier)
+		c.undatedEarlier(t, dee.customer, deeEarlier)
+		c.undatedEarlier(t, cal.customer, calEarlier)
+
+		// A live subscription after one that paid is a reactivation too.
+		eve := billing.CustomerID(uuid.New())
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: eve}}}
+		eveEarlier := c.earlierUndated(t, &book, eve, "eve", before, billing.AttemptApproved)
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", eve.UUID()))
+		c.subscribeLive(t, eve, "live-eve", c.now)
+		kinds := c.movementKinds(t, eve)
+		require.Contains(t, kinds, "reactivation", "%v", kinds)
+		require.NotContains(t, kinds, "new")
+		c.undatedEarlier(t, eve, eveEarlier)
 	})
 }

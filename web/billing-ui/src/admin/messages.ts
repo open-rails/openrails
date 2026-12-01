@@ -1278,23 +1278,16 @@ export const billingAdminMessages = {
   "At risk": "At risk",
   "In dunning or delinquent, or their card expires before the renewal.":
     "In dunning or delinquent, or their card expires before the renewal.",
-  Canceling: "Canceling",
-  "Access runs to its end; the cancel is decided.":
-    "Access runs to its end; the cancel is decided.",
-  Unconfirmed: "Unconfirmed",
-  "Their provider has not confirmed the subscription yet. Not at risk.":
-    "Their provider has not confirmed the subscription yet. Not at risk.",
-  "First month of their first subscription.":
-    "First month of their first subscription.",
-  Returning: "Returning",
-  "First month of a subscription; they held access before.":
-    "First month of a subscription; they held access before.",
-  "Tenure unknown": "Tenure unknown",
-  "A first month whose start, or an earlier one's, was not recorded.":
-    "A first month whose start, or an earlier one's, was not recorded.",
-  Established: "Established",
+  "First month of a subscription, their first or after earlier access.":
+    "First month of a subscription, their first or after earlier access.",
+  Stable: "Stable",
   "Second month or later, no billing issue.":
     "Second month or later, no billing issue.",
+  Leaving: "Leaving",
+  "Canceled: access runs to the end of the period they paid for.":
+    "Canceled: access runs to the end of the period they paid for.",
+  "Their provider has not confirmed the subscription, or the import did not record when it started.":
+    "Their provider has not confirmed the subscription, or the import did not record when it started.",
   "No subscription": "No subscription",
   "Access from a grant, a comp or a one-off purchase.":
     "Access from a grant, a comp or a one-off purchase.",
@@ -1378,4 +1371,23 @@ export const billingAdminMessages = {
     "Expected = due × (1 − cancel rate) × renewals paid.",
   "The states add up to the total, each member in the first that holds.":
     "The states add up to the total, each member in the first that holds.",
+  "Each product's states add up to its total, each member in the first that holds.":
+    "Each product's states add up to its total, each member in the first that holds.",
+  "All products": "All products",
+  products: "products",
+  Archived: "Archived",
+  "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.":
+    "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.",
+  For: "For",
+  "only.": "only.",
+  "Summed across the selected products:":
+    "Summed across the selected products:",
+  "Not split by product:": "Not split by product:",
+  "one charge may cover several products.":
+    "one charge may cover several products.",
+  "the card networks' monitors count the merchant's whole.":
+    "the card networks' monitors count the merchant's whole.",
+  "usage is metered per customer, not per product.":
+    "usage is metered per customer, not per product.",
+  "it covers every product.": "it covers every product.",
 } as const

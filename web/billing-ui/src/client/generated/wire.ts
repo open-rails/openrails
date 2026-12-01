@@ -835,6 +835,13 @@ export type Dashboard = {
   updated_by: string | null
 }
 
+export type DashboardChart = {
+  measures: string[]
+  by: string[]
+  filters: Record<string, string[]> | null
+  label: string
+}
+
 export type DashboardGrid = {
   x: number
   y: number
@@ -848,6 +855,7 @@ export type DashboardProfile = {
   usage: boolean
   credits: boolean
   checkouts: boolean
+  plans: boolean
 }
 
 export type DashboardWidget = {
@@ -855,6 +863,7 @@ export type DashboardWidget = {
   title: string
   viz: string
   query: QueryMetricsParams
+  chart: DashboardChart | null
   grid: DashboardGrid
   fixed_range: boolean
 }
@@ -1800,6 +1809,7 @@ export type MetricsBatchAnswer = {
   page: MetricsPageAnswer | null
   id: string | null
   currency: string | null
+  products: string[]
   result: MetricsResult | null
   error: ErrorDetails | null
 }
@@ -1848,6 +1858,7 @@ export type MetricsMeasure = {
   utc_days?: boolean
   program?: "acquirer" | "mastercard_ecp" | "mastercard_efm" | "stripe" | "visa_vamp"
   per?: string
+  per_product?: boolean
 }
 
 export type MetricsOrder = {
@@ -1859,6 +1870,7 @@ export type MetricsOrder = {
 export type MetricsPage = {
   range?: MetricsRange
   currency?: string
+  products?: string[]
 }
 
 export type MetricsPageAnswer = {
@@ -1866,7 +1878,15 @@ export type MetricsPageAnswer = {
   timezone: string
   currencies: string[]
   currency: string | null
+  products: MetricsPageProduct[]
   freshness: PSPKnownThrough[]
+}
+
+export type MetricsPageProduct = {
+  id: string
+  name: string
+  archived: boolean
+  product_ids: string[]
 }
 
 export type MetricsRange = {

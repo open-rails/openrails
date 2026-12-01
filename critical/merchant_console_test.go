@@ -60,14 +60,20 @@ func (d *switchedDirectory) Get(ctx context.Context, ids []string) (map[string]u
 // through a custom role named name.
 func consoleStaff(t *testing.T, a *authorityWorld, name string, perms ...billing.Permission) string {
 	t.Helper()
+	return consoleStaffIn(t, a, a.alphaGroup, name, perms...)
+}
+
+// consoleStaffIn is consoleStaff of the merchant group names.
+func consoleStaffIn(t *testing.T, a *authorityWorld, group iam.GroupRef, name string, perms ...billing.Permission) string {
+	t.Helper()
 	user := authtest.NewUser(t, a.auth)
 	granted := make([]iam.Perm, 0, len(perms))
 	for _, p := range perms {
 		granted = append(granted, mustPermission(t, string(p)))
 	}
-	role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: name, Permissions: granted})
+	role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), group, iam.NewGroupRole{Name: name, Permissions: granted})
 	require.NoError(t, err)
-	_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
+	_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), group, iam.UserSubject(user.ID), role.Name)
 	require.NoError(t, err)
 	return signIn(t, a.auth, user).AccessToken
 }
@@ -565,6 +571,14 @@ func TestMerchantConsole(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &psps))
 		require.Len(t, psps.Data, 1)
 		require.True(t, psps.Data[0].Armed, "the PSP the fixture added is armed: %s", raw)
+	})
+
+	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-sidebar-is-the-viewports-height-whatever-the-page")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
 	t.Run("OR-J38-S34/console-failed-pull-and-read-only-access", func(t *testing.T) {

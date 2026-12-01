@@ -159,8 +159,8 @@ var Tables = map[string]Table{
 	"psp_freshness":                    {Class: State},
 	"webhook_health":                   {Class: State},
 	"nmi_bulk_checkpoints":             {Class: State},
+	"psp_reads":                        {Class: State},
 	"subscription_mrr":                 {Class: State},
-	"reconciliation_state":             {Class: State},
 	"ownership_claims":                 {Class: State},
 }
 

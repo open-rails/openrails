@@ -237,8 +237,9 @@ type Decision struct {
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
 	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
-	// provider states and its decision's date: a CCBill cancellation is its
-	// member's. "" and nil when it states none.
+	// provider states and its decision's date, for every rail: a CCBill
+	// cancellation is its member's, a Stripe dispute's end a chargeback. ""
+	// and nil when it states none.
 	ProviderKind       lifecycle.CancelKind
 	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
@@ -639,12 +640,9 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
 				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		dead := Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"}
-		if snap.Provider == ProviderCCBill {
-			// CCBill's end carries whose it was only where CCBill says.
-			dead.ProviderKind, dead.ProviderCanceledAt = lifecycle.CancelKind(remoteSub.CancelKind), remoteSub.CanceledAt
-		}
-		return with(dead)
+		// The end is of the kind its provider states, when it states one.
+		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead",
+			ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).

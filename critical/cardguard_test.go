@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,30 @@ var paymentLimitOnly = billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, 
 	Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}
 
 func TestCardGuard(t *testing.T) {
+	t.Run("OR-J12-S23/an-ipv6-client-is-limited-by-its-64-not-by-each-address", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+			w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{RequestsPerMinute: 3}, Payment: &billing.RateLimit{},
+				Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}
+		})
+		// Windows are minute-aligned: count them on the world's clock, which
+		// stands still.
+		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
+		buy := func(from string) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{},
+				map[string]string{"Idempotency-Key": uuid.NewString(), "X-Forwarded-For": from})
+		}
+		// One subscriber's /64 spends the limit, whichever address in it asks.
+		for i := 1; i <= 3; i++ {
+			status, raw := buy(fmt.Sprintf("2001:db8:7:1::%x", i))
+			require.NotEqual(t, http.StatusTooManyRequests, status, "request %d: %s", i, raw)
+		}
+		status, raw := buy("2001:db8:7:1:ffff:ee:dd:1")
+		require.Equal(t, http.StatusTooManyRequests, status, "a fresh address in the same /64 is the same client: %s", raw)
+		// Another /64 is another client.
+		status, raw = buy("2001:db8:7:2::1")
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+	})
 	t.Run("OR-J12-S12/mastercard-length-rule-keeps-real-cards-blocked", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, value string

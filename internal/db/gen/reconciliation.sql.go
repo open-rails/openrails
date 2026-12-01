@@ -488,6 +488,41 @@ func (q *Queries) CountUnverifiedNMISubscriptionsByPSP(ctx context.Context, merc
 	return items, nil
 }
 
+const countUnverifiedSubscriptionsByPSP = `-- name: CountUnverifiedSubscriptionsByPSP :many
+SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND status = 'unverified' AND deleted_at IS NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
+GROUP BY psp_id, rail
+ORDER BY psp_id
+`
+
+type CountUnverifiedSubscriptionsByPSPRow struct {
+	PspID uuid.UUID
+	Rail  string
+	Rows  int64
+}
+
+// Every rail's unverified rows a provider read verifies, per PSP.
+func (q *Queries) CountUnverifiedSubscriptionsByPSP(ctx context.Context, merchantID uuid.UUID) ([]CountUnverifiedSubscriptionsByPSPRow, error) {
+	rows, err := q.db.Query(ctx, countUnverifiedSubscriptionsByPSP, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountUnverifiedSubscriptionsByPSPRow
+	for rows.Next() {
+		var i CountUnverifiedSubscriptionsByPSPRow
+		if err := rows.Scan(&i.PspID, &i.Rail, &i.Rows); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteNMIBulkCheckpoint = `-- name: DeleteNMIBulkCheckpoint :exec
 DELETE FROM billing.nmi_bulk_checkpoints
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -1876,70 +1911,6 @@ func (q *Queries) ListUnjustifiedAccessWindows(ctx context.Context, arg ListUnju
 			&i.PaymentID,
 			&i.PaymentProductID,
 			&i.Cause,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnknownSubscriptions = `-- name: ListUnknownSubscriptions :many
-SELECT id, rail, psp_id, current_period_starts_at, current_period_ends_at, rail_subscription_id FROM billing.subscriptions
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND deleted_at IS NULL
-  AND collection_policy <> 'engine'
-  AND status = 'unverified'
-  AND ($3::text IS NULL OR rail = $3::text)
-ORDER BY current_period_ends_at ASC NULLS FIRST
-LIMIT $4::int
-`
-
-type ListUnknownSubscriptionsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	Rail       *string
-	MaxRows    int32
-}
-
-type ListUnknownSubscriptionsRow struct {
-	ID                    uuid.UUID
-	Rail                  string
-	PspID                 uuid.UUID
-	CurrentPeriodStartsAt *time.Time
-	CurrentPeriodEndsAt   *time.Time
-	RailSubscriptionID    *string
-}
-
-// The unverified cohort awaiting provider verification, oldest period first,
-// bounded per call so a provider pull windows it in batches. NULLS FIRST: rows
-// without a local period (legacy imports) resolve only here and must not starve
-// behind the dated cohort.
-func (q *Queries) ListUnknownSubscriptions(ctx context.Context, arg ListUnknownSubscriptionsParams) ([]ListUnknownSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listUnknownSubscriptions,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Rail,
-		arg.MaxRows,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUnknownSubscriptionsRow
-	for rows.Next() {
-		var i ListUnknownSubscriptionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Rail,
-			&i.PspID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.RailSubscriptionID,
 		); err != nil {
 			return nil, err
 		}
@@ -3642,45 +3613,6 @@ func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertRec
 		&i.ApprovalRunID,
 		&i.PullID,
 		&i.DismissedAt,
-	)
-	return i, err
-}
-
-const upsertReconciliationState = `-- name: UpsertReconciliationState :one
-
-INSERT INTO billing.reconciliation_state (
-    merchant_id, source_domain, fully_reconciled, updated_at
-) VALUES (
-    $1::uuid, $2::text,
-    $3::boolean, now()
-)
-ON CONFLICT (merchant_id, source_domain) DO UPDATE SET
-    fully_reconciled = EXCLUDED.fully_reconciled,
-    updated_at = now()
-RETURNING merchant_id, source_domain, fully_reconciled, updated_at
-`
-
-type UpsertReconciliationStateParams struct {
-	MerchantID      uuid.UUID
-	SourceDomain    string
-	FullyReconciled bool
-}
-
-// The per-(merchant, source_domain) confirmed-absence gate.
-// reconcile.MarkReconciledSourceDomains sets it once a pull proves exhaustive
-// coverage of every PSP whose rail could hold the domain's sources. No pull
-// proves the local-sourced grants domain; it stays a manual decision. Pulls
-// never unset the flag.
-// Mark a source domain's reconciliation watermark: pass fully_reconciled=true
-// after a completed authoritative pull/import for that domain.
-func (q *Queries) UpsertReconciliationState(ctx context.Context, arg UpsertReconciliationStateParams) (BillingReconciliationState, error) {
-	row := q.db.QueryRow(ctx, upsertReconciliationState, arg.MerchantID, arg.SourceDomain, arg.FullyReconciled)
-	var i BillingReconciliationState
-	err := row.Scan(
-		&i.MerchantID,
-		&i.SourceDomain,
-		&i.FullyReconciled,
-		&i.UpdatedAt,
 	)
 	return i, err
 }

@@ -17,18 +17,15 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A subscription an import landed without its price or start waits for
-// them: the book's own facts never stand in. The import queues one recovery
-// read of the provider's record (NMI's schedule: its plan and start date);
-// a later book stating them fills them in too. Either restates its MRR
-// history from its start.
+// them: the book's own facts never stand in. The import queues a read of the
+// provider's record (an NMI schedule's plan, start date and charges, read in
+// batches: psp_reads); a later book stating them fills them in too. Either
+// restates its MRR history from its start.
 
 const (
 	// FindingPriceUnknown is an imported subscription whose price its
@@ -255,246 +252,54 @@ const InferredSchedulePrefix = "inferred:"
 // InferredSchedule reports a schedule an import read from its sales.
 func InferredSchedule(ref string) bool { return strings.HasPrefix(ref, InferredSchedulePrefix) }
 
-// NMIScheduleReader reads one PSP's NMI schedules.
-type NMIScheduleReader func(ctx context.Context, psp uuid.UUID) (*nmi.NMIClient, error)
-
-// RecoverUnknowns reads what the named subscriptions' sources did not record
-// from their providers' records, merchant-scoped. An NMI schedule gives its
-// start date and, through the plan it bills, its price: the PSP's provider
-// price mirroring that plan, when it bills that price's amount for the
-// subscription's product. What a read cannot give stays unknown, its finding
-// saying why. A PSP held (psphold) leaves its rows waiting and is returned;
-// failed reads are returned as one error, a count per cause, for a retry.
-func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID, ids []uuid.UUID, reader NMIScheduleReader, now time.Time) ([]*psphold.Held, error) {
-	q := database.Gen(ctx)
-	rows, err := q.ListSubscriptionUnknowns(ctx, gen.ListSubscriptionUnknownsParams{MerchantID: merchantID, Ids: ids})
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	clients := map[uuid.UUID]*nmi.NMIClient{}
-	unreadable := map[uuid.UUID]error{}
-	held := map[uuid.UUID]*psphold.Held{}
-	failed := failures.New("subscriptions")
-	for _, r := range rows {
-		if r.Rail != string(models.RailNMI) || r.RailSubscriptionID == nil || InferredSchedule(*r.RailSubscriptionID) {
-			// Not read yet on this rail, or no schedule NMI holds: the
-			// finding says what states it.
-			continue
-		}
-		id := billing.SubscriptionID(r.ID).String()
-		if held[r.PspID] != nil {
-			continue
-		}
-		client, ok := clients[r.PspID]
-		if !ok {
-			if err := unreadable[r.PspID]; err != nil {
-				failed.Add(id, err)
-				continue
-			}
-			if client, err = reader(ctx, r.PspID); err != nil {
-				if h, ok := psphold.As(err); ok {
-					held[r.PspID] = h
-					continue
-				}
-				unreadable[r.PspID] = fmt.Errorf("nmi client: %w", err)
-				failed.Add(id, unreadable[r.PspID])
-				continue
-			}
-			clients[r.PspID] = client
-		}
-		// A deleted schedule's tombstone keeps its plan and start.
-		schedule, _, err := client.GetSubscription(ctx, *r.RailSubscriptionID)
-		if err != nil {
-			failed.Add(id, fmt.Errorf("nmi schedule read: %w", err))
-			continue
-		}
-		if strings.TrimSpace(schedule.ID) == "" {
-			failed.Add(id, noteRecovery(ctx, q, merchantID, r, "NMI holds no schedule "+*r.RailSubscriptionID))
-			continue
-		}
-		// NMI's start date is its schedule's: the subscription's start only
-		// when NMI holds no earlier sale of its customer, else a bound.
-		var start, seen, bound *time.Time
-		var earlier *nmi.CycleTransaction
-		if r.StartedAt == nil {
-			if at, err := schedule.Start(); err == nil {
-				if earlier, err = saleBefore(ctx, client, schedule, at); err != nil {
-					failed.Add(id, fmt.Errorf("nmi sales read: %w", err))
-					continue
-				}
-				if earlier == nil {
-					start = &at
-				} else {
-					bound = &at
-				}
-			}
-		}
-		endReason := ""
-		if r.LastSeenAt != nil {
-			if seen, endReason, err = nmiScheduleLastCharge(ctx, client, r, schedule); err != nil {
-				failed.Add(id, err)
-				continue
-			}
-		}
-		var price *models.Price
-		reason := ""
-		if r.PriceID == nil {
-			price, reason, err = nmiSchedulePrice(ctx, q, merchantID, r, schedule)
-			if err != nil {
-				failed.Add(id, fmt.Errorf("plan price: %w", err))
-				continue
-			}
-		}
-		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			refused, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), r.ID, price, start, nil, now, nil)
-			if err != nil {
-				return err
-			}
-			if refused != "" {
-				reason = refused
-			}
-			if bound != nil {
-				if err := boundStart(ctx, database.NewWithPgxTx(tx), merchantID, r, *bound, *earlier, now); err != nil {
-					return err
-				}
-			}
-			if seen != nil {
-				// NMI records when it last charged the schedule, not when it
-				// ended: its end stays unknown, live until at least then.
-				if _, err := database.NewWithPgxTx(tx).Gen(ctx).RaiseSubscriptionLastSeen(ctx, gen.RaiseSubscriptionLastSeenParams{SeenAt: seen.UTC(), Now: now,
-					MerchantID: merchantID, ID: r.ID}); err != nil {
-					return err
-				}
-				endReason = "NMI records no charge of it after the latest evidence it was live, nor when the schedule ended"
-				if seen.After(*r.LastSeenAt) {
-					endReason, r.LastSeenAt = "NMI records its last approved charge, not when the schedule ended", seen
-				}
-			}
-			if endReason != "" {
-				if err := noteEndRecovery(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, r, endReason); err != nil {
-					return err
-				}
-			}
-			if reason != "" {
-				return noteRecovery(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, r, reason)
-			}
-			return nil
-		})
-		if err != nil {
-			failed.Add(id, fmt.Errorf("record: %w", err))
-		}
-	}
-	holds := make([]*psphold.Held, 0, len(held))
-	for _, h := range held {
-		holds = append(holds, h)
-	}
-	return holds, failed.Err()
-}
-
-// saleBefore is an approved sale NMI holds of the schedule's customer before
-// the day its schedule starts, nil when none: a signup before the schedule.
-func saleBefore(ctx context.Context, client *nmi.NMIClient, schedule nmi.V5Subscription, start time.Time) (*nmi.CycleTransaction, error) {
-	vault := strings.TrimSpace(schedule.CustomerVaultID)
-	if vault == "" {
-		return nil, nil
-	}
-	txns, err := client.ReadCycleTransactions(ctx, nmi.CycleScope{VaultID: vault}, historyFloor)
-	if err != nil {
-		return nil, err
-	}
-	day := start.UTC().Truncate(24 * time.Hour)
-	for _, t := range txns {
-		if t.Approved && t.Action == "sale" && !t.At.IsZero() && t.At.Before(day) {
-			return &t, nil
-		}
-	}
-	return nil, nil
-}
-
-// boundStart records that the subscription had begun by its schedule's
+// boundStart records that the subscription had begun by its provider's
 // start, which an earlier sale of its customer shows is not its own: its
 // bound moves no later, its MRR history restated from it, and its finding
 // names both.
-func boundStart(ctx context.Context, d *db.DB, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, at time.Time, earlier nmi.CycleTransaction, now time.Time) error {
+func boundStart(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time, earlier RemoteTransaction, now time.Time) error {
 	q := d.Gen(ctx)
-	n, err := q.BoundSubscriptionStart(ctx, gen.BoundSubscriptionStartParams{MerchantID: merchantID, ID: r.ID, At: at.UTC(), Now: now})
+	n, err := q.BoundSubscriptionStart(ctx, gen.BoundSubscriptionStartParams{MerchantID: sub.MerchantID, ID: sub.ID, At: at.UTC(), Now: now})
 	if err != nil {
 		return err
 	}
-	if n > 0 && r.PriceID != nil {
-		if err := q.RestateMRRHistory(ctx, gen.RestateMRRHistoryParams{MerchantID: merchantID, SubscriptionIds: []uuid.UUID{r.ID}, AsOf: now}); err != nil {
+	if n > 0 && sub.PriceID != uuid.Nil {
+		if err := q.RestateMRRHistory(ctx, gen.RestateMRRHistoryParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}, AsOf: now}); err != nil {
 			return err
 		}
 	}
-	sub := &models.Subscription{ID: r.ID, MerchantID: merchantID, PspID: r.PspID, ProductID: r.ProductID, Rail: models.Rail(r.Rail)}
-	if r.RailSubscriptionID != nil {
-		sub.RailSubscriptionID = *r.RailSubscriptionID
-	}
-	first := r.FirstSeenAt
+	first := sub.FirstSeenAt
 	if first == nil || at.Before(*first) {
 		first = &at
 	}
 	return upsertUnknownFinding(ctx, q, sub, FindingStartUnknown, map[string]any{
 		"first_seen": first.UTC().Format(time.RFC3339), "provider_start": at.UTC().Format(time.RFC3339),
-		"earlier_sale": map[string]any{"transaction_id": earlier.TransactionID, "at": earlier.At.UTC().Format(time.RFC3339)},
-		"provider":     "its schedule's start, after an earlier sale of its customer: not its start"}, startUnknownAction)
-}
-
-// nmiScheduleLastCharge is NMI's latest approved charge of an ended
-// schedule: evidence it was live then. NMI records no end of a deleted
-// schedule, so it dates none. Without a charge, reason says why.
-func nmiScheduleLastCharge(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscriptionUnknownsRow, schedule nmi.V5Subscription) (*time.Time, string, error) {
-	known := r.FirstSeenAt
-	if r.StartedAt != nil {
-		known = r.StartedAt
-	}
-	since := known.Add(-claimSlack)
-	if at, err := schedule.Start(); err == nil && at.Before(since) {
-		since = at.Add(-claimSlack)
-	}
-	txns, err := client.ReadCycleTransactions(ctx, nmi.CycleScope{ScheduleID: *r.RailSubscriptionID}, since)
-	if err != nil {
-		return nil, "", fmt.Errorf("nmi charges read: %w", err)
-	}
-	var last time.Time
-	for _, t := range txns {
-		if t.Approved && !t.Reversed && t.Action == "sale" && t.At.After(last) {
-			last = t.At
-		}
-	}
-	if last.IsZero() {
-		return nil, "NMI records no approved charge of schedule " + *r.RailSubscriptionID + ", nor when it ended", nil
-	}
-	at := last.UTC()
-	return &at, "", nil
+		"earlier_sale": map[string]any{"transaction_id": earlier.TransactionID, "at": earlier.OccurredAt.UTC().Format(time.RFC3339)},
+		"provider":     "its provider's start, after an earlier sale of its customer: not its start"}, startUnknownAction)
 }
 
 // noteEndRecovery records on an undated end's finding why its provider's
 // record did not date it.
-func noteEndRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, reason string) error {
-	sub := &models.Subscription{ID: r.ID, MerchantID: merchantID, PspID: r.PspID, ProductID: r.ProductID, Rail: models.Rail(r.Rail), StartedAt: r.StartedAt}
-	if r.RailSubscriptionID != nil {
-		sub.RailSubscriptionID = *r.RailSubscriptionID
-	}
+func noteEndRecovery(ctx context.Context, q *gen.Queries, sub *models.Subscription, reason string) error {
 	fields := map[string]any{"provider": reason}
-	if r.LastSeenAt != nil {
-		fields["last_seen"] = r.LastSeenAt.UTC().Format(time.RFC3339)
+	if sub.LastSeenAt != nil {
+		fields["last_seen"] = sub.LastSeenAt.UTC().Format(time.RFC3339)
 	}
 	return upsertUnknownFinding(ctx, q, sub, FindingEndUnknown, fields,
 		"Its source recorded that this subscription ended, not when, and its provider's record does not date it ("+reason+"): it adds no MRR and no churn until a later import dates the end.")
 }
 
-// nmiSchedulePrice is the provider price an NMI schedule bills: the PSP's
-// price mirroring its plan, when the schedule bills that price's amount; the
-// reason when it does not.
-func nmiSchedulePrice(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, schedule nmi.V5Subscription) (*models.Price, string, error) {
-	if schedule.Plan == nil || strings.TrimSpace(schedule.Plan.ID) == "" {
-		return nil, "NMI's schedule names no plan", nil
+// providerPrice is the price the provider's record of a subscription bills:
+// the PSP's provider price bound to its plan, when the record bills that
+// price's amount for the subscription's product; the reason when it does
+// not.
+func providerPrice(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms *RemoteSubscription) (*models.Price, string, error) {
+	plan := strings.TrimSpace(terms.PlanID)
+	if plan == "" {
+		return nil, "the provider's record names no plan", nil
 	}
-	plan := strings.TrimSpace(schedule.Plan.ID)
-	row, err := q.GetPriceByNMIPlan(ctx, gen.GetPriceByNMIPlanParams{MerchantID: merchantID, PspID: r.PspID, Rail: string(models.RailNMI), PlanID: plan})
+	row, err := q.GetPriceByNMIPlan(ctx, gen.GetPriceByNMIPlanParams{MerchantID: sub.MerchantID, PspID: sub.PspID, Rail: string(sub.Rail), PlanID: plan})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Sprintf("NMI's plan %s maps to no price of this PSP: map it", plan), nil
+		return nil, fmt.Sprintf("the provider's plan %s maps to no price of this PSP: map it", plan), nil
 	} else if err != nil {
 		return nil, "", err
 	}
@@ -502,28 +307,28 @@ func nmiSchedulePrice(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	if err != nil {
 		return nil, "", err
 	}
-	minor, err := nmi.SubscriptionAmountMinor(schedule, price.Currency)
-	if err != nil {
-		return nil, fmt.Sprintf("NMI's schedule states no amount in %s", price.Currency), nil
+	billed, stated := terms.AmountCents, terms.Currency != ""
+	if !stated && terms.Amount != "" {
+		minor, err := moneyutil.DecimalToRailMinor(price.Currency, terms.Amount)
+		billed, stated = int64(minor), err == nil && minor > 0
+	} else if stated && !strings.EqualFold(terms.Currency, price.Currency) {
+		stated = false
 	}
-	if native, err := moneyutil.RailMinorToNative(price.Currency, minor); err != nil || native != price.Amount {
-		return nil, fmt.Sprintf("NMI bills %s on plan %s, whose price %s is %s", schedule.DeclaredAmount(), plan, price.PublicID, moneyutil.FormatAmount(price.Amount, price.Currency)), nil
+	if !stated {
+		return nil, fmt.Sprintf("the provider's record states no amount in %s", price.Currency), nil
+	}
+	if native, err := moneyutil.RailMinorToNative(price.Currency, moneyutil.Cents(billed)); err != nil || native != price.Amount {
+		return nil, fmt.Sprintf("the provider bills %s on plan %s, whose price %s is %s", moneyutil.FormatAmount(native, price.Currency), plan, price.PublicID, moneyutil.FormatAmount(price.Amount, price.Currency)), nil
 	}
 	return price, "", nil
 }
 
-// noteRecovery records on a subscription's open unknown findings why its
-// provider's record did not fill them in.
-func noteRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, reason string) error {
-	sub := &models.Subscription{ID: r.ID, MerchantID: merchantID, PspID: r.PspID, ProductID: r.ProductID, Rail: models.Rail(r.Rail), StartedAt: r.StartedAt}
-	if r.RailSubscriptionID != nil {
-		sub.RailSubscriptionID = *r.RailSubscriptionID
+// noteRecovery records on a subscription's open unknown price finding why
+// its provider's record did not give it.
+func noteRecovery(ctx context.Context, q *gen.Queries, sub *models.Subscription, reason string) error {
+	if sub.PriceID != uuid.Nil {
+		return nil
 	}
-	if r.PriceID == nil {
-		if err := upsertUnknownFinding(ctx, q, sub, FindingPriceUnknown, map[string]any{"product_id": billing.ProductID(r.ProductID).String(), "provider": reason},
-			"Its source did not record this subscription's price, and its provider's record did not give it ("+reason+"): it adds no MRR and is not decided until the price is known. Map the provider's plan to a price, or declare the price in a later import."); err != nil {
-			return err
-		}
-	}
-	return nil
+	return upsertUnknownFinding(ctx, q, sub, FindingPriceUnknown, map[string]any{"product_id": billing.ProductID(sub.ProductID).String(), "provider": reason},
+		"Its source did not record this subscription's price, and its provider's record did not give it ("+reason+"): it adds no MRR and is not decided until the price is known. Map the provider's plan to a price, or declare the price in a later import.")
 }

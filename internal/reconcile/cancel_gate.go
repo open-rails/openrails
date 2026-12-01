@@ -17,8 +17,8 @@ import (
 )
 
 // Every convergence cancel ends access, so every one passes this brake inside
-// ApplyDecision, whatever the rail or caller. A pull-plane pass (verification,
-// the unknown cohort) decides its rows first and declares its planned cancels
+// ApplyDecision, whatever the rail or caller. A pull-plane pass (the
+// Verifier's) decides its rows first and declares its planned cancels
 // once: the destructive switch and enforce arming, then the cancel budget
 // against the PSP's live book, all or nothing; a cancel it did not plan (a
 // re-decision after a concurrent write) is held. Any other caller is a pass of

@@ -89,6 +89,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "flow":
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
+			} else if fam == FamMRRFlows && byProducts(plan) {
+				st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}
@@ -113,6 +115,14 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			continue
 		case "mrr_base":
 			st, err = compileMRRBase(plan, merchantID, leaves)
+		case "expansion":
+			st, err = compileExpansion(plan, merchantID, leaves)
+		case "plan_moves":
+			st, err = compilePlanMoves(plan, merchantID, leaves)
+		case "entries":
+			st, err = compileEntries(plan, merchantID, leaves)
+		case "first_upgrade":
+			st, err = compileFirstUpgrade(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -126,11 +136,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "members":
 			st, err = compileMembers(plan, merchantID, leaves)
 		case "member_moves":
-			if slices.Contains(plan.Dims, "member_state") || plan.Filters["member_state"] != nil {
-				st, err = compileMemberStateMoves(plan, merchantID, leaves)
-			} else {
-				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-			}
+			st, err = compileMemberMoves(plan, merchantID, leaves)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
@@ -176,6 +182,10 @@ var merchantCols = map[Family]string{
 	FamMRRTrailing:    "m.merchant_id",
 	FamMRRFlows:       "m.merchant_id",
 	FamMRRBase:        "m.merchant_id",
+	FamExpansion:      "m.merchant_id",
+	FamPlanMoves:      "l.merchant_id",
+	FamEntries:        "m.merchant_id",
+	FamFirstUpgrade:   "l.merchant_id",
 	FamScheduled:      "m.merchant_id",
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",
@@ -359,12 +369,6 @@ func calendarBound(t time.Time, zone *time.Location, up bool) time.Time {
 		d++
 	}
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-}
-
-// byLines reports a query that groups or filters MRR by product or PSP: the
-// movement lines answer it, per subscription.
-func byLines(plan *Plan) bool {
-	return byDim(plan, "product_id") || byPSP(plan)
 }
 
 // byPSP reports a query that groups or filters by PSP.

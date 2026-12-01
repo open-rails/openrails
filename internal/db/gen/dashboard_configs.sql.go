@@ -40,7 +40,9 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
     (EXISTS (SELECT 1 FROM billing.usage_pending WHERE usage_pending.merchant_id = $1::uuid)
      OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = $1::uuid))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_grants WHERE credit_grants.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
-    EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND purchase_number IS NOT NULL)::boolean AS has_checkouts
+    EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND purchase_number IS NOT NULL)::boolean AS has_checkouts,
+    ((SELECT count(DISTINCT (prices.product_id, prices.key)) FROM billing.prices WHERE prices.merchant_id = $1::uuid AND prices.deleted_at IS NULL
+        AND (prices.billing_interval_hours IS NOT NULL OR prices.billing_interval_months IS NOT NULL)) > 1)::boolean AS has_plans
 `
 
 type GetDashboardProfileRow struct {
@@ -49,11 +51,13 @@ type GetDashboardProfileRow struct {
 	HasUsage         bool
 	HasCredits       bool
 	HasCheckouts     bool
+	HasPlans         bool
 }
 
 // What the merchant's data shows it sells: subscriptions, card payments,
-// metered usage, purchased credit lots and checkouts. Decides the default
-// dashboard.
+// metered usage, purchased credit lots, checkouts and more than one
+// recurring plan (a product's recurring price key; its revisions are one
+// plan). Decides the default dashboard.
 func (q *Queries) GetDashboardProfile(ctx context.Context, merchantID uuid.UUID) (GetDashboardProfileRow, error) {
 	row := q.db.QueryRow(ctx, getDashboardProfile, merchantID)
 	var i GetDashboardProfileRow
@@ -63,8 +67,51 @@ func (q *Queries) GetDashboardProfile(ctx context.Context, merchantID uuid.UUID)
 		&i.HasUsage,
 		&i.HasCredits,
 		&i.HasCheckouts,
+		&i.HasPlans,
 	)
 	return i, err
+}
+
+const listDashboardProducts = `-- name: ListDashboardProducts :many
+SELECT p.id, p.display_name, p.archived, p.tier_group
+FROM billing.products p
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = p.merchant_id AND pr.product_id = p.id)
+ORDER BY p.archived, p.display_name, p.id
+`
+
+type ListDashboardProductsRow struct {
+	ID          uuid.UUID
+	DisplayName string
+	Archived    bool
+	TierGroup   *string
+}
+
+// The products a dashboard's product picker offers: each the merchant has
+// priced and not deleted, with its tier group.
+func (q *Queries) ListDashboardProducts(ctx context.Context, merchantID uuid.UUID) ([]ListDashboardProductsRow, error) {
+	rows, err := q.db.Query(ctx, listDashboardProducts, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDashboardProductsRow
+	for rows.Next() {
+		var i ListDashboardProductsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DisplayName,
+			&i.Archived,
+			&i.TierGroup,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertDashboardConfig = `-- name: UpsertDashboardConfig :one

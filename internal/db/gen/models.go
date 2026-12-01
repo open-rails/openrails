@@ -1193,7 +1193,7 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// One change of a customer's MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel), correction (a prune or an undo) or opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, the business did not change). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
+// One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel), correction (a prune or an undo) or opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, the business did not change). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
 type BillingMrrMovement struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -2063,6 +2063,21 @@ type BillingPspImportRecord struct {
 	ManualPriceID *uuid.UUID
 }
 
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+type BillingPspRead struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PspID          uuid.UUID
+	Reason         string
+	// When the row is next read: at once, or after a failed read's backoff.
+	DueAt time.Time
+	// Reads that failed; the backoff grows with it.
+	Attempts  int32
+	LastError *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
@@ -2139,14 +2154,6 @@ type BillingReconciliationFinding struct {
 	PullID *uuid.UUID
 	// When a person last dismissed this proposal, kept when it reopens: an import's Apply never approves a proposal once dismissed.
 	DismissedAt *time.Time
-}
-
-// Per-(merchant, source_domain) reconciliation watermark. fully_reconciled gates the confirmed-absence rule: a destructive EXCESS repair is HELD until its source domain (subscriptions|payments|grants) is proven fully reconciled.
-type BillingReconciliationState struct {
-	MerchantID      uuid.UUID
-	SourceDomain    string
-	FullyReconciled bool
-	UpdatedAt       time.Time
 }
 
 // A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
@@ -2436,6 +2443,14 @@ type BillingSubscription struct {
 	FirstSeenAt *time.Time
 	// Set exactly when a canceled row's end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider's record or a later book dates the end.
 	LastSeenAt *time.Time
+	// What the provider charges each cycle for all its seats, in provider_currency's native units, as a read of the provider states it; NULL when no read stated terms (its price then values it). Set with provider_currency and one interval.
+	ProviderAmount *int64
+	// The currency of provider_amount.
+	ProviderCurrency *string
+	// The provider's cycle in calendar months; exactly one of the two intervals is set with provider_amount.
+	ProviderIntervalMonths *int32
+	// The provider's cycle in hours (a day count times 24).
+	ProviderIntervalHours *int32
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
@@ -2497,7 +2512,7 @@ type BillingSubscriptionEndClaim struct {
 	UpdatedAt time.Time
 }
 
-// What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
+// What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its provider's stated terms (billing.terms_mrr), else its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
 type BillingSubscriptionMrr struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID

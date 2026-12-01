@@ -273,10 +273,11 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 }
 
 // ReinstateCreditGrant reverses a grant's revocation under the customer's money
-// lock: the units the revocation froze return to its balance and their money
-// to deferral. Reinstating a live grant returns it with Replayed set, as does
-// a retry under idempotencyKey, even after a later revocation. actor is the
-// staff subject the event names, "" for none.
+// lock: the usage and running charges since post first, then the units the
+// revocation froze return to its balance and their money to deferral.
+// Reinstating a live grant returns it with Replayed set, as does a retry under
+// idempotencyKey, even after a later revocation. actor is the staff subject the
+// event names, "" for none.
 func (s *MoneyService) ReinstateCreditGrant(ctx context.Context, grantID uuid.UUID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -327,6 +328,11 @@ func (s *MoneyService) ReinstateCreditGrant(ctx context.Context, grantID uuid.UU
 		// Reinstating a lapsed lot would only expire it again.
 		if row.ExpiresAt != nil && !row.ExpiresAt.After(s.now()) {
 			return ErrCreditGrantUnavailable
+		}
+		// The usage and running charges of the revoked time post first, from
+		// the lots live then, as before a revocation.
+		if err := s.settleRunningCharges(ctx, q, mid.UUID(), row.CustomerID, row.Unit); err != nil {
+			return err
 		}
 		if _, err := s.creditLots(q, mid.UUID()).Reinstate(ctx, grantID, reason, actor, idempotencyKey); err != nil {
 			return err

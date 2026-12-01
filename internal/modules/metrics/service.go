@@ -98,6 +98,9 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
 	if plan.HasTime {
 		k.markSeries(plan, res.Rows)
 		k.markSeries(plan, res.CompareRows)
+		if err := s.heldBuckets(ctx, plan, k, res.Rows); err != nil {
+			return nil, err
+		}
 	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // Every read reports each PSP's known-through. A figure or a series point
@@ -171,6 +172,65 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 			}
 		}
 	}
+}
+
+// heldBuckets reads the bucket a held PSP's known-through falls in as far
+// as that PSP is known: its flows through the known-through, as a figure of
+// the range reads them, never in full while the figure holds them back.
+// Earlier buckets are whole; later ones markSeries left unknown.
+func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
+	var flows []int
+	for i, m := range plan.Measures {
+		if fromPSPs(m) && !snapshot(m) {
+			flows = append(flows, 1+len(plan.Dims)+i)
+		}
+	}
+	if len(flows) == 0 || len(k.held) == 0 {
+		return nil
+	}
+	ends := map[int64]time.Time{}
+	for i, b := range plan.Buckets {
+		ends[b.UnixNano()] = plan.To
+		if i+1 < len(plan.Buckets) {
+			ends[b.UnixNano()] = plan.Buckets[i+1]
+		}
+	}
+	key := func(row []any) string { return fmt.Sprint(row[:1+len(plan.Dims)]) }
+	cuts := map[time.Time]map[string][]any{}
+	for _, row := range rows {
+		bucket, err := time.Parse(time.RFC3339, row[0].(string))
+		if err != nil {
+			continue
+		}
+		at, held := k.through(plan.covers(row, 1))
+		if !held || at == nil || !bucket.Before(*at) || !at.Before(ends[bucket.UnixNano()]) {
+			continue
+		}
+		cut, ok := cuts[*at]
+		if !ok {
+			c := plan.cutAt(*at)
+			c.Compare = ""
+			c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
+			res, err := s.figures(ctx, c)
+			if err != nil {
+				return err
+			}
+			cut = map[string][]any{}
+			for _, r := range res.Rows {
+				cut[key(r)] = r
+			}
+			cuts[*at] = cut
+		}
+		known := cut[key(row)]
+		for _, c := range flows {
+			if known != nil {
+				row[c] = known[c]
+			} else {
+				row[c] = nil
+			}
+		}
+	}
+	return nil
 }
 
 // lastKnown is a figure's rows, each its last known value: read at the

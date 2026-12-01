@@ -8,7 +8,12 @@ import type {
   MetricsRange,
   MetricsResult,
   Widget,
+  WidgetChart,
 } from "#orck/admin/lib/api/metrics"
+
+import { GROUP_DIM } from "./lib"
+import { productScoped, type ProductView } from "./products"
+import type { Registry } from "./registry"
 
 export const RANGE_PRESETS = [
   { value: "7d", label: "Last 7 days" },
@@ -164,21 +169,23 @@ export function fitGrain(
 }
 
 // DashboardView is what the page applies to every widget: its range, the
-// currency each widget whose measures take one shows alone, and the window
-// a change is measured against.
-export interface DashboardView {
+// currency each widget whose measures take one shows alone, the window a
+// change is measured against and its products.
+export interface DashboardView extends ProductView {
   range: DashboardRange
   dates?: CalendarRange
   currency?: string
   compare?: Compare
 }
 
-// widgetQuery is the query a widget runs on a dashboard showing view;
-// takesCurrency says whether its measures may be filtered by currency.
+// widgetQuery is the query a widget runs on a dashboard showing view, as
+// the registry says its measures take the view's currency and products;
+// onPage, it is read in its page's batch, whose server applies both.
 export function widgetQuery(
   widget: Widget,
   view: DashboardView,
-  takesCurrency: (query: QueryMetricsParams) => boolean = () => false
+  registry: Registry,
+  onPage = false
 ): QueryMetricsParams {
   const query: QueryMetricsParams = widget.fixed_range
     ? { ...widget.query }
@@ -191,11 +198,25 @@ export function widgetQuery(
       }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
-  // As the server applies a page's: to a query that names none.
-  if (view.currency && takesCurrency(query) && !query.filters?.currency)
-    query.filters = { ...query.filters, currency: [view.currency] }
   if (view.compare && query.compare) query.compare = view.compare
-  return query
+  if (onPage) return query
+  return productScoped(
+    inCurrency(query, view.currency, registry),
+    view,
+    registry
+  )
+}
+
+// inCurrency is query in currency where its measures take one and it names
+// none, as the server applies a page's.
+export function inCurrency(
+  query: QueryMetricsParams,
+  currency: string | undefined,
+  registry: Registry
+): QueryMetricsParams {
+  if (!currency || !registry.takesCurrency(query) || query.filters?.currency)
+    return query
+  return { ...query, filters: { ...query.filters, currency: [currency] } }
 }
 
 // aheadOf is a forecast's range for a page showing range: as long again
@@ -307,6 +328,37 @@ export function sparkQuery(
     range: short ? { last: "30d" } : query.range,
     compare: undefined,
   }
+}
+
+// chartQuery is a kpi's chart by day (a rate by week) over the tile's range:
+// the chart's measures, dimensions and filters, with the tile's own filters
+// the chart's measures take (the page's currency, a PSP, products) and its
+// split by product.
+export function chartQuery(
+  chart: WidgetChart,
+  query: QueryMetricsParams,
+  takes: string[],
+  rate = false
+): QueryMetricsParams {
+  const filters: Record<string, string[]> = { ...chart.filters }
+  for (const [dim, values] of Object.entries(query.filters ?? {}))
+    if (takes.includes(dim) && !(dim in filters)) filters[dim] = values
+  const split = takes.includes(GROUP_DIM) && query.by?.includes(GROUP_DIM)
+  return sparkQuery(
+    {
+      measures: chart.measures,
+      by: [...(split ? [GROUP_DIM] : []), ...(chart.by ?? [])],
+      filters,
+      range: query.range,
+    },
+    rate
+  )
+}
+
+// oneSeries reports whether a tile's chart is one line: one measure, no
+// dimension apart. Only such a chart is also the tile's sparkline.
+export function oneSeries(chart: WidgetChart): boolean {
+  return chart.measures.length === 1 && !chart.by?.length
 }
 
 // queryDays is how many days a query's range spans, near enough to pick a

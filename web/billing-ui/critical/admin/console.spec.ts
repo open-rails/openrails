@@ -216,6 +216,16 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // follow what the merchant sells, and a PSP reads as its key in the cash
   // donut and the attempts table.
   await page.setViewportSize({ width: 1440, height: 900 })
+  // Viewing the overview saves nothing: a board nobody changed keeps
+  // following the defaults.
+  const saves: string[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().includes("/v1/merchant/dashboard")
+    )
+      saves.push(request.url())
+  })
   await open(page, "/")
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
@@ -224,6 +234,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
+  // One recurring plan: no customer can move between plans.
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toHaveCount(0)
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
   // The overview leads with the owner's tiles, each one headline number over
   // the page's range with its info: the renewals it expects over as long
@@ -260,15 +274,19 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A change reads as one line: how far and from what, when; never a bare
-  // amount beside a percentage. A level compares with a range ago, a flow
-  // with the window before.
+  // A change reads as one line, signed, from what: a count's percentage,
+  // money's amount, never both; the page's comparison says when, and the
+  // line's title names it (a level a range ago, a flow the window before).
   const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
-  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).toContainText(
+    /^([+−]\$[\d,.]+|No change) from \$[\d,.]+$/
+  )
+  await expect(mrrChange).toHaveAttribute("title", /30 days ago$/)
   await expect(mrrChange).not.toContainText("vs ")
   const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
-  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
-  await expect(joined).not.toContainText(/^[+−]\d/)
+  await expect(joined).toContainText(/^([+−][\d,.]+%?|No change) from [\d,]+$/)
+  await expect(joined).toHaveAttribute("title", /in the previous 30 days$/)
+  await expect(joined).not.toContainText(" · ")
   // The sparkline is a shape: nothing follows the pointer over it.
   const newTile = page.locator('[data-widget="kpi-new-customers"]')
   const line = (await newTile.locator("[data-sparkline]").boundingBox())!
@@ -281,8 +299,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
   await expect(expanded).toBeVisible()
   await expect(expanded.getByRole("heading")).toHaveText("New customers")
-  await expect(expanded.locator("[data-change]")).toContainText(
-    "in the previous 30 days"
+  await expect(expanded.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
   )
   const chart = expanded.locator("[data-expanded-chart]")
   await expect(
@@ -306,6 +325,22 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     )
   ).toHaveCount(1)
   await page.keyboard.press("Escape")
+  // A churn tile reads its rate and draws what it is made of each day: the
+  // cancel decisions, the ends for a failed payment.
+  // At-risk MRR opens on its reasons, first-try approval on the renewals
+  // paid at the first try and after retries.
+  for (const [tile, label] of [
+    ["kpi-voluntary-churn", "Cancellations each day"],
+    ["kpi-involuntary-churn", "Ended for failed payment each day"],
+    ["kpi-at-risk", "At-risk MRR by reason"],
+    ["kpi-first-try-rebill", "Renewals paid: first try and after retries"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
+    const opened = page.locator(`[data-expanded-widget="${tile}"]`)
+    await expect(opened.locator("[data-expanded-label]")).toContainText(label)
+    await page.keyboard.press("Escape")
+    await expect(opened).toHaveCount(0)
+  }
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
@@ -329,26 +364,26 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(card).toBeVisible()
     await expect(card.locator("[data-tile-info]")).toBeVisible()
   }
-  // Members: the breakdown's states add up to Members at the range's end.
-  const breakdown = page.locator('[data-widget="members-by-state"]')
-  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
-  const total = await breakdown.locator("[data-headline]").innerText()
-  await expect(
-    page.locator('[data-widget="kpi-members"] .text-2xl').first()
-  ).toHaveText(total)
+  // Members now is the total; no tile repeats it.
+  await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)
   for (const chart of [
     "members-today",
     "members-by-day",
     "customers-gained-by-day",
-    "mrr",
+    "scheduled-mrr",
   ])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
-  await expect(
-    page
-      .locator('[data-widget="cash-by-psp"]')
-      .getByText("stripe", { exact: true })
-  ).toBeVisible()
+  // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
+  for (const gone of [
+    "mrr",
+    "revenue-vs-cash",
+    "cash-by-psp",
+    "mrr-movements",
+    "at-risk-by-reason",
+    "rebill-rate",
+  ])
+    await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
   const health = page
     .locator('[data-widget="attempts-by-psp"]')
     .getByRole("table")
@@ -370,6 +405,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       )
       .toBe(true)
   }
+
+  await page.waitForTimeout(1_200)
+  expect(saves).toEqual([])
 
   // Lists lead with who and what: the customer's contact and the plan, on
   // the customer's page what each subscription and payment bought.
@@ -631,6 +669,62 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
     ).toContainText(amount)
     await expect(page.getByText("unregistered currency")).toHaveCount(0)
   }
+})
+
+test("console-plans-section-reads-net-expansion", async ({ page }) => {
+  // Basic and Pro: Alice, paying as the 30 days began, upgraded in them.
+  // The Plans section reads her upgrade as net expansion against nothing
+  // the period before, its change one line with no period phrase, the time
+  // she took to upgrade, each tile saying what it counts, and the move in
+  // its matrix.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, "/")
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toBeVisible()
+  const net = page.locator('[data-widget="kpi-net-expansion"]')
+  await expect(net.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion MRR"
+  )
+  await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
+  await expect(net.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
+  )
+  const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
+  await expect(rate.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion rate"
+  )
+  await expect(rate).toContainText("150")
+  // Alice first upgraded 35 days after she first paid; nobody was new in
+  // the 30 days, so what new customers began with is unknown.
+  const first = page.locator('[data-widget="kpi-first-upgrade"]')
+  await expect(first.locator("span.uppercase[title]")).toHaveText(
+    "Time to first upgrade"
+  )
+  await expect(first).toContainText("35 d")
+  await expect(page.locator('[data-widget="kpi-entry-arpa"]')).toContainText(
+    "—"
+  )
+  for (const [tile, says] of [
+    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion-rate", "not churn"],
+    ["kpi-entry-arpa", "a new customer began with"],
+    ["kpi-first-upgrade", "first upgrade"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
+    await expect(page.locator("[data-tile-info-content]")).toContainText(says)
+    await page.mouse.move(0, 0)
+    await expect(page.locator("[data-tile-info-content]")).toHaveCount(0)
+  }
+  await expect(page.locator('[data-widget="net-expansion"]')).toBeVisible()
+  // The plan movement matrix: all of Basic's subscriptions as the range
+  // began moved to Pro, the move in the cell's title.
+  const cell = page.locator(
+    '[data-widget="plan-moves"] [data-matrix-cell="basic:basic-plan pro:pro-plan"]'
+  )
+  await expect(cell).toContainText("100")
+  await expect(cell).toHaveAttribute("title", /Plan moves: 1/)
 })
 
 test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
@@ -917,6 +1011,146 @@ test("console-dashboard-reads-each-figure-once", async ({ page }) => {
   soft(sent.length, "metrics reads").toBeGreaterThan(5)
 })
 
+// PickerFixture is a merchant selling two products (staff) beside one
+// selling one (single): each product's entry as the page lists it, the
+// MRR its tile reads and the members holding it; mrr is both products'.
+interface PickerFixture {
+  products: { id: string; name: string; mrr: string; members: number }[]
+  mrr: string
+}
+
+// MetricsBatch is what a metrics batch asks of its page: the products
+// picked.
+interface MetricsBatch {
+  page: { products?: string[] } | null
+}
+
+// batches are the metrics batches the page asks, as they are asked.
+function batches(page: Page): MetricsBatch[] {
+  const asked: MetricsBatch[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/metrics/batch"
+    )
+      asked.push(JSON.parse(request.postData() ?? "{}") as MetricsBatch)
+  })
+  return asked
+}
+
+// pickProducts picks names in the page's product picker, All products
+// clearing it.
+async function pickProducts(page: Page, ...names: string[]) {
+  await page.getByRole("combobox", { name: "Products" }).click()
+  for (const name of names)
+    await page.getByRole("option", { name, exact: true }).click()
+  await page.keyboard.press("Escape")
+}
+
+const picked = (page: Page) =>
+  new URL(page.url()).searchParams.getAll("product")
+
+// figure matches a tile's figure holding amount as a whole number.
+const figure = (amount: string | number) =>
+  new RegExp(`(^|[^\\d.,])${amount}([^\\d,]|$)`)
+
+test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
+  page,
+}) => {
+  const fx = await fixture<PickerFixture>(page)
+  const [gold] = fx.products
+  const asked = batches(page)
+  await open(page, "/")
+  // Every product by default: the page names none.
+  const picker = page.getByRole("combobox", { name: "Products" })
+  await expect(picker).toContainText("All products")
+  const mrr = page.locator('[data-widget="kpi-mrr"] [data-headline]')
+  await expect(mrr).toHaveText(figure(fx.mrr))
+  expect(asked.length).toBeGreaterThan(0)
+  for (const batch of asked) expect(batch.page?.products ?? []).toEqual([])
+
+  // One product picked: the page's reads name it, the server reads its
+  // revenue alone, and the URL keeps it beside the range.
+  let from = asked.length
+  await pickProducts(page, gold.name)
+  await expect(picker).toContainText(gold.name)
+  expect(picked(page)).toEqual([gold.id])
+  await expect(mrr).toHaveText(figure(gold.mrr))
+  const narrowed = asked.slice(from)
+  expect(narrowed.length).toBeGreaterThan(0)
+  for (const batch of narrowed) expect(batch.page?.products).toEqual([gold.id])
+  // Its info says whose revenue it is.
+  await page.locator('[data-widget="kpi-mrr"] [data-tile-info]').hover()
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    `For ${gold.name} only.`
+  )
+  await page.mouse.move(0, 0)
+
+  // A link to it opens the same products, read at once.
+  from = asked.length
+  await page.reload()
+  await expect(picker).toContainText(gold.name)
+  await expect(mrr).toHaveText(figure(gold.mrr))
+  const reloaded = asked.slice(from).filter((batch) => batch.page)
+  expect(reloaded.length).toBeGreaterThan(0)
+  for (const batch of reloaded) expect(batch.page?.products).toEqual([gold.id])
+
+  // All products again: the URL names none.
+  await pickProducts(page, "All products")
+  await expect(picker).toContainText("All products")
+  expect(picked(page)).toEqual([])
+  await expect(mrr).toHaveText(figure(fx.mrr))
+
+  // A merchant selling one product has no picker.
+  await open(page, "/", "single")
+  await expect(page.locator("[data-admin-shell]")).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect(picker).toHaveCount(0)
+})
+
+// Members count each product's holders apart: a customer holding both
+// counts in each, and no figure sums them. The page's server splits them
+// by product; the console draws what it answers.
+test("console-member-tiles-count-each-product-apart", async ({ page }) => {
+  const fx = await fixture<PickerFixture>(page)
+  const [, silver] = fx.products
+  const asked = batches(page)
+  const members = page.locator('[data-widget="kpi-members"]')
+  await open(page, "/")
+  for (const product of fx.products) {
+    const line = members.locator(`[data-product="${product.id}"]`)
+    await expect(line).toContainText(product.name)
+    await expect(line.locator("[data-product-value]")).toHaveText(
+      String(product.members)
+    )
+  }
+  await expect(members.locator("[data-headline]")).toHaveCount(0)
+  await members.locator("[data-tile-info]").hover()
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    "a customer holding two products counts in each"
+  )
+  await page.mouse.move(0, 0)
+  // Members by state today: a donut per product.
+  for (const product of fx.products)
+    await expect(
+      page.locator(
+        `[data-widget="members-today"] [data-product="${product.id}"]`
+      )
+    ).toContainText(product.name)
+
+  // One product picked: its own figure, read for it alone.
+  const from = asked.length
+  await pickProducts(page, silver.name)
+  await expect(members.locator("[data-headline]")).toHaveText(
+    String(silver.members)
+  )
+  await expect(members.locator("[data-products]")).toHaveCount(0)
+  const narrowed = asked.slice(from).filter((batch) => batch.page)
+  expect(narrowed.length).toBeGreaterThan(0)
+  for (const batch of narrowed)
+    expect(batch.page?.products).toEqual([silver.id])
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
@@ -1027,4 +1261,40 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   await expect.poll(() => reads).toBeGreaterThan(stopped)
   const resumed = reads
   await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(resumed)
+})
+
+// The sidebar is the viewport's height whatever the page: a short page does
+// not shorten it, and a long one scrolled to its end leaves it in place.
+test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
+  page,
+}) => {
+  const sidebar = page.locator('[data-slot="sidebar-container"]')
+  const box = async () => {
+    const found = await sidebar.boundingBox()
+    expect(found).not.toBeNull()
+    return found!
+  }
+  // A short page: the findings of a merchant with none.
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await open(page, "/ops")
+  await expect(sidebar).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect.poll(async () => Math.round((await box()).height)).toBe(600)
+
+  // A long page scrolled down: the sidebar stays at the top. (Halfway: at
+  // the very end a host page's own margin may lift it by that margin.)
+  await page.setViewportSize({ width: 1280, height: 400 })
+  await open(page, "/")
+  await expect(sidebar).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight
+  )
+  expect(overflow).toBeGreaterThan(100)
+  await page.evaluate((by) => window.scrollTo(0, by), Math.round(overflow / 2))
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(50)
+  await expect.poll(async () => Math.round((await box()).y)).toBe(0)
+  expect(Math.round((await box()).height)).toBe(400)
 })

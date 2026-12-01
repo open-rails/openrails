@@ -180,12 +180,24 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// What an import's subscriptions did not know, read from their providers
 	// by the job the import queued.
-	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver, Pulls: r.Verifier.Builder}
+	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, Pulls: r.Verifier.Builder}
 	if r.SolanaRPCResolver != nil {
 		recovery.Solana = r.SolanaRPCResolver
 	}
 	if err := addWorker(workers, recovery); err != nil {
 		return fmt.Errorf("add import recovery worker: %w", err)
+	}
+	// One PSP's new transactions, read forward once a day.
+	if err := addWorker(workers, &riverjobs.PSPTransactionsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+		return fmt.Errorf("add psp transactions worker: %w", err)
+	}
+	// One PSP's transaction history, read back once after its subscriptions.
+	if err := addWorker(workers, &riverjobs.PSPHistoryWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+		return fmt.Errorf("add psp history worker: %w", err)
+	}
+	// One PSP's queued subscription reads, in its rail's batches.
+	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+		return fmt.Errorf("add psp reads worker: %w", err)
 	}
 	// A CCBill PSP's DataLink history, read back for what its imports did
 	// not record, a live account's a request an hour.
