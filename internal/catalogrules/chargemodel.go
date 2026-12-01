@@ -61,8 +61,6 @@ func (cm ChargeModel) Rate(quantity int64) (int64, error) {
 	var cost int64
 	var err error
 	switch cm.Kind {
-	case catalog.ModelFlat:
-		cost = cm.FlatAmount
 	case catalog.ModelPerUnit:
 		cost, err = ratePerUnit(quantity, cm.UnitAmount, cm.DivideBy, cm.Round)
 	case catalog.ModelTiered:
@@ -206,9 +204,6 @@ func mulDivRound(a, b, denom int64, mode catalog.Round) (int64, error) {
 // ForCell.
 func Of(rp catalog.RatePrice) ChargeModel {
 	cm := ChargeModel{Kind: rp.Model}
-	if rp.Flat != nil {
-		cm.FlatAmount = rp.Flat.Amount
-	}
 	if rp.PerUnit != nil {
 		cm.UnitAmount = rp.PerUnit.UnitAmount
 		cm.DivideBy = rp.PerUnit.DivideBy

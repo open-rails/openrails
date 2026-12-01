@@ -335,7 +335,7 @@ Solana is self-custody: `treasury` is the wallet every payment lands in, and Ope
 
 `psp_routing` picks one PSP before a purchase is attempted: ordered rules (`currency`, `product`, `price`, `mode`), first match wins, and its `prefer` list ranks the only PSPs it allows. Without a matching rule: stripe, nmi, ccbill, solana, the first that can serve the price; a provider price always uses its own PSP. Only PSPs that take new payments are considered (`PSP.TakesNewPayments`; a rail with several resolves to the one that does); none on refuses the checkout. A PSP that is off keeps renewing its subscriptions, and refunds and webhooks still work. Fallback is pre-charge only: a decline never moves to a second processor.
 
-`currencies` declares the merchant's own units (`billing.MerchantCurrency`: credits, API tokens, an in-game currency), at most 32: a `code` of 4 to 12 upper-case letters or digits starting with a letter that is not in OpenRails' registry (three-letter codes are ISO 4217's), a `name`, a `symbol` without a currency sign (the code when omitted) and a `scale` from 0 (whole units, the default) to 6, so `{code: GOLD, name: Gold coins, symbol: 🪙}` counts whole coins. A unit joins the registry for that merchant alone; `GET /v1/me/config` lists it beside `GET /v1/config`'s registry, and a balance in it names it in its `unit`. It is bought, given and spent ([credits](#credits)) but never money: the money settings above refuse it with `merchant_unit_unsupported`, a credit limit or running charge in it is `currency_unsupported`, and a declaration that names a registry currency or breaks these rules is refused like any other invalid settings. Once a balance, price, credit grant or rate card counts a unit, an edit may neither remove it nor change its scale.
+`currencies` declares the merchant's own units (`billing.MerchantCurrency`: credits, API tokens, an in-game currency), at most 32: a `code` of 4 to 12 upper-case letters or digits starting with a letter that is not in OpenRails' registry (three-letter codes are ISO 4217's), a `name`, a `symbol` without a currency sign (the code when omitted) and a `scale` from 0 (whole units, the default) to 6, so `{code: GOLD, name: Gold coins, symbol: 🪙}` counts whole coins. A unit joins the registry for that merchant alone; `GET /v1/me/config` lists it beside `GET /v1/config`'s registry, and a balance in it names it in its `unit`. It is bought, given and spent ([credits](#credits)) but never money: the money settings above refuse it with `merchant_unit_unsupported`, a credit limit or running charge in it is `currency_unsupported`, and a declaration that names a registry currency or breaks these rules is refused like any other invalid settings. Once a balance, price or credit grant counts a unit, an edit may neither remove it nor change its scale.
 
 ## Catalog
 
@@ -351,24 +351,54 @@ products:
     entitlements: ["course:101"]
     prices:
       purchase:
-        amount: 4.99 USD
-        access_duration: forever # permanent access
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
       rent:
-        amount: 1.99 USD
-        access_duration: 3 days # access expires 3 days after purchase
-
+        kind: fixed
+        fixed:
+          amount: 1.99 USD
+          access_duration: 3 days
+  course-102:
+    display_name: Course 102 — Intro to Tailwind
+    entitlements: ["course:102"]
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
+      rent:
+        kind: fixed
+        fixed:
+          amount: 1.99 USD
+          access_duration: 3 days
+  course-bundle:
+    display_name: CSS courses 101 and 102
+    entitlements: ["course:101", "course:102"] # the same keys as individual sales
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 8.99 USD
+          access_duration: forever
   channel-membership:
     display_name: Channel membership
     entitlements: ["channel:membership"]
     prices:
       monthly:
-        amount: 10 USD
-        access_duration: 30 days
-        billing_interval: 30 days
+        kind: fixed
+        fixed:
+          amount: 10 USD
+          access_duration: 30 days
+          billing_interval: 30 days
       yearly:
-        amount: 99 USD
-        access_duration: 365 days
-        billing_interval: 365 days
+        kind: fixed
+        fixed:
+          amount: 99 USD
+          access_duration: 365 days
+          billing_interval: 365 days
 ```
 
 Products, prices, meters and limits are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `required_entitlements` must already be held to buy (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself; `credit_grant` makes a product top up a balance. A price's `amount` is `9.99 USD`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A price with a trial is not sold in an invoice today.
@@ -378,7 +408,7 @@ products, err := catalog.ReadFile(path)
 if err != nil {
 	return err
 }
-receipt, err := shop.ApplyCatalog(ctx, products, billing.ApplyCatalogParams{})
+receipt, err := shop.ApplyCatalog(ctx, products)
 if err != nil {
 	return err
 }
@@ -386,45 +416,42 @@ if _, err := io.WriteString(out, receipt.String()); err != nil {
 	return err
 }
 if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) an edit changed", path, n)
+	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
 }
 return nil
 ```
 
-- **Omission preserves.** Omitted objects and fields are untouched;
-  `archived: true` retires. `prune: true` makes the document the whole catalog.
-- **Replay by content.** A document that applied whole is recorded by its
-  content hash and replays its receipt forever: reapplying an old document never
-  rolls anything back.
-- **Field ownership.** Each field remembers whether a document or an edit set it
-  last. An object whose fields an edit changed differently is skipped and
-  reported as a conflict in the receipt (`Conflicts`); agree with the live value,
-  drop the field, or force it. `CatalogApplicationReceipt.String` prints it.
-- **New terms are new versions.** Changing a price's financial terms makes
-  `…:v2` and archives `v1`; subscribers keep their accepted terms. Archiving a
-  product or price stops new sales and keeps every buyer's access. Moving
-  subscribers is a price migration.
+Start an edit with `GetCatalogDocument`. Each product, price key, meter and limit carries its current `expected_revision`. With a matching revision, its requested changes apply together. Omit the revision or use zero to create an absent object. An equal declaration changes nothing, so a bootstrap file can safely repeat an unchanged entry.
+
+A stale declaration appears in the receipt's `Conflicts` with the expected and current revisions. Other valid entries still apply. Read the current catalog and reapply the intended changes with its revisions. A completed document replays its original receipt by content hash without repeating any changes. A partial application reports what it did and can be retried.
+
+Omitted objects and fields stay unchanged. To retire a product or price, set `archived: true` with its current revision. `DeleteProduct` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one. `expected_revision` refers to the price key's revision. The `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
+
+`entitlement_replacements` renames or removes entitlement keys across products in one operation. It uses the exported `expected_catalog_revision` and runs before product declarations. A stale revision skips the entire replacement while independent declarations remain eligible.
 
 | Method | Use it to |
 |---|---|
-| `ApplyCatalog` | apply a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`); `Force` overrides conflicts |
-| `GetCatalogDocument` | read the catalog as the document `ApplyCatalog` takes (`GET /v1/catalog/document`); applying it changes nothing, so it starts a file from what the console and edits made |
+| `ApplyCatalog` | apply a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`) at the supplied revisions |
+| `GetCatalogDocument` | read an editable snapshot of the catalog and its revisions (`GET /v1/catalog/document`) |
 | `ListProducts`, `GetProduct` | products with their current prices; filter by `Keys`, `Entitlements`, `ForSale`, `Archived` |
 | `CreateProduct`, `UpdateProduct`, `DeleteProduct` | edit products; `ExpectedRevision` refuses an edit or delete of a product changed since it was read (`409 revision_mismatch`); delete only one nothing ever referred to (else `409 product_in_use`: archive it) |
 | `ListPrices`, `GetPrice`, `ListPriceHistory` | prices and the movements of a price key |
 | `VerifyPrice` | a price with each linked PSP's copy read and drift reported (`GET /v1/catalog/prices/{id}/verification`) |
 | `CreatePrice`, `UpdatePrice` | edit prices; `ProductData` creates the product in the same call |
 | `CreateProviderPrice` | link a provider's own price (an NMI plan, a Stripe price, a CCBill FlexForm) read-only |
-| `ListMeters`, `GetMeter`, `SetMeter` | meters, with their rate cards |
+| `ListMeters`, `GetMeter`, `SetMeter` | meter definitions and the IDs of their current metered prices |
 | `ListLimits`, `GetLimit`, `SetLimit` | usage limits ([limits](#limits-and-the-gate)) |
 | `PreviewPriceMigration`, `CreatePriceMigration`, `ListPriceMigrations`, `GetPriceMigration`, `CancelPriceMigration` | move existing subscribers to another price at their next renewal |
 
 ```go guide:create-price
 return shop.CreatePrice(ctx, billing.CreatePriceParams{
 	ProductData: &billing.CreatePriceProduct{Key: "post-" + slug, DisplayName: title},
-	Key:         "usd",     // the price key; the id becomes post-<slug>:usd:v1
-	UnitAmount:  4_990_000, // $4.99 in USD micros
+	Key:         "usd", // the price key; the id becomes post-<slug>:usd:v1
 	Currency:    "USD",
+	Kind:        "fixed",
+	FixedPriceTerms: &billing.FixedPriceTerms{
+		UnitAmount: 4_990_000, // $4.99 in USD micros
+	},
 })
 ```
 
@@ -630,24 +657,40 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
+    product: starter
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
     overrun: admit_while_positive
-    counts: [{meter: work}] # adds quantity × weight ÷ per; both default to 1
   monthly:
+    product: starter
+    capacity: '100000'
+    meter: work
     unit: units
     reset: {kind: billing_period}
-    counts: [{meter: work}]
 products:
-  starter: {display_name: Starter, limits: {hourly: "1000", monthly: "100000"}}
+  starter: {display_name: Starter}
   usage:
     display_name: Usage
-    rate_cards: [{meter: work, price: {model: per_unit, currency: USD, per_unit: {unit_amount: "100"}}}]
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '100'
   credits-10:
     display_name: $10 of usage
     credit_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
     prices:
-      purchase: {amount: 10 USD}
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 10 USD
 ```
 
 `credits-10` above is a pack: each purchase is one credit lot, its amount and
@@ -656,16 +699,14 @@ grants what was paid, with a `customer_amount` price whose amount the buyer name
 on the invoice line. A recurring price with a `credit_grant` grants its credit after
 each paid renewal. A voluntary refund needs the lot's share unused: it leaves the balance when the refund is asked for, and comes back if the provider refuses it.
 
-A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a rate card prices in the unit and by a one-off price in it: `POST /v1/me/invoices` (with an `Idempotency-Key` and no `payment`) or `CreateInvoice` pays such an invoice from the customer's balance as it is created, soonest-expiring lot first, or refuses it with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. Refunding a pack's payment takes the lot's share of its units, those left first. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a price in a unit names `currency` and `unit_amount` in native units.
+A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a metered price charges in the unit and by a one-off price in it: `POST /v1/me/invoices` (with an `Idempotency-Key` and no `payment`) or `CreateInvoice` pays such an invoice from the customer's balance as it is created, soonest-expiring lot first, or refuses it with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. Refunding a pack's payment takes the lot's share of its units, those left first. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a fixed price in a unit names `currency` and `fixed.unit_amount` in native units.
 
-A bought lot's price is deferred revenue, recognised at the lot's rate (paid ÷ credits, a pack's bonus included) as its credit is spent; what lapses or is revoked is breakage, and a reinstatement reverses it. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. See [credits](architecture/credits.md).
+A bought lot's price is deferred revenue, recognised at the lot's rate (paid ÷ credits, a pack's bonus included) as its credit is spent; what lapses is breakage. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. See [credits](architecture/credits.md).
 
 | Method | Use it to |
 |---|---|
 | `CreateCreditGrants` | fund balances directly, idempotent per customer on `SourceID` (`Source` is a label); `FundingSource` marks a grant, a promotion or an import |
-| `ListCreditGrants`, `GetCreditGrant` | the lots: what remains, what was spent, expired, revoked or refunded, and what was paid for each |
-| `RevokeCreditGrant` | take back what remains of a lot; a retry under the same idempotency key replays, even after a reinstatement |
-| `ReinstateCreditGrant` | reverse a revocation: what it took returns to the balance; a retry under the same idempotency key replays, even after a later revocation |
+| `ListCreditGrants`, `GetCreditGrant` | the lots: what remains, what was spent, expired or refunded, and what was paid for each |
 
 ```go guide:credit-grant
 _, err := shop.CreateCreditGrants(ctx, []billing.CreateCreditGrantParams{{
@@ -726,16 +767,11 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 ## Limits and the Gate
 
-The catalog declares **limits**: what a customer may use per window, in a named
-unit or a currency, apart from what it pays. Products give capacity (in
-`gate-catalog` above, `starter` gives `hourly` and `monthly`); a customer's is the
-sum over its live products, and one with no capacity is not limited. `reset.kind`
-is `fixed`, `billing_period`, `session`, `rolling`, `rate` or `lifetime`;
-`overrun: admit_while_positive` lets the request that crosses the limit finish,
-`require_estimate` admits only an estimate that fits. Late usage settles in full,
-never clamped.
+The catalog declares a product allowance once under `limits`, with `product`, `meter`, `capacity` and `reset`. A named-unit allowance counts its meter's quantity. Its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency allowance names a currency in `unit` and counts the rated amount. Each allowance has a merchant-unique key. Customers with several unrelated products see their respective allowances, and the highest live product tier in a tier group sets that group's allowances.
 
-A named-unit limit counts meters: each of its `counts` (`catalog.LimitCount`) adds an event's quantity × `weight` ÷ `per`, rounded half up, when its meter reads the event and its optional `filter` admits the event's dimensions; `weight` and `per` default to 1, so `counts: [{meter: tokens}]` counts tokens one to one. Several counts weight a mix: `[{meter: input-tokens, per: 1000}, {meter: output-tokens, weight: 4, per: 1000}, {meter: output-tokens, weight: 6, per: 1000, filter: {model: [large]}}]` counts thousands of input tokens, output at four times that and a large model's output at ten. A currency limit counts the rated amount and has no counts; rate cards price money only.
+`reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+
+`ResetCustomerLimit` starts a new counting boundary for the remaining calendar week or month. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another.
 
 Refusals are verdicts, not errors:
 
@@ -846,7 +882,7 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
 
 Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and lease syncs, `GET /v1/me/usage`, customer limits and their adjustments, meter and limit edits and usage metrics answer `409 event_store_required` (`billing.ErrEventStoreRequired`); running charges and usage invoices still work.
 
-`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the spend windows of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the rate cards in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
+`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the spend windows of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
 Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
 

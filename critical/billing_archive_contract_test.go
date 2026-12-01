@@ -52,6 +52,34 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 }
 
 func TestBillingArchive(t *testing.T) {
+	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
+		source := newWorld(t, futureNoon)
+		start := source.clock.Now()
+		running, _ := fundedCustomer(t, source)
+		_, err := source.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		lapse := start.Add(time.Hour)
+		expiring, lot := fundForBalance(t, source, 1200, &lapse)
+		artifact := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source, func(w *world) { advanceTo(w, start) })
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(artifact))
+		require.NoError(t, err)
+		fleet := quietFleet(t, target)
+
+		cutoff := start.Add(10 * time.Hour)
+		require.Eventually(t, func() bool {
+			charge, chargeErr := findBalanceDeadline(t, fleet, running, cutoff)
+			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
+			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
+		}, 10*time.Second, 20*time.Millisecond, "the restored active charge and credit lot schedule their deadlines")
+		advanceTo(target, lapse)
+		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, expiring, lapse))
+		require.EqualValues(t, 1200, lotExpired(t, client, lot))
+		requireDepletedNotice(t, target, expiring, "expired")
+		advanceTo(target, cutoff)
+		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, running, cutoff))
+		requireDepletedNotice(t, target, running, "")
+	})
 	t.Run("OR-J31-S16/a-restored-psp-is-stale-from-the-restore-until-the-destination-reads-it", func(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI)
 		importNMIBook(t, a, p, 3*24*time.Hour)
@@ -322,7 +350,7 @@ func TestBillingArchive(t *testing.T) {
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
 		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archived-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", UnitAmount: 9_990_000, Currency: "USD"})
+		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
 		sale := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.InvoicePaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}

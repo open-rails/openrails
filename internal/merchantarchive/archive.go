@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
-	"github.com/open-rails/openrails/internal/catalogrev"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -219,7 +218,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		var previousRows *int64
 		var receipt uuid.UUID
 		var restoredCatalogRevision int64
-		productKeys := map[string]string{}
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
 				return &Error{Code: "merchant_mismatch"}
@@ -247,7 +245,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if usage.takes(p) {
 				return usage.add(ctx, p, values)
 			}
-			derived, err := derive(p, values, productKeys)
+			derived, err := derive(p, values)
 			if err != nil {
 				return err
 			}
@@ -278,10 +276,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := usage.flush(ctx); err != nil {
 			return err
 		}
-		// Price keys are derived: as writing the restored prices and links leaves them.
-		if err := q.RebuildPriceKeys(ctx, id.UUID()); err != nil {
-			return err
-		}
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
@@ -295,9 +289,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		// A running charge restored is watched again, due at once.
-		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
+		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
+		if err != nil {
 			return err
+		}
+		for _, account := range accounts {
+			args := balancedeadline.Args{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+				return err
+			}
 		}
 		// Every customer with an open usage invoice, in grace or delinquent, is
 		// evaluated again at once.
@@ -406,18 +406,9 @@ func insertQuery(p contract.Profile, derived ...string) string {
 }
 
 // derive is the values of the row's derivedColumns, as their writers set
-// them; productKeys collects the restored products' keys, read before prices.
-func derive(p contract.Profile, values []*string, productKeys map[string]string) ([]any, error) {
+// them.
+func derive(p contract.Profile, values []*string) ([]any, error) {
 	switch p.Name {
-	case "products":
-		productKeys[deref(p.Value(values, "id"))] = deref(p.Value(values, "key"))
-	case "prices":
-		productKey, ok := productKeys[deref(p.Value(values, "product_id"))]
-		revision, err := strconv.ParseInt(deref(p.Value(values, "revision")), 10, 64)
-		if !ok || err != nil {
-			return nil, &Error{Code: "integrity", Table: p.Name, Count: 1, Err: errors.New("restored price has no restored product or revision")}
-		}
-		return []any{catalogrev.PriceID(productKey, deref(p.Value(values, "key")), revision)}, nil
 	case "subscriptions":
 		// An unverified row awaits its provider until the destination reads it.
 		var reason any

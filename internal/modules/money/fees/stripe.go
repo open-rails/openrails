@@ -1,7 +1,6 @@
 // Package fees posts the processor fees a PSP charged to the general ledger.
 // Stripe reports each fee on a balance transaction of the charge, refund,
-// dispute or payout it belongs to; NMI and CCBill fees are left to the bank
-// feed.
+// or dispute it belongs to.
 package fees
 
 import (

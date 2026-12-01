@@ -21,7 +21,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
@@ -152,7 +152,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "retained-trial", DisplayName: "Retained trial"})
 		require.NoError(t, err)
 		for _, amount := range []int64{0, 2_000_000} {
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "trial", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(168), TrialUnitAmount: &amount, TrialDurationHours: ptr(48)})
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), TrialUnitAmount: &amount, TrialDurationHours: ptr(48)}})
 			require.NoError(t, err)
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: &amount, Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}

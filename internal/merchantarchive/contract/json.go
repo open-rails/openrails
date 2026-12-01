@@ -136,15 +136,13 @@ func sha256Value(v any) bool {
 	return err == nil
 }
 
-// clientNetworkValue is a client network's keyed hash: 16 bytes, unpadded
-// base64url.
-func clientNetworkValue(v any) bool {
+func clientNetworkDigest(v any) bool {
 	s, ok := v.(string)
-	if !ok {
+	if !ok || len(s) != base64.RawURLEncoding.EncodedLen(16) || !safeText(s) {
 		return false
 	}
-	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
-	return err == nil && len(b) == 16
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && len(decoded) == 16
 }
 
 func integerValue(v any) bool {
@@ -250,8 +248,7 @@ var budgetWindow = object(map[string]jsonRule{"key": textValue, "window_seconds"
 var contactsJSON = array(object(map[string]jsonRule{"name": textValue, "email": textValue}))
 var operatorResolutionJSON = object(map[string]jsonRule{"actor": textValue, "reason": textValue, "resolved_at": textValue, "step": textValue, "not_executed": booleanValue, "provider_reference": textValue})
 var rateJSON = object(map[string]jsonRule{
-	"model": textValue, "currency": textValue,
-	"flat": object(map[string]jsonRule{"amount": moneyStringValue}),
+	"model": textValue,
 	"per_unit": object(map[string]jsonRule{
 		"unit_amount": moneyStringValue, "divide_by": integerValue, "round": textValue, "maximum_amount": moneyStringValue,
 		"matrix": object(map[string]jsonRule{"dimension": textValue, "cells": dictionary(object(map[string]jsonRule{"unit_amount": moneyStringValue, "maximum_amount": moneyStringValue}))}),
@@ -261,7 +258,7 @@ var rateJSON = object(map[string]jsonRule{
 })
 
 // pinnedRateCardJSON is a rate card as an admission pins it.
-var pinnedRateCardJSON = object(map[string]jsonRule{"meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
+var pinnedRateCardJSON = object(map[string]jsonRule{"price_id": textValue, "currency": textValue, "meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
 	"group_by": dictionary(textValue), "filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "price": rateJSON})
 
 var collectedReceiptJSON = object(map[string]jsonRule{
@@ -297,6 +294,7 @@ var jsonRules = map[string]jsonRule{
 	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
 	"prices.provider_snapshot":                          providerPriceSnapshotJSON,
 	"prices.customer_amount":                            nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
+	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "pricing": rateJSON})),
 	"prices.quantity":                                   nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
 	"payments.credit_grant_snapshot":                    creditGrantJSON,
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
@@ -386,14 +384,14 @@ var jsonRules = map[string]jsonRule{
 	"payment_methods.capture":    nullable(captureJSON),
 	"payment_methods.metadata":   metadataJSON,
 	"owed_items.metadata":        metadataJSON,
-	// Successful purchase intents prune their submission payloads. Nonempty
-	// payloads remain unqualified; retain only the exact typed replay results.
+	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
-		"instrument": frozenInstrumentJSON, "client_network": clientNetworkValue,
+		"instrument":     frozenInstrumentJSON,
+		"client_network": clientNetworkDigest,
 		// An invoice's sale: its invoice, and a new card the charge saves.
 		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
@@ -441,10 +439,6 @@ var jsonRules = map[string]jsonRule{
 	"invoices.last_payment_error":      object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"catalog_meters.group_by":          nullable(dictionary(textValue)),
 	"price_psp_bindings.configuration": priceBindingConfigurationJSON,
-	"catalog_rate_cards.filter":        nullable(dictionary(array(textValue))),
-	"catalog_rate_cards.allowance":     nullable(object(map[string]jsonRule{"included": integerValue})),
-	"catalog_rate_cards.price":         rateJSON,
-	"catalog_limits.counts":            array(object(map[string]jsonRule{"meter": textValue, "weight": integerValue, "per": integerValue, "filter": nullable(dictionary(array(textValue)))})),
 	"invoices.tax":                     nullable(emptyObject), "invoices.billing_contacts": nullable(contactsJSON),
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.
 	"invoice_lines.credit_grant":    nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),

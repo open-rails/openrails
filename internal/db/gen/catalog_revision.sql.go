@@ -47,7 +47,7 @@ SELECT p.provider_owned, s.rail AS binding_rail,
                WHERE b.merchant_id = p.merchant_id AND b.price_id = p.id AND b.psp_id <> $1::uuid)::boolean AS bound_elsewhere
 FROM billing.prices p
 LEFT JOIN billing.psps s ON s.merchant_id = p.merchant_id AND s.id = $1::uuid
-WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid
+WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid AND p.kind = 'fixed'
 FOR UPDATE OF p
 `
 
@@ -170,23 +170,6 @@ func (q *Queries) ProductTierGroupBlocked(ctx context.Context, arg ProductTierGr
 	var blocked bool
 	err := row.Scan(&blocked)
 	return blocked, err
-}
-
-const rebuildPriceKeys = `-- name: RebuildPriceKeys :exec
-INSERT INTO billing.price_keys (merchant_id, product_id, key, revision)
-SELECT p.merchant_id, p.product_id, p.key, (count(*) + sum(b.n))::bigint
-FROM billing.prices p
-CROSS JOIN LATERAL (SELECT count(*) AS n FROM billing.price_psp_bindings x WHERE x.merchant_id = p.merchant_id AND x.price_id = p.id) b
-WHERE p.merchant_id = $1::uuid
-GROUP BY p.merchant_id, p.product_id, p.key
-ON CONFLICT (merchant_id, product_id, key) DO NOTHING
-`
-
-// A restored merchant's price keys, as writing its restored prices and their
-// PSP links one by one would leave them.
-func (q *Queries) RebuildPriceKeys(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, rebuildPriceKeys, merchantID)
-	return err
 }
 
 const setSubscriptionsTierGroup = `-- name: SetSubscriptionsTierGroup :many

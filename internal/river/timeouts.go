@@ -8,7 +8,7 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/open-rails/openrails/internal/balancelook"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/convergejob"
@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
@@ -37,7 +38,8 @@ const RescueAfter = 10 * time.Minute
 // hour, as does NMI history, PSP import gets two hours, and the billing pass
 // uses its scan budgets.
 var kinds = map[string]time.Duration{
-	balancelook.Kind:                     DefaultTimeout,
+	balancedeadline.Kind:                 DefaultTimeout,
+	usagedelivery.Kind:                   DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
 	money.KindUsageInvoices:              DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,

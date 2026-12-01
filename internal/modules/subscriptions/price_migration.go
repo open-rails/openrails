@@ -233,7 +233,7 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 
 func (s *PriceMigrationService) price(ctx context.Context, id billing.PriceID) (*models.Price, error) {
 	price, err := s.prices.GetByPublicID(ctx, id)
-	if db.IsNotFound(err) {
+	if db.IsNotFound(err) || err == nil && price.Metered != nil {
 		return nil, errMigrationPriceNotFound
 	}
 	return price, err

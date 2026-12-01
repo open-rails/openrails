@@ -70,15 +70,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ListDepletedRunningCharges :many
--- The running charges of customers whose capacity has run out: the stored
--- run-out instant has passed. Newest first.
-SELECT sqlc.embed(c)
-FROM billing.balance_watches w
-JOIN billing.running_charges c
-  ON c.merchant_id = w.merchant_id AND c.customer_id = w.customer_id AND c.currency = w.currency AND c.stopped_at IS NULL
-WHERE w.merchant_id = sqlc.arg(merchant_id)::uuid AND w.depletes_at <= sqlc.arg(now)::timestamptz
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR w.customer_id = sqlc.narg(customer_id)::uuid)
-  AND (sqlc.narg(after_id)::uuid IS NULL OR c.id < sqlc.narg(after_id)::uuid)
-ORDER BY c.id DESC
+-- name: ListActiveRunningCharges :many
+-- Candidates for live depletion reads, in the list's normal cursor order.
+SELECT * FROM billing.running_charges
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND stopped_at IS NULL
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR customer_id = sqlc.narg(customer_id)::uuid)
+  AND (sqlc.narg(after_id)::uuid IS NULL OR id < sqlc.narg(after_id)::uuid)
+ORDER BY id DESC
 LIMIT sqlc.arg(row_limit)::int;

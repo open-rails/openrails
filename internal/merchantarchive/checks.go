@@ -40,6 +40,7 @@ var excludedTables = map[string]string{
 	"event_store":                       "the deployment's event store identity",
 	"merchant_controls":                 "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
 	"psp_sync_state":                    "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
+	"usage_deliveries":              "outstanding event-store delivery: an archive requires a complete usage snapshot",
 	"leases":                        "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
 	"lease_in_flight":               "what live gates report in flight: a live lease refuses the archive, and gates report afresh at the destination",
 	"payment_attempts":              "decline analytics, kept 25 months; money is payments and provider_intents",
@@ -60,10 +61,8 @@ var excludedTables = map[string]string{
 	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"price_keys":                    "derived: a restore rebuilds it from the restored prices and their links",
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
-	"balance_watches":               "derived: when a watched balance is next looked at; restore watches every prepaid balance and running charge again",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
@@ -92,6 +91,7 @@ var excludedColumns = map[string]string{
 	"merchant_slug_aliases":             "slug merchant_id expires_at created_at",
 	"psp_sync_state":                    "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":              "merchant_id psp_id custodian_id day_at rejected drift",
+	"usage_deliveries":                  "merchant_id id lease_id customer_ids events created_at",
 	"leases":                            "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"lease_in_flight":                   "merchant_id lease_id customer_id limit_key unit amount updated_at",
 	"payment_attempts":                  "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
@@ -120,9 +120,8 @@ var excludedColumns = map[string]string{
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
 	"customer_paid_totals":          "merchant_id customer_id currency net_paid_amount first_paid_at",
 	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
-	"balance_watches":               "merchant_id customer_id currency next_check_at depletes_at low_notified_at depleted_at updated_at funded_at",
-	"ledger_type_totals":            "merchant_id book currency account_type psp_id bank_account_id credits_posted debits_posted",
-	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id bank_account_id product_id credits debits",
+	"ledger_type_totals":            "merchant_id book currency account_type psp_id credits_posted debits_posted",
+	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id product_id credits debits",
 	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
 	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
@@ -139,8 +138,6 @@ var omittedColumns = map[string]string{
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
 	"psp_refresh_watermarks": "rows_read page",
-	// Canonical price IDs are reconstructed from immutable keys and revision.
-	"prices": "public_id",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	// live is generated from environment.
@@ -165,13 +162,11 @@ var omittedColumns = map[string]string{
 	"money_settings": "usage_due_at",
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
-	"balance_watches": "low_line_amount floor_amount look_each_change",
 }
 
 // derivedColumns are omitted columns a restored row still states, set as
 // their writers set them (derive).
 var derivedColumns = map[string]string{
-	"prices":        "public_id",
 	"subscriptions": "unverified_reason",
 }
 
@@ -335,6 +330,7 @@ var preflightChecks = []rowCheck{
 	// subscription; restore queues its wake.
 	{"provider_intents", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
+	{"usage_deliveries", "TRUE"},
 	// A live gate lease's in-flight report sets capacity aside the archive
 	// would drop.
 	{"leases", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},

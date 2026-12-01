@@ -630,19 +630,12 @@ func TestDirectoryAuthority(t *testing.T) {
 		_, _, state = erasure(users[3])
 		require.Equal(t, "reserved", state)
 
-		// The erasure hold freezes no refund or revocation, and the erasures
-		// counted toward no other budget: two actors' revocations fit the
-		// merchant's limit of two, and the third opens the merchant's hold.
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		var in []billing.CreateCreditGrantParams
-		for i := range 3 {
-			in = append(in, billing.CreateCreditGrantParams{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "erasure-scope-" + strconv.Itoa(i)})
-		}
-		grants, err := a.alpha.CreateCreditGrants(t.Context(), in)
-		require.NoError(t, err)
+		// Two actors' access revocations fit the independent merchant
+		// budget. The third opens a merchant hold.
+		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
-			_, err := staff.RevokeCreditGrant(t.Context(), "", grant.ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
+			err := staff.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			if i < 2 {
 				require.NoError(t, err)
 				continue

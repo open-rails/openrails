@@ -59,7 +59,7 @@ func (r *Runtime) RequireEventStore(what string) error {
 }
 
 // ReportDormantUsage names, in one line and a finding per merchant, the
-// meters, limits, rate cards and product limits a deployment without an
+// meters, limits, metered prices and product limits a deployment without an
 // event store keeps: they serve nothing until one is attached, which
 // resolves the findings.
 func (r *Runtime) ReportDormantUsage(ctx context.Context) {
@@ -89,9 +89,9 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 			merchants = append(merchants, id)
 		}
 	}
-	r.Log.WarnContext(ctx, "no event store (Deps.ClickHouse): these merchants' meters, limits and rate cards are dormant",
+	r.Log.WarnContext(ctx, "no event store (Deps.ClickHouse): these merchants' meters, limits and metered prices are dormant",
 		"merchants", len(merchants), "merchant_ids", strings.Join(merchants[:min(5, len(merchants))], ","), "meters", counts["meters"], "limits", counts["limits"],
-		"rate_cards", counts["rate_cards"], "product_limits", counts["product_limits"])
+		"metered_prices", counts["metered_prices"])
 	for _, id := range merchants {
 		mid := billing.MerchantID(uuid.MustParse(id))
 		err := r.DB.RunInMerchantScope(ctx, mid, "dormant usage finding", func(ctx context.Context) error {
@@ -117,7 +117,7 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 		return err
 	}
 	action := fmt.Sprintf("The catalog declares %d meters and %d limits, which serve nothing: the deployment has no event store (Deps.ClickHouse). "+
-		"Attach one, or apply a catalog document without meters and limits to remove them.", counts.Meters, counts.Limits)
+		"Attach the event store to serve the saved meters and limits.", counts.Meters, counts.Limits)
 	evidence, err := json.Marshal(map[string]int64{"meters": counts.Meters, "limits": counts.Limits})
 	if err != nil {
 		return err

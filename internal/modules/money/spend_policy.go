@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
-
 	"github.com/jackc/pgx/v5"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -154,10 +153,8 @@ func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer ide
 	}); err != nil {
 		return nil, err
 	}
-	// The billing mode decides whether the balance is watched.
-	if err := ledger.WatchCustomerBalance(ctx, s.db.Gen(ctx), gen.WatchCustomerBalanceParams{
-		MerchantID: cur.MerchantID, CustomerID: cur.CustomerID, Currency: cur.Currency, Now: now,
-	}); err != nil {
+	// Billing mode can change the balance thresholds.
+	if err := db.MarkBalanceChanged(ctx, s.db.Gen(ctx), cur.MerchantID, cur.CustomerID, cur.Currency, false, false); err != nil {
 		return nil, err
 	}
 	return s.GetAccountSettings(ctx, customer, currency)

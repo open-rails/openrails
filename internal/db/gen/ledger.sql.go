@@ -102,12 +102,12 @@ func (q *Queries) AddLedgerAccountCounters(ctx context.Context, arg AddLedgerAcc
 }
 
 const addLedgerDaily = `-- name: AddLedgerDaily :exec
-INSERT INTO billing.ledger_daily AS r (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits)
-SELECT $1::uuid, x.book, x.currency, x.account_type, x.bucket_at, x.transfer_type, x.psp_id, x.bank_account_id, x.product_id, x.credits, x.debits
+INSERT INTO billing.ledger_daily AS r (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits)
+SELECT $1::uuid, x.book, x.currency, x.account_type, x.bucket_at, x.transfer_type, x.psp_id, x.product_id, x.credits, x.debits
 FROM jsonb_to_recordset($2::jsonb) AS x(book text, currency text, account_type text, bucket_at timestamptz, transfer_type text,
-    psp_id uuid, bank_account_id uuid, product_id uuid, credits bigint, debits bigint)
-ORDER BY x.book, x.currency, x.account_type, x.bucket_at, x.transfer_type, x.psp_id, x.bank_account_id, x.product_id
-ON CONFLICT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id) DO UPDATE
+    psp_id uuid, product_id uuid, credits bigint, debits bigint)
+ORDER BY x.book, x.currency, x.account_type, x.bucket_at, x.transfer_type, x.psp_id, x.product_id
+ON CONFLICT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id) DO UPDATE
 SET credits = r.credits + EXCLUDED.credits, debits = r.debits + EXCLUDED.debits
 `
 
@@ -124,13 +124,13 @@ func (q *Queries) AddLedgerDaily(ctx context.Context, arg AddLedgerDailyParams) 
 }
 
 const addLedgerTypeTotals = `-- name: AddLedgerTypeTotals :many
-INSERT INTO billing.ledger_type_totals AS r (merchant_id, book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted)
-SELECT $1::uuid, x.book, x.currency, x.account_type, x.psp_id, x.bank_account_id, x.credits, x.debits
-FROM jsonb_to_recordset($2::jsonb) AS x(book text, currency text, account_type text, psp_id uuid, bank_account_id uuid, credits bigint, debits bigint)
-ORDER BY x.book, x.currency, x.account_type, x.psp_id, x.bank_account_id
-ON CONFLICT (merchant_id, book, currency, account_type, psp_id, bank_account_id) DO UPDATE
+INSERT INTO billing.ledger_type_totals AS r (merchant_id, book, currency, account_type, psp_id, credits_posted, debits_posted)
+SELECT $1::uuid, x.book, x.currency, x.account_type, x.psp_id, x.credits, x.debits
+FROM jsonb_to_recordset($2::jsonb) AS x(book text, currency text, account_type text, psp_id uuid, credits bigint, debits bigint)
+ORDER BY x.book, x.currency, x.account_type, x.psp_id
+ON CONFLICT (merchant_id, book, currency, account_type, psp_id) DO UPDATE
 SET credits_posted = r.credits_posted + EXCLUDED.credits_posted, debits_posted = r.debits_posted + EXCLUDED.debits_posted
-RETURNING r.book, r.currency, r.account_type, r.psp_id, r.bank_account_id, r.credits_posted, r.debits_posted
+RETURNING r.book, r.currency, r.account_type, r.psp_id, r.credits_posted, r.debits_posted
 `
 
 type AddLedgerTypeTotalsParams struct {
@@ -143,7 +143,6 @@ type AddLedgerTypeTotalsRow struct {
 	Currency      string
 	AccountType   string
 	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
 	CreditsPosted int64
 	DebitsPosted  int64
 }
@@ -164,7 +163,6 @@ func (q *Queries) AddLedgerTypeTotals(ctx context.Context, arg AddLedgerTypeTota
 			&i.Currency,
 			&i.AccountType,
 			&i.PspID,
-			&i.BankAccountID,
 			&i.CreditsPosted,
 			&i.DebitsPosted,
 		); err != nil {
@@ -202,25 +200,13 @@ func (q *Queries) CreditLotBooked(ctx context.Context, arg CreditLotBookedParams
 }
 
 const ensureCustomerBalanceAccounts = `-- name: EnsureCustomerBalanceAccounts :exec
-WITH created AS (
-    INSERT INTO billing.ledger_accounts (merchant_id, book, class, customer_id, account_type, currency,
-        debits_must_not_exceed_credits, credits_must_not_exceed_debits)
-    SELECT $1::uuid, $2::text, $3::text, a.customer_id, $4::text, a.currency,
-        $5::boolean, $6::boolean
-    FROM unnest($7::uuid[], $8::text[]) AS a(customer_id, currency)
-    ORDER BY a.customer_id, a.currency
-    ON CONFLICT DO NOTHING
-    RETURNING customer_id, currency
-)
-INSERT INTO billing.balance_watches (merchant_id, customer_id, currency, next_check_at, look_each_change)
-SELECT $1::uuid, c.customer_id, c.currency, NULL::timestamptz, true
-FROM created c
-WHERE NOT EXISTS (
-    SELECT 1 FROM billing.money_settings s
-    WHERE s.merchant_id = $1::uuid AND s.customer_id = c.customer_id
-      AND s.currency = c.currency AND s.billing_mode = 'arrears' AND s.collection_revoked_at IS NULL)
-ORDER BY c.customer_id, c.currency
-ON CONFLICT (merchant_id, customer_id, currency) DO NOTHING
+INSERT INTO billing.ledger_accounts (merchant_id, book, class, customer_id, account_type, currency,
+    debits_must_not_exceed_credits, credits_must_not_exceed_debits)
+SELECT $1::uuid, $2::text, $3::text, a.customer_id, $4::text, a.currency,
+    $5::boolean, $6::boolean
+FROM unnest($7::uuid[], $8::text[]) AS a(customer_id, currency)
+ORDER BY a.customer_id, a.currency
+ON CONFLICT DO NOTHING
 `
 
 type EnsureCustomerBalanceAccountsParams struct {
@@ -234,8 +220,6 @@ type EnsureCustomerBalanceAccountsParams struct {
 	Currencies                 []string
 }
 
-// Customers' balance accounts, made in (customer, currency) order: each one
-// this creates is watched as InsertPrepaidBalanceWatch watches it.
 func (q *Queries) EnsureCustomerBalanceAccounts(ctx context.Context, arg EnsureCustomerBalanceAccountsParams) error {
 	_, err := q.db.Exec(ctx, ensureCustomerBalanceAccounts,
 		arg.MerchantID,
@@ -252,22 +236,20 @@ func (q *Queries) EnsureCustomerBalanceAccounts(ctx context.Context, arg EnsureC
 
 const getLedgerAccount = `-- name: GetLedgerAccount :one
 
-SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id, bank_account_id FROM billing.ledger_accounts
+SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id FROM billing.ledger_accounts
 WHERE merchant_id = $1::uuid
   AND account_type = $2::text
   AND currency = $3::text
   AND customer_id IS NOT DISTINCT FROM $4::uuid
   AND psp_id IS NOT DISTINCT FROM $5::uuid
-  AND bank_account_id IS NOT DISTINCT FROM $6::uuid
 `
 
 type GetLedgerAccountParams struct {
-	MerchantID    uuid.UUID
-	AccountType   string
-	Currency      string
-	CustomerID    *uuid.UUID
-	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
+	MerchantID  uuid.UUID
+	AccountType string
+	Currency    string
+	CustomerID  *uuid.UUID
+	PspID       *uuid.UUID
 }
 
 // The books (ledger_accounts + ledger_transfers): the units book and the
@@ -280,7 +262,6 @@ func (q *Queries) GetLedgerAccount(ctx context.Context, arg GetLedgerAccountPara
 		arg.Currency,
 		arg.CustomerID,
 		arg.PspID,
-		arg.BankAccountID,
 	)
 	var i BillingLedgerAccount
 	err := row.Scan(
@@ -297,7 +278,6 @@ func (q *Queries) GetLedgerAccount(ctx context.Context, arg GetLedgerAccountPara
 		&i.Book,
 		&i.Class,
 		&i.PspID,
-		&i.BankAccountID,
 	)
 	return i, err
 }
@@ -455,16 +435,16 @@ func (q *Queries) GetLedgerUnitScale(ctx context.Context, arg GetLedgerUnitScale
 
 const insertLedgerAccount = `-- name: InsertLedgerAccount :one
 INSERT INTO billing.ledger_accounts (
-    merchant_id, book, class, customer_id, psp_id, bank_account_id, account_type, currency,
+    merchant_id, book, class, customer_id, psp_id, account_type, currency,
     debits_must_not_exceed_credits, credits_must_not_exceed_debits
 ) VALUES (
     $1::uuid, $2::text, $3::text,
-    $4::uuid, $5::uuid, $6::uuid,
-    $7::text, $8::text,
-    $9::boolean, $10::boolean
+    $4::uuid, $5::uuid,
+    $6::text, $7::text,
+    $8::boolean, $9::boolean
 )
 ON CONFLICT DO NOTHING
-RETURNING id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id, bank_account_id
+RETURNING id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id
 `
 
 type InsertLedgerAccountParams struct {
@@ -473,7 +453,6 @@ type InsertLedgerAccountParams struct {
 	Class                      string
 	CustomerID                 *uuid.UUID
 	PspID                      *uuid.UUID
-	BankAccountID              *uuid.UUID
 	AccountType                string
 	Currency                   string
 	DebitsMustNotExceedCredits bool
@@ -487,7 +466,6 @@ func (q *Queries) InsertLedgerAccount(ctx context.Context, arg InsertLedgerAccou
 		arg.Class,
 		arg.CustomerID,
 		arg.PspID,
-		arg.BankAccountID,
 		arg.AccountType,
 		arg.Currency,
 		arg.DebitsMustNotExceedCredits,
@@ -508,7 +486,6 @@ func (q *Queries) InsertLedgerAccount(ctx context.Context, arg InsertLedgerAccou
 		&i.Book,
 		&i.Class,
 		&i.PspID,
-		&i.BankAccountID,
 	)
 	return i, err
 }
@@ -648,37 +625,6 @@ func (q *Queries) LedgerAccountBalance(ctx context.Context, arg LedgerAccountBal
 	return balance, err
 }
 
-const listGeneralLedgerBankAccounts = `-- name: ListGeneralLedgerBankAccounts :many
-SELECT id, currency FROM billing.bank_accounts WHERE merchant_id = $1::uuid ORDER BY id
-`
-
-type ListGeneralLedgerBankAccountsRow struct {
-	ID       uuid.UUID
-	Currency string
-}
-
-// ListGeneralLedgerBankAccounts: the merchant's bank accounts, each with bank
-// cash in its currency.
-func (q *Queries) ListGeneralLedgerBankAccounts(ctx context.Context, merchantID uuid.UUID) ([]ListGeneralLedgerBankAccountsRow, error) {
-	rows, err := q.db.Query(ctx, listGeneralLedgerBankAccounts, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListGeneralLedgerBankAccountsRow
-	for rows.Next() {
-		var i ListGeneralLedgerBankAccountsRow
-		if err := rows.Scan(&i.ID, &i.Currency); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listGeneralLedgerPSPs = `-- name: ListGeneralLedgerPSPs :many
 SELECT id FROM billing.psps WHERE merchant_id = $1::uuid ORDER BY id
 `
@@ -720,7 +666,6 @@ FROM (
     FROM billing.ledger_accounts a
     LEFT JOIN billing.ledger_type_totals t ON t.merchant_id = a.merchant_id AND t.book = a.book AND t.currency = a.currency
         AND t.account_type = a.account_type AND t.psp_id IS NOT DISTINCT FROM a.psp_id
-        AND t.bank_account_id IS NOT DISTINCT FROM a.bank_account_id
     WHERE a.merchant_id = $1::uuid
       AND a.book = 'general' AND a.customer_id IS NULL
 ) balances
@@ -850,18 +795,18 @@ const listLedgerDailyDrifts = `-- name: ListLedgerDailyDrifts :many
 WITH legs AS (
     SELECT t.book, t.currency, a.account_type,
            date_bin('15 minutes', t.effective_at, '2000-01-01 00:00:00+00'::timestamptz) AS bucket_at,
-           t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
+           t.transfer_type, a.psp_id, t.product_id,
            CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END AS credit,
            CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END AS debit
     FROM billing.ledger_transfers t
     JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
     WHERE t.merchant_id = $1::uuid
 ), sides AS (
-    SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id,
+    SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id,
            0::bigint AS stored_credits, 0::bigint AS stored_debits, credit AS logged_credits, debit AS logged_debits
     FROM legs
     UNION ALL
-    SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits, 0, 0
+    SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits, 0, 0
     FROM billing.ledger_daily
     WHERE merchant_id = $1::uuid
 )
@@ -871,16 +816,16 @@ SELECT book::text AS book,
        bucket_at::timestamptz AS bucket_at,
        transfer_type::text AS transfer_type,
        psp_id,
-       bank_account_id,
+
        product_id,
        SUM(stored_credits)::bigint AS stored_credits,
        SUM(logged_credits)::bigint AS logged_credits,
        SUM(stored_debits)::bigint AS stored_debits,
        SUM(logged_debits)::bigint AS logged_debits
 FROM sides
-GROUP BY book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id
+GROUP BY book, currency, account_type, bucket_at, transfer_type, psp_id, product_id
 HAVING SUM(stored_credits) <> SUM(logged_credits) OR SUM(stored_debits) <> SUM(logged_debits)
-ORDER BY book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id
+ORDER BY book, currency, account_type, bucket_at, transfer_type, psp_id, product_id
 `
 
 type ListLedgerDailyDriftsRow struct {
@@ -890,7 +835,6 @@ type ListLedgerDailyDriftsRow struct {
 	BucketAt      time.Time
 	TransferType  string
 	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
 	ProductID     *uuid.UUID
 	StoredCredits int64
 	LoggedCredits int64
@@ -916,7 +860,6 @@ func (q *Queries) ListLedgerDailyDrifts(ctx context.Context, merchantID uuid.UUI
 			&i.BucketAt,
 			&i.TransferType,
 			&i.PspID,
-			&i.BankAccountID,
 			&i.ProductID,
 			&i.StoredCredits,
 			&i.LoggedCredits,
@@ -934,17 +877,16 @@ func (q *Queries) ListLedgerDailyDrifts(ctx context.Context, merchantID uuid.UUI
 }
 
 const listLedgerSideWarnings = `-- name: ListLedgerSideWarnings :many
-SELECT a.currency, a.account_type, a.class, a.psp_id, a.bank_account_id, t.credits_posted, t.debits_posted
+SELECT a.currency, a.account_type, a.class, a.psp_id, t.credits_posted, t.debits_posted
 FROM billing.ledger_accounts a
 JOIN billing.ledger_type_totals t ON t.merchant_id = a.merchant_id AND t.book = a.book AND t.currency = a.currency
     AND t.account_type = a.account_type AND t.psp_id IS NOT DISTINCT FROM a.psp_id
-    AND t.bank_account_id IS NOT DISTINCT FROM a.bank_account_id
 WHERE a.merchant_id = $1::uuid
   AND a.book = 'general' AND a.customer_id IS NULL
   AND NOT a.debits_must_not_exceed_credits AND NOT a.credits_must_not_exceed_debits
   AND CASE WHEN a.class IN ('asset', 'contra_revenue', 'expense') THEN t.credits_posted > t.debits_posted
            ELSE t.debits_posted > t.credits_posted END
-ORDER BY a.currency, a.account_type, a.psp_id, a.bank_account_id
+ORDER BY a.currency, a.account_type, a.psp_id
 `
 
 type ListLedgerSideWarningsRow struct {
@@ -952,7 +894,6 @@ type ListLedgerSideWarningsRow struct {
 	AccountType   string
 	Class         string
 	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
 	CreditsPosted int64
 	DebitsPosted  int64
 }
@@ -973,7 +914,6 @@ func (q *Queries) ListLedgerSideWarnings(ctx context.Context, merchantID uuid.UU
 			&i.AccountType,
 			&i.Class,
 			&i.PspID,
-			&i.BankAccountID,
 			&i.CreditsPosted,
 			&i.DebitsPosted,
 		); err != nil {
@@ -988,28 +928,26 @@ func (q *Queries) ListLedgerSideWarnings(ctx context.Context, merchantID uuid.UU
 }
 
 const listLedgerSignBreaches = `-- name: ListLedgerSignBreaches :many
-SELECT currency::text AS currency, account_type::text AS account_type, psp_id, bank_account_id, customer_id,
+SELECT currency::text AS currency, account_type::text AS account_type, psp_id, customer_id,
        credits_posted::bigint AS credits_posted, debits_posted::bigint AS debits_posted
 FROM (
-    SELECT a.currency, a.account_type, a.psp_id, a.bank_account_id, a.customer_id,
+    SELECT a.currency, a.account_type, a.psp_id, a.customer_id,
            a.debits_must_not_exceed_credits AS dmnec, a.credits_must_not_exceed_debits AS cmned,
            COALESCE(CASE WHEN a.customer_id IS NULL THEN t.credits_posted ELSE a.credits_posted END, 0) AS credits_posted,
            COALESCE(CASE WHEN a.customer_id IS NULL THEN t.debits_posted ELSE a.debits_posted END, 0) AS debits_posted
     FROM billing.ledger_accounts a
     LEFT JOIN billing.ledger_type_totals t ON a.customer_id IS NULL AND t.merchant_id = a.merchant_id AND t.book = a.book
         AND t.currency = a.currency AND t.account_type = a.account_type AND t.psp_id IS NOT DISTINCT FROM a.psp_id
-        AND t.bank_account_id IS NOT DISTINCT FROM a.bank_account_id
     WHERE a.merchant_id = $1::uuid AND a.book = 'general'
 ) balances
 WHERE dmnec AND debits_posted > credits_posted OR cmned AND credits_posted > debits_posted
-ORDER BY currency, account_type, psp_id, bank_account_id, customer_id
+ORDER BY currency, account_type, psp_id, customer_id
 `
 
 type ListLedgerSignBreachesRow struct {
 	Currency      string
 	AccountType   string
 	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
 	CustomerID    *uuid.UUID
 	CreditsPosted int64
 	DebitsPosted  int64
@@ -1030,7 +968,6 @@ func (q *Queries) ListLedgerSignBreaches(ctx context.Context, merchantID uuid.UU
 			&i.Currency,
 			&i.AccountType,
 			&i.PspID,
-			&i.BankAccountID,
 			&i.CustomerID,
 			&i.CreditsPosted,
 			&i.DebitsPosted,
@@ -1174,17 +1111,17 @@ func (q *Queries) ListLedgerTransfersByIDs(ctx context.Context, arg ListLedgerTr
 
 const listLedgerTypeTotalDrifts = `-- name: ListLedgerTypeTotalDrifts :many
 WITH legs AS (
-    SELECT t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
+    SELECT t.book, t.currency, a.account_type, a.psp_id,
            CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END AS credit,
            CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END AS debit
     FROM billing.ledger_transfers t
     JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
     WHERE t.merchant_id = $1::uuid
 ), sides AS (
-    SELECT book, currency, account_type, psp_id, bank_account_id, 0::bigint AS stored_credits, 0::bigint AS stored_debits, credit AS logged_credits, debit AS logged_debits
+    SELECT book, currency, account_type, psp_id, 0::bigint AS stored_credits, 0::bigint AS stored_debits, credit AS logged_credits, debit AS logged_debits
     FROM legs
     UNION ALL
-    SELECT book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted, 0, 0
+    SELECT book, currency, account_type, psp_id, credits_posted, debits_posted, 0, 0
     FROM billing.ledger_type_totals
     WHERE merchant_id = $1::uuid
 )
@@ -1192,15 +1129,15 @@ SELECT book::text AS book,
        currency::text AS currency,
        account_type::text AS account_type,
        psp_id,
-       bank_account_id,
+
        SUM(stored_credits)::bigint AS stored_credits,
        SUM(logged_credits)::bigint AS logged_credits,
        SUM(stored_debits)::bigint AS stored_debits,
        SUM(logged_debits)::bigint AS logged_debits
 FROM sides
-GROUP BY book, currency, account_type, psp_id, bank_account_id
+GROUP BY book, currency, account_type, psp_id
 HAVING SUM(stored_credits) <> SUM(logged_credits) OR SUM(stored_debits) <> SUM(logged_debits)
-ORDER BY book, currency, account_type, psp_id, bank_account_id
+ORDER BY book, currency, account_type, psp_id
 `
 
 type ListLedgerTypeTotalDriftsRow struct {
@@ -1208,7 +1145,6 @@ type ListLedgerTypeTotalDriftsRow struct {
 	Currency      string
 	AccountType   string
 	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
 	StoredCredits int64
 	LoggedCredits int64
 	StoredDebits  int64
@@ -1231,7 +1167,6 @@ func (q *Queries) ListLedgerTypeTotalDrifts(ctx context.Context, merchantID uuid
 			&i.Currency,
 			&i.AccountType,
 			&i.PspID,
-			&i.BankAccountID,
 			&i.StoredCredits,
 			&i.LoggedCredits,
 			&i.StoredDebits,
@@ -1278,17 +1213,16 @@ func (q *Queries) ListLedgerUnits(ctx context.Context, merchantID uuid.UUID) ([]
 }
 
 const listOpenGeneralLedgerAccounts = `-- name: ListOpenGeneralLedgerAccounts :many
-SELECT account_type, currency, psp_id, bank_account_id
+SELECT account_type, currency, psp_id
 FROM billing.ledger_accounts
 WHERE merchant_id = $1::uuid
   AND book = 'general' AND customer_id IS NULL
 `
 
 type ListOpenGeneralLedgerAccountsRow struct {
-	AccountType   string
-	Currency      string
-	PspID         *uuid.UUID
-	BankAccountID *uuid.UUID
+	AccountType string
+	Currency    string
+	PspID       *uuid.UUID
 }
 
 // ListOpenGeneralLedgerAccounts: the merchant-wide general-ledger accounts
@@ -1302,12 +1236,7 @@ func (q *Queries) ListOpenGeneralLedgerAccounts(ctx context.Context, merchantID 
 	var items []ListOpenGeneralLedgerAccountsRow
 	for rows.Next() {
 		var i ListOpenGeneralLedgerAccountsRow
-		if err := rows.Scan(
-			&i.AccountType,
-			&i.Currency,
-			&i.PspID,
-			&i.BankAccountID,
-		); err != nil {
+		if err := rows.Scan(&i.AccountType, &i.Currency, &i.PspID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1319,10 +1248,8 @@ func (q *Queries) ListOpenGeneralLedgerAccounts(ctx context.Context, merchantID 
 }
 
 const listSellableCurrencies = `-- name: ListSellableCurrencies :many
-SELECT currency::text AS currency FROM billing.prices WHERE merchant_id = $1::uuid
-UNION
-SELECT (price->>'currency')::text FROM billing.catalog_rate_cards
-WHERE merchant_id = $1::uuid AND price->>'currency' IS NOT NULL
+SELECT DISTINCT COALESCE(currency, '')::text AS currency FROM billing.prices
+WHERE merchant_id = $1::uuid AND currency IS NOT NULL
 `
 
 // ListSellableCurrencies: every currency the merchant's catalog prices in.
@@ -1348,16 +1275,16 @@ func (q *Queries) ListSellableCurrencies(ctx context.Context, merchantID uuid.UU
 
 const lockLedgerTransferAccounts = `-- name: LockLedgerTransferAccounts :many
 WITH counted AS (
-    SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id, bank_account_id FROM billing.ledger_accounts
+    SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id FROM billing.ledger_accounts
     WHERE merchant_id = $1::uuid
       AND id IN ($2::uuid, $3::uuid)
       AND (book = 'units' OR customer_id IS NOT NULL)
     ORDER BY id
     FOR NO KEY UPDATE
 )
-SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id, bank_account_id FROM counted
+SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id FROM counted
 UNION ALL
-SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id, bank_account_id FROM billing.ledger_accounts
+SELECT id, merchant_id, customer_id, account_type, currency, debits_must_not_exceed_credits, credits_must_not_exceed_debits, credits_posted, debits_posted, created_at, book, class, psp_id FROM billing.ledger_accounts
 WHERE merchant_id = $1::uuid
   AND id IN ($2::uuid, $3::uuid)
   AND book = 'general' AND customer_id IS NULL
@@ -1383,7 +1310,6 @@ type LockLedgerTransferAccountsRow struct {
 	Book                       string
 	Class                      string
 	PspID                      *uuid.UUID
-	BankAccountID              *uuid.UUID
 }
 
 // LockLedgerTransferAccounts reads a transfer's two accounts: those that keep
@@ -1414,7 +1340,6 @@ func (q *Queries) LockLedgerTransferAccounts(ctx context.Context, arg LockLedger
 			&i.Book,
 			&i.Class,
 			&i.PspID,
-			&i.BankAccountID,
 		); err != nil {
 			return nil, err
 		}
@@ -1427,15 +1352,15 @@ func (q *Queries) LockLedgerTransferAccounts(ctx context.Context, arg LockLedger
 }
 
 const rebuildLedgerDaily = `-- name: RebuildLedgerDaily :exec
-INSERT INTO billing.ledger_daily (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits)
+INSERT INTO billing.ledger_daily (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits)
 SELECT t.merchant_id, t.book, t.currency, a.account_type, date_bin('15 minutes', t.effective_at, '2000-01-01 00:00:00+00'::timestamptz),
-       t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
+       t.transfer_type, a.psp_id, t.product_id,
        sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
        sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
 FROM billing.ledger_transfers t
 JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
 WHERE t.merchant_id = $1::uuid
-GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
 ORDER BY 2, 3, 4, 5, 6, 7, 8, 9
 `
 
@@ -1446,14 +1371,14 @@ func (q *Queries) RebuildLedgerDaily(ctx context.Context, merchantID uuid.UUID) 
 }
 
 const rebuildLedgerTypeTotals = `-- name: RebuildLedgerTypeTotals :exec
-INSERT INTO billing.ledger_type_totals (merchant_id, book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted)
-SELECT t.merchant_id, t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
+INSERT INTO billing.ledger_type_totals (merchant_id, book, currency, account_type, psp_id, credits_posted, debits_posted)
+SELECT t.merchant_id, t.book, t.currency, a.account_type, a.psp_id,
        sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
        sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
 FROM billing.ledger_transfers t
 JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
 WHERE t.merchant_id = $1::uuid
-GROUP BY t.merchant_id, t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id
+GROUP BY t.merchant_id, t.book, t.currency, a.account_type, a.psp_id
 ORDER BY 2, 3, 4, 5, 6
 `
 

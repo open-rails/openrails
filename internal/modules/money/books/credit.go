@@ -10,8 +10,7 @@ package books
 // to the worth of what is left (and of what pending refunds took, until each
 // settles), posting the difference where the units went:
 // usage revenue (or an invoice line's deferred revenue) for a spend,
-// breakage_revenue for an expiry or a revocation, back from breakage_revenue
-// for a reinstatement. Being cumulative, rounding never drifts.
+// breakage_revenue for an expiry. Being cumulative, rounding never drifts.
 //
 // A gift (no paid amount) defers nothing. A spend of a gift in a registry
 // currency grosses up usage revenue at face against promotional_credit; a
@@ -213,10 +212,8 @@ func (b *Books) unappliedCredit(ctx context.Context, l CreditLot, payment uuid.U
 type CreditMoveKind string
 
 const (
-	CreditSpent      CreditMoveKind = "spent"
-	CreditExpired    CreditMoveKind = "expired"
-	CreditRevoked    CreditMoveKind = "revoked"
-	CreditReinstated CreditMoveKind = "reinstated"
+	CreditSpent   CreditMoveKind = "spent"
+	CreditExpired CreditMoveKind = "expired"
 )
 
 // CreditMove is one units-book movement of a lot's units.
@@ -268,10 +265,6 @@ func (b *Books) MoveCredit(ctx context.Context, l CreditLot, m CreditMove) error
 		return b.postInto(ctx, l, l.deferredRef(), diff, l.PaidCurrency, CreditReleased, m)
 	case CreditExpired:
 		return b.postLot(ctx, l, l.deferredRef(), Ref{Type: BreakageRevenue}, diff, l.PaidCurrency, CreditBreakage, m.Coord, m.At)
-	case CreditRevoked:
-		return b.postLot(ctx, l, l.deferredRef(), Ref{Type: BreakageRevenue}, diff, l.PaidCurrency, CreditForfeited, m.Coord, m.At)
-	case CreditReinstated:
-		return b.postLot(ctx, l, Ref{Type: BreakageRevenue}, l.deferredRef(), -diff, l.PaidCurrency, CreditForfeitReversed, m.Coord, m.At)
 	}
 	return fmt.Errorf("books: unknown credit movement %q", m.Kind)
 }
@@ -360,7 +353,7 @@ type CreditReversal struct {
 	// Repaid is the units of it that had repaid owed: owed again, at face.
 	Repaid int64
 	// Consumed and Lapsed are the units of it the lot had spent, and that had
-	// expired or been revoked: what the cash beyond the lot's deferred money
+	// expired: what the cash beyond the lot's deferred money
 	// paid for. The consumed share comes from what the spends funded.
 	Consumed, Lapsed int64
 	// At is when the reversal settled, Now when it is booked.
@@ -452,8 +445,8 @@ type CreditRecovery struct {
 	Cash        int64
 	CashAccount Ref
 	// Repaid is the units of owed the recovery repaid again; Retired the
-	// units it restored to a revoked or lapsed lot's retired account, whose
-	// money the caller then forfeits or breaks (MoveCredit).
+	// units it restored to a lapsed lot's expired account, whose money the
+	// caller then books as breakage (MoveCredit).
 	Repaid, Retired int64
 	// At is when the recovery settled, Now when it is booked.
 	At, Now time.Time

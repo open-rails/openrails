@@ -50,9 +50,7 @@ func priceMeter(t *testing.T, client *openrails.Client, key, eventType, property
 	t.Helper()
 	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
-	price.Currency = currency
-	_, err = client.SetMeter(t.Context(), key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: price})})
+	_, err = setMeterAndPrice(t.Context(), client, key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: price}}, Currency: currency})
 	require.NoError(t, err)
 }
 

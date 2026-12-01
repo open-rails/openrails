@@ -39,6 +39,9 @@ func (s *PriceService) Create(ctx context.Context, price *models.Price) error {
 		if err := scoped.createRow(ctx, price); err != nil {
 			return err
 		}
+		if price.Metered != nil {
+			return nil
+		}
 		return scoped.UpdatePSPLinks(ctx, price.ID, price.PSPLinks)
 	})
 }
@@ -54,6 +57,21 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 	price.MerchantID = mid.UUID()
 	// The single price INSERT: every price row gets a canonical currency.
 	price.Currency = moneyutil.NormalizeCurrency(price.Currency)
+	var currency *string
+	if price.Currency != "" {
+		currency = &price.Currency
+	}
+	amount := &price.Amount
+	var meterKey *string
+	var meteredTerms []byte
+	if price.Metered != nil {
+		amount = nil
+		meterKey = &price.Metered.Meter
+		meteredTerms, err = json.Marshal(price.Metered.MeteredTerms)
+		if err != nil {
+			return err
+		}
+	}
 	customAmount, err := models.PointerToJSONB(price.CustomerAmount)
 	if err != nil {
 		return err
@@ -87,8 +105,11 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 			MerchantID:           price.MerchantID,
 			ProductID:            price.ProductID,
 			Archived:             price.Archived,
-			Amount:               price.Amount,
-			Currency:             price.Currency,
+			Amount:               amount,
+			Currency:             currency,
+			Kind:                 string(price.Kind()),
+			MeterKey:             meterKey,
+			MeteredTerms:         meteredTerms,
 			CustomerAmount:       customAmount,
 			AccessDurationHours:  models.IntPtrTo32(price.AccessDurationHours),
 			BillingIntervalHours: models.IntPtrTo32(price.BillingIntervalHours),
@@ -232,6 +253,7 @@ func (s *PriceService) priceWithProduct(ctx context.Context, p gen.BillingPrice,
 // IDs, when not nil, reads those prices instead, in one page.
 type PriceFilter struct {
 	IDs        []string
+	Kind       catalog.PriceKind
 	Archived   *bool
 	Currency   string
 	ProductID  *uuid.UUID
@@ -277,7 +299,10 @@ func (s *PriceService) List(ctx context.Context, filter PriceFilter, page billin
 	if filter.Currency != "" {
 		currency = &filter.Currency
 	}
-	var productKey, key *string
+	var productKey, key, kind *string
+	if filter.Kind != "" {
+		kind = new(string(filter.Kind))
+	}
 	if filter.ProductKey != "" {
 		productKey = &filter.ProductKey
 	}
@@ -285,7 +310,7 @@ func (s *PriceService) List(ctx context.Context, filter PriceFilter, page billin
 		key = &filter.Key
 	}
 	rows, err := s.db.Gen(ctx).ListPricesFiltered(ctx, gen.ListPricesFilteredParams{MerchantID: queryMerchant.UUID(),
-		Archived: filter.Archived, Currency: currency, ProductID: filter.ProductID, ProductKey: productKey, Key: key, Recurring: filter.Recurring,
+		Archived: filter.Archived, Currency: currency, ProductID: filter.ProductID, ProductKey: productKey, Key: key, Kind: kind, Recurring: filter.Recurring,
 		AfterAt: afterAt, AfterID: afterID, FetchLimit: pagination.Fetch(limit)})
 	if err != nil {
 		return billing.ListPage[*models.Price]{}, err
@@ -556,6 +581,24 @@ func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceP
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if req.Metered != nil {
+		terms, err := json.Marshal(req.Metered.MeteredTerms)
+		if err != nil {
+			return nil, err
+		}
+		var currency *string
+		if req.Currency != "" {
+			currency = new(string(req.Currency))
+		}
+		row, err := s.db.Gen(ctx).GetMeteredPriceByTerms(ctx, gen.GetMeteredPriceByTermsParams{
+			MerchantID: mid.UUID(), ProductID: req.ProductID.UUID(), Key: key,
+			MeterKey: req.Metered.Meter, Currency: currency, MeteredTerms: terms,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return s.db.PriceFromGen(ctx, row)
 	}
 	customAmount, err := models.PointerToJSONB(req.CustomerAmount)
 	if err != nil {

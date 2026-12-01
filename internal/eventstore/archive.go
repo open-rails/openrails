@@ -42,7 +42,7 @@ const (
 )
 
 // rollup is an archived rollup table: its columns after merchant_id and the
-// select that reads one merchant's rows of them, summed by key.
+// select that reads a merchant's contributions, once per event and position.
 type rollup struct {
 	table   string
 	columns []string
@@ -52,19 +52,17 @@ type rollup struct {
 
 var rollups = []rollup{
 	{ArchiveHistory, []string{"customer_id", "bucket_at", "currency", "event_type", "meter", "cell",
-		"requests", "quantity", "stated", "amount", "discount", "failed_requests", "failed_amount", "forgiven"},
-		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt},
-		`SELECT customer_id, bucket_at, currency, event_type, meter, cell, sum(requests) AS r, sum(quantity) AS q, sum(stated) AS st,
-       sum(amount) AS a, sum(discount) AS d, sum(failed_requests) AS fr, sum(failed_amount) AS fa, sum(forgiven) AS f
-FROM {database}.usage_history WHERE merchant_id = %s
-GROUP BY customer_id, bucket_at, currency, event_type, meter, cell
-HAVING r != 0 OR q != 0 OR st != 0 OR a != 0 OR d != 0 OR fr != 0 OR fa != 0 OR f != 0
-ORDER BY customer_id, bucket_at, currency, event_type, meter, cell`},
-	{ArchiveLimits, []string{"customer_id", "limit_key", "window_starts_at", "window_ends_at", "units"},
-		[]kind{kindUUID, kindText, kindTime, kindNullTime, kindInt},
-		`SELECT customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units) AS u
-FROM {database}.limit_usage WHERE merchant_id = %s
-GROUP BY customer_id, limit_key, window_starts_at HAVING u != 0 ORDER BY customer_id, limit_key, window_starts_at`},
+		"requests", "quantity", "stated", "amount", "discount", "failed_requests", "failed_amount", "forgiven", "event_id", "contribution"},
+		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt, kindInt, kindUUID, kindInt},
+		`SELECT customer_id, bucket_at, currency, event_type, meter, cell, requests, quantity, stated,
+       amount, discount, failed_requests, failed_amount, forgiven, event_id, contribution
+FROM {database}.usage_history FINAL WHERE merchant_id = %s
+ORDER BY customer_id, bucket_at, currency, event_type, meter, cell, event_id, contribution`},
+	{ArchiveLimits, []string{"customer_id", "limit_key", "window_starts_at", "window_ends_at", "units", "event_id", "contribution"},
+		[]kind{kindUUID, kindText, kindTime, kindNullTime, kindInt, kindUUID, kindInt},
+		`SELECT customer_id, limit_key, window_starts_at, window_ends_at, units, event_id, contribution
+FROM {database}.limit_usage FINAL WHERE merchant_id = %s
+ORDER BY customer_id, limit_key, window_starts_at, event_id, contribution`},
 }
 
 // archivedEvent is a usage_events row as the archive carries it.
@@ -94,7 +92,7 @@ type archivedEvent struct {
 
 const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, lease_id, n, occurred_at, admitted_at, " +
 	"ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.print`, `charges.quantity`, `charges.stated`, " +
-	"`charges.amount`, `charges.discount`"
+	"`charges.amount`, `charges.discount`, redacted"
 
 // ExportUsage streams the context's merchant's usage to emit, table by
 // table in archive order.
@@ -225,9 +223,13 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 			if dimensions == nil {
 				dimensions = map[string]int64{}
 			}
+			var redacted uint8
+			if e.Invoker == "" && e.Metadata == "" {
+				redacted = 1
+			}
 			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.InvokerType, e.Outcome, e.Source, e.SourceID,
 				e.LeaseID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated,
-				e.Charged, e.Forgiven, c.meter, c.cell, c.print, c.quantity, c.stated, c.amount, c.discount); err != nil {
+				e.Charged, e.Forgiven, c.meter, c.cell, c.print, c.quantity, c.stated, c.amount, c.discount, redacted); err != nil {
 				return fail("restore usage", err)
 			}
 		}
