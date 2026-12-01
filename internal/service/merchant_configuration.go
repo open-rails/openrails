@@ -128,6 +128,38 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if params.MerchantSettings != nil {
 			next.MerchantSettings = mergeMerchantSettings(next.MerchantSettings, *params.MerchantSettings)
 		}
+		if len(params.ClearProfile) > 0 {
+			profile := billing.MerchantProfile{}
+			if next.Profile != nil {
+				profile = *next.Profile
+			}
+			for _, name := range params.ClearProfile {
+				switch name {
+				case "logo_url":
+					profile.LogoURL = ""
+				case "from_email":
+					profile.FromEmail = ""
+				case "support_url":
+					profile.SupportURL = ""
+				case "subscribe_url":
+					profile.SubscribeURL = ""
+				case "billing_url":
+					profile.BillingURL = ""
+				case "terms_url":
+					profile.TermsURL = ""
+				case "privacy_url":
+					profile.PrivacyURL = ""
+				case "statement_descriptor":
+					profile.StatementDescriptor = ""
+				default:
+					return nil, apperr.Invalidf("unknown profile field %q", name).WithParam("profile")
+				}
+			}
+			next.Profile = nil
+			if profile != (billing.MerchantProfile{}) {
+				next.Profile = &profile
+			}
+		}
 		if params.DisplayName != nil {
 			next.DisplayName = strings.TrimSpace(*params.DisplayName)
 		}

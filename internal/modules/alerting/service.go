@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -74,7 +76,7 @@ func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 // --- webhook CRUD ------------------------------------------------------------
 
 // CreateWebhook validates and adds an alert webhook to the merchant document.
-func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebhookParams) (billing.AlertWebhook, error) {
+func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebhookParams, idempotencyKey string) (billing.AlertWebhook, error) {
 	ve := &ValidationError{}
 	rawURL := strings.TrimSpace(in.URL)
 	if rawURL == "" {
@@ -102,9 +104,14 @@ func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebho
 	if err != nil {
 		return billing.AlertWebhook{}, err
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return billing.AlertWebhook{}, err
+	var id uuid.UUID
+	if idempotencyKey != "" {
+		id = uuid.NewSHA1(mid.UUID(), []byte(idempotencyKey))
+	} else {
+		id, err = uuid.NewV7()
+		if err != nil {
+			return billing.AlertWebhook{}, err
+		}
 	}
 	now := s.now()
 	hook := merchantdocs.AlertWebhook{
@@ -112,6 +119,18 @@ func (s *Service) CreateWebhook(ctx context.Context, in billing.CreateAlertWebho
 		Format: billing.AlertWebhookFormat(format), Enabled: enabled, CreatedAt: now, UpdatedAt: now,
 	}
 	err = s.store.editWebhooks(ctx, func(hooks []merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error) {
+		if idempotencyKey != "" {
+			for _, held := range hooks {
+				if held.ID != hook.ID {
+					continue
+				}
+				if held.Name != hook.Name || held.URL != hook.URL || held.Format != hook.Format || held.Enabled != hook.Enabled {
+					return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "idempotency key was already used for a different alert webhook")
+				}
+				hook = held
+				return hooks, nil
+			}
+		}
 		return append(hooks, hook), nil
 	})
 	if err != nil {

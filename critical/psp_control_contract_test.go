@@ -465,14 +465,14 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S05/merchant-urls-and-provider-redirects-cannot-reach-private-peers", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		valid, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "public-control", URL: "https://alerts.invalid/private-hook-token"})
+		valid, err := a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "public-control", URL: "https://alerts.invalid/private-hook-token"})
 		require.NoError(t, err)
 		require.Equal(t, "alerts.invalid", valid.DestinationHost)
 		encoded, err := json.Marshal(valid)
 		require.NoError(t, err)
 		require.NotContains(t, string(encoded), "private-hook-token")
 		for _, destination := range []string{"http://127.0.0.1/private", "http://169.254.169.254/latest/meta-data", "http://[::1]/private", "file:///etc/passwd"} {
-			_, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "blocked", URL: destination})
+			_, err := a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "blocked", URL: destination})
 			pspRefusal(t, err, 400, billing.CodeWebhookInvalid)
 		}
 		hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})

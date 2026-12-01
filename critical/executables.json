@@ -1013,6 +1013,12 @@
     "OR-J06-S135": [
       "TestMerchantConfigRecovery/OR-J06-S135/configuration-edits-have-their-own-rolling-hour-limit"
     ],
+    "OR-J06-S136": [
+      "TestMerchantConfigRecovery/OR-J06-S136/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept"
+    ],
+    "OR-J06-S137": [
+      "TestMerchantConfigRecovery/OR-J06-S137/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

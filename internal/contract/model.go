@@ -73,8 +73,21 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	case name == "catalog.Capacity":
 		return reflect.TypeFor[string](), true
 	case name == "billing.UpdateMerchantConfigurationParams":
-		// Its codec only enforces strictness; the members are the wire.
-		return t, true
+		type plain billing.UpdateMerchantConfigurationParams
+		type UpdateMerchantConfigurationParams struct {
+			plain
+			Profile *struct {
+				LogoURL             *string `json:"logo_url"`
+				FromEmail           *string `json:"from_email"`
+				SupportURL          *string `json:"support_url"`
+				SubscribeURL        *string `json:"subscribe_url"`
+				BillingURL          *string `json:"billing_url"`
+				TermsURL            *string `json:"terms_url"`
+				PrivacyURL          *string `json:"privacy_url"`
+				StatementDescriptor *string `json:"statement_descriptor"`
+			} `json:"profile,omitempty"`
+		}
+		return reflect.TypeFor[UpdateMerchantConfigurationParams](), true
 	case strings.HasPrefix(name, "catalog.Field["):
 		// A declared, omitted or null value: T on the wire, an int64 (money)
 		// as a decimal string.

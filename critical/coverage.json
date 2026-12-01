@@ -1808,6 +1808,16 @@
       "name": "Past 120 configuration edits through the API in an hour, further configuration edits are refused 429 with Retry-After and nothing is written, while the other merchant and non-configuration writes are unaffected, and an hour later edits succeed again"
     },
     {
+      "id": "OR-J06-S136",
+      "journey": "J06",
+      "name": "An explicit null clears a profile field and an omitted one is kept"
+    },
+    {
+      "id": "OR-J06-S137",
+      "journey": "J06",
+      "name": "Retrying an alert-webhook create with the same Idempotency-Key returns the first webhook and creates no second; the same key with other terms is refused idempotency_key_reused"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

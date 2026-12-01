@@ -90,6 +90,9 @@ func (s *store) editWebhooks(ctx context.Context, edit func([]merchantdocs.Alert
 		if err != nil {
 			return err
 		}
+		if slices.Equal(hooks, doc.AlertWebhooks) {
+			return nil
+		}
 		doc.AlertWebhooks = hooks
 		_, err = s.config.PutMerchant(ctx, mid, doc, set.Merchant.Revision)
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {

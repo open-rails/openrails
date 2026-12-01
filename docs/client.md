@@ -1151,7 +1151,7 @@ A finding that needs review goes, at medium severity and higher, to the merchant
 | `ListAlertWebhooks`, `CreateAlertWebhook`, `UpdateAlertWebhook`, `DeleteAlertWebhook` | manage destinations (writes need Vault): `generic` JSON, `discord` or `slack`; a URL is write-only and a new URL keeps the webhook's identity |
 
 ```go guide:alert-webhook
-_, err := shop.CreateAlertWebhook(ctx, billing.CreateAlertWebhookParams{
+_, err := shop.CreateAlertWebhook(ctx, "", billing.CreateAlertWebhookParams{
 	Name:   "ops",
 	URL:    url, // write-only: reads show only its host
 	Format: billing.AlertWebhookSlack,

@@ -11041,7 +11041,7 @@
           "merchant_config"
         ],
         "operationId": "UpdateMerchantConfiguration",
-        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs merchant configuration held in Vault: a configuration read from a file is read-only.",
+        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs merchant configuration held in Vault: a configuration read from a file is read-only. An explicit null under profile clears that field; omitted fields and empty strings keep their values.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -11431,7 +11431,7 @@
           "merchant_config"
         ],
         "operationId": "CreateAlertWebhook",
-        "description": "CreateAlertWebhook adds a destination for the merchant's operational alerts.",
+        "description": "CreateAlertWebhook adds a destination for the merchant's operational alerts. Retrying with the same non-empty idempotency key and terms returns the first webhook; different terms are refused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -11440,6 +11440,13 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -11479,6 +11486,7 @@
         },
         "x-openrails-mounted-when": "merchant_config_edits",
         "x-openrails-errors": [
+          "idempotency_key_reused",
           "service_unavailable",
           "webhook_invalid"
         ],
@@ -31040,7 +31048,7 @@
             "$ref": "#/components/schemas/UsageBillingSettings"
           },
           "profile": {
-            "$ref": "#/components/schemas/MerchantProfile"
+            "$ref": "#/components/schemas/UpdateMerchantConfigurationParamsProfile"
           },
           "billing_period_boundary": {
             "type": "string"
@@ -31119,6 +31127,91 @@
             "items": {
               "$ref": "#/components/schemas/MerchantCurrency"
             }
+          }
+        }
+      },
+      "UpdateMerchantConfigurationParamsProfile": {
+        "type": "object",
+        "properties": {
+          "logo_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_email": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "support_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscribe_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "privacy_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement_descriptor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

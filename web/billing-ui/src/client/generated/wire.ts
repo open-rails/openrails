@@ -3020,7 +3020,7 @@ export type UpdateMerchantConfigurationParams = {
   expected_revision?: number | null
   display_name?: string
   usage_billing?: UsageBillingSettings
-  profile?: MerchantProfile
+  profile?: UpdateMerchantConfigurationParamsProfile
   billing_period_boundary?: string
   alert_email?: string
   reprice_notice_window_days?: number
@@ -3038,6 +3038,17 @@ export type UpdateMerchantConfigurationParams = {
   trust_tiers?: TrustTier[]
   delegated_invoker_wasted_spend_limits?: BudgetWindow[]
   currencies?: MerchantCurrency[]
+}
+
+export type UpdateMerchantConfigurationParamsProfile = {
+  logo_url?: string | null
+  from_email?: string | null
+  support_url?: string | null
+  subscribe_url?: string | null
+  billing_url?: string | null
+  terms_url?: string | null
+  privacy_url?: string | null
+  statement_descriptor?: string | null
 }
 
 export type UpdateMerchantControlsParams = {

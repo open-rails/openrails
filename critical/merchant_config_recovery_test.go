@@ -60,6 +60,87 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S136/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"support_url": "https://alpha.example/support", "billing_url": "https://alpha.example/billing", "logo_url": "https://alpha.example/logo"},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"support_url": nil},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var state map[string]any
+		require.NoError(t, json.Unmarshal(raw, &state))
+		profile := state["profile"].(map[string]any)
+		require.NotContains(t, profile, "support_url")
+		require.Equal(t, "https://alpha.example/billing", profile["billing_url"])
+		require.Equal(t, "https://alpha.example/logo", profile["logo_url"])
+		require.Equal(t, state, recoveryConfiguration(t, a))
+		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"no_such": nil},
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_param"`)
+		require.Contains(t, string(raw), `"param":"profile"`)
+		require.Equal(t, state, recoveryConfiguration(t, a))
+		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"billing_url": ""},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, profile, recoveryConfiguration(t, a)["profile"])
+
+		var params billing.UpdateMerchantConfigurationParams
+		require.NoError(t, json.Unmarshal([]byte(`{"profile":{"billing_url":null}}`), &params))
+		updated, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), params)
+		require.NoError(t, err)
+		require.Empty(t, updated.Profile.BillingURL)
+		require.Equal(t, "https://alpha.example/logo", updated.Profile.LogoURL)
+		require.NoError(t, json.Unmarshal([]byte(`{"profile":{"logo_url":null}}`), &params))
+		updated, err = a.alpha.UpdateMerchantConfiguration(t.Context(), params)
+		require.NoError(t, err)
+		require.Nil(t, updated.Profile)
+		require.NotContains(t, recoveryConfiguration(t, a), "profile")
+	})
+
+	t.Run("OR-J06-S137/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		body := map[string]any{"name": "operations", "url": "https://alerts.example/hook"}
+		headers := map[string]string{"Idempotency-Key": "operations-hook"}
+		status, first := a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, body, headers)
+		require.Equal(t, http.StatusCreated, status, string(first))
+		before := recoveryConfiguration(t, a)
+		a.clock.Advance(time.Second)
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, body, headers)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.JSONEq(t, string(first), string(raw))
+		require.Equal(t, before, recoveryConfiguration(t, a))
+		status, raw = a.request(t, http.MethodGet, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var listed struct {
+			Data []billing.AlertWebhook `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &listed))
+		require.Len(t, listed.Data, 1)
+		for field, value := range map[string]any{"url": "https://alerts.example/other", "name": "other", "format": "slack", "enabled": false} {
+			changed := map[string]any{"name": body["name"], "url": body["url"], field: value}
+			status, raw = a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, changed, headers)
+			require.Equal(t, http.StatusUnprocessableEntity, status, "%s: %s", field, raw)
+			require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
+		}
+		for range 2 {
+			status, raw = a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, body)
+			require.Equal(t, http.StatusCreated, status, string(raw))
+		}
+		status, raw = a.request(t, http.MethodGet, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &listed))
+		require.Len(t, listed.Data, 3)
+		require.NotEqual(t, listed.Data[0].ID, listed.Data[1].ID)
+		require.NotEqual(t, listed.Data[0].ID, listed.Data[2].ID)
+		require.NotEqual(t, listed.Data[1].ID, listed.Data[2].ID)
+	})
+
 	t.Run("OR-J06-S134/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		for i := range 30 {
@@ -246,7 +327,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 			MerchantSettings: &billing.MerchantSettings{AlertEmail: ptr("ops@alpha.example")},
 		})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
+		_, err = a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
 		require.NoError(t, err)
 		for _, explicit := range []bool{false, true} {
 			served := recoveryConfiguration(t, a)
@@ -284,7 +365,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 			MerchantSettings: &billing.MerchantSettings{AlertEmail: ptr("ops@alpha.example")},
 		})
 		require.NoError(t, err)
-		hook, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
+		hook, err := a.alphaRemote.CreateAlertWebhook(t.Context(), "", billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
 		require.NoError(t, err)
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
