@@ -5450,12 +5450,12 @@
     {
       "id": "OR-J61-S15",
       "journey": "J61",
-      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+      "name": "A book's end of a row a read settled, left unverified by a held cancel, is a live_at_provider conflict: nothing ends, paid access stands even for a chargeback, the newer end replaces the pending one, and once armed the read that ends it applies the book's newest reason"
     },
     {
       "id": "OR-J61-S16",
       "journey": "J61",
-      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+      "name": "A book's end of a schedule a read found live without a paid period is a conflict, and NMI's next charge renews it: the charge is recorded with no charge-after-cancel finding and nothing is refunded or stopped at NMI"
     },
     {
       "id": "OR-J61-S17",
@@ -5470,12 +5470,17 @@
     {
       "id": "OR-J61-S19",
       "journey": "J61",
-      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+      "name": "A read dates a live import NMI never held by its record: after queued reads and verification its start is when it landed, never empty, while an ended one starts at its book's end"
     },
     {
       "id": "OR-J61-S20",
       "journey": "J61",
       "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
+      "id": "OR-J61-S21",
+      "journey": "J61",
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: a pending end applies only to an end a read gives no reason for"
     },
     {
       "id": "OR-J04-S99",

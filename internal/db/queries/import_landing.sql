@@ -23,16 +23,16 @@ ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING *;
 
--- name: EndUnverifiedSubscriptions :many
--- An end a book records on unverified subscriptions, read or not:
--- they end as their source ended them.
+-- name: EndUnreadSubscriptions :many
+-- An end a book records on subscriptions no read of their provider has
+-- settled: they end as their source ended them.
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
     cancel_feedback = e.cancel_feedback, unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.status = 'unverified'
-  AND s.deleted_at IS NULL
+  AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
 -- name: DateImportedCancellations :exec
@@ -88,7 +88,10 @@ RETURNING s.id;
 
 -- name: ApplyPendingImportEnd :many
 -- A read ended a subscription a book had ended while its provider held it
--- live: the book's reason, feedback and decision date apply now.
+-- live. The book's reason, feedback and decision date apply only to an end
+-- that gives no reason of its own (provider, unknown): a cancel already
+-- decided, a chargeback's included, keeps its own. Either way the ended
+-- row's pending end is spent.
 WITH pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
      WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(id)::uuid AND r.kind = 'subscription'
@@ -104,6 +107,7 @@ SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM pending p
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
+  AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown'))
 RETURNING s.*;
 
 -- name: SetCancellationTypes :exec
