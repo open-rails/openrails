@@ -85,25 +85,6 @@ type BillingCatalogProductLimit struct {
 	UpdatedAt     time.Time
 }
 
-// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
-type BillingChangeLog struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	OccurredAt time.Time
-	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
-	Actor      string
-	Source     string
-	ObjectType string
-	// The object's key: product:price for a price, the merchant id for the merchant and messages.
-	ObjectID string
-	Action   string
-	// The changed fields before and after, versioned; a credential reads "changed".
-	Changes     []byte
-	Reason      *string
-	RequestID   *string
-	OperationID *uuid.UUID
-}
-
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
 type BillingCreditGrant struct {
 	MerchantID uuid.UUID
@@ -910,6 +891,25 @@ type BillingMerchant struct {
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
 	TenantID *uuid.UUID
+}
+
+// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
+type BillingMerchantConfigChange struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	OccurredAt time.Time
+	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
+	Actor      string
+	Source     string
+	ObjectType string
+	// The object's key: product:price for a price, the merchant id for the merchant and messages.
+	ObjectID string
+	Action   string
+	// The changed fields before and after, versioned; a credential reads "changed".
+	Changes     []byte
+	Reason      *string
+	RequestID   *string
+	OperationID *uuid.UUID
 }
 
 // A merchant's three operator safety switches: how much OpenRails may write to its PSPs, whether its automatic charges are held, and whether destructive actions run. No row means all off: readonly, rebills held, destructive disarmed.
