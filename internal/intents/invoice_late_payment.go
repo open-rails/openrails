@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -37,9 +36,7 @@ func RefundLateInvoicePayment(ctx context.Context, d *db.DB, payment *models.Pay
 	if err != nil {
 		return err
 	}
-	if _, err := d.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: mid.UUID(), FindingType: InvoiceLatePaymentFindingType, SubjectKey: payment.ID.String()}); err == nil {
-		return nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: InvoiceLatePaymentFindingType, SubjectKey: payment.ID.String()}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)

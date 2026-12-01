@@ -520,6 +520,39 @@ func TestCCBillIdentity(t *testing.T) {
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, carol)["0912233445566778803"])
 	})
 
+	t.Run("OR-J38-S110/a-reactivation-past-the-paid-time-is-restored-by-ccbills-next-rebill", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		dave := customerOf(authtest.NewUser(t, a.auth))
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		due := now.Add(-25 * time.Hour)
+		const ref = "0445566778899001122"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(dave, price, ref[1:], "0812233445566778804", due))
+		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": ref, "reason": "user", "source": "webAdmin", "timestamp": due.Add(-24 * time.Hour).Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body)
+		canceled := onlySubscription(t, a.alpha, dave)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+
+		// No paid time is left to resume: CCBill's next rebill is to restore it.
+		status, body = ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778804"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, dave).Status)
+		unapplied, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.ccbill.reactivation_unapplied"})
+		require.NoError(t, err)
+		require.Len(t, unapplied.Items, 1)
+		require.Contains(t, findingRecords(t, a.alpha, unapplied.Items[0].ID), "subscription:"+canceled.ID.UUID().String())
+
+		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778805",
+			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly),
+			"cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, dave).Status, "the member's reactivation is restored by the rebill")
+		require.True(t, entitledTo(t, a.alpha, dave, "ccbill:member"))
+		closed, err := a.alpha.GetFinding(t.Context(), unapplied.Items[0].ID)
+		require.NoError(t, err)
+		require.NotNil(t, closed.ResolvedAt, "the rebill closes the reactivation's finding")
+	})
+
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
 		a := ccbillWebhookWorld(t, func(w *world) {
 			now := w.clock.Now().UTC()
@@ -932,12 +965,16 @@ func secondLateSale(t *testing.T, closing billing.InvoiceStatus) {
 	require.Equal(t, billing.RailStripe, onlySubscription(t, a.alpha, alice).Rail, "the card's membership is the only one")
 	late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})
 	require.NoError(t, err)
-	require.Len(t, late.Items, 2, "each sale is to be refunded")
+	require.Len(t, late.Items, 1, "late payments are one finding")
+	require.Len(t, findingRecords(t, a.alpha, late.Items[0].ID), 2, "each sale is a record to be refunded")
 	unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 	require.NoError(t, err)
-	require.Len(t, unbooked.Items, 2, "each CCBill subscription is to be canceled")
+	require.Len(t, unbooked.Items, 1, "unbookable events are one finding")
+	repairs, err := a.alpha.ListFindingSubjects(t.Context(), unbooked.Items[0].ID, billing.FindingSubjectListParams{})
+	require.NoError(t, err)
+	require.Len(t, repairs.Items, 2, "each CCBill subscription is a record to be canceled")
 	subscriptions := map[any]bool{}
-	for _, repair := range unbooked.Items {
+	for _, repair := range repairs.Items {
 		require.Equal(t, "ccbill_sale_after_close", repair.Evidence["operation"])
 		subscriptions[repair.Evidence["metadata"].(map[string]any)["rail_subscription_id"]] = true
 	}
@@ -1002,7 +1039,7 @@ func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 		switch {
 		case p.TransactionID == "0812233445566778841":
 			sale = append(sale, p)
-		case p.InvoiceID != nil && *p.InvoiceID == invoice.ID:
+		case p.Kind == billing.PaymentCharge && p.InvoiceID != nil && *p.InvoiceID == invoice.ID:
 			card = append(card, p)
 		}
 	}

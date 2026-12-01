@@ -160,7 +160,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	subscriptionState(t, a, charged.ID, "canceled")
 	canceled := subscriptionState(t, a, other.ID, "canceled")
 	require.NotNil(t, canceled.CancelType)
-	require.Equal(t, "chargeback", *canceled.CancelType, "the response cancels the other schedule on the card")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType, "the response cancels the other schedule on the card")
 
 	got := finalityOf(t, a, other.ID)
 	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
@@ -209,7 +209,7 @@ func disputeStripeChargebackFinal(t *testing.T) {
 	imported := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_disputed", remote)
 	sub := subscriptionState(t, a, imported.ID, "canceled")
 	require.NotNil(t, sub.CancelType)
-	require.Equal(t, "chargeback", *sub.CancelType, "Stripe says why it ended")
+	require.Equal(t, billing.CancelTypeChargeback, *sub.CancelType, "Stripe says why it ended")
 	require.Equal(t, chargebackFinal, finalityOf(t, a, sub.ID))
 	require.Empty(t, stripe.Mutations(""), "no resume reaches Stripe")
 }
@@ -303,7 +303,7 @@ func disputeInquiry(t *testing.T) {
 		require.EqualValues(t, -10_000_000, reversals[0].Amount)
 		canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
 		require.NotNil(t, canceled.CancelType)
-		require.Equal(t, "chargeback", *canceled.CancelType)
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 		require.False(t, m.entitled(t), "a chargeback ends access")
 	})
 
@@ -443,7 +443,7 @@ func disputeChargeback(t *testing.T) {
 	require.Equal(t, m.sub.CustomerID, *dispute.CustomerID)
 
 	canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
-	require.Equal(t, "chargeback", *canceled.CancelType)
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	require.False(t, m.entitled(t), "a chargeback ends access")
 	waitDisputeJobs(t, m.a)
 	require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed", "the charged-back card is never charged again")
@@ -1104,7 +1104,8 @@ func disputeUnknownCharge(t *testing.T) {
 		"charge": "ch_unknown", "payment_intent": "pi_unknown", "fraud_type": "misc", "actionable": true, "created": m.a.clock.Now().Unix()})
 	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.unknown_charge"})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2, "each unbooked report is a finding")
+	require.Len(t, page.Items, 1, "one finding for the PSP's unknown charges")
+	require.ElementsMatch(t, []string{"dp_unknown_charge", "issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each unbooked report is a record of it")
 }
 
 // An NMI batch records every entry with its code. A matched entry is its
@@ -1270,7 +1271,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	finding := findings.Items[0]
-	require.Equal(t, "critical", finding.Severity)
+	require.Equal(t, "high", finding.Severity)
 	require.Equal(t, "nmi:chargeback_unmatched:chargeback:cb-ambiguous:"+payment.PSPID.UUID().String(), finding.SubjectKey)
 	require.Contains(t, *finding.RecommendedAction, "openrails disputes attach")
 	require.Contains(t, *finding.RecommendedAction, dispute.ID.String())
@@ -1324,7 +1325,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *linked.ReversalPaymentID, read.Refunds[0].ID)
 	canceled := subscriptionState(t, a, sub.ID, "canceled")
-	require.Equal(t, "chargeback", *canceled.CancelType)
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	access(sub.CustomerID, false)
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	untouched(otherPayment, otherSubscription, otherCustomer)

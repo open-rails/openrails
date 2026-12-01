@@ -2038,6 +2038,11 @@
       "name": "A CCBill Cancellation CCBill dates inside the paid period is its member's: a reactivation inside the paid period resumes it, and a late rebill past it is recorded without restoring it"
     },
     {
+      "id": "OR-J38-S110",
+      "journey": "J38",
+      "name": "A member who reactivates at CCBill after the paid time ran out is raised, then restored by CCBill's next rebill, which closes the finding"
+    },
+    {
       "id": "OR-J38-S81",
       "journey": "J38",
       "name": "A failed-rebill cancel on a member's or a chargeback's end keeps its kind, and a later rebill restores neither"

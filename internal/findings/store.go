@@ -276,6 +276,31 @@ func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingTyp
 	return n, err
 }
 
+// ClearByPerson is Clear for a record a person resolved: a finding whose last
+// record it was closes as theirs (admin_fixed, with their notes).
+func ClearByPerson(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject, actor, notes string) (n int64, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		rows, err := q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+		if err != nil {
+			return err
+		}
+		n = int64(len(rows))
+		if err := SubjectsCleared(ctx, q, merchantID, rows); err != nil || n == 0 {
+			return err
+		}
+		ids := make([]uuid.UUID, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.FindingID)
+		}
+		var noted *string
+		if notes != "" {
+			noted = &notes
+		}
+		return q.AttributeFindingClose(ctx, gen.AttributeFindingCloseParams{MerchantID: merchantID, FindingIds: sortedUnique(ids), ResolvedBy: actor, OperatorNotes: noted})
+	})
+	return n, err
+}
+
 // ClearMany is Clear for many records of one type.
 func ClearMany(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, subjects []string) (int64, error) {
 	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {

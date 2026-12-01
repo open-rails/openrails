@@ -375,7 +375,7 @@ func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, fin
 	}
 	if subject != "" {
 		// One record approved: it clears; the finding closes with its last.
-		if err := store.ClearFindingSubject(ctx, finding, subject); err != nil {
+		if err := store.ClearFindingSubject(ctx, finding, subject, actor, notes); err != nil {
 			r.InternalError("recommendation executed but its record could not be cleared", err)
 			return nil, false
 		}

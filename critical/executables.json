@@ -1432,6 +1432,9 @@
     "OR-J38-S80": [
       "TestCCBillIdentity/OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-not-by-a-late-rebill"
     ],
+    "OR-J38-S110": [
+      "TestCCBillIdentity/OR-J38-S110/a-reactivation-past-the-paid-time-is-restored-by-ccbills-next-rebill"
+    ],
     "OR-J38-S81": [
       "TestCCBillIdentity/OR-J38-S81/a-failed-rebill-cancel-on-a-decided-end-keeps-it-decided"
     ],

@@ -21,7 +21,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
@@ -1603,16 +1602,9 @@ func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) 
 	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
-	f, err := d.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: sub.MerchantID,
-		FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
-	if db.IsNotFound(err) || err == nil && f.ResolvedAt != nil {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	_, err = findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ccbillReactivationUnappliedFinding, "subscription:"+sub.ID.String())
-	return err == nil, err
+	// An open record of it is the open finding; clearing it closes that.
+	n, err := findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ccbillReactivationUnappliedFinding, "subscription:"+sub.ID.String())
+	return err == nil && n > 0, err
 }
 
 // handleRenewalFailure mirrors a declined CCBill rebill. CCBill owns its

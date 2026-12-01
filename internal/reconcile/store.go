@@ -451,10 +451,10 @@ func (s *PGStore) FindingSubjectEvidence(ctx context.Context, id uuid.UUID, subj
 	return unmarshalEvidence(row.Evidence), nil
 }
 
-// ClearFindingSubject clears one record of a finding; the finding closes
-// with its last.
-func (s *PGStore) ClearFindingSubject(ctx context.Context, f FindingRecord, subject string) error {
-	_, err := findings.Clear(ctx, s.DB.Gen(ctx), f.MerchantID, string(f.Type), subject)
+// ClearFindingSubject clears one record of a finding a person resolved; the
+// finding closes with its last, as theirs.
+func (s *PGStore) ClearFindingSubject(ctx context.Context, f FindingRecord, subject, actor, notes string) error {
+	_, err := findings.ClearByPerson(ctx, s.DB.Gen(ctx), f.MerchantID, string(f.Type), subject, actor, notes)
 	return err
 }
 
