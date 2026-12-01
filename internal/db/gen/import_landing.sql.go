@@ -13,12 +13,17 @@ import (
 )
 
 const applyPendingImportEnd = `-- name: ApplyPendingImportEnd :many
-WITH pending AS (
+WITH prior AS (
+    SELECT r.merchant_id, r.id, r.pending_end FROM billing.import_records r
+    WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
+      AND r.pending_end IS NOT NULL
+      AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
+    FOR UPDATE
+), pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
-     WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
-       AND r.pending_end IS NOT NULL
-       AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
-    RETURNING r.pending_end AS e
+    FROM prior p
+    WHERE r.merchant_id = p.merchant_id AND r.id = p.id
+    RETURNING p.pending_end AS e
 ), book AS (
     SELECT NULLIF(NULLIF(p.e->>'cancel_type', ''), 'unknown') AS cancel_type, NULLIF(p.e->>'cancel_feedback', '') AS cancel_feedback,
         (p.e->>'canceled_at')::timestamptz AS canceled_at,
