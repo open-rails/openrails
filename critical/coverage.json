@@ -1240,7 +1240,7 @@
     {
       "id": "OR-J32-S09",
       "journey": "J32",
-      "name": "A merchant whose billing still runs (a live subscription, an open invoice or an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel and pay; wound down, it deletes and its routes refuse"
+      "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
     },
     {
       "id": "OR-J34-S01",

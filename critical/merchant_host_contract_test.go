@@ -146,9 +146,21 @@ func TestMerchantHost(t *testing.T) {
 		require.ErrorContains(t, err, "live subscriptions")
 		status, raw := a.request(t, http.MethodGet, "/v1/me/subscriptions", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, "its customer still reaches it: %s", raw)
-		// Wound down, it deletes.
-		_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down", RevokeAccess: true})
+		// Canceled, its customer still holds the access they paid for: the
+		// deletion waits for it.
+		_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
 		require.NoError(t, err)
+		_, err = directory.SoftDelete(t.Context(), id)
+		require.ErrorIs(t, err, billing.ErrConflict)
+		require.ErrorContains(t, err, "paid access still running")
+		// Its access ended, it deletes.
+		access, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		require.NoError(t, err)
+		for _, w := range access.Items {
+			if w.Status == "active" {
+				require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+			}
+		}
 		deleted, err := directory.SoftDelete(t.Context(), id)
 		require.NoError(t, err)
 		require.Equal(t, billing.MerchantDeleted, deleted.Status)
