@@ -3083,6 +3083,9 @@
     "OR-J14-S15": [
       "TestRenewal/OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff"
     ],
+    "OR-J14-S16": [
+      "TestProcessRecovery/OR-J14-S16/three-processes-settle-one-nmi-renewal"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
