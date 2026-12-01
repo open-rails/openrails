@@ -50,8 +50,9 @@ var entitlementsRoutes = []Route{
 	{Method: POST, Path: "/v1/admin/product-access/{id}/revoke", Group: Admin, Auth: AuthMerchant, Name: "RevokeProductAccess", Level: LevelUpdate,
 		Args: []any{billing.ProductAccessID{}},
 		Doc: "RevokeProductAccess takes back a product a customer holds, with params.Reason; a window not yet " +
-			"started is removed. Revoking again changes nothing.",
-		Request: billing.RevokeProductAccessParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.RevokeProductAccess)},
+			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +
+			"refused (resource_conflict): cancel the subscription with its access revoked instead.",
+		Request: billing.RevokeProductAccessParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.RevokeProductAccess)},
 	{Method: GET, Path: "/v1/me/entitlements", Group: Customer, Auth: AuthCustomer,
 		Query: handlers.MyEntitlementListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("authentication_required", "invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.SelfListEntitlements)},
 }

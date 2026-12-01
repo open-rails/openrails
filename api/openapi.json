@@ -5531,7 +5531,7 @@
           "admin"
         ],
         "operationId": "RevokeProductAccess",
-        "description": "RevokeProductAccess takes back a product a customer holds, with params.Reason; a window not yet started is removed. Revoking again changes nothing.",
+        "description": "RevokeProductAccess takes back a product a customer holds, with params.Reason; a window not yet started is removed. Revoking again changes nothing. A window of a subscription that still bills is refused (resource_conflict): cancel the subscription with its access revoked instead.",
         "parameters": [
           {
             "name": "id",
@@ -5580,6 +5580,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
+          "resource_conflict",
           "resource_not_found"
         ],
         "x-openrails-error-sets": [

@@ -1482,6 +1482,9 @@
     "OR-J27-S19": [
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ],
+    "OR-J27-S20": [
+      "TestBillingPass/OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window"
+    ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
     ],
