@@ -7,11 +7,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 )
 
 // RevokeRefundedPaymentAccess revokes the refunded payment's paid window and
@@ -80,7 +80,7 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 			if err != nil {
 				return err
 			}
-			if err := books.SyncAccessEnds(ctx, q, mid.UUID(), revoked); err != nil {
+			if err := accesslog.Changed(ctx, q, mid.UUID(), revoked); err != nil {
 				return err
 			}
 		}

@@ -12,11 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -286,7 +286,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e != nil {
 				return e
 			}
-			if e := books.SyncAccessEnds(ctx, tq, mid, ent); e != nil {
+			if e := accesslog.Changed(ctx, tq, mid, ent); e != nil {
 				return e
 			}
 			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
@@ -467,7 +467,7 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 			return fmt.Errorf("restore entitlements: %w", e)
 		}
 		res.ProductAccess = int64(len(access))
-		if e := books.SyncAccessEnds(ctx, tq, mid, access); e != nil {
+		if e := accesslog.Changed(ctx, tq, mid, access); e != nil {
 			return e
 		}
 		if _, e = tq.MarkDestructiveRunReversed(ctx, gen.MarkDestructiveRunReversedParams{MerchantID: mid, ID: runID, Now: now, ReversedBy: actor}); e != nil {

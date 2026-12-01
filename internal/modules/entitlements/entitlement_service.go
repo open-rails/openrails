@@ -14,12 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -409,7 +409,7 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, q, mid.UUID(), append(removed, ended...))
+		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, ended...))
 	})
 }
 
@@ -445,7 +445,7 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, q, mid.UUID(), append(removed, revoked...))
+		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, revoked...))
 	})
 }
 
@@ -568,7 +568,7 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, q, mid.UUID(), changed)
+		return accesslog.Changed(ctx, q, mid.UUID(), changed)
 	}
 	if err := LockAccessTimeline(ctx, tx, p.UserID, p.ProductID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -599,7 +599,7 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 	if err != nil {
 		return err
 	}
-	return books.SyncAccessEnds(ctx, q, mid.UUID(), append(revoked, removed...))
+	return accesslog.Changed(ctx, q, mid.UUID(), append(revoked, removed...))
 }
 
 // RevokeGrantedAccess revokes one window, as of asOf (nil: now). A free
@@ -645,7 +645,7 @@ func (s *EntitlementService) RevokeGrantedAccess(ctx context.Context, access *mo
 			if err != nil {
 				return err
 			}
-			if err := books.SyncAccessEnds(ctx, q, mid.UUID(), revoked); err != nil {
+			if err := accesslog.Changed(ctx, q, mid.UUID(), revoked); err != nil {
 				return err
 			}
 		}
