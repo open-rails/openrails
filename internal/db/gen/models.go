@@ -419,42 +419,33 @@ type BillingEventStore struct {
 	AttachedAt time.Time
 }
 
-// Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
+// Retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
 type BillingEventlogEvent struct {
-	Source      string
-	Scope       string
+	MerchantID  uuid.UUID
 	Position    int64
 	ID          string
-	Boundary    string
-	EventSource string
+	Source      string
 	EventType   string
 	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
-	SubjectID   string
+	SubjectID   *string
 	Data        []byte
-	MerchantID  *uuid.UUID
 	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
 	ErasedAt *time.Time
 }
 
-// Installed shared event-log schema versions.
-type BillingEventlogMigration struct {
-	Version int32
-}
-
-// Shared committed event positions and retention boundaries; merchant-owned state.
+// Each merchant's event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.
 type BillingEventlogStream struct {
-	Source        string
-	Scope         string
-	Epoch         string
+	MerchantID    uuid.UUID
+	Epoch         uuid.UUID
 	Position      int64
-	HeadID        string
+	HeadID        *string
 	PrunedThrough int64
-	PrunedID      string
-	RecordedAt    time.Time
-	MerchantID    *uuid.UUID
+	PrunedID      *string
+	// When its last fact was recorded; a later one is recorded no earlier.
+	RecordedAt *time.Time
 }
 
 // The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.

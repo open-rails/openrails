@@ -22,7 +22,6 @@ import (
 // Every OpenRails-owned table has an explicit decision. These are deployment/operations
 // data or unsupported opaque evidence, not additional archive row profiles.
 var excludedTables = map[string]string{
-	"eventlog_migrations":               "shared event-log schema version ledger",
 	"eventlog_events":                   "retained deployment facts; readers resynchronize at the destination",
 	"eventlog_streams":                  "deployment cursor identity; never import source cursors",
 	"customer_destructive_reservations": "rolling-day abuse reservations; never imported or reset by merchant restore",
@@ -75,9 +74,8 @@ var excludedTables = map[string]string{
 // Explicit exclusions cover only these reviewed columns. A later column is
 // unclassified even on a diagnostic table and must receive a new decision.
 var excludedColumns = map[string]string{
-	"eventlog_migrations":               "version",
-	"eventlog_events":                   "source scope position id boundary event_source event_type version occurred_at recorded_at subject_type subject_id data merchant_id erased_at",
-	"eventlog_streams":                  "source scope epoch position head_id pruned_through pruned_id recorded_at merchant_id",
+	"eventlog_events":                   "merchant_id position id source event_type version occurred_at recorded_at subject_type subject_id data erased_at",
+	"eventlog_streams":                  "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"customer_destructive_reservations": "merchant_id action_key customer_id kind reserved_at",
 	"destructive_actions":               "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
 	"destructive_holds":                 "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",

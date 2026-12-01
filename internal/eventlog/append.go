@@ -108,7 +108,7 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	}
 	for _, e := range events {
 		row, err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
-			MerchantID: e.MerchantID, ID: e.ID, EventSource: e.Source, EventType: e.Type, Version: 1,
+			MerchantID: e.MerchantID, ID: e.ID, Source: e.Source, EventType: e.Type, Version: 1,
 			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
 		})
 		if err != nil {

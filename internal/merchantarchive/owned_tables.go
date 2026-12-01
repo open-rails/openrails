@@ -5,7 +5,6 @@ package merchantarchive
 var ownedTables = []string{
 	"eventlog_events",
 	"eventlog_streams",
-	"eventlog_migrations",
 	"customer_destructive_reservations",
 	"book_identity",
 	"event_store",

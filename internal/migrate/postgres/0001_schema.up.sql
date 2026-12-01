@@ -4266,50 +4266,39 @@ CREATE UNIQUE INDEX host_outbox_payment_id_key ON billing.host_outbox (merchant_
 CREATE INDEX host_outbox_retention_idx ON billing.host_outbox (merchant_id, recorded_at, id);
 
 CREATE TABLE billing.eventlog_streams (
-    source text NOT NULL,
-    scope text NOT NULL,
-    epoch text NOT NULL DEFAULT gen_random_uuid()::text,
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
+    epoch uuid NOT NULL DEFAULT uuidv7(),
     position bigint NOT NULL DEFAULT 0,
-    head_id text NOT NULL DEFAULT '',
+    head_id text CHECK (head_id <> ''),
     pruned_through bigint NOT NULL DEFAULT 0,
-    pruned_id text NOT NULL DEFAULT '',
-    recorded_at timestamptz NOT NULL DEFAULT '-infinity',
-    merchant_id uuid GENERATED ALWAYS AS (CASE WHEN source = 'openrails' THEN scope::uuid ELSE NULL::uuid END) STORED REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    PRIMARY KEY (source, scope)
+    pruned_id text CHECK (pruned_id <> ''),
+    recorded_at timestamptz,
+    PRIMARY KEY (merchant_id)
 );
-COMMENT ON TABLE billing.eventlog_streams IS 'Shared committed event positions and retention boundaries; merchant-owned state.';
-
-CREATE UNIQUE INDEX eventlog_merchant_stream ON billing.eventlog_streams (merchant_id)
-    WHERE source = 'openrails';
+COMMENT ON TABLE billing.eventlog_streams IS 'Each merchant''s event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.';
+COMMENT ON COLUMN billing.eventlog_streams.recorded_at IS 'When its last fact was recorded; a later one is recorded no earlier.';
 
 CREATE TABLE billing.eventlog_events (
-    source text NOT NULL,
-    scope text NOT NULL,
+    merchant_id uuid NOT NULL REFERENCES billing.eventlog_streams (merchant_id) ON DELETE CASCADE,
     position bigint NOT NULL,
     id text NOT NULL,
-    boundary text NOT NULL,
-    event_source text NOT NULL,
+    source text NOT NULL CHECK (source IN ('host', 'notification')),
     event_type text NOT NULL,
     version integer NOT NULL,
     occurred_at timestamptz NOT NULL,
     recorded_at timestamptz NOT NULL,
     subject_type text NOT NULL,
-    subject_id text NOT NULL,
+    subject_id text CHECK (subject_id <> ''),
     data jsonb NOT NULL,
-    merchant_id uuid GENERATED ALWAYS AS (CASE WHEN source = 'openrails' THEN scope::uuid ELSE NULL::uuid END) STORED,
     erased_at timestamptz,
-    PRIMARY KEY (source, scope, "position"),
-    CONSTRAINT eventlog_events_source_scope_id_key UNIQUE (source, scope, id),
-    CONSTRAINT eventlog_events_source_scope_fkey FOREIGN KEY (source, scope) REFERENCES billing.eventlog_streams (source, scope) ON DELETE CASCADE
+    PRIMARY KEY (merchant_id, "position"),
+    CONSTRAINT eventlog_events_id_key UNIQUE (merchant_id, id),
+    CONSTRAINT eventlog_events_erased_check CHECK ((subject_id IS NULL) = (erased_at IS NOT NULL))
 );
-COMMENT ON TABLE billing.eventlog_events IS 'Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.';
+COMMENT ON TABLE billing.eventlog_events IS 'Retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.';
 COMMENT ON COLUMN billing.eventlog_events.erased_at IS 'When the customer''s erasure cleared the fact''s subject and data; its position and id stay for cursors and deduplication, and no read lists it.';
 
-CREATE INDEX eventlog_events_source_scope_event_type_position_idx ON billing.eventlog_events (source, scope, event_type, "position");
-CREATE INDEX eventlog_events_source_scope_recorded_at_position_idx ON billing.eventlog_events (source, scope, recorded_at, "position");
-CREATE INDEX eventlog_expired_merchants ON billing.eventlog_events (recorded_at, merchant_id, "position")
-    WHERE source = 'openrails';
-CREATE INDEX eventlog_merchant_position ON billing.eventlog_events (merchant_id, "position");
+CREATE INDEX eventlog_expired_merchants ON billing.eventlog_events (recorded_at, merchant_id, "position");
 CREATE INDEX eventlog_merchant_retention ON billing.eventlog_events (merchant_id, recorded_at, "position");
 CREATE INDEX eventlog_merchant_type_position ON billing.eventlog_events (merchant_id, event_type, "position");
 CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events (merchant_id, subject_id, event_type);
@@ -4318,8 +4307,8 @@ CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events (merchant_id, 
 CREATE FUNCTION billing.eventlog_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'pg_temp' AS $$
 BEGIN
-    IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id = '' AND NEW.data = '{}'::jsonb
-       AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data', 'merchant_id'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data', 'merchant_id'] THEN
+    IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id IS NULL AND NEW.data = '{}'::jsonb
+       AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data'] THEN
         RETURN NEW;
     END IF;
     RAISE EXCEPTION 'retained event facts are immutable';
@@ -4327,14 +4316,6 @@ END $$;
 
 CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
     FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable();
-
-CREATE TABLE billing.eventlog_migrations (
-    version integer NOT NULL,
-    PRIMARY KEY (version)
-);
-COMMENT ON TABLE billing.eventlog_migrations IS 'Installed shared event-log schema versions.';
-
-INSERT INTO billing.eventlog_migrations (version) VALUES (1), (2);
 
 -- ---------------------------------------------------------------------------
 -- Reconciliation
