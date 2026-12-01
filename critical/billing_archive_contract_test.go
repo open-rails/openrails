@@ -153,7 +153,7 @@ func TestBillingArchive(t *testing.T) {
 		importedHistory := func(w *world) string {
 			t.Helper()
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND customer_id=$2 AND product_id=$3",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+" g WHERE merchant_id=$1 AND customer_id=$2 AND product_id=$3",
 				source.alpha.MerchantID().UUID(), customer.UUID(), product.ID.UUID()).Scan(&state))
 			return state
 		}
@@ -184,7 +184,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NotEmpty(t, receipt.Digest)
 		require.Positive(t, receipt.Rows)
 		require.False(t, receipt.AlreadyImported)
-		require.Equal(t, importedHistory(source), importedHistory(targetWorld), "imported roots, replacements and terminations restore with immediate foreign keys")
+		require.Equal(t, importedHistory(source), importedHistory(targetWorld), "an imported grant's window, its end corrected, restores exactly")
 		access, err := target.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["archive:comp"])
