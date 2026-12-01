@@ -256,6 +256,21 @@ func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []in
 	return out
 }
 
+// awaitActive waits for the read of NMI an adoption queues: it dates the
+// customer's adopted subscription and records its charge.
+func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		subs := tw.subscriptions(t, customer)
+		for _, s := range subs {
+			if s.Status != billing.SubscriptionActive {
+				return false
+			}
+		}
+		return len(subs) > 0
+	}, time.Minute, 100*time.Millisecond, "the adoption's read of NMI settles it")
+}
+
 func openPark(t *testing.T, parks []billing.ParkedSubscription, ref string) billing.ParkedSubscription {
 	t.Helper()
 	for _, p := range parks {
@@ -586,6 +601,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_adopt", "recurring.subscription.add", map[string]any{"subscription_id": adopted})
 		nmiNotice(t, tw.server.URL, "evt_adopt_sale", "transaction.sale.success", map[string]any{"transaction_id": "t1", "subscription": map[string]any{"subscription_id": adopted}})
 		completedOnce(t, tw.fleet, kindConverge)
+		awaitActive(t, tw, customerOf(tw.alice))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, gold.ID, *subs[0].PriceID)
@@ -715,6 +731,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, second.URL, "evt_shared_update", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1, "one subscription")
+		awaitActive(t, tw, customerOf(tw.alice))
 		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "one payment")
@@ -891,6 +908,7 @@ func TestProviderTrailing(t *testing.T) {
 		sub := tw.nmiSchedule(t, vault, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_adopt", "recurring.subscription.add", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
+		awaitActive(t, tw, customerOf(tw.alice))
 		held := subscriptionOf(t, tw.importWorld, customerOf(tw.alice), sub)
 		armDestructive(t, tw.authorityWorld, true)
 
