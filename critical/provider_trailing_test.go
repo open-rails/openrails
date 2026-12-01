@@ -220,7 +220,7 @@ func (tw *trailWorld) ownVault(t *testing.T, customer billing.CustomerID, vault 
 	t.Helper()
 	_, err := tw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: tw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
 		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", PSP: billing.PSPRef{Key: "nmi"}, RailCustomerRef: vault, RailMethodRef: tw.nmi.Vault(vault).BillingID}}})
+		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + vault, Customer: customer, Rail: "nmi", PSP: billing.PSPRef{Key: "nmi"}, RailCustomerRef: vault, RailMethodRef: tw.nmi.Vault(vault).BillingID}}})
 	require.NoError(t, err)
 }
 

@@ -150,7 +150,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		// billed otherwise: one finding for the cause, counting both; an ended
 		// one's history and Bea's agreeing terms raise none.
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND subject_key LIKE 'price:%:12000000:USD:168H'"+
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
 	})
 	t.Run("OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones", func(t *testing.T) {
@@ -268,9 +268,10 @@ func TestPSPHistoryRead(t *testing.T) {
 			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND status = 'succeeded'",
 				before.TransactionID, m.customer.UUID()) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the sale no subscription spans is its customer's payment, $4.00 exactly")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.history.unplaced' AND subject_key = $2", "transaction:"+before.TransactionID))
+		// One finding of the cause on the PSP; each charge is a record of it.
+		require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
 		require.Eventually(t, func() bool {
-			return c.count(t, "reconciliation_findings", "finding_type = 'life.history.unplaced' AND subject_key = $2", "transaction:"+foreign.TransactionID) == 1
+			return c.count(t, "finding_subjects", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
 		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds is a finding")
 		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")

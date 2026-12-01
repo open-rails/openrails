@@ -168,7 +168,7 @@ func TestDunningSchedule(t *testing.T) {
 				}
 				ended := subscriptionState(t, a, sub.ID, "canceled")
 				if route == "armed" {
-					require.Equal(t, "expired", *ended.CancelType)
+					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 				}
 				held("fixed")
 				access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})

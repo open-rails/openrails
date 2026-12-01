@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -740,12 +739,13 @@ func TestImportBook(t *testing.T) {
 	t.Run("OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access", func(t *testing.T) {
 		c := newClaimWorld(t)
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
-		// A lifetime product: its access has no end.
+		// A product of its own: a window derived from a start alone would
+		// grant it.
 		c.p.core.AddPlan(nmimock.Plan{ID: "forever", Name: "Forever", Amount: "10.00", Days: 7})
 		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-forever", DisplayName: "NMI forever", Entitlements: []string{"nmi:forever"}})
 		require.NoError(t, err)
 		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-forever", PSP: "nmi", PlanID: "forever",
-			Currency: "USD", AccessDurationHours: catalog.Null[int]()})
+			Currency: "USD"})
 		require.NoError(t, err)
 		member := func(start, next time.Time) claimed {
 			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})

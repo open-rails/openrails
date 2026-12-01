@@ -44,7 +44,7 @@ func TestDunningPage(t *testing.T) {
 			map[string]any{"reason": "audited backlog", "stop_dunning": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
-		require.Equal(t, "expired", *ended.CancelType, "a stopped case ends as a failed payment")
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType, "a stopped case ends as a failed payment")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access ends now")
 		require.Empty(t, n.p.charges(), "nothing more is charged")
 		require.True(t, n.p.core.ScheduleLive(n.schedule), "disarmed, NMI's schedule stop waits")
@@ -52,9 +52,7 @@ func TestDunningPage(t *testing.T) {
 
 	t.Run("OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs", func(t *testing.T) {
 		t.Run("planned", func(t *testing.T) {
-			n := newResumedEnds(t)
-			_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
-			require.NoError(t, err)
+			n := newResumedEnds(t, resumedBudget(1))
 			n.pause(t, 4, "202")
 			perDay, cases := dunningPlan(t, n)
 			require.Equal(t, 1, perDay)

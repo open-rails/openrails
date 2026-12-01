@@ -27,7 +27,8 @@ func TestPlanVariants(t *testing.T) {
 // merchant's plan and holds it. A FlexForm at $15 is a second plan.
 func providerVariants(t *testing.T) {
 	day := 24 * time.Hour
-	a := ccbillWebhookWorld(t)
+	// Full writes: a merchant takes new payments only under them.
+	a := ccbillWebhookWorld(t, fullWrites)
 	flex := ccbillMemberPrice(t, a.alpha)
 	read, err := a.alpha.GetPrice(t.Context(), flex)
 	require.NoError(t, err)

@@ -17,13 +17,22 @@ import (
 
 // newResumedEnds is newNMIEnds on a clock far enough back that a pause of
 // months still ends in the past: PostgreSQL refuses a payment dated ahead.
-func newResumedEnds(t *testing.T) *nmiEnds {
+func newResumedEnds(t *testing.T, configure ...func(*world)) *nmiEnds {
 	t.Helper()
-	a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) })
+	a, p := newNMIWorld(t, append([]func(*world){func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) }}, configure...)...)
 	sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 	armDestructive(t, a, true)
 	schedule := *sub.RailSubscriptionID
 	return &nmiEnds{a: a, p: p, sub: sub, schedule: schedule, vault: p.core.Schedule(schedule).Vault, due: *sub.CurrentPeriodEndsAt}
+}
+
+// resumedBudget declares alpha's resumed dunning attempts a day.
+func resumedBudget(perDay int) func(*world) {
+	return func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.ResumedAttemptsPerDay = &perDay
+		setCfgMerchant(&w.cfg, "alpha", m)
+	}
 }
 
 // pause is OpenRails collecting nothing from the schedule's renewal on, for
@@ -103,7 +112,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Equal(t, 3, n.intents(t, "manual_rebill", ""), "the first own attempt and the schedule's two retries")
 		require.Len(t, n.p.charges(), 3)
 		require.False(t, ended.EndedAt.Before(first.Add(48*time.Hour)), "the case's window ran from the first own attempt")
-		require.Equal(t, "expired", *ended.CancelType)
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "the failed case stops NMI's schedule")
 	})
 
@@ -118,7 +127,7 @@ func TestResumedCollection(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
-		require.Equal(t, "expired", *ended.CancelType)
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, 1, n.intents(t, "manual_rebill", ""), "a stolen card is never tried again")
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""))
 	})
@@ -151,7 +160,7 @@ func TestResumedCollection(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.Empty(t, n.p.charges(), "a charge so long after the last is never made")
-		require.Equal(t, "expired", *ended.CancelType)
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, "unpaid_past_resume_cutoff", *ended.CancelFeedback)
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "NMI's schedule is stopped")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
@@ -159,10 +168,8 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
-		n := newResumedEnds(t)
+		n := newResumedEnds(t, resumedBudget(1))
 		start := n.a.clock.Now() // UTC midnight
-		_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
-		require.NoError(t, err)
 		n.a.clock.Advance(5 * 24 * time.Hour)
 		bob, bobVault := n.importBob(t) // paid five days after alice
 		n.card("202")
