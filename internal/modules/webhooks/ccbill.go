@@ -1544,6 +1544,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 	if err != nil {
 		if holdErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{Provider: string(models.RailCCBill),
 			Operation: "provider_bill_unresolved", TransactionID: transactionID, Err: err,
+			Action:   fmt.Sprintf("CCBill renewal %s on subscription %s could not be booked: %v. CCBill redelivers the notice, and `openrails provider-refresh --merchant NAME` reads the rebill again; either books it once the cause is fixed. If this finding stays open, escalate it to engineering.", transactionID, railSubID, err),
 			Metadata: map[string]any{"rail_subscription_id": railSubID, "next_renewal_date": data.NextRenewalDate}}); holdErr != nil {
 			return holdErr
 		}
@@ -1555,6 +1556,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 	s.Log.WarnContext(ctx, "CCBill RenewalSuccess on a canceled subscription; charge recorded for refund review", logx.Err(blocked), "rail_subscription_id", railSubID, "transaction_id", transactionID)
 	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 		Provider: string(models.RailCCBill), Operation: "terminal_blocked_renewal_success", TransactionID: transactionID,
+		Action:     fmt.Sprintf("CCBill charged canceled membership %s again (transaction %s); the cancel stands and the charge grants nothing. OpenRails cannot refund at CCBill: refund the charge in CCBill's admin, then dismiss its refund proposal with `openrails proposals dismiss --merchant NAME <id> --notes TEXT` (find it with `openrails proposals list --merchant NAME --kind refund_charge_after_cancel`).", billing.SubscriptionID(sub.ID), transactionID),
 		CustomerID: sub.CustomerID.String(), SubscriptionID: &sub.ID, Err: blocked,
 		Metadata: map[string]any{"rail_subscription_id": railSubID, "amount_cents": billedAmountCents, "currency": currencyValue, "event_type": string(s.Data.EventType)},
 	}); err != nil {
