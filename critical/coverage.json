@@ -5015,7 +5015,7 @@
     {
       "id": "OR-J15-S87",
       "journey": "J15",
-      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's pace: at most two in flight and about three a second, shared through Redis, and both finish"
+      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's bulk pace: at most four in flight and ten a second, shared through Redis, and both finish"
     },
     {
       "id": "OR-J15-S88",
