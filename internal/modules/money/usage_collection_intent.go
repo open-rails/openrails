@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -557,6 +558,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: optionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)
+		}
+		if err := paymentlog.Inserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
+			return err
 		}
 		if err := NewMoneyService(h.DB, h.Clock).fundChange(ctx, q, intent.MerchantID, change, p.PaymentID); err != nil {
 			return err

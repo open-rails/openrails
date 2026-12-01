@@ -1493,7 +1493,7 @@ func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRef
 	return err
 }
 
-const snapshotPaymentCards = `-- name: SnapshotPaymentCards :exec
+const snapshotPaymentCards = `-- name: SnapshotPaymentCards :many
 UPDATE billing.payments
 SET card_brand = $1::text,
     card_last4 = $2::text
@@ -1508,6 +1508,7 @@ WHERE merchant_id = $3::uuid AND psp_id = $4::uuid
         AND charge.deleted_at IS NULL))
   AND card_last4 IS NULL
   AND deleted_at IS NULL
+RETURNING id, old.card_brand AS old_card_brand
 `
 
 type SnapshotPaymentCardsParams struct {
@@ -1518,15 +1519,35 @@ type SnapshotPaymentCardsParams struct {
 	TransactionIds []string
 }
 
+type SnapshotPaymentCardsRow struct {
+	ID           uuid.UUID
+	OldCardBrand *string
+}
+
 // Fill a card snapshot onto Stripe payments, and the refunds of them, that
-// still lack one.
-func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) error {
-	_, err := q.db.Exec(ctx, snapshotPaymentCards,
+// still lack one; each row filled, with the brand it had.
+func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentCardsParams) ([]SnapshotPaymentCardsRow, error) {
+	rows, err := q.db.Query(ctx, snapshotPaymentCards,
 		arg.CardBrand,
 		arg.CardLast4,
 		arg.MerchantID,
 		arg.PspID,
 		arg.TransactionIds,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SnapshotPaymentCardsRow
+	for rows.Next() {
+		var i SnapshotPaymentCardsRow
+		if err := rows.Scan(&i.ID, &i.OldCardBrand); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

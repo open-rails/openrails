@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -448,10 +449,13 @@ func (p *derivePass) lockedBoundWindow(ctx context.Context, scope Scope, custome
 		if err := grants.New(q, scope.Merchant.UUID()).LockCustomer(ctx, customer); err != nil {
 			return err
 		}
-		_, err := q.BoundProductAccessToGrant(ctx, gen.BoundProductAccessToGrantParams{
+		bounded, err := q.BoundProductAccessToGrant(ctx, gen.BoundProductAccessToGrantParams{
 			MerchantID: scope.Merchant.UUID(), ID: access, Now: p.e.Now(),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, q, scope.Merchant.UUID(), bounded)
 	})
 }
 

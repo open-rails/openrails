@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -396,14 +397,19 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err := q.SoftDeleteFutureProductAccessBySubscription(ctx, gen.SoftDeleteFutureProductAccessBySubscriptionParams{
-			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
-		}); err != nil {
-			return err
-		}
-		return q.EndActiveProductAccessBySubscription(ctx, gen.EndActiveProductAccessBySubscriptionParams{
+		removed, err := q.SoftDeleteFutureProductAccessBySubscription(ctx, gen.SoftDeleteFutureProductAccessBySubscriptionParams{
 			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
 		})
+		if err != nil {
+			return err
+		}
+		ended, err := q.EndActiveProductAccessBySubscription(ctx, gen.EndActiveProductAccessBySubscriptionParams{
+			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
+		})
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, q, mid.UUID(), append(removed, ended...))
 	})
 }
 
@@ -427,14 +433,19 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
+		removed, err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
 			MerchantID: mid.UUID(), PaymentID: paymentID, Now: now, EndsAt: now,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		return q.RevokeActiveProductAccessByPayment(ctx, gen.RevokeActiveProductAccessByPaymentParams{
+		revoked, err := q.RevokeActiveProductAccessByPayment(ctx, gen.RevokeActiveProductAccessByPaymentParams{
 			MerchantID: mid.UUID(), PaymentID: paymentID, EndsAt: now, Now: now, RevokeReason: string(reason),
 		})
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, q, mid.UUID(), append(removed, revoked...))
 	})
 }
 
@@ -547,14 +558,17 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		if p.SourceType != nil && row.SourceType != string(*p.SourceType) || p.SourceID != nil && row.SourceID != *p.SourceID {
 			return nil
 		}
-		if row.StartsAt.After(now) {
-			return q.SoftDeleteProductAccessByID(ctx, gen.SoftDeleteProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now})
+		var changed []uuid.UUID
+		switch {
+		case row.StartsAt.After(now):
+			changed, err = q.SoftDeleteProductAccessByID(ctx, gen.SoftDeleteProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now})
+		case row.EndsAt == nil || row.EndsAt.After(now):
+			changed, err = q.RevokeProductAccessByID(ctx, gen.RevokeProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now, RevokeReason: string(p.Reason)})
 		}
-		if row.EndsAt == nil || row.EndsAt.After(now) {
-			_, err := q.RevokeProductAccessByID(ctx, gen.RevokeProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now, RevokeReason: string(p.Reason)})
+		if err != nil {
 			return err
 		}
-		return nil
+		return books.SyncAccessEnds(ctx, q, mid.UUID(), changed)
 	}
 	if err := LockAccessTimeline(ctx, tx, p.UserID, p.ProductID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -571,16 +585,21 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		v := string(*p.SourceType)
 		st = &v
 	}
-	if err := q.RevokeActiveProductTimeline(ctx, gen.RevokeActiveProductTimelineParams{
+	revoked, err := q.RevokeActiveProductTimeline(ctx, gen.RevokeActiveProductTimelineParams{
 		MerchantID: mid.UUID(), CustomerID: customer, ProductID: p.ProductID, Now: now,
 		RevokeReason: string(p.Reason), SourceType: st, SourceID: p.SourceID,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	return q.SoftDeleteFutureProductTimeline(ctx, gen.SoftDeleteFutureProductTimelineParams{
+	removed, err := q.SoftDeleteFutureProductTimeline(ctx, gen.SoftDeleteFutureProductTimelineParams{
 		MerchantID: mid.UUID(), CustomerID: customer, ProductID: p.ProductID, Now: now,
 		SourceType: st, SourceID: p.SourceID,
 	})
+	if err != nil {
+		return err
+	}
+	return books.SyncAccessEnds(ctx, q, mid.UUID(), append(revoked, removed...))
 }
 
 // RevokeGrantedAccess revokes one window, as of asOf (nil: now). A free
@@ -622,7 +641,11 @@ func (s *EntitlementService) RevokeGrantedAccess(ctx context.Context, access *mo
 		}
 		if asOf != nil {
 			// The window ends when the revocation takes effect, not now.
-			if _, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: *asOf, RevokeReason: "grant_revoked"}); err != nil {
+			revoked, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: *asOf, RevokeReason: "grant_revoked"})
+			if err != nil {
+				return err
+			}
+			if err := books.SyncAccessEnds(ctx, q, mid.UUID(), revoked); err != nil {
 				return err
 			}
 		}

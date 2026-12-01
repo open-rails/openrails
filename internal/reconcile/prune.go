@@ -16,6 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -284,6 +286,9 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e != nil {
 				return e
 			}
+			if e := books.SyncAccessEnds(ctx, tq, mid, ent); e != nil {
+				return e
+			}
 			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID})
 			}); e != nil {
@@ -293,7 +298,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return e
 			}
 			res.InvoiceAttempts += int(cs)
-			res.ProductAccess += int(ent)
+			res.ProductAccess += len(ent)
 			return nil
 		}); err != nil {
 			return res, finishRunFailed(ctx, q, mid, runID, res, fmt.Errorf("prune excess subscription %s: %w", subID, err))
@@ -303,6 +308,9 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		payment, e := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: payID})
 		if e == nil {
 			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now, RunID: runID})
+		}
+		if e == nil {
+			e = paymentlog.ChangedFrom(ctx, q, mid, payID, func(p *gen.BillingPayment) { *p = payment })
 		}
 		if e == nil {
 			e = prunedBookedPayment(ctx, q, payment, runID)
@@ -441,14 +449,26 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 			return fmt.Errorf("restore subscriptions: %w", e)
 		}
 		res.Subscriptions = int64(len(restored))
-		if res.Payments, e = tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID}); e != nil {
+		payments, e := tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID})
+		if e != nil {
 			return fmt.Errorf("restore payments: %w", e)
+		}
+		res.Payments = int64(len(payments))
+		for _, r := range payments {
+			if e := paymentlog.ChangedFrom(ctx, tq, mid, r.ID, func(p *gen.BillingPayment) { p.DeletedAt, p.DestructiveRunID = r.OldDeletedAt, &runID }); e != nil {
+				return fmt.Errorf("restore payment %s: %w", r.ID, e)
+			}
 		}
 		if res.InvoiceAttempts, e = tq.RestoreInvoiceAttemptsByDestructiveRun(ctx, gen.RestoreInvoiceAttemptsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
 			return fmt.Errorf("restore invoice attempts: %w", e)
 		}
-		if res.ProductAccess, e = tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
+		access, e := tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now})
+		if e != nil {
 			return fmt.Errorf("restore entitlements: %w", e)
+		}
+		res.ProductAccess = int64(len(access))
+		if e := books.SyncAccessEnds(ctx, tq, mid, access); e != nil {
+			return e
 		}
 		if _, e = tq.MarkDestructiveRunReversed(ctx, gen.MarkDestructiveRunReversedParams{MerchantID: mid, ID: runID, Now: now, ReversedBy: actor}); e != nil {
 			return fmt.Errorf("mark run reversed: %w", e)

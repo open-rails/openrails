@@ -244,3 +244,41 @@ UPDATE billing.reconciliation_findings
    AND cause_key = sqlc.arg(run_id)::text
    AND status IN ('reconcile_required', 'requires_review')
 RETURNING id;
+
+-- name: SyncSubscriptionScheduleEnds :exec
+-- A subscription's schedules follow its end (books.SyncSubscriptionEnds): one
+-- ended later or not at all is reopened, due at its old end; one it ends
+-- before its service's end ends there, due then.
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+        THEN CASE WHEN sqlc.narg(ended)::timestamptz < s.service_ends_at THEN GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at) END
+        ELSE GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND (s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND sqlc.narg(ended)::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR sqlc.narg(ended)::timestamptz < s.ended_at));
+
+-- name: SyncAccessScheduleEnds :exec
+-- SyncSubscriptionScheduleEnds for a product access's schedules.
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+        THEN CASE WHEN sqlc.narg(ended)::timestamptz < s.service_ends_at THEN GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at) END
+        ELSE GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST(sqlc.narg(ended)::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.product_access_id = sqlc.arg(product_access_id)::uuid
+  AND (s.ended_at IS NOT NULL AND (sqlc.narg(ended)::timestamptz IS NULL OR sqlc.narg(ended)::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND sqlc.narg(ended)::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR sqlc.narg(ended)::timestamptz < s.ended_at));
+
+-- name: ListProductAccessEnds :many
+-- Access windows' ends, deleted ones included: what their schedules follow.
+SELECT id, revoked_at, deleted_at, ends_at FROM billing.product_access
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id;

@@ -47,7 +47,6 @@ var ownedTables = []string{
 	"leases",
 	"ledger_accounts",
 	"ledger_daily",
-	"ledger_rollup_pending",
 	"ledger_transfers",
 	"ledger_type_totals",
 	"ledger_units",

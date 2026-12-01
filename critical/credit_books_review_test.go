@@ -197,13 +197,9 @@ func restoresCreditBooks(t *testing.T) {
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+lots+" DISABLE TRIGGER credit_grants_require_books")
-	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), "INSERT INTO "+lots+" (merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, starts_at)"+
 		" SELECT merchant_id, $3, customer_id, account_id, unit, 2000000, 'purchase', 2000000, 'USD', 'pack_purchase', 'before-the-books', invoker, starts_at FROM "+lots+" WHERE merchant_id = $1 AND id = $2",
 		w.alpha.MerchantID().UUID(), reinstated.UUID(), before)
-	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+lots+" ENABLE TRIGGER credit_grants_require_books")
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {

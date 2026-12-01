@@ -60,17 +60,16 @@ var excludedTables = map[string]string{
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
 	"price_keys":                    "derived: the prices and price_psp_bindings triggers rebuild it as the prices are restored",
-	"network_activity_daily":        "derived: the payments, disputes and fraud_reports triggers rebuild it as they are restored",
-	"customer_paid_totals":          "derived: the payments trigger rebuilds it as they are restored",
+	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
+	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
 	"balance_watches":               "derived: when a watched balance is next looked at; restore watches every prepaid balance and running charge again",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
 	"provider_listed_rebills":       "provider observations: the rebills a CCBill read listed; the destination reads again",
 	"parked_provider_subscriptions": "converge working state: the next provider event parks again",
-	"ledger_type_totals":            "derived: the transfers rebuild it as they are restored, and the restore check proves it",
-	"ledger_daily":                  "derived: the transfers rebuild it as they are restored, and the restore check proves it",
-	"ledger_rollup_pending":         "transaction scratch, empty at commit",
+	"ledger_type_totals":            "derived: rebuilt from the transfers restored (books.RebuildRollups), and the restore check proves it",
+	"ledger_daily":                  "derived: rebuilt from the transfers restored (books.RebuildRollups), and the restore check proves it",
 }
 
 // Explicit exclusions cover only these reviewed columns. A later column is
@@ -124,7 +123,6 @@ var excludedColumns = map[string]string{
 	"balance_watches":         "merchant_id customer_id currency next_check_at depletes_at low_notified_at depleted_at updated_at funded_at",
 	"ledger_type_totals":      "merchant_id book currency account_type psp_id bank_account_id credits_posted debits_posted",
 	"ledger_daily":            "merchant_id book currency account_type bucket_at transfer_type psp_id bank_account_id product_id credits debits",
-	"ledger_rollup_pending":   "merchant_id transfer_id",
 	"provider_listed_rebills": "merchant_id psp_id transaction_key subscription_key amount listed_at",
 }
 

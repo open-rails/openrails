@@ -557,6 +557,50 @@ func (q *Queries) ListOverappliedPayments(ctx context.Context, merchantID uuid.U
 	return items, nil
 }
 
+const listProductAccessEnds = `-- name: ListProductAccessEnds :many
+SELECT id, revoked_at, deleted_at, ends_at FROM billing.product_access
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+ORDER BY id
+`
+
+type ListProductAccessEndsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+type ListProductAccessEndsRow struct {
+	ID        uuid.UUID
+	RevokedAt *time.Time
+	DeletedAt *time.Time
+	EndsAt    *time.Time
+}
+
+// Access windows' ends, deleted ones included: what their schedules follow.
+func (q *Queries) ListProductAccessEnds(ctx context.Context, arg ListProductAccessEndsParams) ([]ListProductAccessEndsRow, error) {
+	rows, err := q.db.Query(ctx, listProductAccessEnds, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProductAccessEndsRow
+	for rows.Next() {
+		var i ListProductAccessEndsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RevokedAt,
+			&i.DeletedAt,
+			&i.EndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScheduleLotMoney = `-- name: ListScheduleLotMoney :many
 SELECT t.revenue_schedule_id::uuid AS revenue_schedule_id, sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
@@ -932,4 +976,60 @@ func (q *Queries) SubscriptionHasLiveSchedules(ctx context.Context, arg Subscrip
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const syncAccessScheduleEnds = `-- name: SyncAccessScheduleEnds :exec
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN CASE WHEN $1::timestamptz < s.service_ends_at THEN GREATEST($1::timestamptz, s.service_starts_at) END
+        ELSE GREATEST($1::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST($1::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = $2::uuid AND s.product_access_id = $3::uuid
+  AND (s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND $1::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR $1::timestamptz < s.ended_at))
+`
+
+type SyncAccessScheduleEndsParams struct {
+	Ended           *time.Time
+	MerchantID      uuid.UUID
+	ProductAccessID uuid.UUID
+}
+
+// SyncSubscriptionScheduleEnds for a product access's schedules.
+func (q *Queries) SyncAccessScheduleEnds(ctx context.Context, arg SyncAccessScheduleEndsParams) error {
+	_, err := q.db.Exec(ctx, syncAccessScheduleEnds, arg.Ended, arg.MerchantID, arg.ProductAccessID)
+	return err
+}
+
+const syncSubscriptionScheduleEnds = `-- name: SyncSubscriptionScheduleEnds :exec
+UPDATE billing.revenue_schedules s
+SET ended_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN CASE WHEN $1::timestamptz < s.service_ends_at THEN GREATEST($1::timestamptz, s.service_starts_at) END
+        ELSE GREATEST($1::timestamptz, s.service_starts_at) END,
+    next_recognition_at = CASE WHEN s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+        THEN LEAST(s.next_recognition_at, s.ended_at)
+        ELSE LEAST(s.next_recognition_at, GREATEST($1::timestamptz, s.service_starts_at)) END,
+    updated_at = now()
+WHERE s.merchant_id = $2::uuid AND s.subscription_id = $3::uuid
+  AND (s.ended_at IS NOT NULL AND ($1::timestamptz IS NULL OR $1::timestamptz > s.ended_at)
+    OR s.next_recognition_at IS NOT NULL AND $1::timestamptz < s.service_ends_at
+       AND (s.ended_at IS NULL OR $1::timestamptz < s.ended_at))
+`
+
+type SyncSubscriptionScheduleEndsParams struct {
+	Ended          *time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A subscription's schedules follow its end (books.SyncSubscriptionEnds): one
+// ended later or not at all is reopened, due at its old end; one it ends
+// before its service's end ends there, due then.
+func (q *Queries) SyncSubscriptionScheduleEnds(ctx context.Context, arg SyncSubscriptionScheduleEndsParams) error {
+	_, err := q.db.Exec(ctx, syncSubscriptionScheduleEnds, arg.Ended, arg.MerchantID, arg.SubscriptionID)
+	return err
 }

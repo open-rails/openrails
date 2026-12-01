@@ -82,7 +82,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND deleted_at IS NULL;
 
--- name: PruneSoftDeleteAccessBySubscription :execrows
+-- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = sqlc.arg(now)::timestamptz,
     destructive_run_id = sqlc.arg(run_id)::uuid,
@@ -90,7 +90,8 @@ SET deleted_at = sqlc.arg(now)::timestamptz,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND source_type IN ('subscription', 'grace')
   AND source_id = sqlc.arg(subscription_id)::uuid::text
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+RETURNING id;
 
 -- name: PruneSoftDeleteSubscriptionByID :many
 UPDATE billing.subscriptions
@@ -128,20 +129,23 @@ SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND destructive_run_id = sqlc.arg(run_id)::uuid
 RETURNING *;
 
--- name: RestorePaymentsByDestructiveRun :execrows
+-- name: RestorePaymentsByDestructiveRun :many
+-- Each payment restored, with when it had been deleted.
 UPDATE billing.payments
 SET deleted_at = NULL, destructive_run_id = NULL
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
+RETURNING id, old.deleted_at AS old_deleted_at;
 
 -- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
 UPDATE billing.invoice_attempts
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
 
--- name: RestoreAccessByDestructiveRun :execrows
+-- name: RestoreAccessByDestructiveRun :many
 UPDATE billing.product_access
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
+RETURNING id;
 
 -- Destructive runs (maintenance_runs kinds prune, approval,
 -- merchant_purge). A run is opened before anything is written, so a crash

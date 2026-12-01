@@ -4398,6 +4398,16 @@
       "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
     },
     {
+      "id": "OR-J40-S64",
+      "journey": "J40",
+      "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
+    },
+    {
+      "id": "OR-J40-S65",
+      "journey": "J40",
+      "name": "Rollups are kept at commit: a posting in a savepoint rolled back leaves no rollup and one released keeps its own; a posting in a host's transaction writes its rollups as it posts and ledger-audit is clean"
+    },
+    {
       "id": "OR-J40-S63",
       "journey": "J40",
       "name": "Recording a payment reads its and its reversals' general-ledger legs without a scan of the merchant's legs per leg: among 400 imported payments the read touches fewer buffers than there are payments, under a custom or a generic plan, before the tables are analyzed"
@@ -5236,6 +5246,11 @@
       "id": "OR-J61-S10",
       "journey": "J61",
       "name": "Provider imports count each PSP's catch-up from what imports landed and its daily read's mark, and Read now reads the subscriptions or customers a person names, or a window, refusing what names nothing"
+    },
+    {
+      "id": "OR-J61-S11",
+      "journey": "J61",
+      "name": "An imported live subscription keeps its member's access from landing until a read of its provider decides it: a live row, one named by a charge included, holds one open window before any read and an ended one none; the same book again opens no second window; a book's end of an unread row ends it; a read that ends the subscription ends its access, one that cannot tell keeps it, and one that finds a paid period supersedes the window with that period and its renewal grace, with no gap"
     },
     {
       "id": "OR-J04-S99",

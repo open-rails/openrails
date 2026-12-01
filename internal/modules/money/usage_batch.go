@@ -50,13 +50,17 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 
 // capacities reads the customers' balances, pending usage and accrual.
 func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, error) {
-	rows, err := q.ListViewCapacities(ctx, gen.ListViewCapacitiesParams{MerchantID: merchantID, Currency: currency, AsOf: s.now(), CustomerIds: customers})
+	rows, err := q.ListViewCapacities(ctx, gen.ListViewCapacitiesParams{MerchantID: merchantID, Currency: currency, CustomerIds: customers})
+	if err != nil {
+		return nil, err
+	}
+	accrued, err := ledger.Accrued(ctx, q, merchantID, currency, customers, s.now())
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[uuid.UUID]AdmissionCapacity, len(rows))
 	for _, r := range rows {
-		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Pending: r.Pending, Accrued: r.Accrued, BillingMode: r.BillingMode,
+		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Pending: r.Pending, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
 			CreditLimit: r.CreditLimitAmount, OutstandingOwed: r.OutstandingOwed}
 	}
 	return out, nil

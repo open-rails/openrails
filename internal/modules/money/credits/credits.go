@@ -144,6 +144,11 @@ func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 	if err := l.Materialize(ctx, lot.ID); err != nil {
 		return lot, err
 	}
+	if lot.PaidAmount != nil {
+		if err := books.RequireBooked(ctx, l.q, l.merchant, lot.ID); err != nil {
+			return lot, err
+		}
+	}
 	return l.Get(ctx, lot.ID)
 }
 
@@ -215,7 +220,7 @@ func (l *Lots) deferPrice(ctx context.Context, lot gen.BillingCreditGrant) error
 
 // Fund defers a bought lot's price from the payment recorded after it: the
 // change a charge paid beyond its invoice. The commit refuses a bought lot left
-// undeferred.
+// undeferred (books.RequireBooked).
 func (l *Lots) Fund(ctx context.Context, id uuid.UUID, payment gen.BillingPayment) error {
 	lot, err := l.Get(ctx, id)
 	if err != nil {
@@ -307,8 +312,13 @@ func (l *Lots) Reinstate(ctx context.Context, id uuid.UUID, reason, actor, key s
 	return l.Get(ctx, id)
 }
 
+// ErrLotState refuses a revocation of a revoked lot or a reinstatement of a
+// live one.
+var ErrLotState = errors.New("credits: a lot is revoked only while live and reinstated only while revoked")
+
 // event appends a revocation or reinstatement, effective at (zero is now),
-// under the caller's key ("" for none).
+// under the caller's key ("" for none), and sets or clears the lot's
+// revoked_at with it.
 func (l *Lots) event(ctx context.Context, id uuid.UUID, kind, reason, actor, key string, at time.Time) (gen.BillingCreditGrantEvent, error) {
 	if at.IsZero() {
 		at = l.now()
@@ -324,6 +334,9 @@ func (l *Lots) event(ctx context.Context, id uuid.UUID, kind, reason, actor, key
 		params.RequestKey = &key
 	}
 	event, err := l.q.InsertCreditGrantEvent(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return event, fmt.Errorf("%w: %s lot %s", ErrLotState, kind, id)
+	}
 	if err != nil {
 		return event, fmt.Errorf("credits: %s lot %s: %w", kind, id, err)
 	}

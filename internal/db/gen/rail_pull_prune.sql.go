@@ -495,7 +495,7 @@ func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg Payment
 	return protected, err
 }
 
-const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :execrows
+const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = $1::timestamptz,
     destructive_run_id = $2::uuid,
@@ -504,6 +504,7 @@ WHERE merchant_id = $3::uuid
   AND source_type IN ('subscription', 'grace')
   AND source_id = $4::uuid::text
   AND deleted_at IS NULL
+RETURNING id
 `
 
 type PruneSoftDeleteAccessBySubscriptionParams struct {
@@ -513,17 +514,29 @@ type PruneSoftDeleteAccessBySubscriptionParams struct {
 	SubscriptionID uuid.UUID
 }
 
-func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg PruneSoftDeleteAccessBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteAccessBySubscription,
+func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg PruneSoftDeleteAccessBySubscriptionParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, pruneSoftDeleteAccessBySubscription,
 		arg.Now,
 		arg.RunID,
 		arg.MerchantID,
 		arg.SubscriptionID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const pruneSoftDeleteInvoiceAttemptsBySubscription = `-- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
@@ -683,10 +696,11 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 	return items, nil
 }
 
-const restoreAccessByDestructiveRun = `-- name: RestoreAccessByDestructiveRun :execrows
+const restoreAccessByDestructiveRun = `-- name: RestoreAccessByDestructiveRun :many
 UPDATE billing.product_access
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND destructive_run_id = $3::uuid
+RETURNING id
 `
 
 type RestoreAccessByDestructiveRunParams struct {
@@ -695,12 +709,24 @@ type RestoreAccessByDestructiveRunParams struct {
 	RunID      uuid.UUID
 }
 
-func (q *Queries) RestoreAccessByDestructiveRun(ctx context.Context, arg RestoreAccessByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreAccessByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
+func (q *Queries) RestoreAccessByDestructiveRun(ctx context.Context, arg RestoreAccessByDestructiveRunParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, restoreAccessByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreInvoiceAttemptsByDestructiveRun = `-- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
@@ -723,10 +749,11 @@ func (q *Queries) RestoreInvoiceAttemptsByDestructiveRun(ctx context.Context, ar
 	return result.RowsAffected(), nil
 }
 
-const restorePaymentsByDestructiveRun = `-- name: RestorePaymentsByDestructiveRun :execrows
+const restorePaymentsByDestructiveRun = `-- name: RestorePaymentsByDestructiveRun :many
 UPDATE billing.payments
 SET deleted_at = NULL, destructive_run_id = NULL
 WHERE merchant_id = $1::uuid AND destructive_run_id = $2::uuid
+RETURNING id, old.deleted_at AS old_deleted_at
 `
 
 type RestorePaymentsByDestructiveRunParams struct {
@@ -734,12 +761,30 @@ type RestorePaymentsByDestructiveRunParams struct {
 	RunID      uuid.UUID
 }
 
-func (q *Queries) RestorePaymentsByDestructiveRun(ctx context.Context, arg RestorePaymentsByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restorePaymentsByDestructiveRun, arg.MerchantID, arg.RunID)
+type RestorePaymentsByDestructiveRunRow struct {
+	ID           uuid.UUID
+	OldDeletedAt *time.Time
+}
+
+// Each payment restored, with when it had been deleted.
+func (q *Queries) RestorePaymentsByDestructiveRun(ctx context.Context, arg RestorePaymentsByDestructiveRunParams) ([]RestorePaymentsByDestructiveRunRow, error) {
+	rows, err := q.db.Query(ctx, restorePaymentsByDestructiveRun, arg.MerchantID, arg.RunID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []RestorePaymentsByDestructiveRunRow
+	for rows.Next() {
+		var i RestorePaymentsByDestructiveRunRow
+		if err := rows.Scan(&i.ID, &i.OldDeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreSubscriptionsByDestructiveRun = `-- name: RestoreSubscriptionsByDestructiveRun :many
