@@ -241,10 +241,11 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 }
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
-// PSP's queued reads, the Verifier's read of every row still unverified (its
-// listener's work on the book's notifications), then a provider refresh,
-// which accepts each live schedule's terms from its provider's record, run
-// again as River runs a job that snoozes until it has read through now.
+// PSP's queued reads and its catch-up, the Verifier's read of every row still
+// unverified (its listener's work on the book's notifications), then a
+// provider refresh, which accepts each live schedule's terms from its
+// provider's record, run again as River runs a job that snoozes until it has
+// read through now.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
@@ -255,6 +256,11 @@ func settleImport(t *testing.T, w *world) {
 	for _, psp := range psps.Items {
 		_, err := verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
 		require.NoError(t, err)
+		// The read queues the stale PSP's catch-up, which ends the book's
+		// episode; left to a fleet, it may only run once the PSP is down.
+		if psp.Armed && psp.Freshness.StaleSince != nil {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
