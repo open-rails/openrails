@@ -242,10 +242,16 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
 		}
+		stopped := s.StoppedBilling()
 		s.LifecycleRev++
 		s.RowVersion++
 		s.RememberLifecycle()
-		return convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID)
+		if err := convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
+			return err
+		}
+		// A duplicate matched by email is the other customer's record: its
+		// run clears it.
+		return convergejob.QueueEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
 	}
 	rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.UpdateSubscriptionAt(ctx, p)

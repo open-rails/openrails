@@ -302,6 +302,46 @@ func TestDuplicateSubscriptionMatches(t *testing.T) {
 	}
 }
 
+func TestEmailDuplicates(t *testing.T) {
+	t.Run("OR-J15-S33/approving-an-email-matched-record-cancels-and-refunds-the-duplicate-on-its-own-customer", func(t *testing.T) {
+		w := newDupWorldWith(t, dupSetup{otherRecord: true})
+		armDestructive(t, w.a, true)
+		found, records := w.duplicates(t, "")
+		require.Len(t, records, 1)
+		require.Equal(t, "email", records[0].Evidence["local"].(map[string]any)["match"])
+
+		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "registered twice"})
+		require.NoError(t, err, "a shared email is one account")
+		require.Equal(t, "canceled", res.Execution["cancel"])
+		require.Len(t, res.Execution["refunds"].([]any), len(w.secondSales))
+		require.Eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds the duplicate's charges and deletes its schedule")
+		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales))
+		require.Equal(t, "merchant", w.stored(t, claimed{schedule: w.second}).CancelType)
+		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status, "the kept one stays on the other customer record")
+		require.True(t, w.entitled(t))
+	})
+
+	t.Run("OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once", func(t *testing.T) {
+		w := newDupWorldWith(t, dupSetup{otherRecord: true})
+		_, records := w.duplicates(t, "")
+		require.Len(t, records, 1)
+
+		// The kept one ends at NMI; the record is the other customer's.
+		w.p.core.DeleteSchedule(w.kept.schedule)
+		_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			return w.stored(t, w.kept).Status == string(billing.SubscriptionCanceled)
+		}, time.Minute, 100*time.Millisecond, "NMI ended it")
+		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")
+		open, _ := w.duplicates(t, "")
+		require.Empty(t, open, "the customer sharing its email converges too, and the record clears")
+	})
+}
+
 func slicesEqual(a, b []int64) bool {
 	if len(a) != len(b) {
 		return false

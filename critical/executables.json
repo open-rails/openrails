@@ -3483,6 +3483,12 @@
     ],
     "OR-J15-S32": [
       "TestCCBillSaleBesideHeldMembership/OR-J15-S32/a-ccbill-sale-for-a-held-membership-lands-beside-it-and-canceling-the-duplicate-leaves-its-refund-to-ccbill"
+    ],
+    "OR-J15-S33": [
+      "TestEmailDuplicates/OR-J15-S33/approving-an-email-matched-record-cancels-and-refunds-the-duplicate-on-its-own-customer"
+    ],
+    "OR-J15-S34": [
+      "TestEmailDuplicates/OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once"
     ]
   }
 }

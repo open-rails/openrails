@@ -324,6 +324,14 @@ func (s *Subscription) RememberLifecycle() {
 	s.loaded, s.decision, s.historyDecision = s.lifecycle(), "", ""
 }
 
+// StoppedBilling reports whether the lifecycle being saved ends a
+// subscription that was live and not canceling when read: it left the live
+// statuses or began canceling.
+func (s *Subscription) StoppedBilling() bool {
+	billing := func(f lifecycleFields) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	return billing(s.loaded) && !billing(s.lifecycle())
+}
+
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 

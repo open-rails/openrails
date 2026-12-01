@@ -5401,6 +5401,16 @@
       "id": "OR-J15-S32",
       "journey": "J15",
       "name": "A CCBill sale of our checkout for a membership the customer already holds lands beside it as CCBill's subscription, an ordinary duplicate record; approving it cancels the sale's subscription through CCBill's cancel and reports its refund refused, to be refunded at CCBill"
+    },
+    {
+      "id": "OR-J15-S33",
+      "journey": "J15",
+      "name": "Approving a duplicate record matched by email cancels the duplicate on its own customer record and refunds its charges at NMI; the kept one stays on the other record"
+    },
+    {
+      "id": "OR-J15-S34",
+      "journey": "J15",
+      "name": "When the kept subscription of an email-matched duplicate ends, the customers sharing its email converge too, and the record clears at once"
     }
   ]
 }

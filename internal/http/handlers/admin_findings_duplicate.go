@@ -20,8 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// executeCancelDuplicate cancels a subscription that bills its customer a
-// second time beside the one kept, now and as the merchant's, and refunds
+// executeCancelDuplicate cancels a subscription that bills one account a
+// second time beside the one kept (one customer, or customers sharing an
+// email: each keeps its own), now and as the merchant's, and refunds
 // each of its charges from when the kept one began. The cancel and refunds
 // are admitted together. While destructive provider actions are disarmed the
 // cancel lands and its provider stop waits for arming; while writes are
@@ -55,9 +56,6 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	kept, err := r.State.SubscriptionService.GetByID(ctx, keptID.UUID())
 	if err != nil {
 		return paramErrorf("kept subscription %s not found", keptID)
-	}
-	if dup.CustomerID != kept.CustomerID {
-		return paramErrorf("%s and %s are not one customer's", dupID, keptID)
 	}
 	if !kept.Status.Live() {
 		return paramErrorf("%s, the subscription kept, has ended: dismiss this record instead", keptID)
