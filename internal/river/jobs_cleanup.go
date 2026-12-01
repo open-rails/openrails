@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
@@ -123,28 +122,27 @@ func (CleanupExpiredDataWorker) Kind() string { return KindCleanupExpiredData }
 type CleanupResult struct {
 	EventLog int64
 
-	CustomerActionReservations int64
-	Carts                      int64
-	IdempotencyKeys            int64
-	SolanaPayReferences        int64
-	RunLeases                  int64
-	WebhookEvents              int64
-	PaymentAttempts            int64
-	RebillCycles               int64
-	SubscriptionChanges        int64
-	InvoiceAttempts            int64
-	UnpaidInvoices             int64
-	LimitWindows               int64
-	Leases                     int64
-	LimitAdjustments           int64
-	UsageTotals                int64
-	WebhookHealthDays          int64
-	ListedRebills              int64
-	ReconciliationFindings     int64
-	ProviderIntents            int64
-	OperationLog               int64
-	ReleasedParks              int64
-	CustomerMessages           int64
+	Carts                  int64
+	IdempotencyKeys        int64
+	SolanaPayReferences    int64
+	RunLeases              int64
+	WebhookEvents          int64
+	PaymentAttempts        int64
+	RebillCycles           int64
+	SubscriptionChanges    int64
+	InvoiceAttempts        int64
+	UnpaidInvoices         int64
+	LimitWindows           int64
+	Leases                 int64
+	LimitAdjustments       int64
+	UsageTotals            int64
+	WebhookHealthDays      int64
+	ListedRebills          int64
+	ReconciliationFindings int64
+	ProviderIntents        int64
+	OperationLog           int64
+	ReleasedParks          int64
+	CustomerMessages       int64
 	// MerchantsBudgetCapped counts merchants whose backlog exceeded one pass's
 	// row budget. Nonzero over many passes = the retention window is losing to
 	// the write rate.
@@ -258,18 +256,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 			break
 		}
 		result.EventLog += int64(n)
-		if n < cleanupDeleteBatch {
-			break
-		}
-	}
-
-	for range cleanupIndexedMaxBatches {
-		n, err := destructive.PruneCustomerActionReservations(ctx, w.DB, cleanupDeleteBatch)
-		if err != nil {
-			*cleanupErr = errors.Join(*cleanupErr, fmt.Errorf("prune customer action reservations: %w", err))
-			break
-		}
-		result.CustomerActionReservations += n
 		if n < cleanupDeleteBatch {
 			break
 		}

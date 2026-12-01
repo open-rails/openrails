@@ -459,6 +459,24 @@ func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoi
 	return row
 }
 
+// runVaultDiscards runs alpha's queued decline cleanups, as their worker does.
+func runVaultDiscards(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_discard' AND status = 'pending'", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	require.NotEmpty(t, ids, "a decline cleanup is queued")
+	rt := embedded.Graph(a.engine).Runtime
+	for _, id := range ids {
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			_, err := rt.IntentRunner().ExecuteDueByID(ctx, id)
+			return err
+		}))
+	}
+}
+
 func testNMISaleBoundaries(t *testing.T) {
 	t.Run("OR-J09-S71/gateway-refusal-reopens-the-invoice", func(t *testing.T) {
 		a, p := newNMIWorld(t)
@@ -509,6 +527,9 @@ func testNMISaleBoundaries(t *testing.T) {
 			require.NotContains(t, proof, "declined")
 			require.Equal(t, code, fmt.Sprint(proof["response_code"]))
 			require.NotEmpty(t, proof["localization_id"])
+			// The vault the refused sale made is a queued decline cleanup's.
+			require.Len(t, p.core.Vaults(), 1)
+			runVaultDiscards(t, a)
 			require.Empty(t, p.core.Vaults())
 		}
 		for _, resolve := range []bool{false, true} {

@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// reservationWorld is an actor allowed two destructive actions an hour, four
-// product-access windows it may revoke, and a fixture that stages the reservation a
-// crash between admission and start leaves behind.
+// reservationWorld is a merchant allowed two destructive actions an hour, an
+// actor with four product-access windows to revoke, and a fixture that stages
+// the reservation a crash between admission and start leaves behind.
 type reservationWorld struct {
 	*authorityWorld
 	grants             []billing.ProductAccessGrant
@@ -32,9 +32,7 @@ const reservationReason = "operator correction"
 
 func newReservationWorld(t *testing.T, configure ...func(*world)) *reservationWorld {
 	t.Helper()
-	a := newAuthorityWorld(t, append(configure, func(w *world) {
-		w.limits = func(l *destructive.Limits) { l.ActorPerHour = 2 }
-	})...)
+	a := newAuthorityWorld(t, append(configure, merchantHourly(2))...)
 	grants := destructiveAccesses(t, a, 4, "reserved-access")
 	return &reservationWorld{authorityWorld: a, grants: grants, key: roleKey(t, a, "support", billing.MerchantCustomerManage)}
 }
@@ -105,15 +103,15 @@ func TestDestructiveReservations(t *testing.T) {
 		w.learnActor(t, w.grants[0])
 
 		// Past ReservationLife a reservation that never started holds no
-		// budget: the actor's second revocation of the hour still fits.
+		// budget: the merchant's second revocation of the hour still fits.
 		w.reserve(t, nil)
 		w.clock.Advance(destructive.ReservationLife + time.Minute)
 		status, _, raw = w.revoke(t, w.grants[1])
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 
-		// A reservation refused at its start by a hold ends without effect:
-		// the third revocation opens the actor's hold, and the retry of the
-		// reserved one is refused at its start, with when to look again.
+		// A reservation refused at its start by a trip ends without effect:
+		// the third revocation trips the merchant's breaker, and the retry of
+		// the reserved one is refused at its start, with when to look again.
 		held := w.reserve(t, &w.grants[2])
 		status, retry, raw := w.revoke(t, w.grants[3])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
@@ -135,8 +133,8 @@ func TestDestructiveReservations(t *testing.T) {
 		status, _, raw = w.revoke(t, w.grants[2])
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		// Its retry finds the reservation, which no longer holds budget, so
-		// it is admitted again: the actor's two of the hour are spent, and it
-		// is refused rather than overspending.
+		// it is admitted again: the merchant's two of the hour are spent, and
+		// it is refused rather than overspending.
 		status, _, raw = w.revoke(t, w.grants[1])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Equal(t, "no_effect", w.state(t, stale))

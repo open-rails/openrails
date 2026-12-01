@@ -385,9 +385,9 @@ func TestTransactionPooler(t *testing.T) {
 		require.Nil(t, other, "one pull of a merchant at a time")
 		lease.Release()
 
-		// Four revocations at once by an actor allowed two an hour: their
+		// Four revocations at once at a merchant allowed two an hour: their
 		// admissions take turns through the pooler, so at most two revoke and
-		// the rest are held; a hold also stops an admitted one at its start.
+		// the rest are refused; a trip also stops an admitted one at its start.
 		statuses := make(chan int, len(r.grants))
 		var wg sync.WaitGroup
 		for _, grant := range r.grants {
@@ -403,7 +403,7 @@ func TestTransactionPooler(t *testing.T) {
 			counts[status]++
 		}
 		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the actor's limit admits at most two")
+		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
 		var active []billing.ProductAccessGrant
 		for _, grant := range r.grants {
 			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
@@ -412,7 +412,7 @@ func TestTransactionPooler(t *testing.T) {
 		}
 		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
 		status, _, raw := r.revoke(t, active[0])
-		require.Equal(t, http.StatusTooManyRequests, status, "the actor stays held: %s", raw)
+		require.Equal(t, http.StatusTooManyRequests, status, "the merchant stays tripped: %s", raw)
 		requireNoSettingSurvives(t)
 	})
 

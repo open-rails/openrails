@@ -300,7 +300,7 @@ A merchant renames at most every 72 hours, and a former name forwards and stays 
 | `rate_limits.subscribe.requests_per_minute` | `20` | a customer's subscription changes |
 | `rate_limits.webhook.requests_per_minute` | `1200` | provider callbacks |
 | `captcha.provider`, `captcha.site_key`, `captcha.secret_key` | `turnstile` | both keys set turn captcha on; `turnstile`, `recaptcha-v3` or `hcaptcha` |
-A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Customers' own card removals and staff destructive actions have fixed limits ([abuse limits](#abuse-limits), [destructive holds](#destructive-holds)). The example file sets the shipped limits explicitly:
+A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Every destructive action, a customer's own included, has fixed quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
 
 ```yaml
 rate_limits:
@@ -816,35 +816,25 @@ A decision may also name `proposals`: approving applies each as `openrails propo
 
 Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-actions:manage` and a person (or their `root:` twins); the merchant's owner holds both.
 
-## Destructive holds
+## Destructive-action breaker
 
-Staff refunds, cancellations, payment-method removal, access and credit revocation, write-offs and substantive catalog or configuration changes share one admission policy. It counts each staff member's and application's logical actions (affected targets in a batch, not requests), keyed on the verified issuer and invoker: rotating a credential creates no new allowance. A billing import is no destructive action: it cancels nothing at a provider, and an end it records is its source's history. Replays and proven no-ops spend nothing; creating a catalog object spends nothing; a file applied with `openrails catalog apply` spends a separate automation budget of its merchant. An in-process call that names no person is the host's own work: it is recorded, and spends no allowance.
+One breaker counts every destructive action, whoever asks, once: a customer's own subscription cancel or card removal; a staff, application, host or automation refund, cancellation, payment-method removal, access or credit revocation, write-off, or change that archives or removes a catalog object's billable, access or routing terms; and an irreversible provider write no admitted action owns (a subscription delete or cancel at NMI, CCBill or Stripe, a card or vault delete, a refund). A command counts once whatever it touches: a price migration of many subscribers, or a catalog or configuration change of many objects, is one action, and the irreversible provider writes it causes are each gated as they execute. A batch counts each of its commands; replays and proven no-ops spend nothing; a billing import is no destructive action. Each is counted from its own record (`destructive_actions`, the subscription's status change, the provider operation), on the application's clock, so there is no separate ledger to drift.
 
-The limits are fixed: 5 an hour and 15 a day per actor; per merchant at least 15 and 25, per deployment at least 50 and 100, both rising by one per 400 (hour) and 100 (day) customers active in the last 30 days. A legitimate bulk job that trips one asks staff to clear the hold.
+The quotas are fixed, per rolling hour and per rolling day, each the larger of a floor and a share of the customers active in the last 30 days (a live paid subscription or a payment):
 
-A denied admission answers 429 and opens an incident that persists until
-explicit review: waiting, restarting, rotating a key or resolving a finding does
-not release it. Reads and the completion of effects already started continue;
-new provider requests are held. A pending or uncertain action stays reserved
-after clearance, so clearing cannot unleash an old queue beside a new allowance.
+| Scope | Hour | Day |
+|---|---|---|
+| Merchant | 20, or 1 per 50 active (2 %) | 50, or 1 per 20 active (5 %) |
+| Deployment | 100, or 1 per 100 active (1 %), and at least twice the largest merchant's | 250, or 1 per 40 active (2.5 %), and at least twice the largest merchant's |
 
-Review and clear:
+Removing the vault a declined card left is counted apart, so a card-testing flood cannot spend the quotas above: per merchant 100 an hour or 1 per 25 active, 500 a day or 1 per 5; per deployment 500 or 1 per 50, 2,500 or 1 per 10.
 
-- `GET /v1/merchant/destructive-holds` lists the merchant's incident summaries;
-  `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` clears
-  one. It needs merchant configuration authority plus `root:admin-rate-limits:unlock`
-  (`billing.RootAdminRateLimitsUnlock`) from a person acting for themselves.
-  Application keys, personal API keys, delegated identities and the triggering
-  actor are refused, so a different person clears a hold.
-- `openrails destructive-holds list [--limit N --after ID]` and
-  `openrails destructive-holds clear <merchant> <hold-id> --operator-issuer ISSUER --operator SUBJECT --reason TEXT`.
+Past a quota the action answers `429 rate_limit_exceeded` with `Retry-After`, and its scope trips: staff get a critical `life.destructive.hold` finding and an alert, every new destructive action in the scope is refused, and queued irreversible provider writes are held (they stay pending, never dropped). A deployment trip does so for every merchant. A trip ends by itself once its windows roll back under quota, or when a person resets it, which restarts the windows:
 
-Clearance covers one episode and records the operator and reason; a further
-breach opens a new incident. Hosts receive `destructive.hold_opened` and
-`destructive.hold_cleared` in the event log, and operator email and webhook
-channels receive an alert, at least once. Incidents and the action audit belong
-to the deployment: keep them in full database backups; a merchant archive
-neither resets nor carries them.
+- `GET /v1/merchant/destructive-holds` lists the merchant's trips; `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` resets one. A merchant trip takes `merchant:config:manage`; a deployment trip only `root:admin-rate-limits:unlock` (`billing.RootAdminRateLimitsUnlock`), which resets any. It takes a person acting for themselves other than the one whose action tripped it: application keys, personal API keys and delegated identities are refused.
+- `openrails destructive-holds list [--limit N --after ID]` and `openrails destructive-holds clear <merchant> <hold-id> --operator-issuer ISSUER --operator SUBJECT --reason TEXT`.
+
+Hosts receive `destructive.hold_opened` and `destructive.hold_cleared` in the event log. Trips and the action audit belong to the deployment: keep them in full database backups; a merchant archive neither resets nor carries them. A contact erasure keeps a budget of its own (it waits rather than fails); its hold is listed and cleared here too.
 
 ## Abuse limits
 
@@ -862,7 +852,6 @@ Counting is per minute, per bucket and per client IP (IPv6: the /64); a request 
 
 - **Captcha.** With captcha on, a subject reaching three times a purchase, payment or subscribe limit in a window is challenged for 15 minutes: `403 captcha_required` with `X-Captcha-Required: true` until it sends a valid `X-Captcha-Token`. Staff, console and server-to-server routes never see a captcha.
 - **Card testing.** A decline counts against the customer and the client address (IPv6: the /64). Before any provider call, a card save or payment is refused (`429 card_attempts_blocked`) when its customer or its address has 6 declines in 15 minutes (blocked for the window) or 10 in 24 hours (for the day): a customer with no declines of its own is refused from a blocked address. 100 declines in 24 hours from at least 25 customers and 25 addresses is attack mode for the merchant: with captcha on, every request to its card routes must solve one, and a single decline in the last 15 minutes, by the customer or from its address, refuses the attempt, so a customer without a recent decline is still refused from an address that has one.
-- **Customers' own card removals** have a merchant-wide budget, enforced even with every `rate_limits` bucket at 0: per rolling day the larger of 10 customers or 1 % of customers who paid in the last 30 days, per rolling hour the larger of 5 or one per 400 paying customers. Customers' own cancellations never spend this budget and are never refused by it. Staff and host cancellations count under the [destructive holds](#destructive-holds) instead. A refused card removal is 429 with the wait, changes nothing, and records a finding that alerts staff, naming the wave's card removals and start.
 - **Admin lockouts.** A person making more than 100 staff grants in a minute, counted by item (credits, access, limit adjustments, customer updates), or more than 10 off-channel changes (recorded payments, subscription changes) is locked out of them for an hour; `openrails admin-lockouts unlock <user-id>` ends one (with Redis; without it a lockout lives in the serving process).
 
 ## Provider intents
@@ -1001,7 +990,6 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `webhook_events` | 90 days after completion |
 | `customer_messages` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
-| `customer_destructive_reservations` | 24 hours |
 | `limit_windows` | a day after `window_ends_at`, 61 days once it reached capacity; a lifetime or rate limit's row stays |
 | `leases` (with their in-flight reports), `limit_adjustments` | 61 days after the last sync, or after the adjustment |
 | `webhook_health_daily` | 13 months |
@@ -1090,7 +1078,7 @@ the merchant the token is bound to.
 | `openrails intents`, `openrails intents resolve`, `openrails intents cancel`, `openrails intents-log` | the provider intent ledger |
 | `openrails proposals list`, `proposals show`, `proposals approve`, `proposals dismiss`, `proposals foreign`, `proposals runs` | review what provider reads propose |
 | `openrails prune`, `openrails prune list`, `openrails undo-run` | retire what a PSP no longer lists; reverse a run |
-| `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action incidents |
+| `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
 | `openrails ledger-audit [--merchant NAME] [--format json]` | check ledger conservation, account counters, credit lot counters, rollups and sign rules, and warn of a general-ledger total opposite its normal side; non-zero on a finding, not a warning. Nothing schedules it |

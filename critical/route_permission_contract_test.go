@@ -549,7 +549,7 @@ func TestDirectoryAuthority(t *testing.T) {
 			operator = c.Roles.Root.Role("hold-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
 		}, func(w *world) {
 			w.deps.UserInfo = nil
-			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.ActorPerHour, l.MerchantPerHour = 2, 2, 2 }
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
 		})
 		fleet := quietFleet(t, a.world)
 		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
@@ -630,8 +630,8 @@ func TestDirectoryAuthority(t *testing.T) {
 		_, _, state = erasure(users[3])
 		require.Equal(t, "reserved", state)
 
-		// Two actors' access revocations fit the independent merchant
-		// budget. The third opens a merchant hold.
+		// Two actors' access revocations fit the merchant's quota, which
+		// erasures do not spend. The third trips its breaker.
 		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
@@ -648,7 +648,7 @@ func TestDirectoryAuthority(t *testing.T) {
 
 		// A person holding merchant:provisioning:manage alone clears the
 		// erasure hold, and a configuration-only one cannot; the waiting
-		// erasures then run, though the merchant's own hold stays open.
+		// erasures then run, though the merchant's trip stays open.
 		clear := "/v1/merchant/erasure-holds/" + hold.ID.String() + "/clear"
 		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigManage)
 		status, raw = a.request(t, "POST", clear, configOnly, billing.ClearDestructiveHoldParams{Reason: "reviewed"})

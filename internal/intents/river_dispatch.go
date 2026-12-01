@@ -32,7 +32,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time
 	if _, err := s.db.Gen(ctx).RecoverAbandonedProviderIntentByID(ctx, gen.RecoverAbandonedProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now}); err != nil {
 		return gen.BillingProviderIntent{}, err
 	}
-	if _, err := s.db.Gen(ctx).ExpireProviderIntentByID(ctx, gen.ExpireProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now, BreakerHeldTypes: DestructiveIntentTypes()}); err != nil {
+	if _, err := s.db.Gen(ctx).ExpireProviderIntentByID(ctx, gen.ExpireProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now, BreakerHeldTypes: IrreversibleIntentTypes(), TripKeys: breakerTripKeys(mid.UUID())}); err != nil {
 		return gen.BillingProviderIntent{}, err
 	}
 	return s.Get(ctx, id)

@@ -248,7 +248,7 @@ func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[st
 			return nil, superseded{"subscription_moved: the subscription is live again"}
 		}
 		reason := "approved proposal " + billing.FindingID(x.finding.ID).String()
-		if err := intents.NewProviderCancelScheduler(x.d, nil, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
+		if err := intents.NewProviderCancelScheduler(x.d, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
 			return nil, err
 		}
 		return map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "provider_cancel": "queued"}, nil

@@ -212,15 +212,6 @@ type BillingCustomerContact struct {
 	UpdatedAt time.Time
 }
 
-// Rolling-window reservations that rate-limit a customer's card deletes and cancels. Retention: rows are deleted 24 hours after reserved_at.
-type BillingCustomerDestructiveReservation struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ActionKey  string
-	Kind       string
-	ReservedAt time.Time
-}
-
 // A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
 type BillingCustomerLimitOverride struct {
 	MerchantID uuid.UUID
@@ -289,7 +280,7 @@ type BillingDestructiveAction struct {
 	Target            string
 	ActionKey         string
 	RequestDigest     string
-	// staff is counted and held; host (in-process work) is audited only; automation runs on its own budget.
+	// Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.
 	Origin             string
 	ActorIssuer        string
 	ActorID            string
@@ -304,22 +295,23 @@ type BillingDestructiveAction struct {
 	Result             *string
 }
 
-// Destructive-action incident holds and their audited clears. Retention: permanent, never pruned.
+// Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.
 type BillingDestructiveHold struct {
-	MerchantID           uuid.UUID
-	ID                   uuid.UUID
-	Scope                string
-	ScopeKey             string
-	ActorIssuer          string
-	ActorID              string
-	Credential           *string
-	ActionKind           string
-	Target               string
-	WindowName           string
-	Observed             int64
-	Requested            int64
-	Ceiling              int64
-	OpenedAt             time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Scope       string
+	ScopeKey    string
+	ActorIssuer string
+	ActorID     string
+	Credential  *string
+	ActionKind  string
+	Target      string
+	WindowName  string
+	Observed    int64
+	Requested   int64
+	Ceiling     int64
+	OpenedAt    time.Time
+	// When it ended: a person's reset (cleared_by_*), or a breaker trip whose windows rolled back under quota (no cleared_by).
 	ClearedAt            *time.Time
 	ClearThroughSequence *int64
 	ClearedByIssuer      *string
@@ -1604,6 +1596,8 @@ type BillingProviderIntent struct {
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
+	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
+	AdmittedAt *time.Time
 }
 
 // Rebills a CCBill DataLink read listed. Retention: rows are deleted 90 days after listed_at.
