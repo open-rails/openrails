@@ -5073,6 +5073,11 @@
       "name": "A readonly merchant's customer messages end readonly, queued before or recorded while readonly, and none is sent once writes turn on; a message recorded after is sent"
     },
     {
+      "id": "OR-J39-S29",
+      "journey": "J39",
+      "name": "A dunning case emails its member twice at most: its first failure, naming the amount and when it is retried, and its end, naming the renewal unpaid; no retry, and no later ask for a card in the same case, sends another"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
