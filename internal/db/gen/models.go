@@ -1605,7 +1605,7 @@ type BillingPrice struct {
 	SellVia []string
 }
 
-// One row per price key of a product: its revision advances on every change to any of its versions or their PSP links. Written only by the prices and price_psp_bindings triggers, which rebuild it on restore.
+// One row per price key of a product: its revision advances on every change to any of its versions or their PSP links. Written by the writers of prices and price_psp_bindings (catalogrev.StepPriceKeys) and rebuilt by a restore.
 type BillingPriceKey struct {
 	MerchantID uuid.UUID
 	ProductID  uuid.UUID

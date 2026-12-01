@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const deleteCatalogMeter = `-- name: DeleteCatalogMeter :exec
+const deleteCatalogMeter = `-- name: DeleteCatalogMeter :execrows
 DELETE FROM billing.catalog_meters
 WHERE merchant_id = $1::uuid AND key = $2::text
 `
@@ -22,12 +22,15 @@ type DeleteCatalogMeterParams struct {
 	MeterKey   string
 }
 
-func (q *Queries) DeleteCatalogMeter(ctx context.Context, arg DeleteCatalogMeterParams) error {
-	_, err := q.db.Exec(ctx, deleteCatalogMeter, arg.MerchantID, arg.MeterKey)
-	return err
+func (q *Queries) DeleteCatalogMeter(ctx context.Context, arg DeleteCatalogMeterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCatalogMeter, arg.MerchantID, arg.MeterKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const deleteDefaultCatalogRateCard = `-- name: DeleteDefaultCatalogRateCard :exec
+const deleteDefaultCatalogRateCard = `-- name: DeleteDefaultCatalogRateCard :execrows
 DELETE FROM billing.catalog_rate_cards
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
@@ -37,9 +40,12 @@ type DeleteDefaultCatalogRateCardParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) DeleteDefaultCatalogRateCard(ctx context.Context, arg DeleteDefaultCatalogRateCardParams) error {
-	_, err := q.db.Exec(ctx, deleteDefaultCatalogRateCard, arg.MerchantID, arg.ID)
-	return err
+func (q *Queries) DeleteDefaultCatalogRateCard(ctx context.Context, arg DeleteDefaultCatalogRateCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDefaultCatalogRateCard, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listCatalogMeters = `-- name: ListCatalogMeters :many

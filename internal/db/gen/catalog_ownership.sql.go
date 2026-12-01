@@ -325,7 +325,7 @@ func (q *Queries) ListPriceKeyRevisions(ctx context.Context, arg ListPriceKeyRev
 	return items, nil
 }
 
-const stepMeterRevisions = `-- name: StepMeterRevisions :exec
+const stepMeterRevisions = `-- name: StepMeterRevisions :execrows
 UPDATE billing.catalog_meters
 SET revision = revision + 1, updated_at = now()
 WHERE merchant_id = $1::uuid AND key = ANY($2::text[])
@@ -337,9 +337,12 @@ type StepMeterRevisionsParams struct {
 }
 
 // A meter's rate card is part of the meter.
-func (q *Queries) StepMeterRevisions(ctx context.Context, arg StepMeterRevisionsParams) error {
-	_, err := q.db.Exec(ctx, stepMeterRevisions, arg.MerchantID, arg.Keys)
-	return err
+func (q *Queries) StepMeterRevisions(ctx context.Context, arg StepMeterRevisionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stepMeterRevisions, arg.MerchantID, arg.Keys)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertCatalogFieldOwners = `-- name: UpsertCatalogFieldOwners :exec

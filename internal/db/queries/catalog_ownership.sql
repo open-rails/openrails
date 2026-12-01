@@ -60,7 +60,7 @@ USING unnest(sqlc.arg(objects)::text[], sqlc.arg(keys)::text[], sqlc.arg(price_k
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND o.object = f.object AND o.key = f.key AND o.price_key = f.price_key;
 
--- name: StepMeterRevisions :exec
+-- name: StepMeterRevisions :execrows
 -- A meter's rate card is part of the meter.
 UPDATE billing.catalog_meters
 SET revision = revision + 1, updated_at = now()

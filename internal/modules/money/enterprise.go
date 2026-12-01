@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -71,14 +72,16 @@ func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.
 				return err
 			}
 		}
-		if err := queries.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
-			MerchantID:    tid.UUID(),
-			MeterKey:      meter.Key,
-			EventType:     meter.EventType,
-			ValueProperty: meter.ValueProperty,
-			Aggregation:   string(meter.Aggregation),
-			Unit:          meter.Unit,
-			GroupBy:       groupByJSON,
+		if _, err := catalogrev.Write(ctx, queries, tid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
+				MerchantID:    tid.UUID(),
+				MeterKey:      meter.Key,
+				EventType:     meter.EventType,
+				ValueProperty: meter.ValueProperty,
+				Aggregation:   string(meter.Aggregation),
+				Unit:          meter.Unit,
+				GroupBy:       groupByJSON,
+			})
 		}); err != nil {
 			return fmt.Errorf("%s: %w", operation, err)
 		}
@@ -162,13 +165,15 @@ func (s *MoneyService) SetUsageRateCard(ctx context.Context, in UsageRateCardInp
 		if err != nil {
 			return fmt.Errorf("encode rate card filter: %w", err)
 		}
-		if err := queries.UpsertUsageRateCard(ctx, gen.UpsertUsageRateCardParams{
-			MerchantID: tid.UUID(),
-			ProductID:  in.ProductID,
-			MeterKey:   meterKey,
-			Filter:     filterJSON,
-			Allowance:  allowanceJSON,
-			Price:      priceJSON,
+		if _, err := catalogrev.Write(ctx, queries, tid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.UpsertUsageRateCard(ctx, gen.UpsertUsageRateCardParams{
+				MerchantID: tid.UUID(),
+				ProductID:  in.ProductID,
+				MeterKey:   meterKey,
+				Filter:     filterJSON,
+				Allowance:  allowanceJSON,
+				Price:      priceJSON,
+			})
 		}); err != nil {
 			return fmt.Errorf("upsert default usage rate card: %w", err)
 		}
@@ -206,9 +211,11 @@ func (s *MoneyService) DeleteDefaultUsageRateCard(ctx context.Context, meterKey 
 		if !exists {
 			return ErrDefaultRateCardNotFound
 		}
-		if err := queries.DeleteDefaultUsageRateCard(ctx, gen.DeleteDefaultUsageRateCardParams{
-			MerchantID: tid.UUID(),
-			MeterKey:   meterKey,
+		if _, err := catalogrev.Write(ctx, queries, tid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.DeleteDefaultUsageRateCard(ctx, gen.DeleteDefaultUsageRateCardParams{
+				MerchantID: tid.UUID(),
+				MeterKey:   meterKey,
+			})
 		}); err != nil {
 			return fmt.Errorf("delete default usage rate card: %w", err)
 		}

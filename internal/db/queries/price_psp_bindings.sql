@@ -21,11 +21,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = sqlc.arg(rail)::text
   AND ((sqlc.narg(psp_id)::uuid IS NOT NULL AND id = sqlc.narg(psp_id)::uuid)
        OR (sqlc.narg(psp_id)::uuid IS NULL AND key = sqlc.arg(psp_key)::text AND superseded_at IS NULL));
 
--- name: DeletePricePSPBindings :exec
+-- name: DeletePricePSPBindings :execrows
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = sqlc.arg(price_id)::uuid;
 
--- name: InsertPricePSPBinding :exec
+-- name: InsertPricePSPBinding :execrows
 INSERT INTO billing.price_psp_bindings
 (merchant_id, price_id, psp_id, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(price_id)::uuid, sqlc.arg(psp_id)::uuid,
@@ -34,7 +34,7 @@ FROM billing.prices owned_price
 WHERE owned_price.merchant_id=sqlc.arg(merchant_id)::uuid AND owned_price.id=sqlc.arg(price_id)::uuid;
 
 -- name: LockPriceForBindingUpdate :one
-SELECT id FROM billing.prices
+SELECT id, product_id, key FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(price_id)::uuid
 FOR UPDATE;
 

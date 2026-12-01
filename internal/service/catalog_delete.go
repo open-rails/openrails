@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -96,13 +97,27 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 			return err
 		}
 	}
-	if err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID}); err != nil {
+	prices, err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID})
+	if err != nil {
+		return err
+	}
+	if err := deletedPrices(ctx, q, mid.UUID(), prices); err != nil {
 		return err
 	}
 	if _, err := q.DeleteProduct(ctx, gen.DeleteProductParams{MerchantID: mid.UUID(), ID: productID}); err != nil {
 		return err
 	}
-	return nil
+	return catalogrev.Authored(ctx, q, mid.UUID())
+}
+
+// deletedPrices advances the keys of the price versions a delete wrote.
+func deletedPrices[R gen.DeletePriceKeyRow | gen.DeleteProductPricesRow](ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []R) error {
+	keys := make([]catalogrev.PriceKey, len(rows))
+	for i, r := range rows {
+		k := gen.DeletePriceKeyRow(r)
+		keys[i] = catalogrev.PriceKey{ProductID: k.ProductID, Key: k.Key}
+	}
+	return catalogrev.StepPriceKeys(ctx, q, merchantID, keys)
 }
 
 // deletePriceKey deletes every version of a price key nothing ever referred
@@ -122,5 +137,12 @@ func (s *Service) deletePriceKey(ctx context.Context, productID uuid.UUID, key s
 	if err != nil || referenced {
 		return false, err
 	}
-	return true, q.DeletePriceKey(ctx, gen.DeletePriceKeyParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
+	rows, err := q.DeletePriceKey(ctx, gen.DeletePriceKeyParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
+	if err != nil || len(rows) == 0 {
+		return true, err
+	}
+	if err := deletedPrices(ctx, q, mid.UUID(), rows); err != nil {
+		return true, err
+	}
+	return true, catalogrev.Authored(ctx, q, mid.UUID())
 }

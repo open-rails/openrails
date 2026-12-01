@@ -3,7 +3,8 @@
 -- name: CreatePrice :one
 INSERT INTO billing.prices (
     id, merchant_id, product_id, archived, amount, currency,
-    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at
+    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
+    revision, public_id
 ) SELECT
     sqlc.arg(id),
     sqlc.arg(merchant_id)::uuid,
@@ -18,7 +19,8 @@ INSERT INTO billing.prices (
     sqlc.narg(sell_via)::text[],
     sqlc.narg(provider_psp_id)::uuid, sqlc.narg(provider_snapshot)::jsonb, sqlc.narg(billing_interval_months)::int, sqlc.arg(provider_access_default)::boolean,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now())
+    COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(revision)::bigint, sqlc.arg(public_id)::text
 FROM billing.products catalog_product
 WHERE catalog_product.merchant_id=sqlc.arg(merchant_id)::uuid
   AND catalog_product.id=sqlc.arg(product_id)::uuid
@@ -105,15 +107,27 @@ WHERE binding.merchant_id = sqlc.arg(merchant_id)::uuid AND binding.psp_id = sql
 -- A price's money and identity columns are immutable: a reprice creates a new
 -- row and archives the old. Only archived is settable, by its own narrow query.
 
--- name: UpdatePriceStatus :execrows
+-- name: UpdatePriceStatus :many
+-- changed: the flag moved (an equal write moves only updated_at).
+WITH prior AS (
+    SELECT archived FROM billing.prices WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid FOR UPDATE
+)
 UPDATE billing.prices AS price SET
     archived=sqlc.arg(archived)::boolean, updated_at=now()
-WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid;
+FROM prior
+WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid
+RETURNING price.product_id, price.key, (prior.archived IS DISTINCT FROM price.archived)::boolean AS changed;
 
--- name: UpdatePriceSellVia :execrows
+-- name: UpdatePriceSellVia :many
+-- changed: the methods moved (an equal write moves only updated_at).
+WITH prior AS (
+    SELECT sell_via FROM billing.prices WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid FOR UPDATE
+)
 UPDATE billing.prices AS price SET
     sell_via=sqlc.narg(sell_via)::text[], updated_at=now()
-WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid AND NOT price.provider_owned;
+FROM prior
+WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid AND NOT price.provider_owned
+RETURNING price.product_id, price.key, (prior.sell_via IS DISTINCT FROM price.sell_via)::boolean AS changed;
 
 -- name: GetCurrentPriceByKey :one
 SELECT * FROM billing.prices
@@ -166,11 +180,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND public_id = ANY(sqlc.arg(ids
   AND sha256(public_id::bytea) IN (SELECT sha256(id::bytea) FROM unnest(sqlc.arg(ids)::text[]) AS id)
 LIMIT COALESCE(cardinality(sqlc.arg(ids)::text[]), 0);
 
--- name: RevivePrice :execrows
+-- name: RevivePrice :many
 -- Declaring a deleted price's terms again revives its row (the id is the
 -- terms').
 UPDATE billing.prices AS price SET archived = sqlc.arg(archived)::boolean, deleted_at = NULL, updated_at = now()
-WHERE price.merchant_id = sqlc.arg(merchant_id)::uuid AND price.id = sqlc.arg(id)::uuid AND price.deleted_at IS NOT NULL;
+WHERE price.merchant_id = sqlc.arg(merchant_id)::uuid AND price.id = sqlc.arg(id)::uuid AND price.deleted_at IS NOT NULL
+RETURNING price.product_id, price.key;
 
 -- name: ListProductPriceIDs :many
 -- Every version of every key of a product, archived included.
@@ -198,12 +213,14 @@ SELECT (
     OR EXISTS (SELECT 1 FROM billing.import_records WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND manual_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
 )::boolean AS referenced;
 
--- name: DeleteProductPrices :exec
+-- name: DeleteProductPrices :many
 -- A deleted product's prices go with it; deleted is always archived.
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND deleted_at IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND deleted_at IS NULL
+RETURNING product_id, key;
 
--- name: DeletePriceKey :exec
+-- name: DeletePriceKey :many
 -- Deletes every version of a price key nothing refers to.
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND deleted_at IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND deleted_at IS NULL
+RETURNING product_id, key;

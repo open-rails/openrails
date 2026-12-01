@@ -270,6 +270,10 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := usage.flush(ctx); err != nil {
 			return err
 		}
+		// Price keys are derived: as writing the restored prices and links leaves them.
+		if err := q.RebuildPriceKeys(ctx, id.UUID()); err != nil {
+			return err
+		}
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
