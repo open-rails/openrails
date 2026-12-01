@@ -2176,7 +2176,7 @@
       "TestTrustTiers/OR-J23-S46/a-chargeback-or-refund-lowers-the-net-amount-paid-and-the-tier-drops"
     ],
     "OR-J23-S47": [
-      "TestTrustTiers/OR-J23-S47/an-explicit-trust-level-beats-the-rules-and-a-requests-beats-both"
+      "TestTrustTiers/OR-J23-S47/a-named-customer-tier-controls-the-limit-until-cleared"
     ],
     "OR-J23-S48": [
       "TestTrustTiers/OR-J23-S48/a-gates-view-carries-the-computed-tier-and-its-policy"
