@@ -58,7 +58,7 @@ function per(seconds: number): string {
 
 // allows is what a trust tier lets a customer spend: the spend windows of
 // the billing policy bound to the tier, else the merchant's default policy.
-function allows(
+export function allows(
   configuration: MerchantConfigurationState | undefined,
   tier: string,
   currency: string

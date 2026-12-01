@@ -1531,6 +1531,16 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   await panel.getByLabel("New credit limit").fill("25")
   await panel.getByRole("button", { name: "Set credit limit" }).click()
   await expect(usd).toContainText("$25.00")
+  // A merchant selling credit has a Usage billing settings tab: its default
+  // credit limits and trust tiers.
+  await open(page, "/settings?tab=usage")
+  await expect(page.getByRole("tab", { name: "Usage billing" })).toBeVisible()
+  await expect(page.locator('[data-section="default-credit-limit"]')).toContainText(
+    "Default credit limit"
+  )
+  await expect(page.locator('[data-section="trust-tiers"]')).toContainText(
+    "Trust tiers"
+  )
 })
 
 test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
