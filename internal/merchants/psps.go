@@ -355,6 +355,16 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
+	terms := req
+	terms.ExpectedRevision = nil
+	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct {
+		ID      billing.PSPID
+		Request billing.UpdatePSPParams
+	}{pspID, terms})
+	if err != nil {
+		return billing.PSP{}, err
+	}
+	defer finishEdit()
 	// The credentials are probed once: an attempt lost to a concurrent edit
 	// writes the same credentials again.
 	probed, probedOnce := false, false
@@ -562,6 +572,11 @@ func (s *Service) SetPSPAccount(ctx context.Context, id billing.MerchantID, key,
 		return nil
 	}
 	key = strings.ToLower(strings.TrimSpace(key))
+	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct{ Key, Account string }{key, account})
+	if err != nil {
+		return err
+	}
+	defer finishEdit()
 	for attempt := 0; ; attempt++ {
 		set, err := s.config.Reload(ctx, id)
 		if err != nil {

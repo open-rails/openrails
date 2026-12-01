@@ -332,25 +332,6 @@ type BillingEventlogStream struct {
 	RecordedAt *time.Time
 }
 
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.
-type BillingFindingSubject struct {
-	MerchantID uuid.UUID
-	FindingID  uuid.UUID
-	// The finding's type, for lookups of a record by type.
-	FindingType string
-	// The affected record: a subscription, payment, intent or provider object, in the raiser's words.
-	SubjectKey string
-	LastSeenAt time.Time
-	ClearedAt  *time.Time
-	// The record's own evidence as last seen.
-	Evidence  []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
-	DismissedAt *time.Time
-	DismissedBy *string
-}
-
 // An issuer's fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.
 type BillingFraudReport struct {
 	MerchantID uuid.UUID
@@ -1035,6 +1016,93 @@ type BillingOperationLog struct {
 	SubscriptionID *uuid.UUID
 }
 
+// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+type BillingOperatorFinding struct {
+	ID          uuid.UUID
+	MerchantID  uuid.UUID
+	FindingType string
+	Rail        *string
+	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
+	PspID *uuid.UUID
+	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
+	CauseKey          string
+	Severity          string
+	Status            string
+	RecommendedAction *string
+	// The pass that first saw it (names no row); NULL when raised outside a pass.
+	FirstSeenRun *uuid.UUID
+	// A pass resolves the findings it did not see again.
+	LastSeenRun *uuid.UUID
+	LastSeenAt  time.Time
+	ResolvedAt  *time.Time
+	Resolution  *string
+	// Notes from a manual resolution, and an approve's failures.
+	OperatorNotes *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	// Optional keys: provider, local, remote, intent, resolution.
+	Evidence []byte
+	// Who resolved it by hand; NULL for an automatic resolution.
+	ResolvedBy *string
+	NotifiedAt *time.Time
+	// The severity notified_episode alerted at; a graver one alerts again.
+	NotifiedSeverity *string
+	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves.
+	Change []byte
+	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
+	Source *string
+	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
+	EvidenceDigest *string
+	// The approval run that applied the proposal; undo-run reverses it.
+	ApprovalRunID *uuid.UUID
+	// The import an import.* finding names; NULL once it is deleted.
+	ImportID *uuid.UUID
+	// The last dismissal, kept on reopening: an import's Apply never approves a dismissed proposal.
+	DismissedAt *time.Time
+	// 1 when first opened, one more each time it reopens.
+	Episode int32
+	// When the current episode opened.
+	OpenedAt time.Time
+	// When the previous episode closed; reopening soon after one that alerted is a flap.
+	PreviousResolvedAt *time.Time
+	// Open records in operator_finding_records; the finding closes when the last clears.
+	SubjectCount int32
+	// When this episode's alert became pending; it is sent after the digest window.
+	AlertPendingAt *time.Time
+	// The episode last alerted, or claimed silently.
+	NotifiedEpisode *int32
+	// The episode a person acknowledged.
+	AcknowledgedEpisode *int32
+	AcknowledgedAt      *time.Time
+	AcknowledgedBy      *string
+	// Hides snoozed_episode until then, unless it grows graver than snoozed_severity.
+	SnoozedUntil    *time.Time
+	SnoozedEpisode  *int32
+	SnoozedSeverity *string
+	SnoozedBy       *string
+	// The record the finding last saw.
+	LastSubjectKey *string
+}
+
+// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.
+type BillingOperatorFindingRecord struct {
+	MerchantID uuid.UUID
+	FindingID  uuid.UUID
+	// The finding's type, for lookups of a record by type.
+	FindingType string
+	// The affected record: a subscription, payment, intent or provider object, in the raiser's words.
+	SubjectKey string
+	LastSeenAt time.Time
+	ClearedAt  *time.Time
+	// The record's own evidence as last seen.
+	Evidence  []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
+	DismissedAt *time.Time
+	DismissedBy *string
+}
+
 // Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.
 type BillingOwedItem struct {
 	ID         uuid.UUID
@@ -1686,74 +1754,6 @@ type BillingRebillCycle struct {
 	// When the cycle passed its owner's deadline with no attempt; a later attempt still attaches to the cycle.
 	MissedAt   *time.Time
 	MissReason *string
-}
-
-// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
-type BillingReconciliationFinding struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	FindingType string
-	Rail        *string
-	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
-	PspID *uuid.UUID
-	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
-	CauseKey          string
-	Severity          string
-	Status            string
-	RecommendedAction *string
-	// The pass that first saw it (names no row); NULL when raised outside a pass.
-	FirstSeenRun *uuid.UUID
-	// A pass resolves the findings it did not see again.
-	LastSeenRun *uuid.UUID
-	LastSeenAt  time.Time
-	ResolvedAt  *time.Time
-	Resolution  *string
-	// Notes from a manual resolution, and an approve's failures.
-	OperatorNotes *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	// Optional keys: provider, local, remote, intent, resolution.
-	Evidence []byte
-	// Who resolved it by hand; NULL for an automatic resolution.
-	ResolvedBy *string
-	NotifiedAt *time.Time
-	// The severity notified_episode alerted at; a graver one alerts again.
-	NotifiedSeverity *string
-	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves.
-	Change []byte
-	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
-	Source *string
-	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
-	EvidenceDigest *string
-	// The approval run that applied the proposal; undo-run reverses it.
-	ApprovalRunID *uuid.UUID
-	// The import an import.* finding names; NULL once it is deleted.
-	ImportID *uuid.UUID
-	// The last dismissal, kept on reopening: an import's Apply never approves a dismissed proposal.
-	DismissedAt *time.Time
-	// 1 when first opened, one more each time it reopens.
-	Episode int32
-	// When the current episode opened.
-	OpenedAt time.Time
-	// When the previous episode closed; reopening soon after one that alerted is a flap.
-	PreviousResolvedAt *time.Time
-	// Open records in finding_subjects; the finding closes when the last clears.
-	SubjectCount int32
-	// When this episode's alert became pending; it is sent after the digest window.
-	AlertPendingAt *time.Time
-	// The episode last alerted, or claimed silently.
-	NotifiedEpisode *int32
-	// The episode a person acknowledged.
-	AcknowledgedEpisode *int32
-	AcknowledgedAt      *time.Time
-	AcknowledgedBy      *string
-	// Hides snoozed_episode until then, unless it grows graver than snoozed_severity.
-	SnoozedUntil    *time.Time
-	SnoozedEpisode  *int32
-	SnoozedSeverity *string
-	SnoozedBy       *string
-	// The record the finding last saw.
-	LastSubjectKey *string
 }
 
 // Revenue recognition for each paid invoice line: how much revenue was deferred, how much has been recognised so far, and over what service period. Retention: permanent, never pruned.

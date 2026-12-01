@@ -13,8 +13,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/history"
 	solana "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -73,15 +71,6 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 		}
 	}
 	cache.SetSync(oneOffSync(svc))
-	// A one-off process's writes are the operator's, through the CLI.
-	cache.SetRecord(func(ctx context.Context, id billing.MerchantID, name string, before merchantdocs.Set, next any, put func() (int64, error)) error {
-		return svc.RecordConfigWrite(history.WithSource(ctx, billing.LogSourceCLI), id, name, before, next, put)
-	})
-	cache.SetAnnounce(func(ctx context.Context, id billing.MerchantID) error {
-		return gen.New(database.Pool()).Notify(ctx, gen.NotifyParams{
-			Channel: merchantdocs.Channel(database.DataPool().Schema()), Payload: id.UUID().String(),
-		})
-	})
 	database.SetMerchantConfig(svc)
 	return &Merchants{Service: svc, SolanaTransit: conn.SolanaTransit, Close: closeAll}, nil
 }

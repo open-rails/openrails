@@ -18,8 +18,7 @@ var merchantRoutes = []Route{
 	// read-only.
 	{Method: PATCH, Path: "/v1/merchant/configuration", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantConfiguration", When: FeatureMerchantConfigManages, NoConn: true,
 		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs " +
-			"merchant configuration held in Vault: a configuration read from a file is read-only. An explicit null " +
-			"under profile clears that field; omitted fields and empty strings keep their values.",
+			"merchant configuration held in Vault: a configuration read from a file is read-only.",
 		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
 
 	// The operator controls: provider writes, the rebill brake and destructive
@@ -50,9 +49,9 @@ var merchantRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/alert-webhooks", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListAlertWebhooks",
 		Doc:   "ListAlertWebhooks returns where the merchant's operational alerts are posted.",
 		Query: billing.AlertWebhookListParams{}, Responses: []Reply{{200, billing.ListPage[billing.AlertWebhook]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListAlertWebhooks)},
-	{Method: POST, Path: "/v1/merchant/alert-webhooks", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreateAlertWebhook", When: FeatureMerchantConfigManages, IdempotencyKey: true,
-		Doc:     "CreateAlertWebhook adds a destination for the merchant's operational alerts. Retrying with the same non-empty idempotency key and terms returns the first webhook; different terms are refused.",
-		Request: billing.CreateAlertWebhookParams{}, Responses: []Reply{{201, billing.AlertWebhook{}}}, Errors: codes("idempotency_key_reused", "service_unavailable", "webhook_invalid"), Handler: h(handlers.CreateAlertWebhook)},
+	{Method: POST, Path: "/v1/merchant/alert-webhooks", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreateAlertWebhook", When: FeatureMerchantConfigManages,
+		Doc:     "CreateAlertWebhook adds a destination for the merchant's operational alerts.",
+		Request: billing.CreateAlertWebhookParams{}, Responses: []Reply{{201, billing.AlertWebhook{}}}, Errors: codes("service_unavailable", "webhook_invalid"), Handler: h(handlers.CreateAlertWebhook)},
 	{Method: DELETE, Path: "/v1/merchant/alert-webhooks/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeleteAlertWebhook", When: FeatureMerchantConfigManages,
 		Args:      []any{billing.AlertWebhookID{}},
 		Doc:       "DeleteAlertWebhook removes an alert webhook.",

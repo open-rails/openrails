@@ -8,7 +8,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        EXISTS (SELECT 1 FROM billing.subscriptions s
                 WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
-       EXISTS (SELECT 1 FROM billing.reconciliation_findings r
+       EXISTS (SELECT 1 FROM billing.operator_findings r
                 WHERE r.merchant_id = p.merchant_id AND r.finding_type = 'life.webhooks.silent' AND r.psp_id = p.id
                   AND r.status IN ('requires_review', 'reconcile_required'))::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)

@@ -63,7 +63,7 @@ type Observation struct {
 // records o's subject on it. A closed finding opens a new episode, which
 // alerts once after its digest window (DecideAlert). Severity is the type's,
 // or o's when graver.
-func Raise(ctx context.Context, q *gen.Queries, o Observation) (row gen.BillingReconciliationFinding, err error) {
+func Raise(ctx context.Context, q *gen.Queries, o Observation) (row gen.BillingOperatorFinding, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		row, err = raise(ctx, q, o)
 		return err
@@ -71,14 +71,14 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (row gen.BillingR
 	return row, err
 }
 
-func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingReconciliationFinding, error) {
+func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOperatorFinding, error) {
 	spec, ok := Lookup(o.FindingType)
 	if !ok {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("finding type %q is not registered", o.FindingType)
+		return gen.BillingOperatorFinding{}, fmt.Errorf("finding type %q is not registered", o.FindingType)
 	}
 	cause, err := spec.causeKey(o)
 	if err != nil {
-		return gen.BillingReconciliationFinding{}, err
+		return gen.BillingOperatorFinding{}, err
 	}
 	status := o.Status
 	if status == "" {
@@ -94,12 +94,12 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	}
 	if err := q.LockObservationFindings(ctx, gen.LockObservationFindingsParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
 		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("lock %s findings: %w", o.FindingType, err)
+		return gen.BillingOperatorFinding{}, fmt.Errorf("lock %s findings: %w", o.FindingType, err)
 	}
 	// A record a person dismissed stays closed: seen again, it raises nothing.
 	if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
 		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
+		return gen.BillingOperatorFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
 	} else if len(dismissed) > 0 {
 		return dismissed[0], nil
 	}
@@ -154,7 +154,7 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 // open finding whose last record cleared closes (auto_vanished), and a parked
 // Stripe fee read whose unread record a person cleared is read
 // again. Every writer that clears records calls it in the same transaction.
-func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
+func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -202,7 +202,7 @@ func ResolveConfig(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 // Unread fee reads park behind this finding. Clearing one requeues its read.
 const feeUnreadType = "books.fee.unread"
 
-func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
+func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
 	var psps []uuid.UUID
 	var refs []string
 	for _, r := range rows {
@@ -265,7 +265,7 @@ func scopeSubject(cause string, psp *uuid.UUID) string {
 // Clear clears an affected record of a type wherever an open finding holds
 // it; a finding whose last record cleared closes (auto_vanished).
 func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (int64, error) {
-	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 		return q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
 	})
 }
@@ -328,14 +328,14 @@ func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUI
 
 // ClearMany is Clear for many records of one type.
 func ClearMany(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, subjects []string) (int64, error) {
-	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 		return q.ListFindingSubjectsToClear(ctx, gen.ListFindingSubjectsToClearParams{MerchantID: merchantID, FindingType: findingType, SubjectKeys: subjects})
 	})
 }
 
 // ClearWith selects records, locks their findings in id order, then clears
 // and settles the records still open, all in the same transaction.
-func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, selectRecords func(q *gen.Queries) ([]gen.BillingFindingSubject, error)) (n int64, err error) {
+func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, selectRecords func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error)) (n int64, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		rows, err := selectRecords(q)
 		if err != nil {
@@ -351,7 +351,7 @@ func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, select
 	return n, err
 }
 
-func clearSubjects(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) ([]gen.BillingFindingSubject, error) {
+func clearSubjects(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) ([]gen.BillingOperatorFindingRecord, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}

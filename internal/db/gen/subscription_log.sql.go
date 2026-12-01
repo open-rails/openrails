@@ -149,8 +149,8 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 }
 
 const listLandedParkSubjects = `-- name: ListLandedParkSubjects :many
-SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.finding_subjects s
-JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.operator_finding_records s
+JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
 WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
   AND f.psp_id = $3::uuid
@@ -163,15 +163,15 @@ type ListLandedParkSubjectsParams struct {
 }
 
 // Select a landed subscription's open records on its PSP's park findings.
-func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingFindingSubject, error) {
+func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, listLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingFindingSubject
+	var items []BillingOperatorFindingRecord
 	for rows.Next() {
-		var i BillingFindingSubject
+		var i BillingOperatorFindingRecord
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.FindingID,

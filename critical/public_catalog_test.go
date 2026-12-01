@@ -294,11 +294,11 @@ products:
 		conflict := apply()
 		require.Len(t, conflict.Conflicts, 1)
 		require.Equal(t, beforeRevision, conflict.AppliedRevision)
-		finding := snapshot("reconciliation_findings")
+		finding := snapshot("operator_findings")
 		again := apply()
 		require.Equal(t, conflict.Conflicts, again.Conflicts)
 		require.Equal(t, beforeRevision, revision())
-		require.NotEqual(t, finding, snapshot("reconciliation_findings"), "unchanged conflicts still refresh the sighting")
+		require.NotEqual(t, finding, snapshot("operator_findings"), "unchanged conflicts still refresh the sighting")
 
 		other, err := a.betaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "measured", DisplayName: "Other"})
 		require.NoError(t, err)

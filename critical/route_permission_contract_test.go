@@ -346,7 +346,7 @@ func TestRoutePermissions(t *testing.T) {
 			}
 			var err error
 			once.Do(func() {
-				_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+" SET change = $1 WHERE merchant_id = $2 AND id = $3", cancel, a.alpha.MerchantID().UUID(), proposal.UUID())
+				_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" SET change = $1 WHERE merchant_id = $2 AND id = $3", cancel, a.alpha.MerchantID().UUID(), proposal.UUID())
 			})
 			return err
 		})

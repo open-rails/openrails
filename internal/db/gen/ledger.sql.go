@@ -180,7 +180,7 @@ const creditLotBooked = `-- name: CreditLotBooked :one
 SELECT (EXISTS (SELECT 1 FROM billing.ledger_transfers
         WHERE merchant_id = $1::uuid AND credit_grant_id = $2::uuid
           AND book = 'general' AND operation = 'credit_issue')
-    OR EXISTS (SELECT 1 FROM billing.finding_subjects
+    OR EXISTS (SELECT 1 FROM billing.operator_finding_records
         WHERE merchant_id = $1::uuid AND finding_type = 'books.credit.unapplied'
           AND subject_key = 'credit_grant:' || $2::uuid::text))::boolean AS booked
 `

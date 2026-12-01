@@ -410,7 +410,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book ends nothing a read holds live")
 		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider' AND subject_count = 1"))
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider' AND subject_count = 1"))
 		require.Equal(t, "moved to another site", *c.stored(t, left).Feedback)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
@@ -494,7 +494,7 @@ func TestImportBook(t *testing.T) {
 		}
 		open := func() []finding {
 			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, CASE WHEN finding_type = 'import.reads.awaiting' THEN (evidence->>'awaiting_read')::int ELSE subject_count END FROM "+
-				pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+
+				pgx.Identifier{c.a.schema, "operator_findings"}.Sanitize()+
 				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review') ORDER BY finding_type", c.a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
 			out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (finding, error) {
@@ -511,8 +511,8 @@ func TestImportBook(t *testing.T) {
 		require.Eventually(t, func() bool { return slices.Equal(open(), cause) }, time.Minute, 100*time.Millisecond,
 			"the live members on the unmapped plan are one finding of that cause; the ended ones raise nothing: %v", open())
 		var listed []string
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ARRAY(SELECT s.subject_key FROM "+pgx.Identifier{c.a.schema, "finding_subjects"}.Sanitize()+" s JOIN "+
-			pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+" f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id"+
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ARRAY(SELECT s.subject_key FROM "+pgx.Identifier{c.a.schema, "operator_finding_records"}.Sanitize()+" s JOIN "+
+			pgx.Identifier{c.a.schema, "operator_findings"}.Sanitize()+" f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id"+
 			" WHERE s.merchant_id = $1 AND s.finding_type = 'import.subscription.unreadable' AND f.cause_key = 'plan:monthly' AND s.cleared_at IS NULL)", c.a.alpha.MerchantID().UUID()).Scan(&listed))
 		require.Len(t, listed, 3, "its records are whom it affects")
 		for _, m := range ended {
@@ -525,7 +525,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err)
 		c.post(t, book)
 		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "the cause closes once a read places its members: %v", open())
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND subject_count = 0"))
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND subject_count = 0"))
 		for _, m := range unmapped {
 			require.Equal(t, "nmi-monthly", priceKeyOf(t, c, m))
 		}
@@ -695,13 +695,13 @@ func TestImportBook(t *testing.T) {
 		for source, customer := range map[string]billing.CustomerID{"sub-cal": cal.customer, "sub-bea": bea} {
 			sub := onlySubscription(t, c.a.alpha, customer).ID.UUID()
 			require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", source).State, source)
-			require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND cleared_at IS NULL", "subscription:"+sub.String()), source)
+			require.Equal(t, 1, c.count(t, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND cleared_at IS NULL", "subscription:"+sub.String()), source)
 			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
 			require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"), "unverified keeps access: %s", source)
 			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
 		}
-		require.Equal(t, 2, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND subject_count = 1"), "one finding per cause")
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.subscription.provider_absent'"))
+		require.Equal(t, 2, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND subject_count = 1"), "one finding per cause")
+		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'pull.subscription.provider_absent'"))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 	t.Run("OR-J61-S13/a-read-that-dates-nothing-dates-an-import-by-its-evidence", func(t *testing.T) {
@@ -816,7 +816,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, "conflict", c.record(t, "subscription", source).State)
 		}
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'cancel_type' = 'merchant' AND pending_end->>'cancel_feedback' = 'second'", sub.ID.UUID()), "the newer end replaces the pending one")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			return c.count(t, "psp_reads", "true") == 0
@@ -873,7 +873,7 @@ func TestImportBook(t *testing.T) {
 		}, 3*time.Minute, 100*time.Millisecond, "the next charge is read")
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
 		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
+		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
 		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is refunded or stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
@@ -986,7 +986,7 @@ func TestImportBook(t *testing.T) {
 		for _, sale := range []nmimock.Sale{first, second} {
 			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
 		}
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type IN ('pull.charge.after_cancel', 'life.charge_after_cancel')"), "both charges precede the book's end even when canceled_at is absent")
+		require.Zero(t, c.count(t, "operator_findings", "finding_type IN ('pull.charge.after_cancel', 'life.charge_after_cancel')"), "both charges precede the book's end even when canceled_at is absent")
 	})
 
 	t.Run("OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end", func(t *testing.T) {

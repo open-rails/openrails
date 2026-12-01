@@ -146,20 +146,15 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestKey{}, id)
 }
 
-// WithSource names how changes arrive, including an admitted staff identity's.
+// WithSource names how changes made without an admitted identity arrive:
+// cli for operator tooling; job is the default.
 func WithSource(ctx context.Context, source billing.LogSource) context.Context {
 	return context.WithValue(ctx, sourceKey{}, source)
 }
 
-// SourceFromContext is the source explicitly named by WithSource.
-func SourceFromContext(ctx context.Context) (billing.LogSource, bool) {
-	source, ok := ctx.Value(sourceKey{}).(billing.LogSource)
-	return source, ok
-}
-
 // ProvenanceAt is who the route gate admitted, at at: a staff member or
-// application (the explicit source, else console when signed in, api otherwise),
-// or a customer; with no admitted identity, the system, from the named source.
+// application (console when signed in, api otherwise), or a customer; with
+// no admitted identity, the system, from the source the context names.
 func ProvenanceAt(ctx context.Context, at time.Time) Provenance {
 	p := Provenance{At: at.UTC(), Actor: billing.LogActorSystem, Source: billing.LogSourceJob, OperationID: FromContext(ctx).OperationID}
 	if id, ok := ctx.Value(requestKey{}).(string); ok {
@@ -170,16 +165,13 @@ func ProvenanceAt(ctx context.Context, at time.Time) Provenance {
 		if staff.Credential.Kind == billingauth.CredentialSession {
 			p.Source = billing.LogSourceConsole
 		}
-		if source, ok := SourceFromContext(ctx); ok {
-			p.Source = source
-		}
 		return p
 	}
 	if who, ok := billingauth.IdentityFromContext(ctx); ok {
 		p.Actor, p.Source = Customer(billingauth.InvokerKey(who)), billing.LogSourceCustomer
 		return p
 	}
-	if source, ok := SourceFromContext(ctx); ok {
+	if source, ok := ctx.Value(sourceKey{}).(billing.LogSource); ok {
 		p.Source = source
 	}
 	return p

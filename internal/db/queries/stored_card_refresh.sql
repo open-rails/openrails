@@ -52,7 +52,7 @@ WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 -- Whether an open finding holds a vault's checks (its key was refused).
 -- name: StoredCardVaultHeld :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.reconciliation_findings
+    SELECT 1 FROM billing.operator_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
       AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
       AND status IN ('reconcile_required', 'requires_review')
@@ -60,7 +60,7 @@ SELECT EXISTS (
 
 -- The vault answered again: its refused-key finding is over.
 -- name: ResolveStoredCardVaultHold :many
-UPDATE billing.reconciliation_findings
+UPDATE billing.operator_findings
 SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text

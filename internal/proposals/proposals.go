@@ -239,7 +239,7 @@ func (e *Executor) Foreign(ctx context.Context, req Request) (billing.ProposalRe
 }
 
 // notForeign is why row cannot be foreign, or "" when it can.
-func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.BillingReconciliationFinding) (string, error) {
+func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.BillingOperatorFinding) (string, error) {
 	if row.FindingType != string(reconcile.FindingRemoteSubMissingLocal) || row.PspID == nil {
 		return "only a provider schedule unknown locally (" + string(reconcile.FindingRemoteSubMissingLocal) + ") can be foreign; dismiss this one", nil
 	}

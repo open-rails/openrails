@@ -138,7 +138,7 @@ func TestBookAccess(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access' AND decision = 'provider_paid_through' AND from_grace_ends_at = $3 AND to_grace_ends_at = $4",
 			sub, bookEnd, paid), "the subscription's change log records it")
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "one finding of the read batch lists the window")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.access.shortened' AND alert_pending_at IS NULL"), "it never alerts")
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.access.shortened' AND alert_pending_at IS NULL"), "it never alerts")
 		require.Equal(t, actionsBeforeRead, c.count(t, "destructive_actions", "true"), "settling a book's access adds no destructive action")
 
 		// A later read dates it again and changes nothing.

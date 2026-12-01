@@ -93,7 +93,7 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $13::float8 ELSE $14::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
                               WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
                                 AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
@@ -263,7 +263,7 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $2::float8 ELSE $3::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
                               WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
                                 AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text

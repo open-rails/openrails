@@ -379,7 +379,6 @@ type MerchantSettings struct {
 	// AlertEmail is the one mailbox critical alerts and test messages go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged.
-	// It is 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
 	// dashboard does to access, on every rail: ProviderRefundRevokeOnFull
@@ -390,7 +389,6 @@ type MerchantSettings struct {
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent.
-	// It is 0 to 3650 days.
 	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
@@ -462,7 +460,7 @@ type BillingPolicy struct {
 	OutstandingCapAmount int64 `json:"outstanding_cap_amount,omitempty,string"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
 	// override the merchant-wide invoice policy for customers bound here; nil defers
-	// to it. DelinquencyGraceDays is 0 to 3650 days. DelinquencyAmountFloor is in
+	// to it. DelinquencyAmountFloor is in
 	// PolicyCurrency, which it requires, and applies to debt in it.
 	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
 	DelinquencyGraceDays      *int   `json:"delinquency_grace_days,omitempty"`

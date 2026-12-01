@@ -71,8 +71,8 @@ func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.Billing
 		out.CollectionThresholdAmount = p.CollectionThresholdAmount
 	}
 	if p.DelinquencyGraceDays != nil {
-		if *p.DelinquencyGraceDays < 0 || *p.DelinquencyGraceDays > maxSettingDays {
-			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_grace_days must be between 0 and %d", label, maxSettingDays)
+		if *p.DelinquencyGraceDays < 0 {
+			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_grace_days must be non-negative", label)
 		}
 		out.DelinquencyGraceDays = p.DelinquencyGraceDays
 	}

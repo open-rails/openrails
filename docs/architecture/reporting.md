@@ -115,7 +115,7 @@ The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
 `ledger_transfers`, `ledger_accounts`, `ledger_daily`, `ledger_type_totals`, `revenue_schedules`, `webhook_health_daily`,
 `psps`, `custodians`, `payment_attempts`, `payment_method_versions`,
 `provider_intents`, `rebill_cycles`, `subscription_changes`, `psp_sync_state`,
-`reconciliation_findings`, `disputes`, `fraud_reports` and `network_activity_daily`; at-risk MRR and members read who is delinquent from `delinquency.Read` (the customers' overdue usage `invoices`), bound into the query; the usage families read the event store's usage history, priced as usage reports price it (`metrics.Service.runUsage`), and `scheduled_revenue` runs the live schedules forward in Go (`metrics.Service.runRunoff`). A measure sees only what those tables still retain:
+`operator_findings`, `disputes`, `fraud_reports` and `network_activity_daily`; at-risk MRR and members read who is delinquent from `delinquency.Read` (the customers' overdue usage `invoices`), bound into the query; the usage families read the event store's usage history, priced as usage reports price it (`metrics.Service.runUsage`), and `scheduled_revenue` runs the live schedules forward in Go (`metrics.Service.runRunoff`). A measure sees only what those tables still retain:
 payment attempts, status transitions and rebill cycles 25 months;
 usage history for good (by UTC quarter hour); webhook health days 13 months; resolved
 findings 12 months.
