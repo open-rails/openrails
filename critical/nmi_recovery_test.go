@@ -243,8 +243,8 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
 // PSP's queued reads, the Verifier's read of every row still unverified (its
-// listener's work on the book's notifications), each PSP's catch-up, which
-// ends the stale episode the book opened once its reads are done, then a
+// listener's work on the book's notifications), each stale PSP's catch-up,
+// which ends the episode the book opened once its reads are done, then a
 // provider refresh, which accepts each live schedule's terms from its
 // provider's record, run again as River runs a job that snoozes until it has
 // read through now (a long cycle's period reads back many windows).
@@ -260,8 +260,12 @@ func settleImport(t *testing.T, w *world) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
+	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
 	for _, psp := range psps.Items {
-		require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		if !psp.Freshness.Current {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
 	}
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
 		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
