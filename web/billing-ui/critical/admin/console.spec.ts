@@ -1467,3 +1467,21 @@ test("console-payments-list-every-charge", async ({ page }) => {
     "Succeeded"
   )
 })
+
+test("console-invoices-name-their-origin-and-find-a-customer", async ({
+  page,
+}) => {
+  const fx = await fixture<{ buyer: string; customer: string }>(page)
+  await open(page, "/invoices")
+  // What each bills, in words.
+  const row = page.locator("tbody tr", { hasText: fx.buyer })
+  await expect(row).toContainText("Purchase")
+  await expect(row).toContainText("Complete")
+  // A customer is found by name, never typed in as an id.
+  await expect(page.getByLabel("Customer ID")).toHaveCount(0)
+  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.buyer)
+  await page.getByRole("button", { name: "Search", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`customer_id=${fx.customer}`))
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row).toBeVisible()
+})

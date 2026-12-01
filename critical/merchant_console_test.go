@@ -751,6 +751,17 @@ func TestMerchantConsole(t *testing.T) {
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
+	t.Run("OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"buyer": deref(alice.Contact.Username), "customer": sub.CustomerID.String()}, nil,
+			"console-invoices-name-their-origin-and-find-a-customer")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)

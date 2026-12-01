@@ -2809,6 +2809,9 @@
     "OR-J38-S56": [
       "TestMerchantConsole/OR-J38-S56/console-payments-list-every-charge"
     ],
+    "OR-J38-S57": [
+      "TestMerchantConsole/OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer"
+    ],
     "OR-J07-S16": [
       "TestCustomerDirectory/OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest"
     ],
