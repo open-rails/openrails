@@ -768,8 +768,6 @@ pkg openrails/billing, const ForecastProviderWrite ForecastCategory = "provider_
 pkg openrails/billing, const FormerNamesFinite FormerNamesMode = "finite"
 pkg openrails/billing, const FormerNamesForever FormerNamesMode = "forever"
 pkg openrails/billing, const FormerNamesImmediate FormerNamesMode = "immediate"
-pkg openrails/billing, const FraudWarningRecord FraudWarningRefund = "record"
-pkg openrails/billing, const FraudWarningRefundCharge FraudWarningRefund = "refund"
 pkg openrails/billing, const GrantReasonComp GrantReason = "comp"
 pkg openrails/billing, const GrantReasonImport GrantReason = "import"
 pkg openrails/billing, const GrantReasonMigration GrantReason = "migration"
@@ -2466,7 +2464,6 @@ pkg openrails/billing, type FormerNamesConfig struct
 pkg openrails/billing, type FormerNamesConfig struct, Duration *time.Duration `yaml:"duration"`
 pkg openrails/billing, type FormerNamesConfig struct, Mode FormerNamesMode `yaml:"mode"`
 pkg openrails/billing, type FormerNamesMode string
-pkg openrails/billing, type FraudWarningRefund string
 pkg openrails/billing, type GetAccessTenureParams struct
 pkg openrails/billing, type GetAccessTenureParams struct, At time.Time `form:"at"`
 pkg openrails/billing, type GetAccessTenureParams struct, Entitlements []string `form:"entitlement"`
@@ -2958,7 +2955,6 @@ pkg openrails/billing, type MerchantSettings struct, Checkout *MerchantCheckoutS
 pkg openrails/billing, type MerchantSettings struct, Currencies []MerchantCurrency `json:"currencies,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`
-pkg openrails/billing, type MerchantSettings struct, FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Profile *MerchantProfile `json:"profile,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, ProviderRefundAccess *ProviderRefundAccess `json:"provider_refund_access,omitempty"`

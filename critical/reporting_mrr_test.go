@@ -265,8 +265,8 @@ func mrrLeaves(t *testing.T) {
 //   - M0: Alice's yearly membership and Bob's yearly plan are new.
 //   - M1: Alice adds a plan in EUR; Bob adds a larger plan and the merchant
 //     ends his first (expansion, contraction).
-//   - M2: Alice charges back her membership: churn by chargeback in USD, but
-//     she keeps MRR in EUR.
+//   - M2: The merchant ends Alice's USD membership.
+//     Alice keeps her EUR membership.
 //   - M3: the merchant ends Bob's plan (churn of the opening base); Bob comes
 //     back, is ended again (churn outside the base) and comes back again,
 //     cancels at period end and is resumed.
@@ -304,7 +304,8 @@ func recurringMeasures(t *testing.T) {
 	at(on(2))
 	startFleet(t, a.world)
 	disputed.notice(t, "evt_mrr_chargeback", "charge.dispute.created", disputed.dispute("dp_mrr", "needs_response", "chargeback", "fraudulent"))
-	require.Equal(t, billing.CancelTypeChargeback, *subscriptionState(t, a, membership.ID, "canceled").CancelType)
+	require.Equal(t, alice, mrrOf(t, a.alpha, membership.ID).Amount, "a financial reversal does not end a subscription")
+	merchantEnds(membership.ID)
 	ended := month(3).Add(19*24*time.Hour + 12*time.Hour)
 	at(ended)
 	merchantEnds(second.ID)
@@ -422,11 +423,11 @@ func recurringMeasures(t *testing.T) {
 			byType[when+" "+fmt.Sprint(row["churn_type"])] = fraction(t, row["subscriber_churn_rate"])
 		}
 	}
-	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0, bucket(2) + " unknown": 0,
+	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0, bucket(2) + " voluntary": 0.5, bucket(2) + " involuntary": 0, bucket(2) + " unknown": 0,
 		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0, bucket(3) + " unknown": 0}, byType)
 
-	// Churn is the period's own, read monthly at any grain: the day Alice
-	// charged back lost half its base, a monthly rate of 1 - 0.5^(days in
+	// Churn is the period's own, read monthly at any grain: the day Alice's membership ended
+	// lost half its base, a monthly rate of 1 - 0.5^(days in
 	// M2); 90 days from M0's 6th lost half of theirs over their calendar
 	// months.
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_churn_rate"}, By: []string{"time"}, Grain: "day",
@@ -516,7 +517,7 @@ func recurringMeasures(t *testing.T) {
 			cancels[fmt.Sprint(row["time"], " ", row["cancel_type"], " ", row["reversed"])] = n
 		}
 	}
-	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " chargeback false": 1, bucket(3) + " merchant false": 2,
+	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " merchant false": 1, bucket(3) + " merchant false": 2,
 		bucket(3) + " user true": 1}, cancels)
 
 	// The overview reads the same: MRR now, and every widget answers;
