@@ -48,3 +48,18 @@ SELECT id, rail, rail_subscription_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id;
+
+-- name: ListRosterGaps :many
+-- Which of the PSP's live provider subscriptions the book neither holds nor
+-- parks: the roster walk converges each.
+SELECT r.ref::text AS ref
+FROM unnest(sqlc.arg(refs)::text[]) AS r(ref)
+WHERE NOT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
+      AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.parked_provider_subscriptions p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
+      AND p.subscription_ref = r.ref AND p.released_at IS NULL)
+ORDER BY r.ref;

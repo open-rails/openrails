@@ -16,6 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/parking"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
@@ -47,7 +50,9 @@ type nmiPSPReader struct {
 	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
 	// vault alone.
 	vaults func(context.Context) (map[string][]vaultCard, error)
-	// onVault is NMI's live schedules by vault, read once a run (liveSchedules).
+	// roster is NMI's live schedules, read once a run (rosterOnce).
+	roster []nmi.V5Subscription
+	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
 
@@ -84,15 +89,29 @@ func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (m
 	return out, nil
 }
 
+// rosterOnce is NMI's live schedules (v5 GET /subscriptions, paged whole),
+// read once a run, when needed.
+func (n *nmiPSPReader) rosterOnce(ctx context.Context) ([]nmi.V5Subscription, error) {
+	if n.roster != nil {
+		return n.roster, nil
+	}
+	roster, err := readNMIRoster(nmi.Bulk(ctx), n.client)
+	if err != nil {
+		return nil, fmt.Errorf("nmi schedule roster: %w", err)
+	}
+	n.roster = append([]nmi.V5Subscription{}, roster...)
+	return n.roster, nil
+}
+
 // liveSchedules is NMI's live schedules by the vault each charges. Only its
-// whole roster states their vaults: it is read once a run, when needed.
+// whole roster states their vaults.
 func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, error) {
 	if n.onVault != nil {
 		return n.onVault, nil
 	}
-	roster, err := readNMIRoster(ctx, n.client)
+	roster, err := n.rosterOnce(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("nmi schedule roster: %w", err)
+		return nil, err
 	}
 	n.onVault = map[string][]string{}
 	for _, s := range roster {
@@ -101,6 +120,70 @@ func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, 
 		}
 	}
 	return n.onVault, nil
+}
+
+// WalkRoster lands each live schedule of NMI's roster the book neither
+// holds nor parks, one an OpenRails book stamped aside (its purchase lands
+// it): on the one customer holding its vault, from NMI's record, as the
+// history lands a schedule it charged. One it cannot land so (its vault held
+// by none or several, its plan unmapped, an import owning it) is left to
+// converge.
+func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	roster, err := n.rosterOnce(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[string]nmi.V5Subscription, len(roster))
+	refs := make([]string, 0, len(roster))
+	for _, s := range roster {
+		if id := strings.TrimSpace(s.ID); id != "" && s.BookID() == "" {
+			byID[id] = s
+			refs = append(refs, id)
+		}
+	}
+	if len(refs) == 0 {
+		return nil, nil, nil
+	}
+	q := n.db.Gen(ctx)
+	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	if err != nil {
+		return nil, nil, err
+	}
+	var landed []uuid.UUID
+	var rest []string
+	for _, ref := range gaps {
+		rec := byID[ref]
+		var owners []uuid.UUID
+		if vault := strings.TrimSpace(rec.CustomerVaultID); vault != "" {
+			if owners, err = q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: psp, Vault: vault}); err != nil {
+				return landed, append(rest, ref), err
+			}
+		}
+		owned, err := parking.ImportOwns(ctx, q, psp, ref)
+		if err != nil {
+			return landed, append(rest, ref), err
+		}
+		if len(owners) != 1 || owned {
+			rest = append(rest, ref)
+			continue
+		}
+		id, why, err := landNMIRecord(ctx, n.db, mid.UUID(), psp, owners[0], rec, true, nil, now)
+		switch {
+		case err != nil:
+			n.db.Log.WarnContext(ctx, "psp reads: a roster gap did not land; converge reads it", "rail_subscription_id", ref, logx.Err(err))
+			rest = append(rest, ref)
+		case id == uuid.Nil:
+			n.db.Log.InfoContext(ctx, "psp reads: a roster gap is converged", "rail_subscription_id", ref, "why", why)
+			rest = append(rest, ref)
+		default:
+			landed = append(landed, id)
+		}
+	}
+	return landed, rest, nil
 }
 
 // nmiRead is one schedule's read in progress.

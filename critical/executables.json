@@ -3471,6 +3471,9 @@
     ],
     "OR-J15-S27": [
       "TestDuplicateSubscriptionMatches/OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate"
+    ],
+    "OR-J15-S28": [
+      "TestRosterGaps/OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-is-unattributed"
     ]
   }
 }

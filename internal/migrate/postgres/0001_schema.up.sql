@@ -1797,7 +1797,7 @@ CREATE TABLE billing.psp_reads (
     merchant_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
     psp_id uuid NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('import', 'resolve_schedule', 'requested')),
+    reason text NOT NULL CHECK (reason IN ('import', 'resolve_schedule', 'requested', 'roster')),
     due_at timestamptz NOT NULL,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_error text CHECK (last_error <> ''),

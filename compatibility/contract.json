@@ -5273,7 +5273,8 @@
       "time": "time",
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
-      "v5": "github.com/jackc/pgx/v5"
+      "v5": "github.com/jackc/pgx/v5",
+      "wakejobs": "github.com/open-rails/openrails/internal/wakejobs"
     },
     "internal/reconcile/psp_transactions.go": {
       "billing": "github.com/open-rails/openrails/billing",

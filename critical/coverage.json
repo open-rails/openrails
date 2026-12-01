@@ -5381,6 +5381,11 @@
       "id": "OR-J15-S27",
       "journey": "J15",
       "name": "Two customer records sharing an email, each billed for the same product, raise a likely-duplicate record matched by email"
+    },
+    {
+      "id": "OR-J15-S28",
+      "journey": "J15",
+      "name": "When a PSP's read queue drains, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
     }
   ]
 }
