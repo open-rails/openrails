@@ -99,9 +99,7 @@ func setProductQuotaCapacity(t *testing.T, client *openrails.Client, key string,
 		Product: prior.ProductKey, Unit: prior.Unit, Capacity: capacity, Reset: prior.Reset,
 		Overrun: prior.Overrun, ExpectedRevision: &prior.Revision,
 	}
-	if prior.Meter != nil {
-		params.Meter = *prior.Meter
-	}
+	params.Meter = prior.Meter
 	_, err = client.SetLimit(t.Context(), key, params)
 	require.NoError(t, err)
 }
@@ -139,9 +137,9 @@ func TestUsageLimits(t *testing.T) {
 		require.Equal(t, "usage_units", five.Unit)
 		require.Equal(t, catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: 18000}, five.Reset)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, five.Overrun)
-		require.Equal(t, ptr("input-tokens"), five.Meter)
+		require.Equal(t, "input-tokens", five.Meter)
 		require.Equal(t, "pro", five.ProductKey)
-		require.Equal(t, limitProduct(t, a.alphaRemote, "pro"), five.ProductID)
+		require.Equal(t, ptr(limitProduct(t, a.alphaRemote, "pro")), five.ProductID)
 		require.EqualValues(t, 1000, five.Capacity)
 		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
@@ -157,18 +155,18 @@ func TestUsageLimits(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "five_hour", second.Items[0].Key)
 
-		dailyParams := billing.SetLimitParams{Product: "pro", Unit: "USD", Capacity: 100, Reset: catalog.LimitReset{Kind: catalog.ResetMonth}}
+		dailyParams := billing.SetLimitParams{Product: "pro", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Reset: catalog.LimitReset{Kind: catalog.ResetMonth}}
 		daily, err := a.alpha.SetLimit(t.Context(), "daily", dailyParams)
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunRequireEstimate, daily.Overrun)
 		require.EqualValues(t, 1, daily.Revision)
-		require.Nil(t, daily.Meter)
+		require.Equal(t, catalog.RatedSpendMeter, daily.Meter)
 		dailyParams.ExpectedRevision = ptr(int64(0))
 		_, err = a.alphaRemote.SetLimit(t.Context(), "daily", dailyParams)
 		requireCode(t, err, billing.CodeRevisionMismatch)
 
 		// A changed limit requires its current revision.
-		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Product: weekly.ProductKey, Meter: *weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
+		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Product: weekly.ProductKey, Meter: weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 		require.Greater(t, edited.Revision, weekly.Revision)
 		changed := limitsCatalog + "  extra: {display_name: Extra}\n"
@@ -250,7 +248,7 @@ func TestUsageLimits(t *testing.T) {
 		applyLimits(t, a.alphaRemote, strings.Replace(document, `rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]`, "product: pro\n    capacity: 100\n    meter: tokens\nproducts:\n  pro: {display_name: Pro}", 1))
 		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
-		require.Equal(t, ptr("tokens"), weekly.Meter)
+		require.Equal(t, "tokens", weekly.Meter)
 	})
 
 	t.Run("OR-J23-S08/live-products-each-give-their-own-allowance", func(t *testing.T) {
@@ -315,7 +313,7 @@ func TestUsageLimits(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyLimits(t, a.alphaRemote, strings.Replace(limitsCatalog,
 			"{kind: fixed, window_seconds: 604800, anchor: first_use}", "{kind: week}", 1))
-		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {product: basic, unit: USD, capacity: 7, reset: {kind: week}}\nproducts:\n  basic: {display_name: Basic}\n")
+		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {product: basic, meter: rated-spend, unit: USD, capacity: 7, reset: {kind: week}}\nproducts:\n  basic: {display_name: Basic}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
 		params := billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "same-key"}
