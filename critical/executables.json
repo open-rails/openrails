@@ -998,6 +998,9 @@
     "OR-J06-S130": [
       "TestMerchantConfigRecovery/OR-J06-S130/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault"
     ],
+    "OR-J06-S131": [
+      "TestMerchantConfigRecovery/OR-J06-S131/a-new-broken-psp-document-is-reported-until-deleted"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -48,6 +49,12 @@ func refusedConfigDocuments(t *testing.T, a *authorityWorld) []string {
 	return names
 }
 
+func notifyConfigReload(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	_, err := a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
+	require.NoError(t, err)
+}
+
 func TestMerchantConfigRecovery(t *testing.T) {
 	t.Run("OR-J06-S129/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
@@ -60,8 +67,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		for _, explicit := range []bool{false, true} {
 			served := recoveryConfiguration(t, a)
 			bad := editVaultConfig(t, a, "merchant", func(data map[string]any) { data["alert_email"] = "broken" })
-			_, err := a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
-			require.NoError(t, err)
+			notifyConfigReload(t, a)
 			require.Eventually(t, func() bool {
 				return recoveryConfiguration(t, a)["refused_revision"] == float64(bad)
 			}, 5*time.Second, 20*time.Millisecond)
@@ -124,5 +130,53 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, psp.Revision, psps.Items[0].Revision)
 		require.False(t, psps.Items[0].Archived)
 		require.ElementsMatch(t, []string{"merchant", "psps/stripe"}, refusedConfigDocuments(t, a))
+	})
+
+	t.Run("OR-J06-S131/a-new-broken-psp-document-is-reported-until-deleted", func(t *testing.T) {
+		logs := &capturedLogs{}
+		a, _ := newPSPWorld(t, func(w *world) {
+			w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+		})
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID)
+
+		path := "openrails/merchants/" + a.alpha.MerchantID().UUID().String() + "/psps/newpsp"
+		_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/"+path, map[string]any{
+			"data": map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "secrts": map[string]any{"secret_key": "sk_test_new"}},
+		})
+		require.NoError(t, err)
+		notifyConfigReload(t, a)
+		require.Eventually(t, func() bool {
+			names := refusedConfigDocuments(t, a)
+			return len(names) == 1 && names[0] == "psps/newpsp"
+		}, 5*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool {
+			for _, record := range logged(t, logs, "merchant config: a document is not served") {
+				if record["document"] == "psps/newpsp" && record["merchant_id"] == a.alpha.MerchantID().String() {
+					return true
+				}
+			}
+			return false
+		}, 5*time.Second, 20*time.Millisecond, "%s", logs.text())
+		psps, err = a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID)
+
+		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), a.cfg.Vault.KVMount+"/metadata/"+path)
+		require.NoError(t, err)
+		notifyConfigReload(t, a)
+		require.Eventually(t, func() bool {
+			var resolved bool
+			err := a.pool.QueryRow(t.Context(), "SELECT status = 'fixed' AND resolved_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+				" WHERE merchant_id = $1 AND finding_type = 'consistency.merchant_config.not_served' AND cause_key = 'psps/newpsp'", a.alpha.MerchantID().UUID()).Scan(&resolved)
+			require.NoError(t, err)
+			return resolved
+		}, 5*time.Second, 20*time.Millisecond)
+		require.Empty(t, refusedConfigDocuments(t, a))
 	})
 }
