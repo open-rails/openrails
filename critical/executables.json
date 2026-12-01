@@ -3729,6 +3729,9 @@
     ],
     "OR-J39-S34": [
       "TestEventLog/OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest"
+    ],
+    "OR-J39-S35": [
+      "TestEventLog/OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on"
     ]
   }
 }

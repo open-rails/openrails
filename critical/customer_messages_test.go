@@ -42,6 +42,82 @@ import (
 const receiptEvent = "one_off_purchase_completed"
 
 func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mid := w.alpha.MerchantID()
+		appendFact := func(key string) {
+			t.Helper()
+			require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+				return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+					MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+					SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: key,
+				})
+			}))
+		}
+		start, err := w.alpha.ListEvents(ctx, billing.EventListParams{})
+		require.NoError(t, err)
+		require.Empty(t, start.Events)
+		require.NotEmpty(t, start.NextCursor)
+		appendFact("old-1")
+		appendFact("old-2")
+		middle, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: start.NextCursor, Limit: 1})
+		require.NoError(t, err)
+		require.Len(t, middle.Events, 1)
+		require.Equal(t, hostevents.ID("old-1"), middle.Events[0].ID)
+		appendFact("old-3")
+		caughtUp, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: middle.NextCursor})
+		require.NoError(t, err)
+		require.Len(t, caughtUp.Events, 2)
+		require.Equal(t, hostevents.ID("old-3"), caughtUp.Events[1].ID)
+		require.False(t, caughtUp.HasMore)
+		head, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), head.Position)
+		require.Equal(t, hostevents.ID("old-3"), head.HeadID)
+
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" DISABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		aged, err := w.pool.Exec(ctx, "UPDATE "+events+" SET recorded_at = recorded_at - interval '91 days', occurred_at = occurred_at - interval '91 days' WHERE merchant_id = $1", mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), aged.RowsAffected())
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" ENABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		requireExpired := func() {
+			t.Helper()
+			for _, cursor := range []string{start.NextCursor, middle.NextCursor} {
+				_, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: cursor})
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusGone, refusal.Status)
+				require.Equal(t, billing.CodeEventCursorExpired, refusal.Code)
+			}
+		}
+		requireExpired()
+		page, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: caughtUp.NextCursor})
+		require.NoError(t, err)
+		require.Empty(t, page.Events)
+		n, err := eventlog.Prune(ctx, database, time.Now(), 1000)
+		require.NoError(t, err)
+		require.Equal(t, 3, n)
+		stream, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, head.Position, stream.PrunedThrough)
+		requireExpired()
+		appendFact("new-1")
+		appendFact("new-2")
+		appendFact("old-1")
+		page, err = w.alpha.ListEvents(ctx, billing.EventListParams{After: caughtUp.NextCursor})
+		require.NoError(t, err)
+		require.Len(t, page.Events, 3)
+		require.Equal(t, hostevents.ID("new-1"), page.Events[0].ID)
+		require.Equal(t, hostevents.ID("new-2"), page.Events[1].ID)
+		require.Equal(t, hostevents.ID("old-1"), page.Events[2].ID)
+		require.False(t, page.HasMore)
+	})
 	t.Run("OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest", func(t *testing.T) {
 		w := newWorld(t, withoutEventStore)
 		ctx := t.Context()

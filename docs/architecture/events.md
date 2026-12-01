@@ -41,7 +41,7 @@ Checks:
 - `BalanceHostEvent` money fields all carry the `,string` tag.
 
 ### 4. Access control and tenant isolation
-`GET /v1/app/events` checks `needEvents`. `eventlog.List` refuses a merchant other than the context's, every per-merchant query names `merchant_id`, and a cursor binds its merchant. `billing.queue_event_log` refuses an event for another merchant than the pinned one.
+`GET /v1/app/events` checks `needEvents`. `eventlog.List` refuses a merchant other than the context's, every per-merchant query names `merchant_id`, and a cursor binds its merchant. `eventlog.Append` refuses a fact whose merchant differs from the context's scoped merchant.
 
 Checks:
 - `eventlog.List` returns an error when `merchant.FromContext` differs from its merchant.
@@ -83,4 +83,5 @@ Checks:
 - OR-J09-S01, OR-J09-S04, OR-J13-S01, OR-J14-S05 and OR-J22-S04 commit or roll back facts with their domain transaction; OR-J31-S01 restores into a new stream where source cursors answer `event_cursor_expired`.
 - OR-J39-S30: a customer's erasure clears its notification facts, keeps its billing facts and other customers', and a cursor resting on an erased fact reads on.
 - Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49.
-- Gaps: no test expires a cursor by retention (`eventlog.Prune`); `internal/eventlog` has no tests of its own.
+- OR-J39-S35: cursors past retention expire before and after pruning; a caught-up cursor reads on, and a pruned fact's id can be recorded again.
+- Gaps: `internal/eventlog` has no tests of its own.

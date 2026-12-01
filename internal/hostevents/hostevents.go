@@ -82,8 +82,6 @@ func check(f Fact) error {
 		want = shape{subject: "invoice", amount: true, currency: true}
 	case billing.HostEventProductEntitlementsChanged:
 		want = shape{subject: "product"}
-	case "customer.network_linked", "customer.network_unlinked":
-		want = shape{subject: "customer"}
 	case billing.HostEventMandateRevoked:
 		want = shape{subject: "mandate"}
 	case billing.HostEventDestructiveHoldOpened, billing.HostEventDestructiveHoldCleared:
@@ -126,19 +124,15 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 	if f.PaymentID != nil {
 		payload["payment_id"] = "pay_" + f.PaymentID.String()
 	}
-	// A fact naming another account (a network account linked to this
-	// merchant's customer) keeps it; only a missing snapshot is filled.
 	if customer, ok := payload["customer_id"]; ok {
-		if _, named := payload["account_id"]; !named {
-			id, err := uuid.Parse(fmt.Sprint(customer))
-			if err != nil {
-				return eventlog.Event{}, fmt.Errorf("host event %s: customer_id %v is not an id", f.DedupeKey, customer)
-			}
-			payload["account_id"] = id.String()
-			payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, id)
-			if err != nil {
-				return eventlog.Event{}, err
-			}
+		id, err := uuid.Parse(fmt.Sprint(customer))
+		if err != nil {
+			return eventlog.Event{}, fmt.Errorf("host event %s: customer_id %v is not an id", f.DedupeKey, customer)
+		}
+		payload["account_id"] = id.String()
+		payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, id)
+		if err != nil {
+			return eventlog.Event{}, err
 		}
 	}
 	data, err := eventlog.PublicData(payload)
