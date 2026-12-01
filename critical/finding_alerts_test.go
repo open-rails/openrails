@@ -243,12 +243,15 @@ func TestFindingAlerts(t *testing.T) {
 		wave := page.Items[0]
 		require.EqualValues(t, 5, wave.Evidence["card_removals"], "the finding names the wave: %v", wave.Evidence)
 		require.NotEmpty(t, wave.Evidence["wave_started_at"])
+		database := incidentDB(t, a.world)
+		sweepAlerts(t, a.world, database)
 		var alerts int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind = 'openrails.operator_alert' AND args->'finding'->>'id' = $1", wave.ID.UUID().String()).Scan(&alerts))
 		require.Equal(t, 1, alerts, "staff hear of the wave once")
 		status, raw = remove(5)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		sweepAlerts(t, a.world, database)
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind = 'openrails.operator_alert' AND args->'finding'->>'id' = $1", wave.ID.UUID().String()).Scan(&alerts))
 		require.Equal(t, 1, alerts, "a second refusal of the same wave alerts no one again")

@@ -1104,7 +1104,8 @@ func disputeUnknownCharge(t *testing.T) {
 		"charge": "ch_unknown", "payment_intent": "pi_unknown", "fraud_type": "misc", "actionable": true, "created": m.a.clock.Now().Unix()})
 	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.unknown_charge"})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2, "each unbooked report is a finding")
+	require.Len(t, page.Items, 1, "one finding for the PSP's unknown charges")
+	require.ElementsMatch(t, []string{"dp_unknown_charge", "issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each unbooked report is a record of it")
 }
 
 // An NMI batch records every entry with its code. A matched entry is its
@@ -1270,7 +1271,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	finding := findings.Items[0]
-	require.Equal(t, "critical", finding.Severity)
+	require.Equal(t, "high", finding.Severity)
 	require.Equal(t, "nmi:chargeback_unmatched:chargeback:cb-ambiguous:"+payment.PSPID.UUID().String(), finding.SubjectKey)
 	require.Contains(t, *finding.RecommendedAction, "openrails disputes attach")
 	require.Contains(t, *finding.RecommendedAction, dispute.ID.String())

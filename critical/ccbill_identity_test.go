@@ -932,12 +932,16 @@ func secondLateSale(t *testing.T, closing billing.InvoiceStatus) {
 	require.Equal(t, billing.RailStripe, onlySubscription(t, a.alpha, alice).Rail, "the card's membership is the only one")
 	late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})
 	require.NoError(t, err)
-	require.Len(t, late.Items, 2, "each sale is to be refunded")
+	require.Len(t, late.Items, 1, "late payments are one finding")
+	require.Len(t, findingRecords(t, a.alpha, late.Items[0].ID), 2, "each sale is a record to be refunded")
 	unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 	require.NoError(t, err)
-	require.Len(t, unbooked.Items, 2, "each CCBill subscription is to be canceled")
+	require.Len(t, unbooked.Items, 1, "unbookable events are one finding")
+	repairs, err := a.alpha.ListFindingSubjects(t.Context(), unbooked.Items[0].ID, billing.FindingSubjectListParams{})
+	require.NoError(t, err)
+	require.Len(t, repairs.Items, 2, "each CCBill subscription is a record to be canceled")
 	subscriptions := map[any]bool{}
-	for _, repair := range unbooked.Items {
+	for _, repair := range repairs.Items {
 		require.Equal(t, "ccbill_sale_after_close", repair.Evidence["operation"])
 		subscriptions[repair.Evidence["metadata"].(map[string]any)["rail_subscription_id"]] = true
 	}
