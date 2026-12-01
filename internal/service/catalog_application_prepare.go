@@ -171,6 +171,9 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				if err := validateCatalogPriceTerms(request); err != nil {
 					return nil, err
 				}
+				if request.Metered != nil {
+					continue
+				}
 				if err := validateCreditPrice(product.CreditGrant, request); err != nil {
 					return nil, err
 				}

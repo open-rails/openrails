@@ -237,8 +237,7 @@ var budgetWindow = object(map[string]jsonRule{"key": textValue, "window_seconds"
 var contactsJSON = array(object(map[string]jsonRule{"name": textValue, "email": textValue}))
 var operatorResolutionJSON = object(map[string]jsonRule{"actor": textValue, "reason": textValue, "resolved_at": textValue, "step": textValue, "not_executed": booleanValue, "provider_reference": textValue})
 var rateJSON = object(map[string]jsonRule{
-	"model": textValue, "currency": textValue,
-	"flat": object(map[string]jsonRule{"amount": moneyStringValue}),
+	"model": textValue,
 	"per_unit": object(map[string]jsonRule{
 		"unit_amount": moneyStringValue, "divide_by": integerValue, "round": textValue, "maximum_amount": moneyStringValue,
 		"matrix": object(map[string]jsonRule{"dimension": textValue, "cells": dictionary(object(map[string]jsonRule{"unit_amount": moneyStringValue, "maximum_amount": moneyStringValue}))}),
@@ -248,7 +247,7 @@ var rateJSON = object(map[string]jsonRule{
 })
 
 // pinnedRateCardJSON is a rate card as an admission pins it.
-var pinnedRateCardJSON = object(map[string]jsonRule{"meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
+var pinnedRateCardJSON = object(map[string]jsonRule{"price_id": textValue, "currency": textValue, "meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
 	"group_by": dictionary(textValue), "filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "price": rateJSON})
 
 var collectedReceiptJSON = object(map[string]jsonRule{
@@ -284,6 +283,7 @@ var jsonRules = map[string]jsonRule{
 	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
 	"prices.provider_snapshot":                          providerPriceSnapshotJSON,
 	"prices.customer_amount":                            nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
+	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "pricing": rateJSON})),
 	"prices.quantity":                                   nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
 	"payments.credit_grant_snapshot":                    creditGrantJSON,
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
@@ -428,9 +428,6 @@ var jsonRules = map[string]jsonRule{
 	"invoices.last_payment_error":      object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"catalog_meters.group_by":          nullable(dictionary(textValue)),
 	"price_psp_bindings.configuration": priceBindingConfigurationJSON,
-	"catalog_rate_cards.filter":        nullable(dictionary(array(textValue))),
-	"catalog_rate_cards.allowance":     nullable(object(map[string]jsonRule{"included": integerValue})),
-	"catalog_rate_cards.price":         rateJSON,
 	"catalog_limits.counts":            array(object(map[string]jsonRule{"meter": textValue, "weight": integerValue, "per": integerValue, "filter": nullable(dictionary(array(textValue)))})),
 	"invoices.tax":                     nullable(emptyObject), "invoices.billing_contacts": nullable(contactsJSON),
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.

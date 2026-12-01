@@ -58,7 +58,6 @@ var excludedTables = map[string]string{
 	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"price_keys":                    "derived: a restore rebuilds it from the restored prices and their links",
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
 	"balance_watches":               "derived: when a watched balance is next looked at; restore watches every prepaid balance and running charge again",
@@ -135,8 +134,6 @@ var omittedColumns = map[string]string{
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
 	"psp_refresh_watermarks": "rows_read page",
-	// Canonical price IDs are reconstructed from immutable keys and revision.
-	"prices": "public_id",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	// live is generated from environment.

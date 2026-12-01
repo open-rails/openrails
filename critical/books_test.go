@@ -724,7 +724,11 @@ products:
   books-eur:
     display_name: Books in euros
     prices:
-      monthly: {amount: 20 EUR, billing_interval: 1 month}
+      monthly:
+        kind: fixed
+        fixed:
+          amount: 20 EUR
+          billing_interval: 1 month
 `))
 		require.NoError(t, err)
 		_, err = w.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
@@ -754,8 +758,7 @@ products:
 		require.Zero(t, opened)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "books-usage", DisplayName: "Books usage"})
 		require.NoError(t, err)
-		_, err = w.alpha.SetMeter(t.Context(), "books-usage", billing.SetMeterParams{EventType: "books-usage", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "JPY", PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})})
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "books-usage", billing.SetMeterParams{EventType: "books-usage", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}}}, Currency: "JPY"})
 		require.NoError(t, err)
 		require.NoError(t, w.pool.QueryRow(t.Context(), accounts, mid).Scan(&opened))
 		require.Equal(t, 2, opened)

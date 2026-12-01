@@ -25,14 +25,14 @@ func TestBillingIntervalUnits(t *testing.T) {
 		require.Error(t, err)
 	}
 	var price ApplyPrice
-	require.NoError(t, json.Unmarshal([]byte(`{"billing_interval":"1 month"}`), &price))
+	require.NoError(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval":"1 month"}}`), &price))
 	require.Equal(t, Value(1), price.BillingIntervalMonths)
 	require.True(t, price.BillingIntervalHours.Null)
-	require.Error(t, json.Unmarshal([]byte(`{"billing_interval":"1 month","billing_interval_hours":720}`), &price))
-	require.Error(t, json.Unmarshal([]byte(`{"billing_interval":"30 days","billing_interval_months":1}`), &price))
+	require.Error(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval":"1 month","billing_interval_hours":720}}`), &price))
+	require.Error(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval":"30 days","billing_interval_months":1}}`), &price))
 	// Keep the normalized document of old fixed-duration aliases unchanged.
 	var text, numeric ApplyPrice
-	require.NoError(t, json.Unmarshal([]byte(`{"billing_interval":"30 days"}`), &text))
-	require.NoError(t, json.Unmarshal([]byte(`{"billing_interval_hours":720}`), &numeric))
+	require.NoError(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval":"30 days"}}`), &text))
+	require.NoError(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval_hours":720}}`), &numeric))
 	require.Equal(t, numeric, text)
 }

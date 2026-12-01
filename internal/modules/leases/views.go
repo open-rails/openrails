@@ -367,7 +367,7 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, RateCards: cards, PriceBounds: bounds}
+	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
 		if syntax.LimitUnitCurrency(def.Unit) || !limits.Counts(def, v.meters, eventType) {
 			continue

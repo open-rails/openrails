@@ -38,7 +38,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {hourly: "100", daily: "60"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // sessionPlan is tokenPlan with a session of 8 seconds, which ends within
@@ -63,7 +70,14 @@ limits:
     - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
 products:
   pro: {display_name: Pro, limits: {session: "1000", weekly: "1500"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  chat: {display_name: Chat, prices:
+                               input-tokens:
+                                 kind: metered
+                                 currency: USD
+                                 metered:
+                                   meter: input-tokens
+                                   pricing:
+                                     model: dynamic}
 `
 
 // tickPlan counts work units toward ten-second windows tiled from the epoch.
@@ -77,7 +91,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {tick: "5"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // gateWire is a remote gate's transport to OpenRails: it counts lease

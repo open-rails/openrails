@@ -155,8 +155,7 @@ type ApplyMeter struct {
 	GroupBy       Field[map[string]string] `json:"group_by,omitzero"`
 }
 
-// ApplyProduct declares the product its map key names, with its prices and
-// rate cards; omitted fields keep their values.
+// ApplyProduct declares the product its map key names and its prices.
 type ApplyProduct struct {
 	DisplayName Field[string] `json:"display_name,omitzero"`
 	Description Field[string] `json:"description,omitzero"`
@@ -175,7 +174,6 @@ type ApplyProduct struct {
 	// ProviderPrices are prices a provider owns and runs. A key names one
 	// price of the product, ours or a provider's.
 	ProviderPrices map[string]ApplyProviderPrice `json:"provider_prices,omitempty"`
-	RateCards      Field[[]RateCard]             `json:"rate_cards,omitzero"`
 	// Limits is the capacity the product gives each limit it names, per
 	// window; a customer's capacity is the sum over its live products. It
 	// replaces the product's whole set; {} gives none.
@@ -188,13 +186,20 @@ type ApplyProduct struct {
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.
 type ApplyPrice struct {
-	ID                    string                `json:"id,omitempty"`
-	Currency              Field[Currency]       `json:"currency,omitzero"`
+	ID               string          `json:"id,omitempty"`
+	Kind             PriceKind       `json:"kind"`
+	Currency         Field[Currency] `json:"currency,omitzero"`
+	Archived         Field[bool]     `json:"archived,omitzero"`
+	*ApplyFixedPrice `json:"fixed,omitempty"`
+	Metered          *MeteredPrice `json:"metered,omitempty"`
+}
+
+// ApplyFixedPrice declares checkout or renewal terms.
+type ApplyFixedPrice struct {
 	UnitAmount            Field[int64]          `json:"unit_amount,omitzero"`
 	AccessDurationHours   Field[int]            `json:"access_duration_hours,omitzero"`
 	BillingIntervalHours  Field[int]            `json:"billing_interval_hours,omitzero"`
 	BillingIntervalMonths Field[int]            `json:"billing_interval_months,omitzero"`
-	Archived              Field[bool]           `json:"archived,omitzero"`
 	TrialUnitAmount       Field[int64]          `json:"trial_unit_amount,omitzero"`
 	TrialDurationHours    Field[int]            `json:"trial_duration_hours,omitzero"`
 	CustomerAmount        Field[CustomerAmount] `json:"customer_amount,omitzero"`
@@ -247,7 +252,7 @@ func (a Application) Validate() error {
 		if err := validateProductLimits(p.Limits); err != nil {
 			return fmt.Errorf("product %q: %w", key, err)
 		}
-		count += len(p.Prices) + len(p.ProviderPrices) + len(p.RateCards.Value) + len(p.Limits.Value)
+		count += len(p.Prices) + len(p.ProviderPrices) + len(p.Limits.Value)
 		for _, priceKey := range slices.Sorted(maps.Keys(p.ProviderPrices)) {
 			if err := syntax.ValidateApplicationKey(priceKey, "provider price"); err != nil {
 				return fmt.Errorf("product %q: %w", key, err)
@@ -267,7 +272,34 @@ func (a Application) Validate() error {
 			if err := validateApplicationFields(price); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)
 			}
-			if price.Currency.Null || price.UnitAmount.Null || price.Archived.Null {
+			if price.Archived.Null {
+				return fmt.Errorf("price %q: archived cannot be null", priceKey)
+			}
+			switch price.Kind {
+			case PriceMetered:
+				if price.ApplyFixedPrice != nil {
+					return fmt.Errorf("price %q: metered price cannot have fixed terms", priceKey)
+				}
+				if price.Metered != nil {
+					if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
+						return fmt.Errorf("price %q: %w", priceKey, err)
+					}
+				}
+				continue
+			case PriceFixed:
+				if price.Metered != nil {
+					return fmt.Errorf("price %q: fixed price cannot have metered terms", priceKey)
+				}
+			default:
+				return fmt.Errorf("price %q: kind must be fixed or metered", priceKey)
+			}
+			if price.ApplyFixedPrice == nil {
+				continue
+			}
+			if err := validateApplicationFields(*price.ApplyFixedPrice); err != nil {
+				return fmt.Errorf("price %q: %w", priceKey, err)
+			}
+			if price.Currency.Null || price.UnitAmount.Null {
 				return fmt.Errorf("price %q: nonnullable field is null", priceKey)
 			}
 			if price.Currency.Set && !currency.IsUnitCode(string(price.Currency.Value)) {

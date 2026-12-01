@@ -243,10 +243,10 @@ func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S01/new-expansion-contraction-churn-reactivation-once-normalised-per-currency", func(t *testing.T) {
 		a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		alice := customerOf(a.alice)
-		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
-		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{UnitAmount: 120_000_000, Currency: "USD", BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
-		quarterly := mrrPlan(t, a.alpha, "mrr-quarterly", billing.CreatePriceParams{UnitAmount: 30_000_000, Currency: "EUR", BillingIntervalMonths: ptr(3)})
-		weekly := mrrPlan(t, a.alpha, "mrr-weekly", billing.CreatePriceParams{UnitAmount: 7_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		quarterly := mrrPlan(t, a.alpha, "mrr-quarterly", billing.CreatePriceParams{Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(3)}})
+		weekly := mrrPlan(t, a.alpha, "mrr-weekly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 
 		// A day's price counts 730.485 hours a month.
 		first := buyMRRPlan(t, a, provider, daily, 10_000_000, "mrr-daily")
@@ -345,7 +345,7 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		lower, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "lower-membership", DisplayName: "Lower membership", TierGroup: ptr("membership-level"), TierRank: 1, Entitlements: []string{"membership:lower"}})
 		require.NoError(t, err)
-		smaller, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		smaller, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		downgrade := billing.ChangeSubscriptionParams{PriceID: &smaller.ID, Reason: "Customer asked for the smaller plan"}
@@ -500,8 +500,8 @@ func TestMRR(t *testing.T) {
 		require.NotNil(t, settings.Accounting)
 		require.Equal(t, "America/New_York", settings.Accounting.Timezone)
 		alice := customerOf(a.alice)
-		small := mrrPlan(t, a.alpha, "mrr-year-small", billing.CreatePriceParams{UnitAmount: 120_000_000, Currency: "USD", BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
-		large := mrrPlan(t, a.alpha, "mrr-year-large", billing.CreatePriceParams{UnitAmount: 240_000_000, Currency: "USD", BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
+		small := mrrPlan(t, a.alpha, "mrr-year-small", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		large := mrrPlan(t, a.alpha, "mrr-year-large", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 240_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 
 		// Saturday 18:00 EDT, Sunday 23:30 EST and Monday 00:15 EST: UTC
 		// days would put the second and third on one day.

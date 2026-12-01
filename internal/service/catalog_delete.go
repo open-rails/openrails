@@ -21,7 +21,7 @@ var ErrProductInUse = apperr.New(http.StatusConflict, billing.CodeProductInUse, 
 
 // DeleteProduct deletes a product nothing ever referred to, with its prices.
 // A product a purchase, subscription, grant, access, purchase, migration,
-// provider write, PSP link or rate card refers to is refused (ErrProductInUse):
+// provider write or PSP link refers to is refused (ErrProductInUse):
 // archive it instead.
 // A stale params.ExpectedRevision is refused with revision_mismatch.
 func (s *Service) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) error {

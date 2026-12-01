@@ -26,8 +26,8 @@ func (s *solanaWorld) planTier(t *testing.T, sub *billing.Subscription, key stri
 	product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-" + key, DisplayName: "Chain " + key, Ownership: catalog.OwnershipUnique,
 		TierGroup: ptr("chain-plans"), TierRank: rank, Entitlements: []string{"chain:" + key}})
 	require.NoError(t, err)
-	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: amount, Currency: "USD", SellVia: []catalog.SellVia{catalog.SellViaSolana},
-		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)})
+	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, SellVia: []catalog.SellVia{catalog.SellViaSolana},
+		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
 	return price
 }

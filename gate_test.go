@@ -348,7 +348,7 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 
 // pricing prices "work"; every other event type has no card or count.
 func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
-	p := billing.ViewPricing{Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, RateCards: []billing.ViewRateCard{}, PriceBounds: []billing.PriceBound{}}
+	p := billing.ViewPricing{Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
 	if eventType != "work" {
 		return p
 	}
@@ -356,7 +356,7 @@ func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
 		p.Counts = append(p.Counts, billing.ViewCount{Limit: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum, Weight: 1, Per: 1})
 	}
 	if f.money {
-		p.RateCards = append(p.RateCards, billing.ViewRateCard{Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
+		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
 			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD", PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
 		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: 1})
 	}

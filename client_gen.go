@@ -133,7 +133,7 @@ func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Applicat
 // key, meter and limit is there with the fields that are not empty; a price
 // key is its current version, and an archived key with earlier versions
 // names that version by id. Without the event store it leaves out meters,
-// limits and rate cards.
+// limits and metered prices.
 func (c *Client) GetCatalogDocument(ctx context.Context) (*catalog.Application, error) {
 	var out catalog.Application
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/document"}, &out); err != nil {
@@ -151,7 +151,7 @@ func (c *Client) ListMeters(ctx context.Context, params billing.PageRequest) (*b
 	return &out, nil
 }
 
-// GetMeter reads one meter with its rate card.
+// GetMeter reads one meter and the identity of its current metered price.
 func (c *Client) GetMeter(ctx context.Context, key string) (*billing.Meter, error) {
 	var out billing.Meter
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/meters/{key}", args: []string{key}, cache: billing.ReadMeters}, &out); err != nil {
@@ -160,10 +160,9 @@ func (c *Client) GetMeter(ctx context.Context, key string) (*billing.Meter, erro
 	return &out, nil
 }
 
-// SetMeter declares the meter under key, creating it or changing its
-// definition, and with params.RateCard sets or (null) removes the rate card
-// that prices its usage. A meter with recorded usage keeps its definition
-// (billing.ErrConflict, code meter_in_use).
+// SetMeter creates or edits the measurement definition under key. A meter
+// with recorded usage keeps its definition (billing.ErrConflict, code
+// meter_in_use).
 func (c *Client) SetMeter(ctx context.Context, key string, params billing.SetMeterParams) (*billing.Meter, error) {
 	var out billing.Meter
 	if err := c.send(ctx, routeCall{method: http.MethodPut, path: "/v1/catalog/meters/{key}", args: []string{key}, body: params}, &out); err != nil {
@@ -201,17 +200,17 @@ func (c *Client) UpdateProduct(ctx context.Context, id billing.ProductID, params
 
 // DeleteProduct deletes a product nothing ever referred to, with its prices:
 // reads leave it out, and creating its key again revives it. A product a
-// purchase, subscription, grant, access, purchase, migration, provider
-// write, PSP link or rate card refers to is refused (billing.ErrConflict,
-// code product_in_use): archive it with UpdateProduct instead. A stale
+// purchase, subscription, grant, access, purchase, migration, provider write
+// or PSP link refers to is refused (billing.ErrConflict, code
+// product_in_use): archive it with UpdateProduct instead. A stale
 // ExpectedRevision is refused with revision_mismatch.
 func (c *Client) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) error {
 	return c.send(ctx, routeCall{method: http.MethodDelete, path: "/v1/catalog/products/{id}", args: []string{id.String()}, query: params}, nil)
 }
 
 // CreatePrice creates a price on the product named by exactly one of
-// ProductID, ProductKey and ProductData. A price's terms never change;
-// selling on other terms means another price.
+// ProductID, ProductKey and ProductData. A fixed price defines checkout or
+// renewal terms. A metered price defines how measured usage is charged.
 func (c *Client) CreatePrice(ctx context.Context, params billing.CreatePriceParams) (*billing.Price, error) {
 	var out billing.Price
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/prices", body: params}, &out); err != nil {

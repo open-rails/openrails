@@ -68,121 +68,149 @@ products:
   # a droplet alive 30s bills ~$0.0005.
   droplet:
     display_name: Droplet
-    rate_cards:
-      - meter: droplet-runtime
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            divide_by: 3_600
-            round: up
-            matrix:
-              dimension: size_slug
-              cells:
-                s-1vcpu-512mb-10gb: { unit_amount: "5950",  maximum_amount: "4000000" }
-                s-1vcpu-1gb:        { unit_amount: "8930",  maximum_amount: "6000000" }
-                s-1vcpu-2gb:        { unit_amount: "17860", maximum_amount: "12000000" }
-                s-2vcpu-4gb:        { unit_amount: "35710", maximum_amount: "24000000" }
-      - meter: public-egress
-        # The first GiB of each period is included ($0.01 per GiB after).
-        allowance:
-          included: 1
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            unit_amount: "10000"
-            divide_by: 1_073_741_824
-            round: up
-
-  # Block storage — provisioned capacity, billed hourly while the volume
-  # exists (attached or not). $0.10 / GiB-month.
+    prices:
+      droplet-runtime:
+        kind: metered
+        currency: usd
+        metered:
+          meter: droplet-runtime
+          pricing:
+            model: per_unit
+            per_unit:
+              divide_by: 3600
+              round: up
+              matrix:
+                dimension: size_slug
+                cells:
+                  s-1vcpu-512mb-10gb:
+                    unit_amount: '5950'
+                    maximum_amount: '4000000'
+                  s-1vcpu-1gb:
+                    unit_amount: '8930'
+                    maximum_amount: '6000000'
+                  s-1vcpu-2gb:
+                    unit_amount: '17860'
+                    maximum_amount: '12000000'
+                  s-2vcpu-4gb:
+                    unit_amount: '35710'
+                    maximum_amount: '24000000'
+      public-egress:
+        kind: metered
+        currency: usd
+        metered:
+          meter: public-egress
+          allowance:
+            included: 1
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '10000'
+              divide_by: 1073741824
+              round: up
   volume:
     display_name: Block Storage Volume
-    rate_cards:
-      - meter: volume-storage
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            unit_amount: "100000"
-            divide_by: 2_592_000
-            round: down
-
-  # Spaces — $5/mo base bundling 250 GiB storage + 1 TiB egress (pooled
-  # across all buckets); overage $0.02/GiB-mo storage, $0.01/GiB egress.
+    prices:
+      volume-storage:
+        kind: metered
+        currency: usd
+        metered:
+          meter: volume-storage
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '100000'
+              divide_by: 2592000
+              round: down
   spaces:
     display_name: Spaces Object Storage
-    rate_cards:
-      - price:
-          model: flat
-          currency: usd
-          flat:
-            amount: "5000000"
-      - meter: spaces-storage
-        allowance: { included: 250 }
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            unit_amount: "20000"
-            divide_by: 2_592_000
-            round: down
-      - meter: spaces-egress
-        allowance: { included: 1_024 }
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            unit_amount: "10000"
-            divide_by: 1_073_741_824
-            round: up
-
-  # Snapshots — $0.06 / GiB-month for as long as the snapshot exists.
+    prices:
+      base:
+        kind: fixed
+        currency: usd
+        fixed:
+          unit_amount: '5000000'
+          billing_interval_months: 1
+      spaces-storage:
+        kind: metered
+        currency: usd
+        metered:
+          meter: spaces-storage
+          allowance:
+            included: 250
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '20000'
+              divide_by: 2592000
+              round: down
+      spaces-egress:
+        kind: metered
+        currency: usd
+        metered:
+          meter: spaces-egress
+          allowance:
+            included: 1024
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '10000'
+              divide_by: 1073741824
+              round: up
   snapshot:
     display_name: Snapshot Storage
-    rate_cards:
-      - meter: snapshot-storage
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            unit_amount: "60000"
-            divide_by: 2_592_000
-            round: down
-
-  # Load Balancers — billed hourly, advertised monthly; HTTP $12 / network
-  # $15 per node. Per-second with the monthly price as the cap, per type.
+    prices:
+      snapshot-storage:
+        kind: metered
+        currency: usd
+        metered:
+          meter: snapshot-storage
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '60000'
+              divide_by: 2592000
+              round: down
   load-balancer:
     display_name: Regional Load Balancer
-    rate_cards:
-      - meter: lb-runtime
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            divide_by: 3_600
-            round: up
-            matrix:
-              dimension: lb_type
-              cells:
-                http:    { unit_amount: "17860", maximum_amount: "12000000" }
-                network: { unit_amount: "22320", maximum_amount: "15000000" }
-
-  # Managed Databases — billed hourly, monthly-equivalent, by node size;
-  # from $15/mo. Per-second with the monthly price as the cap.
+    prices:
+      lb-runtime:
+        kind: metered
+        currency: usd
+        metered:
+          meter: lb-runtime
+          pricing:
+            model: per_unit
+            per_unit:
+              divide_by: 3600
+              round: up
+              matrix:
+                dimension: lb_type
+                cells:
+                  http:
+                    unit_amount: '17860'
+                    maximum_amount: '12000000'
+                  network:
+                    unit_amount: '22320'
+                    maximum_amount: '15000000'
   managed-database:
     display_name: Managed Database
-    rate_cards:
-      - meter: db-runtime
-        price:
-          model: per_unit
-          currency: usd
-          per_unit:
-            divide_by: 3_600
-            round: up
-            matrix:
-              dimension: size_slug
-              cells:
-                db-s-1vcpu-1gb: { unit_amount: "22320", maximum_amount: "15000000" }
-                db-s-2vcpu-4gb: { unit_amount: "89290", maximum_amount: "60000000" }
+    prices:
+      db-runtime:
+        kind: metered
+        currency: usd
+        metered:
+          meter: db-runtime
+          pricing:
+            model: per_unit
+            per_unit:
+              divide_by: 3600
+              round: up
+              matrix:
+                dimension: size_slug
+                cells:
+                  db-s-1vcpu-1gb:
+                    unit_amount: '22320'
+                    maximum_amount: '15000000'
+                  db-s-2vcpu-4gb:
+                    unit_amount: '89290'
+                    maximum_amount: '60000000'

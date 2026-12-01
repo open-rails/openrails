@@ -13,13 +13,13 @@ UNION ALL
 SELECT e.store_id FROM billing.event_store e WHERE e.singleton AND NOT EXISTS (SELECT 1 FROM recorded);
 
 -- name: ListUsageCatalogObjects :many
--- The meters, limits, rate cards and product limits each merchant keeps,
+-- The meters, limits, active metered prices and product limits each merchant keeps,
 -- dormant on a deployment without an event store.
 SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
     UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
-    UNION ALL SELECT merchant_id, 'rate_cards'::text FROM billing.catalog_rate_cards
+    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived
     UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
 ) o
 GROUP BY o.merchant_id, o.kind
@@ -36,8 +36,10 @@ UPDATE billing.event_store SET store_id = sqlc.arg(store_id)::uuid, attached_at 
 -- Without an event store, applying a document that declares no usage removes
 -- the merchant's dormant usage catalog, dependents first.
 
--- name: DeleteDormantRateCards :exec
-DELETE FROM billing.catalog_rate_cards WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+-- name: ArchiveDormantMeteredPrices :many
+UPDATE billing.prices SET archived = true, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'metered' AND NOT archived AND deleted_at IS NULL
+RETURNING product_id, key;
 
 -- name: DeleteDormantProductLimits :exec
 DELETE FROM billing.catalog_product_limits WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
@@ -55,12 +57,16 @@ DELETE FROM billing.limit_windows WHERE merchant_id = sqlc.arg(merchant_id)::uui
 DELETE FROM billing.catalog_limits WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: DeleteDormantMeters :exec
-DELETE FROM billing.catalog_meters WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+DELETE FROM billing.catalog_meters m WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND NOT EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key);
 
 -- name: DeleteDormantUsageOwners :exec
-DELETE FROM billing.catalog_field_owners
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (object IN ('meter', 'limit') OR (object = 'product' AND field IN ('rate_cards', 'limits')));
+DELETE FROM billing.catalog_field_owners owner
+WHERE owner.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (object = 'limit' OR (object = 'product' AND field = 'limits')
+       OR (object = 'meter' AND NOT EXISTS (
+          SELECT 1 FROM billing.catalog_meters m WHERE m.merchant_id = owner.merchant_id AND m.key = owner.key
+       )));
 
 -- name: CountMerchantUsageCatalog :one
 -- One merchant's dormant usage catalog.

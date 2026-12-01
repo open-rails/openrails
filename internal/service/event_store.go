@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -18,7 +19,7 @@ import (
 )
 
 // Without the event store a catalog declares no meter, limit, product limit
-// or rate card, and settings keep nothing only usage reads: spend windows and
+// or metered price, and settings keep nothing only usage reads: spend windows and
 // failed-usage grace and cutoffs. Clearing them is allowed; what is stored
 // stays dormant.
 
@@ -39,11 +40,13 @@ func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
 		if p.Limits.Set && len(p.Limits.Value) > 0 {
 			paths = append(paths, "products."+key+".limits")
 		}
-		if p.RateCards.Set && len(p.RateCards.Value) > 0 {
-			paths = append(paths, "products."+key+".rate_cards")
+		for _, priceKey := range slices.Sorted(maps.Keys(p.Prices)) {
+			if p.Prices[priceKey].Kind == catalogwire.PriceMetered {
+				paths = append(paths, "products."+key+".prices."+priceKey)
+			}
 		}
 	}
-	return s.eventStoreRefusal("meters, limits and rate cards", paths)
+	return s.eventStoreRefusal("meters, limits and metered prices", paths)
 }
 
 // refuseUsageSettings refuses settings only usage reads.
@@ -78,10 +81,9 @@ func (s *Service) eventStoreRefusal(what string, paths []string) error {
 	return refusal.WithParam(paths[0]).WithMetadata(map[string]any{"paths": paths})
 }
 
-// removeDormantUsage removes, on a deployment without an event store, the
-// merchant's dormant meters, limits, rate cards and product limits, with
-// their overrides, adjustments and windows: a document applied there
-// declares none (refuseUsageCatalog), so the catalog it leaves has none.
+// removeDormantUsage archives active metered prices when a catalog is applied
+// without an event store. It removes unreferenced meters, limits, overrides,
+// adjustments and windows.
 func (s *Service) removeDormantUsage(ctx context.Context) error {
 	if s.rt.EventStore != nil {
 		return nil
@@ -92,7 +94,18 @@ func (s *Service) removeDormantUsage(ctx context.Context) error {
 	}
 	q := s.catalogDatabase().Gen(ctx)
 	id := mid.UUID()
-	for _, remove := range []func(context.Context, uuid.UUID) error{q.DeleteDormantRateCards, q.DeleteDormantProductLimits, q.DeleteDormantLimitOverrides,
+	archived, err := q.ArchiveDormantMeteredPrices(ctx, id)
+	if err != nil {
+		return err
+	}
+	moved := make([]catalogrev.PriceKey, 0, len(archived))
+	for _, price := range archived {
+		moved = append(moved, catalogrev.PriceKey{ProductID: price.ProductID, Key: price.Key})
+	}
+	if err := catalogrev.StepPriceKeys(ctx, q, id, moved); err != nil {
+		return err
+	}
+	for _, remove := range []func(context.Context, uuid.UUID) error{q.DeleteDormantProductLimits, q.DeleteDormantLimitOverrides,
 		q.DeleteDormantLimitAdjustments, q.DeleteDormantLimitWindows, q.DeleteDormantLimits, q.DeleteDormantMeters, q.DeleteDormantUsageOwners} {
 		if err := remove(ctx, id); err != nil {
 			return err

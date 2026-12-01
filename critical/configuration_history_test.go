@@ -88,7 +88,7 @@ func TestConfigurationHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		solo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		duo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestConfigurationHistory(t *testing.T) {
 		// refused after the price row and its entry were written: both roll
 		// back.
 		everything := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		requireCode(t, err, billing.CodeCatalogBenefitOverlap)
 		require.Equal(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
 		read, err := a.alphaRemote.GetProduct(t.Context(), duo.ID)
@@ -142,7 +142,7 @@ products:
     entitlements: [` + basicKeys + `]
     limits: {daily: "100"}
     prices:
-      monthly: {amount: 5 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `
 `))
 			require.NoError(t, err)
@@ -395,7 +395,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision)
 		require.Positive(t, read.Revision)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: show.ID, Key: "once", UnitAmount: 3_000_000, Currency: "USD"})
+		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
 		require.NoError(t, err)
 		_, err = a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)

@@ -1,12 +1,13 @@
 # Catalog
 
-What a merchant sells: products, prices, meters, rate cards and usage limits, and how recurring subscribers move to other prices and products ([price migrations](#moving-subscribers-to-other-prices-and-products)). It changes by documents (`catalog.Application`) an operator applies and by edits from the console, the catalog routes and `Client` methods; starting OpenRails never applies one (`internal/engine/engine.go`). Guides: [catalog](../client.md#catalog), [billing export](../standalone.md#backup-and-restore).
+What a merchant sells: products, fixed and metered prices, meters and usage limits, and how recurring subscribers move to other prices and products ([price migrations](#moving-subscribers-to-other-prices-and-products)). It changes by documents (`catalog.Application`) an operator applies and by edits from the console, the catalog routes and `Client` methods; starting OpenRails never applies one (`internal/engine/engine.go`). Guides: [catalog](../client.md#catalog), [billing export](../standalone.md#backup-and-restore).
 
 ## Concepts
 
-- **Product**: a merchant-set `key` (unique in the merchant), display fields, entitlements, tier group and rank, ownership rule, credit grant, rate cards and limit capacities. Products are edited in place; `products.revision`, set only by OpenRails, advances on every change to the product, its keys or its rate cards, never on a change to its prices.
-- **Merchant units**: a credit grant may count one of the merchant's own units and a rate card may price in one; a price in one is a one-off the customer's balance pays, never recurring, a trial, `customer_amount`, per seat, sold via a method, or the price of a credit product. A document names a unit by `currency` and `unit_amount` (the `amount` shorthand cannot read its scale); one the merchant does not declare is `currency_unsupported` (`checkCatalogUnits`).
+- **Product**: a merchant-set `key` (unique in the merchant), display fields, entitlements, tier group and rank, ownership rule, credit grant and limit capacities. Products are edited in place. The product revision advances on changes to the product and its entitlement keys. Prices have their own revisions.
+- **Merchant units**: a credit grant may count one of the merchant's own units and a metered price may charge usage in one. A fixed price in one is a one-off the customer's balance pays, never recurring, a trial, `customer_amount`, per seat, sold via a method, or the price of a credit product. A document names a fixed price in a unit by `currency` and `fixed.unit_amount` (the `amount` shorthand cannot read its scale); one the merchant does not declare is `currency_unsupported` (`checkCatalogUnits`).
 - **Price**: an immutable financial version of a price key, id `product:key:vN` (`billing.PriceID`). The key is merchant-set and unique within its product; changing a price's terms writes the next version (`v2`, `v3`, …) and archives the current one, whose subscribers stay on it until a price migration moves them. `Price.Revision` is the key's concurrency counter: it advances on any change to the key's versions or their PSP links.
+- A **fixed Price** holds the amount and terms of a checkout or renewal. A **metered Price** names a meter and holds the rules for charging its usage. OpenRails writes the accepted metered price ID, currency and terms into an immutable usage print. Archiving a metered version ends its use for new events. Previously accepted usage posts from its print.
 - **Version and revision**: a *version* is a new immutable row (only prices have versions); a *revision* counts edits to something mutable (products and price keys).
 - **Provider price**: mirrors an NMI plan, Stripe price or CCBill FlexForm; read,
   never written. Its **binding** (`price_psp_bindings`) names the object.
@@ -44,7 +45,7 @@ Every writer of the catalog tables calls `catalogrev` in its transaction: `catal
    receipt if the hash applied before (`catalogApplicationGate`); then, with no
    transaction open, read provider terms, find or publish Solana plans, collect warnings.
 3. Commit: plan against `catalog_field_owners` (`planCatalogApplication`), apply
-   products, prices, meters, rate cards and limits, prune, take ownership of the
+   meters, products and their prices, and limits, prune, take ownership of the
    named fields (`recordCatalogApply`). Only a document that skipped and warned
    nothing, and changed the catalog or its ownership, is stored in
    `catalog_applications`; any other runs again when re-applied. A skip also raises `life.catalog.conflicts`, which the next apply
@@ -75,7 +76,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products`, `product_entitlements`, `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_rate_cards`, `catalog_limits`, `catalog_product_limits`, `catalog_field_owners`, `catalog_applications`; read-only here, `provider_catalog_objects`.
+Tables: `products`, `product_entitlements`, `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_product_limits`, `catalog_field_owners`, `catalog_applications`; read-only here, `provider_catalog_objects`.
 
 ### Moving subscribers to other prices and products
 
@@ -259,7 +260,7 @@ Journeys:
 - OR-J14-S07: a calendar subscription previews as blocked. OR-J01-S02 covers the migration routes.
 - OR-J43-S01, S02, S05, S06, S07 (`TestConfigurationHistory`): an edit and its entry commit and roll back together; a document records each changed object once; the list filters by object and time; a product's revision moves with its keys, not its prices, and its entries carry it; a stale `expected_revision` is refused.
 
-Other tests: `TestBillingIntervalUnits`; rate cards in
+Other tests: `TestBillingIntervalUnits`; metered pricing in
 `internal/modules/money/rating_test.go`, OR-J24-S09, OR-J24-S10; Solana plans
 are published only as setup (`CreatePrice` in `TestSolanaPlanChanges`).
 

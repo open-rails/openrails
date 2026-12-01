@@ -793,8 +793,8 @@ type ListPSPProviderPricesParams struct {
 type ListPSPProviderPricesRow struct {
 	Ref                   string
 	PublicID              string
-	Amount                int64
-	Currency              string
+	Amount                *int64
+	Currency              *string
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 }
@@ -843,8 +843,8 @@ type ListPSPProviderPricesOfPSPParams struct {
 type ListPSPProviderPricesOfPSPRow struct {
 	ID                    uuid.UUID
 	PublicID              string
-	Amount                int64
-	Currency              string
+	Amount                *int64
+	Currency              *string
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 }

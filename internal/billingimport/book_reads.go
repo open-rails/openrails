@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
@@ -66,6 +67,9 @@ func (l *landing) readNames(ctx context.Context) (bookNames, error) {
 			p, err := l.q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: l.merchant, ID: r.ID})
 			if err != nil {
 				return names, fmt.Errorf("read price %s: %w", r.PublicID, err)
+			}
+			if p.Kind != string(catalog.PriceFixed) {
+				continue
 			}
 			names.prices[billing.PriceID(r.PublicID)] = &p
 			ids = append(ids, r.ID)

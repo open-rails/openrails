@@ -80,7 +80,7 @@ func TestTakesNewPayments(t *testing.T) {
 		a := vaultNMIWorld(t)
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "routed-pass", DisplayName: "Routed pass"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 
 		primary, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("primary", "critical-primary"))

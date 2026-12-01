@@ -130,7 +130,6 @@ var Tables = map[string]Table{
 	"catalog_meters":             {Class: State},
 	"catalog_field_owners":       {Class: State},
 	"price_keys":                 {Class: State},
-	"catalog_rate_cards":         {Class: State},
 	"catalog_limits":             {Class: State},
 	"catalog_product_limits":     {Class: State},
 	"customer_limit_overrides":   {Class: State},

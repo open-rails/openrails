@@ -119,7 +119,7 @@ const CodePSPProbeLimited ErrorCode = "psp_probe_limited"
 
 // CodeProductInUse: a record refers to the product or one of its prices (a
 // purchase, subscription, grant, access, pay URL, migration, provider write,
-// PSP link or rate card), so it is never deleted; archive it instead.
+// or PSP link), so it is never deleted; archive it instead.
 const CodeProductInUse ErrorCode = "product_in_use"
 
 // Request-shape codes: the request never reached its operation.
@@ -249,12 +249,9 @@ const (
 	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
 	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
 	CodeUsageMeterNotFound       ErrorCode = "usage_meter_not_found"
-	CodeDefaultRateCardNotFound  ErrorCode = "default_rate_card_not_found"
-	CodeRateCardProductNotFound  ErrorCode = "rate_card_product_not_found"
-	CodeUsageRateCardInvalid     ErrorCode = "usage_rate_card_invalid"
 	CodeUsageMeterInvalid        ErrorCode = "usage_meter_invalid"
 	CodeMeterInUse               ErrorCode = "meter_in_use"
-	CodeMeterRateCardConflict    ErrorCode = "meter_rate_card_conflict"
+	CodeMeterPriceConflict       ErrorCode = "meter_price_conflict"
 	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
 )
 
@@ -483,14 +480,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
 	{CodeCatalogRevisionConflict, 409, invalid, "The catalog changed during the application; retry."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
-	{CodeDefaultRateCardNotFound, 404, invalid, "The meter has no default rate card."},
-	{CodeRateCardProductNotFound, 404, invalid, "The rate card names a product that does not exist."},
-	{CodeUsageRateCardInvalid, 400, invalid, "The usage rate card is invalid."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
-	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off."},
-	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field."},
+	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off."},
+	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
-	{CodeMeterRateCardConflict, 409, invalid, "The meter and its rate card disagree."},
+	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
 	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
 	{CodeLeaseNotFound, 404, invalid, "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number the lease has not settled; send the items in order."},
