@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -216,6 +219,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		var previousRows *int64
 		var receipt uuid.UUID
 		var restoredCatalogRevision int64
+		productKeys := map[string]string{}
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
 				return &Error{Code: "merchant_mismatch"}
@@ -243,13 +247,17 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if usage.takes(p) {
 				return usage.add(ctx, p, values)
 			}
-			args := make([]any, len(values), len(values)+1)
+			derived, err := derive(p, values, productKeys)
+			if err != nil {
+				return err
+			}
+			args := make([]any, len(values), len(values)+len(derived))
 			for i, v := range values {
 				if v != nil {
 					args[i] = *v
 				}
 			}
-			_, err := tx.Exec(ctx, insertQuery(p), args...)
+			_, err = tx.Exec(ctx, insertQuery(p, strings.Fields(derivedColumns[p.Name])...), append(args, derived...)...)
 			return err
 		})
 		if err != nil {
@@ -383,14 +391,49 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return nil
 }
 
-// insertQuery inserts one archived row.
-func insertQuery(p contract.Profile) string {
-	cols, params := make([]string, len(p.Columns)), make([]string, len(p.Columns))
+// insertQuery inserts one archived row, then the derived text columns named.
+func insertQuery(p contract.Profile, derived ...string) string {
+	cols, params := make([]string, 0, len(p.Columns)+len(derived)), make([]string, 0, len(p.Columns)+len(derived))
 	for i, c := range p.Columns {
-		cols[i] = pgx.Identifier{c.Name}.Sanitize()
-		params[i] = fmt.Sprintf("$%d::text::%s", i+1, c.Type)
+		cols = append(cols, pgx.Identifier{c.Name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text::%s", i+1, c.Type))
+	}
+	for i, name := range derived {
+		cols = append(cols, pgx.Identifier{name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
+}
+
+// derive is the values of the row's derivedColumns, as their writers set
+// them; productKeys collects the restored products' keys, read before prices.
+func derive(p contract.Profile, values []*string, productKeys map[string]string) ([]any, error) {
+	switch p.Name {
+	case "products":
+		productKeys[deref(p.Value(values, "id"))] = deref(p.Value(values, "key"))
+	case "prices":
+		productKey, ok := productKeys[deref(p.Value(values, "product_id"))]
+		revision, err := strconv.ParseInt(deref(p.Value(values, "revision")), 10, 64)
+		if !ok || err != nil {
+			return nil, &Error{Code: "integrity", Table: p.Name, Count: 1, Err: errors.New("restored price has no restored product or revision")}
+		}
+		return []any{catalogrev.PriceID(productKey, deref(p.Value(values, "key")), revision)}, nil
+	case "subscriptions":
+		// An unverified row awaits its provider until the destination reads it.
+		var reason any
+		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
+			reason = string(billing.UnverifiedAwaitingProvider)
+		}
+		return []any{reason}, nil
+	}
+	return nil, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func countQuery(p contract.Profile) string {

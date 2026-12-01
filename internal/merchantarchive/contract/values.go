@@ -379,6 +379,9 @@ func solanaPlanBinding(p Profile, values []*string) bool {
 	return ok
 }
 
+// Value is the row's value of the named column, nil when absent or NULL.
+func (p Profile) Value(values []*string, name string) *string { return value(p, values, name) }
+
 func value(p Profile, values []*string, name string) *string {
 	for i, c := range p.Columns {
 		if c.Name == name {

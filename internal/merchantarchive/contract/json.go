@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -134,6 +135,18 @@ func sha256Value(v any) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
+
+// clientNetworkValue is a client network's keyed hash: 16 bytes, unpadded
+// base64url.
+func clientNetworkValue(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && len(b) == 16
+}
+
 func integerValue(v any) bool {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -380,7 +393,7 @@ var jsonRules = map[string]jsonRule{
 		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
-		"instrument": frozenInstrumentJSON,
+		"instrument": frozenInstrumentJSON, "client_network": clientNetworkValue,
 		// An invoice's sale: its invoice, and a new card the charge saves.
 		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
