@@ -718,7 +718,9 @@ products:
 		use := func(key string, units int64) {
 			item := workReport(customer, key, units)
 			item.Amount = ptr(int64(0))
-			settleUsage(t, source.alpha, newLease(), numbered(1, item)...)
+			lease := newLease()
+			settleUsage(t, source.alpha, lease, numbered(1, item)...)
+			syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
 		}
 		use("before-reset", 100)
 		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
