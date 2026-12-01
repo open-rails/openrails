@@ -118,6 +118,9 @@
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
     ],
+    "OR-J06-S120": [
+      "TestConnections/OR-J06-S120/a-psp-says-what-its-configuration-lets-it-do-and-its-connection-what-reaches-it"
+    ],
     "OR-J06-S02": [
       "TestPSPControls/OR-J06-S02/invalid-or-unarmed-credentials-cannot-enable-purchases",
       "TestPSPControls/OR-J06-S02/invalid-or-unarmed-credentials-cannot-enable-purchases/environment",
@@ -1062,9 +1065,6 @@
     "OR-J38-S31": [
       "TestMerchantConsole/OR-J38-S31/console-mapping-upload-and-ccbill-price"
     ],
-    "OR-J38-S32": [
-      "TestMerchantConsole/OR-J38-S32/console-proposals-group-approve-held-dismiss"
-    ],
     "OR-J38-S33": [
       "TestMerchantConsole/OR-J38-S33/console-parked-signup-lands-after-mapping"
     ],
@@ -1097,6 +1097,9 @@
     ],
     "OR-J15-S16": [
       "TestProviderTrailing/OR-J15-S16/list-parked-subscriptions"
+    ],
+    "OR-J15-S120": [
+      "TestProviderTrailing/OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan"
     ],
     "OR-J15-S17": [
       "TestProviderTrailing/OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding"
@@ -2245,7 +2248,7 @@
       "TestDestructiveReservations/OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget"
     ],
     "OR-J01-S22": [
-      "TestRoutePermissions/OR-J01-S22/a-config-only-person-cannot-approve-a-cancel-proposal"
+      "TestRoutePermissions/OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route"
     ],
     "OR-J01-S23": [
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
@@ -2312,6 +2315,12 @@
     ],
     "OR-J01-S43": [
       "TestConsoleFirstRun/OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu"
+    ],
+    "OR-J01-S60": [
+      "TestTeamRoles/OR-J01-S60/a-merchants-preset-roles-reach-what-their-titles-say"
+    ],
+    "OR-J01-S61": [
+      "TestConsoleFirstRun/OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart"
     ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
@@ -3090,6 +3099,9 @@
     ],
     "OR-J38-S101": [
       "TestMerchantConsole/OR-J38-S101/console-catalog-tree-folds-archived-and-shows-the-document"
+    ],
+    "OR-J38-S120": [
+      "TestMerchantConsole/OR-J38-S120/console-pending-actions-decides-every-proposal"
     ],
     "OR-J24-S76": [
       "TestUsageSeries/OR-J24-S76/an-hourly-series-across-a-clock-change-has-each-of-the-days-hours"

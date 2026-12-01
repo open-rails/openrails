@@ -10,6 +10,7 @@ import type {
   Allowance,
   Application,
   CatalogApplicationReceipt,
+  Connection,
   CreateAlertWebhookParams,
   CreatePSPParams,
   Custodian,
@@ -170,6 +171,13 @@ export const CYCLE_FILTERS = [
 // AccessReportLineFilter narrows an access report's lines.
 export interface AccessReportLineFilter {
   verdict?: AccessReportLine["verdict"]
+  psp_id?: string
+}
+
+// ProposalFilter narrows the proposals: ids alone names up to 100.
+export interface ProposalFilter {
+  ids?: string
+  kind?: NonNullable<Finding["change"]>["kind"]
   psp_id?: string
 }
 
@@ -719,12 +727,15 @@ export function createEndpoints(client: AdminClient) {
       signal,
     })
 
-  // listVerificationProposals is the open proposals a by-id read of a record
-  // OpenRails was uncertain of raised: an access report's ends and access
-  // changes, an imported end's schedule delete.
-  const listVerificationProposals = (cursor?: string, signal?: AbortSignal) =>
-    api<ListPage<Finding>>("/merchant/proposals", {
-      query: { source: "verification", limit: 100, cursor },
+  // listProposals pages the changes OpenRails will not make without a
+  // person: open ones, most severe first, then oldest.
+  const listProposals = (
+    filter: ProposalFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<Finding>>("/merchant/pending-actions/proposals", {
+      query: { ...filter, ...page },
       signal,
     })
 
@@ -750,6 +761,10 @@ export function createEndpoints(client: AdminClient) {
 
   const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
     api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
+
+  // Each PSP still carrying work and its link to its provider.
+  const listConnections = (signal?: AbortSignal) =>
+    api<ListPage<Connection>>("/merchant/connections", { signal })
 
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
@@ -890,12 +905,13 @@ export function createEndpoints(client: AdminClient) {
     startAccessReport,
     getAccessReport,
     listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,
     updateMerchantControls,
     listPSPs,
+    listConnections,
     listRails,
     createPSP,
     listCustodians,

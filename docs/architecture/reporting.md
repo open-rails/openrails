@@ -73,7 +73,7 @@ Revenue is read on both bases from the same postings, and nothing is stored per 
 
 ## Ops view
 
-The `ops` group is operator signals, queryable but off the health overview, each with a finding at its threshold: `open_findings` (by `finding_group`: orphaned, freeloader, duplicate_coverage, other), `verification_pressure`, `verification_pressure_age_seconds`, `webhook_silence_age_seconds`, `webhook_rejects`, `webhook_drift_events` and `entitled_customers`. The console's Ops › Signals page lays them out with missed renewals by `miss_reason`, and Ops › Findings counts open findings by group.
+The `ops` group is operator signals, queryable but off the health overview, each with a finding at its threshold: `open_findings` (by `finding_group`: orphaned, freeloader, duplicate_coverage, other), `verification_pressure`, `verification_pressure_age_seconds`, `webhook_silence_age_seconds`, `webhook_rejects`, `webhook_drift_events` and `entitled_customers`. The console does not chart them: Ops › Connections shows each payment account's link to its provider (`ListConnections`), and what needs a person is a finding.
 
 ## Health overview
 

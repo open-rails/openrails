@@ -215,7 +215,7 @@ function FindingAction({
     return (
       <Link
         className="text-sm underline"
-        to={`/ops/proposals?ids=${encodeURIComponent(f.id)}`}
+        to={`/ops/pending-actions?proposals=${encodeURIComponent(f.id)}`}
       >
         <AdminMessage id={"Review"} />
       </Link>

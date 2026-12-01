@@ -23,6 +23,11 @@ var pspsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/psps", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPs",
 		Doc:   "ListPSPs lists the merchant's PSPs, newest first. Credential values are never returned.",
 		Query: billing.PSPListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSP]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPSPs)},
+	{Method: GET, Path: "/v1/merchant/connections", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListConnections",
+		Doc: "ListConnections is each PSP still carrying work and its link to the provider: the PSP with its status " +
+			"and how far its record is complete, when its last webhook arrived and how many were refused or out of " +
+			"step since the start of yesterday (UTC), and how many subscriptions wait for a read of it.",
+		Responses: []Reply{{200, billing.ListPage[billing.Connection]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListConnections)},
 	{Method: POST, Path: "/v1/merchant/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",

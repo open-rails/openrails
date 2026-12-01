@@ -213,6 +213,11 @@
       "name": "Valid PSP routing binds the intended account environment and currency"
     },
     {
+      "id": "OR-J06-S120",
+      "journey": "J06",
+      "name": "A PSP's status says what its configuration lets it do (active; not configured naming the missing credential, of the ones it requires) and ListConnections what reaches it: its last accepted webhook, the refused ones since yesterday, and the subscriptions waiting for a read; the console's Connections page, which replaces Signals, says it in the merchant's words"
+    },
+    {
       "id": "OR-J06-S02",
       "journey": "J06",
       "name": "Wrong environment or unarmed credentials prohibit provider writes"
@@ -1380,7 +1385,7 @@
     {
       "id": "OR-J01-S22",
       "journey": "J01",
-      "name": "A configuration-only person cannot approve a proposal that cancels, revokes, refunds, collects or corrects a subscription"
+      "name": "Proposals are pending actions: a configuration-only person neither lists nor approves one; the pending actions' permissions list and decide them, a proposal that cancels, revokes, refunds, collects or corrects a subscription needing customer support's manage permission too"
     },
     {
       "id": "OR-J01-S23",
@@ -1481,6 +1486,16 @@
       "id": "OR-J01-S43",
       "journey": "J01",
       "name": "The console the openrails binary serves has one merchant switcher, top-left in its sidebar with New merchant for root, and no other merchant picker; the top bar's far right is the profile button, whose menu names the person and opens account settings and signs out, and the overview's period row sits at the right beneath it"
+    },
+    {
+      "id": "OR-J01-S60",
+      "journey": "J01",
+      "name": "A standalone merchant's roles are the owner's and the presets (admin, billing manager, support, analyst, developer); an API key holding each reaches the console areas its title says and no more"
+    },
+    {
+      "id": "OR-J01-S61",
+      "journey": "J01",
+      "name": "The standalone console's Team is the merchant's people and keys with no role editor, a person is invited with one preset role, and the server's own people are Server operators under a Server section with Add a merchant, said plainly"
     },
     {
       "id": "OR-J22-S05",
@@ -1843,11 +1858,6 @@
       "name": "A 150-row mappings CSV goes out in two requests and deletes one mapping; re-link links by rule; a CCBill subscription two prices match lands on the price a person picks"
     },
     {
-      "id": "OR-J38-S32",
-      "journey": "J38",
-      "name": "After a reconcile and Apply the console groups the open proposal; approving the access-ending change is held, dismissing needs notes, a stale approval answers already resolved; a pull finding offers Review, not Resolve"
-    },
-    {
       "id": "OR-J38-S33",
       "journey": "J38",
       "name": "An unmapped price's finding links to its Map dialog on the catalog and offers Dismiss, never Resolve; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
@@ -1901,6 +1911,11 @@
       "id": "OR-J15-S16",
       "journey": "J15",
       "name": "Parked subscriptions list newest first by PSP, reason and release, paged, for merchant configuration readers only"
+    },
+    {
+      "id": "OR-J15-S120",
+      "journey": "J15",
+      "name": "An unmapped plan's parked subscriptions list by its PSP and plan (price_ref), the list behind its issue; a plan without its PSP is refused"
     },
     {
       "id": "OR-J15-S17",
@@ -2045,7 +2060,7 @@
     {
       "id": "OR-J38-S41",
       "journey": "J38",
-      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; customer controls find a customer by name and offer its currencies; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
+      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
     },
     {
       "id": "OR-J38-S85",
@@ -4795,7 +4810,7 @@
     {
       "id": "OR-J38-S99",
       "journey": "J38",
-      "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads active"
+      "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads Active; its Settings row names the provider and account in the provider's words (\"Stripe · Account acct_…\"), the environment, which credentials are set (no rotation slots), and one Edit dialog shows the account fixed, the public key editable and secrets write-only"
     },
     {
       "id": "OR-J38-S100",
@@ -4806,6 +4821,11 @@
       "id": "OR-J38-S101",
       "journey": "J38",
       "name": "The console's catalog is one tree shaped like its document: live products first and archived ones folded under Archived, each product's prices on sale before its folded archived ones, a provider price's PSP and FlexForm under it; a new price starts from the product's node, a price's change and its detail from its own, and the YAML tab shows the document (GET /v1/catalog/document) with live items first, writing nothing"
+    },
+    {
+      "id": "OR-J38-S120",
+      "journey": "J38",
+      "name": "Pending actions is the one inbox: a person holding only the pending actions' permissions pages every proposed change on the server, narrows them by change and denies one with a reason through the pending actions' decision; the Proposals page and its menu entry are gone"
     },
     {
       "id": "OR-J38-S61",

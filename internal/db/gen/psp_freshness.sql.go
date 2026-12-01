@@ -218,6 +218,57 @@ func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams
 	return items, nil
 }
 
+const listPSPConnections = `-- name: ListPSPConnections :many
+SELECT p.id AS psp_id, w.last_accepted_at,
+       COALESCE((SELECT sum(d.rejected + d.drift) FROM billing.webhook_health_daily d
+                 WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id AND d.day_at >= $1::timestamptz), 0)::bigint AS webhook_errors,
+       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads
+FROM billing.psps p
+LEFT JOIN billing.webhook_health w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
+WHERE p.merchant_id = $2::uuid
+ORDER BY p.created_at, p.id
+`
+
+type ListPSPConnectionsParams struct {
+	ErrorsSince time.Time
+	MerchantID  uuid.UUID
+}
+
+type ListPSPConnectionsRow struct {
+	PspID          uuid.UUID
+	LastAcceptedAt *time.Time
+	WebhookErrors  int64
+	QueuedReads    int64
+}
+
+// Each PSP's webhooks and the subscriptions waiting for a read of it: the
+// Connections page. Errors are the refused and out-of-step webhooks of the
+// days from errors_since.
+func (q *Queries) ListPSPConnections(ctx context.Context, arg ListPSPConnectionsParams) ([]ListPSPConnectionsRow, error) {
+	rows, err := q.db.Query(ctx, listPSPConnections, arg.ErrorsSince, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPSPConnectionsRow
+	for rows.Next() {
+		var i ListPSPConnectionsRow
+		if err := rows.Scan(
+			&i.PspID,
+			&i.LastAcceptedAt,
+			&i.WebhookErrors,
+			&i.QueuedReads,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPSPFreshness = `-- name: ListPSPFreshness :many
 SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.imported_through, f.imported_from, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
