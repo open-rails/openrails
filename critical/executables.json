@@ -3648,9 +3648,6 @@
     ],
     "OR-J07-S19": [
       "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
-    ],
-    "OR-J07-S20": [
-      "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
     ]
   }
 }

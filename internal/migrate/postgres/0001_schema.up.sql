@@ -841,7 +841,6 @@ CREATE TABLE billing.customer_contacts (
     user_name text CHECK (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256),
     active boolean,
     provisioned_at timestamptz,
-    last_provisioned_at timestamptz,
     directory_updated_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -851,7 +850,6 @@ CREATE TABLE billing.customer_contacts (
 COMMENT ON TABLE billing.customer_contacts IS 'A customer''s email, name and username as the merchant''s directory last reported them (SCIM, its import or the customer''s sign-in), used to address and show it.';
 COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown but never enforced.';
 COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'The User''s SCIM meta.created; NULL when no SCIM client holds it.';
-COMMENT ON COLUMN billing.customer_contacts.last_provisioned_at IS 'When a SCIM client last provisioned the User; never cleared by a DELETE or an erasure, so the directory may provision again a User it provisioned before.';
 COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values, as it reported (SCIM meta.lastModified, a token''s updated_at); older reports are ignored.';
 COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'Last write here, served as SCIM meta.lastModified.';
 
