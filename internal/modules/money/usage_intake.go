@@ -835,13 +835,15 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 	used := map[window]int64{}
 	for _, r := range rows {
 		if strings.HasPrefix(r.Key, "failed:") {
-			used[window{r.CustomerID.UUID(), r.Key, r.WindowStartsAt}] += r.Units
+			w := window{r.CustomerID.UUID(), r.Key, r.WindowStartsAt}
+			used[w] = satAdd(used[w], r.Units)
 		}
 	}
 	for _, e := range b.settled.events {
 		for _, l := range e.Limits {
 			if strings.HasPrefix(l.Key, "failed:") {
-				used[window{e.CustomerID.UUID(), l.Key, l.WindowStartsAt}] += l.Units
+				w := window{e.CustomerID.UUID(), l.Key, l.WindowStartsAt}
+				used[w] = satAdd(used[w], l.Units)
 			}
 		}
 	}
@@ -867,7 +869,8 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 			}
 			charge = max(stated-left, 0)
 			for _, p := range periods {
-				used[window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}] += stated
+				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
+				used[w] = satAdd(used[w], stated)
 			}
 		}
 		if charge > 0 {
