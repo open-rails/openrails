@@ -1486,6 +1486,8 @@
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ],
     "OR-J27-S21": [
+      "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it/a-started-comp-resumes-after-the-pass",
+      "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it/a-comp-queued-behind-a-pass-moves-whole-after-the-next-pass",
       "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it"
     ],
     "OR-J27-S20": [

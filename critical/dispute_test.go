@@ -1201,6 +1201,7 @@ func disputeOtherCardCredits(t *testing.T) {
 
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
 	waitDisputeJobs(t, a)
+	require.EqualValues(t, 6_000_000, creditAdjustmentUnits(t, w, reversal))
 	require.Zero(t, lotUnits(t, w, lotA.UUID()))
 	require.EqualValues(t, 8_000_000, lotUnits(t, w, lotB.UUID()))
 	balance(t, a.alpha, s.customer, 8_000_000, 0, 8_000_000)

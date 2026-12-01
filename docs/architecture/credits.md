@@ -41,7 +41,7 @@ A lot with `expires_at` schedules a balance deadline. The credit-expiry phase of
 
 ### Refunds and chargebacks
 
-Settling a refund or chargeback derives the purchased units from the credit line's immutable terms and the cumulative settled cash. The difference of the rounded entitlements before and after this reversal caps its adjustment. The credit ledger posts usage and expires lapsed lots before withdrawing live units. It draws the original lot first, then other available lots in its denomination. The operation writes its actual units to `payments.credit_adjustment_units`, including zero, so replay cannot debit credits added later.
+Settling a refund or chargeback derives the purchased units from the credit line's immutable terms and the cumulative settled cash. The difference of the rounded entitlements before and after this reversal caps its adjustment. The credit ledger posts usage and expires lapsed lots before withdrawing live units. It draws the original lot first, then available unpaid credit in its denomination. Other purchased lots keep their balance. The operation writes its actual units to `payments.credit_adjustment_units`, including zero, so replay cannot debit credits added later.
 
 The payment's general-ledger writer books the cash and lowers the credit line's deferred value with the unit movement. A credit pack priced in money continues to post cash in its paid currency, and any reduction of revenue it funded follows the ordinary schedule adjustment. A refused refund leaves units available. A won dispute recovers the money and any affected schedule funding. A merchant can issue an ordinary grant to compensate a customer.
 
