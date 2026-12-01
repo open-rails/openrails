@@ -306,7 +306,7 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 	// why a nil Recomputer is reported loudly rather than passed over.
 	if recompute != nil {
 		if rerr := recompute(ctx); rerr != nil {
-			return res, fmt.Errorf("rows restored and intents superseded, but Converge failed over them (`openrails converge` runs it): %w", rerr)
+			return res, fmt.Errorf("rows restored and intents superseded, but Converge failed over them (`openrails provider-refresh --merchant <name>` runs it): %w", rerr)
 		}
 		res.Recomputed = true
 	} else {

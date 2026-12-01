@@ -989,6 +989,9 @@
     "OR-J06-S127": [
       "TestCancellationCustody/OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal"
     ],
+    "OR-J06-S128": [
+      "TestPSPControls/OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

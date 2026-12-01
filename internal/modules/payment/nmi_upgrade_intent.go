@@ -283,7 +283,9 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 				return intents.AmbiguousWithEvidence("persist schedule update attempt: "+serr.Error(), evidence())
 			}
 			if progress.Update.Attempts >= nmiUpdateStuckAttempts {
-				h.raiseUpdateStuck(ctx, in, p, err)
+				if err := h.raiseUpdateStuck(ctx, in, p, err); err != nil {
+					return intents.AmbiguousWithEvidence("raise schedule update finding: "+err.Error(), evidence())
+				}
 			}
 			return intents.Retryable("NMI schedule amount update pending: " + err.Error())
 		}
@@ -445,10 +447,14 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 	order, err := client.ReadOrderAttempts(ctx, in.ID.String())
 	switch {
 	case err != nil:
-		h.raiseProrationUnresolved(ctx, in, p, "the provider's transaction search failed: "+err.Error())
+		if err := h.raiseProrationUnresolved(ctx, in, p, "the provider's transaction search failed: "+err.Error()); err != nil {
+			return intents.Ambiguous("raise unresolved proration finding: " + err.Error())
+		}
 		return intents.Ambiguous("tier change proration cannot be read: " + err.Error())
 	case order.Transactions == 0:
-		h.raiseProrationUnresolved(ctx, in, p, "no outcome is visible; NMI Query does not prove the submitted charge was never executed")
+		if err := h.raiseProrationUnresolved(ctx, in, p, "no outcome is visible; NMI Query does not prove the submitted charge was never executed"); err != nil {
+			return intents.Ambiguous("raise unresolved proration finding: " + err.Error())
+		}
 		return intents.Ambiguous("submitted proration has no visible definitive outcome")
 	case order.Declined:
 		refusal := &nmi.CustomerVaultError{Message: "sale declined", ResponseCode: order.DeclineCode, LocalizationID: decline.NMILocalizationID(order.DeclineCode)}
@@ -457,39 +463,47 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 			return intents.Ambiguous("record proration decline: " + err.Error())
 		}
 	default:
-		h.raiseProrationUnresolved(ctx, in, p, fmt.Sprintf("the provider holds %d transaction(s) under this order but none qualifies as the accepted charge", order.Transactions))
+		if err := h.raiseProrationUnresolved(ctx, in, p, fmt.Sprintf("the provider holds %d transaction(s) under this order but none qualifies as the accepted charge", order.Transactions)); err != nil {
+			return intents.Ambiguous("raise unresolved proration finding: " + err.Error())
+		}
 		return intents.Ambiguous("tier change proration receipt does not qualify")
+	}
+	// A failed clear must retry before the refusal is persisted.
+	if err := h.closeFinding(ctx, in.MerchantID, ProrationUnresolvedFinding, in.ID.String()); err != nil {
+		return intents.Ambiguous("clear unresolved proration finding: " + err.Error())
 	}
 	if err := save("proration", step); err != nil {
 		return intents.AmbiguousWithEvidence("persist proration outcome: "+err.Error(), evidence())
 	}
-	h.closeFinding(ctx, in.MerchantID, ProrationUnresolvedFinding, in.ID.String())
 	return h.terminal(ctx, in, intents.TerminalWithEvidence(step.Refusal, evidence()))
 }
 
-func (h *NMIUpgradeIntentHandler) closeFinding(ctx context.Context, merchantID uuid.UUID, findingType, subject string) {
+func (h *NMIUpgradeIntentHandler) closeFinding(ctx context.Context, merchantID uuid.UUID, findingType, subject string) error {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, _ = findings.Clear(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), merchantID, findingType, subject)
+	_, err := findings.Clear(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), merchantID, findingType, subject)
+	return err
 }
 
-func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) {
+func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(), "order_id": in.ID.String(), "reason": reason})
 	action := fmt.Sprintf("A tier change charge (order %s) cannot be settled from NMI: %s. Nothing further is charged while this stands. Confirm at NMI, then run `openrails intents resolve --intent %s --step proration --receipt <transaction id>` if it was charged. An empty provider lookup cannot establish non-execution.", in.ID, reason, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, _ = findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProrationUnresolvedFinding,
+	_, err := findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProrationUnresolvedFinding,
 		SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	return err
 }
 
-func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) {
+func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(),
 		"rail_subscription_id": p.OldProviderSubscriptionID, "action": p.Action, "error": cause.Error()})
 	action := "A tier change could not move the NMI schedule to its new amount; NMI still bills the previous amount. If the schedule is on a named NMI plan, link the target price to an NMI plan of the same amount and cycle; the operation keeps retrying and completes once NMI accepts the change."
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, _ = findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProviderUpdateStuckFinding,
+	_, err := findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProviderUpdateStuckFinding,
 		SubjectKey: p.OldSubscriptionID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	return err
 }
 
 // Resolve accepts exact provider evidence for a submitted proration that has
