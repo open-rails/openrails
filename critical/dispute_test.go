@@ -689,7 +689,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Empty(t, m.reversals(t), "the refund waits with everything else")
 		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
 		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
-		setPosture(t, m.a, "full")
+		changePosture(t, m.a, billing.ProviderWritesFull)
 		require.Eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
@@ -1214,16 +1214,25 @@ func waiting(t *testing.T, a *authorityWorld) *billing.Finding {
 	return nil
 }
 
-// setPosture stores the merchant's writes as an operator would.
+// setPosture stores the merchant's writes as fixture setup: it wakes nothing.
 func setPosture(t *testing.T, a *authorityWorld, mode string) {
 	t.Helper()
 	setWritePosture(t, a.world, mode, a.alpha.MerchantID())
 }
 
-// armMerchant arms the merchant's destructive actions as an operator would.
+// changePosture changes the merchant's writes as an operator does: the change
+// wakes what waits for it.
+func changePosture(t *testing.T, a *authorityWorld, mode billing.ProviderWrites) {
+	t.Helper()
+	_, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
+	require.NoError(t, err)
+}
+
+// armMerchant arms the merchant's destructive actions as an operator does.
 func armMerchant(t *testing.T, a *authorityWorld) {
 	t.Helper()
-	setControl(t, a.world, "destructive_armed", true, a.alpha.MerchantID())
+	_, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
+	require.NoError(t, err)
 }
 
 // absorbedRefund is the provider refund a prevented dispute took as its own.
