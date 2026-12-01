@@ -472,14 +472,44 @@ func TestUsageStore(t *testing.T) {
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  fixed: {unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}, counts: [{meter: work}]}
-  session: {unit: units, reset: {kind: session, window_seconds: 3600}, counts: [{meter: work}]}
-  rolling: {unit: units, reset: {kind: rolling, window_seconds: 600}, counts: [{meter: work}]}
-  rate: {unit: units, reset: {kind: rate, window_seconds: 600}, counts: [{meter: work}]}
-  period: {unit: units, reset: {kind: billing_period}, counts: [{meter: work}]}
-  ever: {unit: units, reset: {kind: lifetime}, counts: [{meter: work}]}
+  fixed:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: units
+    reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
+  session:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: units
+    reset: {kind: session, window_seconds: 3600}
+  rolling:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: units
+    reset: {kind: rolling, window_seconds: 600}
+  rate:
+    product: plan
+    capacity: '600'
+    meter: work
+    unit: units
+    reset: {kind: rate, window_seconds: 600}
+  period:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: units
+    reset: {kind: billing_period}
+  ever:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: units
+    reset: {kind: lifetime}
 products:
-  plan: {display_name: Plan, limits: {fixed: "100", session: "100", rolling: "100", rate: "600", period: "100", ever: "100"}}
+  plan: {display_name: Plan}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*90)
@@ -662,6 +692,25 @@ products:
 		restoredFixed, err := client.GetPrice(t.Context(), fixed.ID)
 		require.NoError(t, err)
 		require.Equal(t, fixed.FixedPriceTerms, restoredFixed.FixedPriceTerms)
+		stale := &catalog.Application{
+			SchemaVersion: catalog.ApplicationSchemaVersion,
+			Products: map[string]catalog.ApplyProduct{product.Key: {
+				Prices: map[string]catalog.ApplyPrice{restored.Key: {
+					Kind: catalog.PriceMetered, ID: restored.ID.String(),
+					Archived: catalog.Value(false), ExpectedRevision: &initial.Revision,
+				}},
+			}},
+		}
+		refusedReceipt, err := client.ApplyCatalog(t.Context(), stale)
+		require.NoError(t, err)
+		require.Empty(t, refusedReceipt.Changes)
+		require.Equal(t, []billing.CatalogConflict{{
+			Object: billing.CatalogObjectPrice, ProductKey: &product.Key, Key: restored.Key,
+			ExpectedRevision: &initial.Revision, CurrentRevision: &restored.Revision,
+		}}, refusedReceipt.Conflicts)
+		stillArchived, err := client.GetPrice(t.Context(), restored.ID)
+		require.NoError(t, err)
+		require.Equal(t, restored, stillArchived)
 		_, err = client.UpdatePrice(t.Context(), archived.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
 		require.ErrorIs(t, err, billing.ErrConflict)

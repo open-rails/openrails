@@ -43,11 +43,10 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 // one ApplyCatalog accepts.
 func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwire.Application, error) {
 	type object = map[string]any
-	usageOnly := map[string]bool{"limits": true}
 	declared := func(kind billing.CatalogObjectKind, st *catalogObjectState) object {
 		out := object{"expected_revision": st.revision}
 		for _, field := range catalogFields[kind] {
-			if !emptyCatalogValue(st.fields[field]) && (usage || kind != billing.CatalogObjectProduct || !usageOnly[field]) {
+			if !emptyCatalogValue(st.fields[field]) {
 				out[field] = st.fields[field]
 			}
 		}

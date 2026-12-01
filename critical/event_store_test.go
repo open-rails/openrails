@@ -27,13 +27,14 @@ meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 limits:
   daily:
+    product: basic
+    capacity: '100'
+    meter: tokens
     unit: tokens
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: tokens}]
 products:
   basic:
     display_name: Basic
-    limits: {daily: "100"}
     prices:
       tokens:
         kind: metered
@@ -92,7 +93,7 @@ func noStoreRefusals(t *testing.T) {
 		failure := requireNoStore(t, err)
 		require.NotNil(t, failure.Param)
 		require.Equal(t, "meters.tokens", *failure.Param)
-		require.Equal(t, []any{"meters.tokens", "limits.daily", "products.basic.limits", "products.basic.prices.tokens"}, failure.Metadata["paths"])
+		require.Equal(t, []any{"meters.tokens", "limits.daily", "products.basic.prices.tokens"}, failure.Metadata["paths"])
 	}
 	meters, err := a.alpha.ListMeters(ctx, billing.PageRequest{})
 	require.NoError(t, err)

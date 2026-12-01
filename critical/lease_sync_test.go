@@ -59,11 +59,13 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: lifetime}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "1000"}}
+  plan: {display_name: Plan}
 `
 
 // quotaInFlight is amount of the customer's quota in flight.

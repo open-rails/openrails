@@ -30,9 +30,6 @@ func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
 		p := app.Products[key]
-		if p.Limits.Set && len(p.Limits.Value) > 0 {
-			paths = append(paths, "products."+key+".limits")
-		}
 		for _, priceKey := range slices.Sorted(maps.Keys(p.Prices)) {
 			if p.Prices[priceKey].Kind == catalogwire.PriceMetered {
 				paths = append(paths, "products."+key+".prices."+priceKey)
