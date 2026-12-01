@@ -333,7 +333,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		a, _, _ := staleAndLive(t, true)
 		staff := consoleStaff(t, a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-dashboard-notes-what-is-out-of-date")
-		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+		require.NotZero(t, counts["POST /v1/metrics/batch"], "the dashboard reads its widgets")
 	})
 
 	t.Run("OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure", func(t *testing.T) {
