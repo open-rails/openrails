@@ -162,19 +162,24 @@ func TestDelinquency(t *testing.T) {
 		require.EqualValues(t, 10_000_000, first.Total)
 
 		advanceTo(a.world, first.Usage.DueAt.Add(30*time.Minute))
-		require.False(t, runPass(t, fleet))
-		require.Len(t, eventsOf(t, a.alpha, "delinquency.grace"), 1)
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "below the floor its grace end makes no one delinquent")
 		require.Nil(t, delinquencyRefusal(t, a, customer))
 
-		// A second invoice, due while the first is still owed, reaches the floor.
+		// A second invoice, due while the first is still owed, reaches the
+		// floor: usage of the billed day reaching the threshold is billed at
+		// once (OR-J26-S56). Its creation tells the grace no pass told.
 		a.clock.Advance(30 * time.Minute)
-		oneUsage(t, a.alpha, usageInput(customer, "reaches-the-floor", 3))
+		late := usageInput(customer, "reaches-the-floor", 3)
+		late.OccurredAt = time.Date(2026, 9, 24, 13, 0, 0, 0, time.UTC)
+		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
 		invoices := usageInvoicesOf(t, a, customer)
 		require.Len(t, invoices, 2)
 		second := invoices[1]
 		require.EqualValues(t, 30_000_000, second.Total)
+		grace := eventsOf(t, a.alpha, "delinquency.grace")
+		require.Len(t, grace, 1)
+		require.True(t, grace[0].OccurredAt.Equal(first.Usage.DueAt), "dated at the first due date: %s", grace[0].OccurredAt)
 
 		advanceTo(a.world, second.Usage.DueAt.Add(time.Minute))
 		for _, o := range usageInvoicesOf(t, a, customer) {
@@ -191,7 +196,7 @@ func TestDelinquency(t *testing.T) {
 		// Paying the second leaves the first below the floor: grace again.
 		_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: 30_000_000, TransactionID: "second-paid"})
 		require.NoError(t, err)
-		grace := eventsOf(t, a.alpha, "delinquency.grace")
+		grace = eventsOf(t, a.alpha, "delinquency.grace")
 		require.Len(t, grace, 2)
 		from, to = transitionOf(t, grace[1])
 		require.Equal(t, []string{"delinquent", "grace"}, []string{from, to})
