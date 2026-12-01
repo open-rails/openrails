@@ -162,6 +162,9 @@ export function SubscriptionDetailPage() {
               rail={sub.rail}
             />
           )}
+          {canUpdate && sub.dunning && (
+            <StopDunningButton id={sub.id} customerId={sub.customer_id} />
+          )}
           {canUpdate && cancellable && (
             <CancelDialog
               id={sub.id}
@@ -351,6 +354,54 @@ const canceledBy: Record<string, string> = {
   upgrade: "Replaced by an upgrade",
   provider: "Ended by the provider",
   abandoned: "First payment never completed",
+}
+
+// StopDunningButton ends a dunning case now as a payment that failed: access
+// ends; the provider's stop waits while destructive actions are disarmed.
+function StopDunningButton({
+  id,
+  customerId,
+}: {
+  id: string
+  customerId?: string
+}) {
+  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const { text: adminText } = useAdminUI()
+  const [open, setOpen] = React.useState(false)
+  const queryClient = useQueryClient()
+  const stop = useMutation(
+    adminMutations.cancelSubscription(queryClient, id, customerId)
+  )
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        <AdminMessage id={"Stop dunning"} />
+      </Button>
+      <TypedConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={adminText("Stop dunning?")}
+        description={adminText(
+          "No more attempts are made: the subscription ends now as a failed payment and its access ends."
+        )}
+        confirmationWord="STOP"
+        actionLabel={adminText("Stop dunning")}
+        onConfirm={async () => {
+          try {
+            await stop.mutateAsync({
+              reason: "dunning stopped by staff",
+              revokeAccess: true,
+              stopDunning: true,
+            })
+            toast.success("Dunning stopped")
+          } catch (err) {
+            toastApiError(err, "Stop dunning")
+            throw err
+          }
+        }}
+      />
+    </>
+  )
 }
 
 function CancelDialog({

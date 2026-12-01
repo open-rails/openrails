@@ -999,6 +999,10 @@ export const billingAdminMessages = {
   until: "until",
   "until the current period ends.": "until the current period ends.",
   "Cancel membership": "Cancel membership",
+  "Stop dunning": "Stop dunning",
+  "Stop dunning?": "Stop dunning?",
+  "No more attempts are made: the subscription ends now as a failed payment and its access ends.":
+    "No more attempts are made: the subscription ends now as a failed payment and its access ends.",
   "End access now instead (no refund is made)":
     "End access now instead (no refund is made)",
   "By the customer": "By the customer",

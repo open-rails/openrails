@@ -299,11 +299,14 @@ export function createEndpoints(client: AdminClient) {
   const cancelSubscription = (
     id: string,
     reason: string,
-    revokeAccess: boolean
+    revokeAccess: boolean,
+    stopDunning = false
   ) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}/cancel`, {
       method: "POST",
-      body: { reason, revoke_access: revokeAccess },
+      body: stopDunning
+        ? { reason, revoke_access: true, stop_dunning: true }
+        : { reason, revoke_access: revokeAccess },
     })
 
   const resumeSubscription = (id: string) =>
