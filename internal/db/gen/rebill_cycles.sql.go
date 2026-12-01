@@ -32,27 +32,6 @@ func (q *Queries) CycleHasAttempt(ctx context.Context, arg CycleHasAttemptParams
 	return attempted, err
 }
 
-const cycleHasMerchantRefusal = `-- name: CycleHasMerchantRefusal :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.rebill_cycles c JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
-     WHERE c.merchant_id = $1::uuid AND c.subscription_id = $2::uuid AND c.due_at = $3::timestamptz
-       AND a.owner = 'engine' AND a.rail = 'nmi' AND a.response_code IN ('410', '411', '440', '441', '460')
-)::boolean AS refused
-`
-
-type CycleHasMerchantRefusalParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	DueAt          time.Time
-}
-
-func (q *Queries) CycleHasMerchantRefusal(ctx context.Context, arg CycleHasMerchantRefusalParams) (bool, error) {
-	row := q.db.QueryRow(ctx, cycleHasMerchantRefusal, arg.MerchantID, arg.SubscriptionID, arg.DueAt)
-	var refused bool
-	err := row.Scan(&refused)
-	return refused, err
-}
-
 const deleteRebillCyclesBefore = `-- name: DeleteRebillCyclesBefore :execrows
 DELETE FROM billing.rebill_cycles
 WHERE id IN (

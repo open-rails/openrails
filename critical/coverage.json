@@ -2705,7 +2705,12 @@
     {
       "id": "OR-J27-S19",
       "journey": "J27",
-      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+      "name": "A pass bought during a comp starts at once and the comp's rest moves after it, so revoking the comp's rest leaves the paid access running and sends no access-ended notice"
+    },
+    {
+      "id": "OR-J27-S21",
+      "journey": "J27",
+      "name": "A paid pass never uses up a comp: a started comp's unused time resumes after the pass, and a comp queued behind a pass moves whole after the next one"
     },
     {
       "id": "OR-J27-S20",
@@ -4955,7 +4960,12 @@
     {
       "id": "OR-J14-S71",
       "journey": "J14",
-      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access kept, operator alerted, retried later"
+      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access by the held-renewal policy, operator alerted, sent again after a backoff"
+    },
+    {
+      "id": "OR-J14-S72",
+      "journey": "J14",
+      "name": "Under access_while_renewal_held: suspend, a merchant-side NMI renewal refusal ends access at the allowance, adds no dunning and is not sent again on the next billing pass"
     },
     {
       "id": "OR-J04-S90",

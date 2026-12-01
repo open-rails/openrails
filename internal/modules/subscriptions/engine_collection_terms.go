@@ -153,7 +153,11 @@ func EngineCollectionDue(sub *models.Subscription, at time.Time, customer bool) 
 	if customer {
 		return (sub.Status == models.StatusPastDue && sub.NextRetryAt != nil) || sub.Status == models.StatusAwaitingMethod
 	}
-	return sub.Status == models.StatusActive || (sub.Status == models.StatusPastDue && sub.NextRetryAt != nil && !sub.NextRetryAt.After(at))
+	// An active renewal waits for NextRetryAt when set: a held refusal's backoff.
+	if sub.Status == models.StatusActive {
+		return sub.NextRetryAt == nil || !sub.NextRetryAt.After(at)
+	}
+	return sub.Status == models.StatusPastDue && sub.NextRetryAt != nil && !sub.NextRetryAt.After(at)
 }
 
 // AuthenticationDeadline is when an unanswered issuer challenge on this

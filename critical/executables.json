@@ -1485,6 +1485,9 @@
     "OR-J27-S19": [
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ],
+    "OR-J27-S21": [
+      "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it"
+    ],
     "OR-J27-S20": [
       "TestBillingPass/OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window"
     ],
@@ -3148,6 +3151,9 @@
     ],
     "OR-J14-S71": [
       "TestNMIEngineRenewalRecovery/OR-J14-S71/merchant-side-refusals-skip-dunning"
+    ],
+    "OR-J14-S72": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S72/suspend-ends-access-at-the-allowance-after-a-merchant-refusal"
     ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"

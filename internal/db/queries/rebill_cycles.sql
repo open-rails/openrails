@@ -13,13 +13,6 @@ SELECT EXISTS (
      WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.due_at = sqlc.arg(due_at)::timestamptz
 )::boolean AS attempted;
 
--- name: CycleHasMerchantRefusal :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.rebill_cycles c JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.due_at = sqlc.arg(due_at)::timestamptz
-       AND a.owner = 'engine' AND a.rail = 'nmi' AND a.response_code IN ('410', '411', '440', '441', '460')
-)::boolean AS refused;
-
 -- name: RebillCycleSettled :one
 -- Whether the cycle due at due_at is decided: an attempt or a recorded miss.
 SELECT EXISTS (

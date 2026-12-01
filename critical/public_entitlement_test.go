@@ -183,23 +183,100 @@ func TestPublicEntitlements(t *testing.T) {
 		publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-during-comp")
 		windows, err := a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
 		require.NoError(t, err)
-		require.Len(t, windows.Items, 2)
-		var pass billing.ProductAccessGrant
+		require.Len(t, windows.Items, 3, "the comp's used hour, the pass, and the comp's rest after the pass")
+		var pass, rest billing.ProductAccessGrant
 		for _, window := range windows.Items {
-			if window.SourceType == billing.ProductAccessSourcePurchase {
+			switch {
+			case window.SourceType == billing.ProductAccessSourcePurchase:
 				pass = window
+			case window.ID != granted[0].ID:
+				rest = window
 			}
 		}
 		require.NotNil(t, pass.EndsAt)
 		require.Equal(t, purchasedAt, pass.StartsAt)
 		require.Equal(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
-		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		require.Equal(t, "moved:"+granted[0].ID.String(), rest.SourceID)
+		require.Equal(t, *pass.EndsAt, rest.StartsAt)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), rest.ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
 		publicAccess(t, a, a.clock.Now(), true)
 		windows, err = a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{IDs: []billing.ProductAccessID{pass.ID}})
 		require.NoError(t, err)
 		require.Len(t, windows.Items, 1)
 		require.Equal(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
 		require.Zero(t, accessEndedNotices(t, a.world, customer))
+	})
+	t.Run("OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it", func(t *testing.T) {
+		windowsOf := func(t *testing.T, a *authorityWorld, product billing.ProductID) map[string]billing.ProductAccessGrant {
+			t.Helper()
+			page, err := a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{billing.CustomerID(uuid.MustParse(a.alice.ID))}, ProductIDs: []billing.ProductID{product}})
+			require.NoError(t, err)
+			out := map[string]billing.ProductAccessGrant{}
+			for _, w := range page.Items {
+				out[w.SourceID] = w
+			}
+			return out
+		}
+		t.Run("a-started-comp-resumes-after-the-pass", func(t *testing.T) {
+			const day = 24 * time.Hour
+			a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 11*day) })
+			product, price := publicSale(t, a, "month-comp-then-pass", 9_990_000, ptr(30*24))
+			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+			compAt := a.clock.Now()
+			comp, err := a.alphaRemote.CreateProductAccess(t.Context(), "month-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp, Note: ptr("Welcome month")}})
+			require.NoError(t, err)
+			require.Len(t, comp, 1)
+			a.clock.Advance(10 * day)
+			paidAt := a.clock.Now()
+			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-ten-days-into-comp")
+			paidEnd := paidAt.Add(30 * day)
+			end := paidEnd.Add(20 * day)
+			publicAccess(t, a, paidAt.Add(-time.Second), true)
+			publicAccess(t, a, paidEnd.Add(-time.Second), true)
+			publicAccess(t, a, paidEnd.Add(10*day), true)
+			publicAccess(t, a, end.Add(-time.Microsecond), true)
+			publicAccess(t, a, end, false)
+
+			windows := windowsOf(t, a, product.ID)
+			require.Len(t, windows, 3)
+			used := windows[comp[0].SourceID]
+			require.Equal(t, comp[0].ID, used.ID)
+			require.Equal(t, compAt, used.StartsAt)
+			require.Equal(t, paidAt, *used.EndsAt, "the comp's window ends where the pass begins")
+			rest, ok := windows["moved:"+comp[0].ID.String()]
+			require.True(t, ok, "the comp's unused 20 days move after the pass")
+			require.Equal(t, billing.ProductAccessSourceGrant, rest.SourceType)
+			require.Equal(t, paidEnd, rest.StartsAt)
+			require.Equal(t, end, *rest.EndsAt)
+			require.Equal(t, ptr(billing.GrantReasonComp), rest.GrantReason)
+			require.Equal(t, ptr("Welcome month"), rest.Note)
+			require.Zero(t, accessEndedNotices(t, a.world, customer))
+		})
+		t.Run("a-comp-queued-behind-a-pass-moves-whole-after-the-next-pass", func(t *testing.T) {
+			a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 96*time.Hour) })
+			product, price := publicSale(t, a, "pass-comp-pass", 9_990_000, ptr(24))
+			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+			firstAt := a.clock.Now()
+			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "first-pass")
+			comp, err := a.alphaRemote.CreateProductAccess(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+			require.NoError(t, err)
+			require.Len(t, comp, 1)
+			require.Equal(t, firstAt.Add(24*time.Hour), comp[0].StartsAt, "a comp queues after the paid pass")
+			a.clock.Advance(time.Hour)
+			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "second-pass")
+			end := firstAt.Add(96 * time.Hour)
+			publicAccess(t, a, end.Add(-time.Microsecond), true)
+			publicAccess(t, a, end, false)
+			windows := windowsOf(t, a, product.ID)
+			require.Len(t, windows, 3)
+			moved := windows[comp[0].SourceID]
+			require.Equal(t, comp[0].ID, moved.ID, "a comp not yet started moves as itself")
+			require.Equal(t, firstAt.Add(48*time.Hour), moved.StartsAt)
+			require.Equal(t, end, *moved.EndsAt)
+			replay, err := a.alphaRemote.CreateProductAccess(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+			require.NoError(t, err, "the moved comp still replays under its key")
+			require.Equal(t, comp[0].ID, replay[0].ID)
+		})
 	})
 	t.Run("OR-J27-S03/exact-window-boundaries-and-historical-tenure", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
