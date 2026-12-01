@@ -404,7 +404,11 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), burns)
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), burns, del)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +468,11 @@ func (s *Service) Explain(ctx context.Context, plan *Plan) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), nil)
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), nil, del)
 	if err != nil {
 		return nil, err
 	}

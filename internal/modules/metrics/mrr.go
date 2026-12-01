@@ -622,7 +622,7 @@ var riskCols = map[string]string{"currency": "x.currency", "risk_reason": "x.rea
 // what state says now. Grouped by risk_reason, each reason apart; filtered
 // to reasons, each subscription once among them (its status reasons are
 // exclusive, and card_expiring and delinquent are read now only).
-func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinquentSet) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "mrr_at_risk" {
 		return stmt{}, fmt.Errorf("metrics: risk compiles mrr_at_risk alone (registry bug)")
 	}
@@ -665,16 +665,17 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 	}
 	if len(now) > 0 {
 		at := b.arg(plan.AsOf)
+		risk := riskNowSQL(m, at, b.arg(del.customers), b.arg(del.currencies))
 		grouped := slices.Contains(plan.Dims, "risk_reason")
 		cols, product := "r.currency", ""
 		if byProducts(plan) {
 			cols += ", 'prod_' || sm.product_id::text AS product_id, " + productGroupKey("sm") + " AS product_group"
 			product = "\n    JOIN billing.subscription_mrr sm ON sm.merchant_id = r.merchant_id AND sm.subscription_id = r.subscription_id"
 		}
-		rows := `SELECT ` + cols + `, r.mrr AS amount FROM ` + riskNowSQL(m, at) + ` r` + product + ` WHERE r.merchant_id = ` + m
+		rows := `SELECT ` + cols + `, r.mrr AS amount FROM ` + risk + ` r` + product + ` WHERE r.merchant_id = ` + m
 		switch {
 		case grouped:
-			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM ` + riskNowSQL(m, at) + ` r` + product + `
+			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM ` + risk + ` r` + product + `
     CROSS JOIN LATERAL unnest(r.reasons) AS x(reason) WHERE r.merchant_id = ` + m
 		case byReason:
 			rows += ` AND r.reasons && ` + b.arg(plan.Filters["risk_reason"]) + `::text[]`
@@ -728,9 +729,10 @@ func scheduledChangesSQL(m string) string {
 // charges expires by its period's end: an engine subscription's own card or
 // its customer's default, an NMI schedule's only when it names one, never an
 // unverified provider-run one's, whose period end is its source's claim) or
-// delinquent (its customer, in its currency) (merchant_id, subscription_id,
-// customer_id, currency, mrr, reasons).
-func riskNowSQL(m, at string) string {
+// delinquent (its customer, in its currency: customers and currencies, the
+// delinquency module's at at) (merchant_id, subscription_id, customer_id,
+// currency, mrr, reasons).
+func riskNowSQL(m, at, customers, currencies string) string {
 	return `(SELECT sm.merchant_id, sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, rr.reasons
     FROM billing.subscription_mrr sm
     JOIN billing.subscriptions s ON s.merchant_id = sm.merchant_id AND s.id = sm.subscription_id
@@ -738,8 +740,8 @@ func riskNowSQL(m, at string) string {
      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
     LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-    LEFT JOIN billing.customer_delinquency d ON d.merchant_id = sm.merchant_id AND d.customer_id = sm.customer_id AND d.currency = sm.currency
-     AND d.state = 'delinquent'
+    LEFT JOIN unnest(` + customers + `::uuid[], ` + currencies + `::text[]) AS d (customer_id, currency)
+     ON d.customer_id = sm.customer_id AND d.currency = sm.currency
     CROSS JOIN LATERAL (SELECT sm.risk
         || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                 AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END

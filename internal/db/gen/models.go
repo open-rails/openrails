@@ -202,26 +202,6 @@ type BillingCustomerContact struct {
 	UpdatedAt time.Time
 }
 
-// A customer's arrears state per currency, derived from its overdue usage invoices.
-type BillingCustomerDelinquency struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	State      string
-	// The oldest overdue due_at; the grace window counts from it.
-	OverdueStartedAt *time.Time
-	EnteredAt        time.Time
-	OverdueAmount    int64
-	OverdueInvoices  int64
-	// Bumped on each state change; dedupes its host_outbox row.
-	TransitionSeq int64
-	EvaluatedAt   time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	// When time alone next changes the state (a usage invoice falling due or grace ending); NULL when only a change can.
-	NextEvaluationAt *time.Time
-}
-
 // Rolling-window reservations that rate-limit a customer's card deletes and cancels. Retention: rows are deleted 24 hours after reserved_at.
 type BillingCustomerDestructiveReservation struct {
 	MerchantID uuid.UUID

@@ -116,7 +116,6 @@ var Tables = map[string]Table{
 	"customers":                  {Class: State},
 	"customer_invoice_profiles":  {Class: State},
 	"customer_low_balance_lines": {Class: State},
-	"customer_delinquency":       {Class: State},
 	"custodians":                 {Class: State},
 	"psps":                       {Class: State},
 	"psp_customers":              {Class: State},

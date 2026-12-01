@@ -2640,7 +2640,7 @@
     {
       "id": "OR-J04-S45",
       "journey": "J04",
-      "name": "A delinquency grace end is evaluated by the next hourly billing pass, the same day"
+      "name": "A delinquency grace end is read at once from the invoice and told by the next hourly billing pass, the same day, dated at the grace end"
     },
     {
       "id": "OR-J04-S46",
@@ -5011,6 +5011,21 @@
       "id": "OR-J26-S66",
       "journey": "J26",
       "name": "An NMI renewal sale answered with the Payment API rate limit (code 301) completes as not dispatched, never a decline or an attempt, opens no dunning, and the next send waits out the account's backoff"
+    },
+    {
+      "id": "OR-J26-S67",
+      "journey": "J26",
+      "name": "An overdue usage invoice puts its customer in grace at its due date and delinquent at its grace end: every reader and admission compute it from the invoice at once, and the next pass tells each once, dated at its instant"
+    },
+    {
+      "id": "OR-J26-S68",
+      "journey": "J26",
+      "name": "Paying, waiving or writing off an invoice overdue in grace before any pass told it tells the grace, dated at its due date, then the clearance from grace, each once, in that change"
+    },
+    {
+      "id": "OR-J26-S69",
+      "journey": "J26",
+      "name": "An overdue debt below the delinquency floor stays in grace past its grace end; a second invoice due while the first is owed that reaches the floor makes the customer delinquent at its due date; paying it returns the customer to grace and paying the first clears it, each told once"
     },
     {
       "id": "OR-J42-S49",
