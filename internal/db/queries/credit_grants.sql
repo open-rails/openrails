@@ -29,36 +29,14 @@ SELECT * FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND paid_amount IS NOT NULL;
 
--- name: InsertCreditGrantEvent :one
--- Sets or clears the lot's revoked_at with the event: a revoke of a revoked
--- lot or a reinstatement of a live one inserts nothing.
-WITH lot AS (
-    UPDATE billing.credit_grants
-    SET revoked_at = CASE WHEN sqlc.arg(event)::text = 'revoke' THEN sqlc.arg(effective_at)::timestamptz END
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(credit_grant_id)::uuid
-      AND (revoked_at IS NULL) = (sqlc.arg(event)::text = 'revoke')
-    RETURNING merchant_id, id
-)
-INSERT INTO billing.credit_grant_events (merchant_id, credit_grant_id, event, effective_at, reason, actor, request_key)
-SELECT lot.merchant_id, lot.id, sqlc.arg(event)::text, sqlc.arg(effective_at)::timestamptz,
-    sqlc.narg(reason)::text, sqlc.narg(actor)::text, sqlc.narg(request_key)::text
-FROM lot
-RETURNING *;
-
--- name: GetCreditGrantEventByKey :one
--- The event a caller's key made, if any.
-SELECT * FROM billing.credit_grant_events
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND credit_grant_id = sqlc.arg(credit_grant_id)::uuid
-  AND request_key = sqlc.arg(request_key)::text;
-
 -- name: ListSpendableCreditLots :many
--- Live lots (started, not lapsed, not revoked) with units left, soonest
+-- Live lots (started and unexpired) with units left, soonest
 -- expiry first. A posting through an instant draws the lots that had not
 -- lapsed just before it (live_at).
 SELECT id, units, expires_at, (units_credited - units_debited)::bigint AS available
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND unit = sqlc.arg(currency)::text AND revoked_at IS NULL AND units_credited > units_debited
+  AND unit = sqlc.arg(currency)::text AND units_credited > units_debited
   AND starts_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC;
@@ -71,7 +49,7 @@ SELECT customer_id, expires_at::timestamptz AS expires_at
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND unit = sqlc.arg(currency)::text
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND revoked_at IS NULL AND units_credited > units_debited
+  AND units_credited > units_debited
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(through)::timestamptz
 ORDER BY customer_id, expires_at;
 
@@ -80,7 +58,7 @@ ORDER BY customer_id, expires_at;
 SELECT id, expires_at::timestamptz AS expires_at, (units_credited - units_debited)::bigint AS remaining
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND unit = sqlc.arg(currency)::text AND revoked_at IS NULL AND units_credited > units_debited
+  AND unit = sqlc.arg(currency)::text AND units_credited > units_debited
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
 ORDER BY expires_at ASC, id ASC;
 
@@ -89,7 +67,7 @@ ORDER BY expires_at ASC, id ASC;
 SELECT EXISTS (
     SELECT 1 FROM billing.credit_grants
     WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
-      AND revoked_at IS NULL AND units_credited > units_debited
+      AND units_credited > units_debited
 );
 
 -- name: ListDueCreditExpiries :many
@@ -97,7 +75,7 @@ SELECT EXISTS (
 SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
 FROM billing.credit_grants
 WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
-  AND revoked_at IS NULL AND units_credited > units_debited
+  AND units_credited > units_debited
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR
        (expires_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY expires_at, merchant_id, id
@@ -154,17 +132,7 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT * FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR customer_id = sqlc.narg(customer_id)::uuid)
-  AND units_credited = 0 AND revoked_at IS NULL
-ORDER BY created_at, id
-LIMIT sqlc.arg(row_limit)::int;
-
--- name: ListRevokedCreditLotsWithUnits :many
--- derive.grant_effect.excess for lots: revoked with units still on the
--- balance. NULL customer_id = merchant-wide. Repair = the clawback.
-SELECT * FROM billing.credit_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR customer_id = sqlc.narg(customer_id)::uuid)
-  AND revoked_at IS NOT NULL AND units_credited > units_debited
+  AND units_credited = 0
 ORDER BY created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -213,9 +181,8 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
        OR g.deferred_credited <> COALESCE(d.credited, 0) OR g.deferred_debited <> COALESCE(d.debited, 0))
 ORDER BY g.unit, g.id;
 
--- Customer support reads: the lot, its latest revocation, and what its legs
--- on its balance account did. refunded is net of restores, revoked of
--- reinstatements.
+-- Customer support reads: the lot and the effects of its ledger legs. A
+-- reversal of expired credit moves the units from expired to refunded.
 
 -- name: ListCustomerCreditGrants :many
 WITH page AS (
@@ -230,96 +197,83 @@ WITH page AS (
   LIMIT sqlc.arg(row_limit)::int
 )
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC;
 
 -- name: ListCreditGrantsByIDs :many
 -- The merchant's named credit grants, newest first.
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY g.created_at DESC, g.id DESC;
 
 -- name: GetCreditGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = sqlc.arg(id)::uuid;
-
--- name: GetLatestCreditGrantEvent :one
--- A lot's latest revocation or reinstatement.
-SELECT * FROM billing.credit_grant_events
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND credit_grant_id = sqlc.arg(credit_grant_id)::uuid
-ORDER BY created_at DESC, id DESC
-LIMIT 1;
 
 -- name: GetPaymentCashApplication :one
 -- What a payment's receipt brought and what the general ledger applied of
@@ -333,16 +287,3 @@ SELECT COALESCE(sum(amount) FILTER (WHERE transfer_type = 'cash_received' OR tra
 FROM billing.ledger_transfers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND book = 'general' AND source = 'payment'
   AND source_id = sqlc.arg(payment_id)::text AND transfer_type IN ('cash_received', 'cash_applied', 'usage_collected', 'dispute_won');
-
-
--- name: ListCreditLotRevocationDrifts :many
--- Lots whose revoked_at disagrees with their latest revocation event: a
--- restore proves none.
-SELECT g.id FROM billing.credit_grants g
-LEFT JOIN LATERAL (SELECT e.event, e.effective_at FROM billing.credit_grant_events e
-    WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id
-    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON true
-WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND g.revoked_at IS DISTINCT FROM CASE WHEN e.event = 'revoke' THEN e.effective_at END
-ORDER BY g.id
-LIMIT 100;

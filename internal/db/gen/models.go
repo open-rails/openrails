@@ -192,34 +192,17 @@ type BillingCreditGrant struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	// When the lot's live revocation took effect: set and cleared with its credit_grant_events.
-	RevokedAt *time.Time
-	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.
+	// Units the ledger credited to the lot on its balance account: deposits, bonuses and restores. Kept by books.Write.
 	UnitsCredited int64
-	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.
+	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
 	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
 	UnitsRefunding int64
 	CreatedAt      time.Time
 	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
-	// Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
+	// Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
-}
-
-// Append-only revocations and reinstatements of credit lots; each sets or clears its lot's revoked_at. The units they move are ledger transfers. Retention: permanent, never pruned.
-type BillingCreditGrantEvent struct {
-	MerchantID    uuid.UUID
-	ID            uuid.UUID
-	CreditGrantID uuid.UUID
-	Event         string
-	// When the event takes effect (valid time); created_at is when it was recorded.
-	EffectiveAt time.Time
-	Reason      *string
-	Actor       *string
-	CreatedAt   time.Time
-	// The Idempotency-Key the event was made under, if any: a retry under it replays the event.
-	RequestKey *string
 }
 
 // Each settled reversal's share of the paid credit lot its payment bought. Retention: permanent, never pruned.

@@ -959,7 +959,7 @@ products:
 		// activity are Go's: no SQL function or trigger keeps them.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
-				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_events_apply", "credit_grant_refunding",
+				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_refunding",
 				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
 				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
 				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})
@@ -971,7 +971,7 @@ products:
 		// invariant and append-only facts whose counters only grow.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "credit_grant_events", "customer_paid_totals", "network_activity_daily"})
+			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "customer_paid_totals", "network_activity_daily"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -981,7 +981,6 @@ products:
 			"ledger_type_totals.guard_ledger_type_totals", "ledger_type_totals.immutable_ledger_type_totals_truncate",
 			"ledger_daily.guard_ledger_daily", "ledger_daily.immutable_ledger_daily_truncate",
 			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
-			"credit_grant_events.immutable_credit_grant_events", "credit_grant_events.immutable_credit_grant_events_truncate",
 		}, triggers)
 		// A counter never goes back, whoever writes it.
 		customer := billing.CustomerID(uuid.New())

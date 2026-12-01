@@ -687,7 +687,7 @@ CREATE TABLE billing.destructive_actions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     admission_sequence bigint NOT NULL GENERATED ALWAYS AS IDENTITY,
-    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_credit', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
+    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
     target text NOT NULL CHECK (btrim(target) <> '' AND octet_length(target) <= 2048),
     action_key text NOT NULL CHECK (btrim(action_key) <> '' AND octet_length(action_key) <= 2048),
     request_digest text NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),
@@ -2009,7 +2009,7 @@ CREATE TABLE billing.ledger_accounts (
         book = 'units' AND class = 'held' AND account_type = 'customer_units'
         OR book = 'units' AND class = 'owed' AND account_type = 'customer_owed'
         OR book = 'units' AND class = 'issued' AND account_type IN ('units_sold', 'units_granted')
-        OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_revoked', 'units_refunded')
+        OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_refunded')
         OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'cash_in_transit', 'processor_reserve', 'bank_cash', 'external_receipts', 'usage_receivable')
         OR book = 'general' AND class = 'contra_asset' AND account_type = 'allowance_doubtful'
         OR book = 'general' AND class = 'liability' AND account_type IN ('unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit', 'tax_payable')
@@ -2098,8 +2098,8 @@ CREATE TABLE billing.ledger_transfers (
     CONSTRAINT ledger_transfers_distinct_accounts_check CHECK (debit_account_id <> credit_account_id),
     CONSTRAINT ledger_transfers_amount_positive_check CHECK (amount > 0),
     CONSTRAINT ledger_transfers_type_check CHECK (
-        book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'credit_revoke', 'credit_reinstate', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_funding', 'usage_reversed')
-        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'credit_forfeited', 'credit_forfeit_reversed', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'payout_sent', 'cash_deposited', 'reserve_held', 'reserve_released', 'opening_balance', 'usage_reversed')),
+        book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_funding', 'usage_reversed')
+        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'payout_sent', 'cash_deposited', 'reserve_held', 'reserve_released', 'opening_balance', 'usage_reversed')),
     CONSTRAINT ledger_transfers_coordinate_not_blank_check CHECK (operation <> '' AND source <> '' AND source_id <> ''),
     CONSTRAINT ledger_transfers_revenue_schedule_check CHECK (book = 'general' OR revenue_schedule_id IS NULL)
 );
@@ -2917,7 +2917,6 @@ CREATE TABLE billing.credit_grants (
     description text CHECK (description <> ''),
     starts_at timestamptz NOT NULL,
     expires_at timestamptz,
-    revoked_at timestamptz,
     units_credited bigint NOT NULL DEFAULT 0,
     units_debited bigint NOT NULL DEFAULT 0 CHECK (units_debited >= 0),
     -- The NOT NULL constraint keeps the column's first name.
@@ -2948,15 +2947,14 @@ COMMENT ON COLUMN billing.credit_grants.paid_amount IS 'What was paid for the lo
 COMMENT ON COLUMN billing.credit_grants.source IS 'The label the funding named, part of its once-only key.';
 COMMENT ON COLUMN billing.credit_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the lot. Unique per customer.';
 COMMENT ON COLUMN billing.credit_grants.invoker IS 'Who funded the lot: the customer, or the staff or host that granted it.';
-COMMENT ON COLUMN billing.credit_grants.revoked_at IS 'When the lot''s live revocation took effect: set and cleared with its credit_grant_events.';
-COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.';
-COMMENT ON COLUMN billing.credit_grants.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.';
+COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses and restores. Kept by books.Write.';
+COMMENT ON COLUMN billing.credit_grants.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.';
 COMMENT ON COLUMN billing.credit_grants.units_refunding IS 'Units pending refunds of the lot''s payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.';
 COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.';
-COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
+COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
 
 CREATE INDEX credit_grants_expiry_due_idx ON billing.credit_grants (expires_at, merchant_id, id)
-    WHERE expires_at IS NOT NULL AND revoked_at IS NULL AND units_credited > units_debited;
+    WHERE expires_at IS NOT NULL AND units_credited > units_debited;
 CREATE UNIQUE INDEX credit_grants_customer_id_source_id_key ON billing.credit_grants (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
 COMMENT ON INDEX billing.credit_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
@@ -2967,24 +2965,21 @@ CREATE INDEX credit_grants_created_at_idx ON billing.credit_grants (merchant_id,
 CREATE INDEX credit_grants_product_id_idx ON billing.credit_grants (merchant_id, product_id)
     WHERE product_id IS NOT NULL;
 CREATE INDEX credit_grants_live_idx ON billing.credit_grants (merchant_id, customer_id, unit, expires_at)
-    WHERE revoked_at IS NULL AND units_credited > units_debited;
+    WHERE units_credited > units_debited;
 COMMENT ON INDEX billing.credit_grants_live_idx IS 'Lots with units left for spending and expiry.';
 CREATE INDEX credit_grants_refunding_idx ON billing.credit_grants (merchant_id, customer_id, unit)
     WHERE units_refunding > 0;
 CREATE INDEX credit_grants_unposted_idx ON billing.credit_grants (merchant_id, created_at, id)
     WHERE units_credited = 0;
-CREATE INDEX credit_grants_revoked_idx ON billing.credit_grants (merchant_id, customer_id)
-    WHERE revoked_at IS NOT NULL AND units_credited > units_debited;
 
 -- A lot's facts never change: books.Write moves its counters, which only
--- grow, with the transfers that name it; its revocations set revoked_at and
--- its pending refunds units_refunding.
+-- grow, with the transfers that name it. Pending refunds set units_refunding.
 CREATE FUNCTION billing.guard_credit_grant_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF TG_OP = 'DELETE'
-       OR (to_jsonb(NEW) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited']) IS DISTINCT FROM
-          (to_jsonb(OLD) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited'])
+       OR (to_jsonb(NEW) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'deferred_credited', 'deferred_debited']) IS DISTINCT FROM
+          (to_jsonb(OLD) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'deferred_credited', 'deferred_debited'])
        OR NEW.units_credited < OLD.units_credited OR NEW.units_debited < OLD.units_debited
        OR NEW.deferred_credited < OLD.deferred_credited OR NEW.deferred_debited < OLD.deferred_debited THEN
         RAISE EXCEPTION 'credit grant facts are immutable and its counters only grow' USING ERRCODE = '23514';
@@ -3000,32 +2995,6 @@ CREATE TRIGGER immutable_credit_grants_truncate BEFORE TRUNCATE ON billing.credi
 
 ALTER TABLE billing.ledger_transfers ADD CONSTRAINT ledger_transfers_credit_grant_id_fkey
     FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants (merchant_id, id);
-
-CREATE TABLE billing.credit_grant_events (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    credit_grant_id uuid NOT NULL,
-    event text NOT NULL CHECK (event IN ('revoke', 'reinstate')),
-    effective_at timestamptz NOT NULL,
-    reason text CHECK (reason <> ''),
-    actor text CHECK (octet_length(actor) BETWEEN 1 AND 255),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    request_key text CHECK (octet_length(request_key) BETWEEN 1 AND 200),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT credit_grant_events_credit_grant_id_fkey FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants (merchant_id, id)
-);
-COMMENT ON TABLE billing.credit_grant_events IS 'Append-only revocations and reinstatements of credit lots; each sets or clears its lot''s revoked_at. The units they move are ledger transfers. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.credit_grant_events.effective_at IS 'When the event takes effect (valid time); created_at is when it was recorded.';
-COMMENT ON COLUMN billing.credit_grant_events.request_key IS 'The Idempotency-Key the event was made under, if any: a retry under it replays the event.';
-
-CREATE INDEX credit_grant_events_credit_grant_id_idx ON billing.credit_grant_events (merchant_id, credit_grant_id, created_at);
-CREATE UNIQUE INDEX credit_grant_events_request_key_key ON billing.credit_grant_events (merchant_id, credit_grant_id, request_key)
-    WHERE request_key IS NOT NULL;
-
-CREATE TRIGGER immutable_credit_grant_events BEFORE DELETE OR UPDATE ON billing.credit_grant_events
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_credit_grant_events_truncate BEFORE TRUNCATE ON billing.credit_grant_events
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 -- The share of a credit lot each reversal took, or each recovery restored,
 -- decided once when it first settles, nothing included: the lot's record of
@@ -3055,8 +3024,7 @@ CREATE TRIGGER immutable_credit_reversal_shares BEFORE DELETE OR UPDATE ON billi
 CREATE TRIGGER immutable_credit_reversal_shares_truncate BEFORE TRUNCATE ON billing.credit_reversal_shares
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- A restore brings lots as they were: they must agree with their legs, money
--- included, and events.
+-- A restore brings lots as they were: their counters must match their ledger legs.
 CREATE FUNCTION billing.check_billing_restore_credit_grants(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -3073,13 +3041,9 @@ BEGIN
             JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
                 AND a.account_type = 'deferred_revenue_credit' AND a.customer_id = g.customer_id AND a.currency = COALESCE(g.paid_currency, g.unit)
             WHERE t.merchant_id = g.merchant_id AND t.credit_grant_id = g.id AND t.book = 'general') m
-        LEFT JOIN LATERAL (SELECT e.event, e.effective_at FROM billing.credit_grant_events e
-            WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id
-            ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON true
         WHERE g.merchant_id = p_merchant
           AND (g.units_credited <> l.credited OR g.units_debited <> l.debited
-               OR g.deferred_credited <> m.credited OR g.deferred_debited <> m.debited
-               OR g.revoked_at IS DISTINCT FROM CASE WHEN e.event = 'revoke' THEN e.effective_at END)) THEN
+               OR g.deferred_credited <> m.credited OR g.deferred_debited <> m.debited)) THEN
         RAISE EXCEPTION 'billing restore credit grant integrity mismatch' USING ERRCODE = '23514';
     END IF;
 END;

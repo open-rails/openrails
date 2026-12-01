@@ -19,7 +19,6 @@ var ownedTables = []string{
 	"catalog_product_limits",
 	"catalog_rate_cards",
 	"change_log",
-	"credit_grant_events",
 	"credit_grants",
 	"credit_reversal_shares",
 	"invoice_attempts",
