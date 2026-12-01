@@ -47,6 +47,7 @@ pkg openrails, method (*Client) DeleteProduct(context.Context, billing.ProductID
 pkg openrails, method (*Client) DeleteProvisioningToken(context.Context, billing.ProvisioningTokenID) error
 pkg openrails, method (*Client) DenyPendingActions(context.Context, billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)
 pkg openrails, method (*Client) DismissProposals(context.Context, billing.DismissProposalsParams) (*billing.ProposalResults, error)
+pkg openrails, method (*Client) EraseCustomer(context.Context, billing.CustomerID) error
 pkg openrails, method (*Client) EventReader() eventlog.Reader
 pkg openrails, method (*Client) ExportBillingArchive(context.Context, io.Writer) error
 pkg openrails, method (*Client) GetAccessTenure(context.Context, billing.CustomerID, billing.GetAccessTenureParams) (*billing.AccessTenure, error)

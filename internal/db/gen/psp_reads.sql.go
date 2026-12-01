@@ -231,8 +231,7 @@ SELECT s.merchant_id, s.id, s.psp_id, $1::text, $2::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = $3::uuid AND s.id = ANY($4::uuid[]) AND s.deleted_at IS NULL
 ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
-SET due_at = EXCLUDED.due_at, updated_at = now()
-WHERE billing.psp_reads.due_at > EXCLUDED.due_at
+SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
 RETURNING psp_id
 `
 
@@ -244,8 +243,8 @@ type QueuePSPReadsParams struct {
 }
 
 // Queues a read of each named subscription for reason, due at due_at; one
-// already waiting is brought forward to it. Answers the PSPs of the rows it
-// queued or brought forward.
+// already waiting is brought forward to it. Answers the PSPs of the rows,
+// already queued ones too: their job runs now whatever it was doing.
 func (q *Queries) QueuePSPReads(ctx context.Context, arg QueuePSPReadsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, queuePSPReads,
 		arg.Reason,

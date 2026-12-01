@@ -56,6 +56,12 @@
       "feature": ""
     },
     {
+      "method": "POST",
+      "path": "/v1/admin/customers/{customer_id}/erase",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "GET",
       "path": "/v1/admin/customers/{customer_id}/access-tenure",
       "auth": "merchant",

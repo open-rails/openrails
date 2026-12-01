@@ -164,10 +164,9 @@ func boolean(key string, v any) (bool, *Error) {
 
 // userInput is a User resource's attributes this service reads.
 type userInput struct {
-	externalID   *string
-	contact      contact
-	userNameSet  bool
-	lastModified *time.Time
+	externalID  *string
+	contact     contact
+	userNameSet bool
 }
 
 // parseUser reads a User resource for POST and PUT. Attributes it does not
@@ -233,17 +232,6 @@ func parseUser(a attrs) (userInput, *Error) {
 			return in, e
 		}
 		in.contact.active = active
-	}
-	if raw, ok := a["meta"]; ok && raw != nil {
-		meta, _ := raw.(map[string]any)
-		if v, ok := lower(meta)["lastmodified"].(string); ok && v != "" {
-			at, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil {
-				return in, badValue("meta.lastModified must be an RFC 3339 instant")
-			}
-			at = at.UTC()
-			in.lastModified = &at
-		}
 	}
 	return in, nil
 }
@@ -376,40 +364,39 @@ func (s *Server) createUser(ctx context.Context, mid billing.MerchantID, in user
 		return gen.BillingCustomerContact{}, badValue("externalId must be the user's id at the host, a UUID")
 	}
 	now := s.now()
-	at := now
-	if in.lastModified != nil {
-		at = *in.lastModified
-	}
 	var out gen.BillingCustomerContact
 	e := s.tx(ctx, func(q *gen.Queries) error {
 		if err := db.EnsureCustomerRowQ(ctx, q, mid.UUID(), id); err != nil {
 			return err
 		}
+		customer, err := q.GetCustomerForUpdate(ctx, gen.GetCustomerForUpdateParams{MerchantID: mid.UUID(), ID: id})
+		if err != nil {
+			return err
+		}
 		row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: id})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if customer.SignedInAt != nil && row.LastProvisionedAt == nil {
+			return errorf(http.StatusConflict, "uniqueness", "the customer %s signed in and is not the directory's to provision", id)
+		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			active := in.contact.active
 			out, err = q.InsertCustomerContact(ctx, gen.InsertCustomerContactParams{
 				MerchantID: mid.UUID(), CustomerID: id, Email: nonEmpty(in.contact.email), DisplayName: nonEmpty(in.contact.display),
-				UserName: nonEmpty(in.contact.userName), Active: &active, ProvisionedAt: &now, DirectoryUpdatedAt: &at,
+				UserName: nonEmpty(in.contact.userName), Active: &active, ProvisionedAt: &now, DirectoryUpdatedAt: &now,
 			})
-			return err
-		case err != nil:
 			return err
 		case row.ProvisionedAt != nil:
 			return errorf(http.StatusConflict, "uniqueness", "the User %s exists", id)
 		}
-		// An erasure dated after this report wins: the User stays deleted.
-		erased := row.Email == nil && row.DisplayName == nil && row.UserName == nil && row.DirectoryUpdatedAt != nil
-		if erased && !newer(at, row.DirectoryUpdatedAt) {
-			return errorf(http.StatusConflict, "", "the User %s was deleted after this report", id)
-		}
 		// Claims came first: the newer report wins.
 		c := in.contact
-		if !newer(at, row.DirectoryUpdatedAt) {
+		if !newer(now, row.DirectoryUpdatedAt) {
 			c = contactOf(row)
 		}
-		out, err = write(ctx, q, row, c, &now, latest(at, row.DirectoryUpdatedAt))
+		out, err = write(ctx, q, row, c, &now, latest(now, row.DirectoryUpdatedAt))
 		return err
 	})
 	return out, e
@@ -433,8 +420,8 @@ func provisioned(ctx context.Context, q *gen.Queries, mid billing.MerchantID, ra
 	return row, nil
 }
 
-// replaceUser replaces the User's attributes, unless the directory reports
-// them older than what is held.
+// replaceUser replaces the User's attributes, unless what is held is dated
+// later than now (a book import's as_of).
 func (s *Server) replaceUser(ctx context.Context, mid billing.MerchantID, id string, in userInput) (gen.BillingCustomerContact, *Error) {
 	if in.externalID != nil {
 		if got, ok := customerID(*in.externalID); !ok || got.String() != strings.ToLower(strings.TrimSpace(id)) {
@@ -442,9 +429,6 @@ func (s *Server) replaceUser(ctx context.Context, mid billing.MerchantID, id str
 		}
 	}
 	at := s.now()
-	if in.lastModified != nil {
-		at = *in.lastModified
-	}
 	var out gen.BillingCustomerContact
 	e := s.tx(ctx, func(q *gen.Queries) error {
 		row, err := provisioned(ctx, q, mid, id)

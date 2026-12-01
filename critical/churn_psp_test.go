@@ -46,11 +46,14 @@ func nmiPlanPrice(t *testing.T, c *claimWorld, psp, key, amount string, days int
 	return price.ID
 }
 
-// nmiStint is customer's NMI schedule on plan, begun at from and billed
-// every days; a non-zero end is when NMI deleted it.
+// nmiStint is customer's NMI schedule on plan, begun at from and paid every
+// days until next; a non-zero end is when NMI deleted it.
 func nmiStint(c *claimWorld, customer billing.CustomerID, plan, amount string, days int, from, next, end time.Time) claimed {
 	vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 	id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: plan, Amount: amount, Days: days, Created: from, NextBilling: next, Order: "legacy-" + vault})
+	for at := from; at.Before(next); at = at.AddDate(0, 0, days) {
+		c.p.core.AddScheduleSale(id, at)
+	}
 	if !end.IsZero() {
 		c.p.core.DeleteSchedule(id)
 	}

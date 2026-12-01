@@ -5925,6 +5925,60 @@
         ]
       }
     },
+    "/v1/admin/customers/{customer_id}/erase": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "EraseCustomer",
+        "description": "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant never billed is a no-op.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:provisioning:manage",
+          "root": "root:provisioning:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_customer_id",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/admin/shared-cards": {
       "get": {
         "tags": [
@@ -14953,7 +15007,7 @@
           "merchant_config"
         ],
         "operationId": "CreateProvisioningToken",
-        "description": "CreateProvisioningToken mints a token the merchant's directory presents at /scim/v2 as its bearer. The answer holds the token, which is never shown again.",
+        "description": "CreateProvisioningToken mints a token the merchant's directory presents at /v1/app/scim/v2 as its bearer. The answer holds the token, which is never shown again.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",

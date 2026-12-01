@@ -40,7 +40,7 @@ func (q *Queries) CountProvisionedContacts(ctx context.Context, arg CountProvisi
 }
 
 const getCustomerContactForUpdate = `-- name: GetCustomerContactForUpdate :one
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
 FOR UPDATE
 `
@@ -61,6 +61,7 @@ func (q *Queries) GetCustomerContactForUpdate(ctx context.Context, arg GetCustom
 		&i.UserName,
 		&i.Active,
 		&i.ProvisionedAt,
+		&i.LastProvisionedAt,
 		&i.DirectoryUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -69,7 +70,7 @@ func (q *Queries) GetCustomerContactForUpdate(ctx context.Context, arg GetCustom
 }
 
 const getProvisionedContact = `-- name: GetProvisionedContact :one
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND provisioned_at IS NOT NULL
 `
 
@@ -89,6 +90,7 @@ func (q *Queries) GetProvisionedContact(ctx context.Context, arg GetProvisionedC
 		&i.UserName,
 		&i.Active,
 		&i.ProvisionedAt,
+		&i.LastProvisionedAt,
 		&i.DirectoryUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -97,10 +99,10 @@ func (q *Queries) GetProvisionedContact(ctx context.Context, arg GetProvisionedC
 }
 
 const insertCustomerContact = `-- name: InsertCustomerContact :one
-INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at)
+INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at)
 VALUES ($1::uuid, $2::uuid, $3, $4, $5,
-        $6, $7, $8)
-RETURNING merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at
+        $6, $7, $7, $8)
+RETURNING merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at
 `
 
 type InsertCustomerContactParams struct {
@@ -134,6 +136,7 @@ func (q *Queries) InsertCustomerContact(ctx context.Context, arg InsertCustomerC
 		&i.UserName,
 		&i.Active,
 		&i.ProvisionedAt,
+		&i.LastProvisionedAt,
 		&i.DirectoryUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -143,7 +146,7 @@ func (q *Queries) InsertCustomerContact(ctx context.Context, arg InsertCustomerC
 
 const listCustomerContacts = `-- name: ListCustomerContacts :many
 
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 `
 
@@ -171,6 +174,7 @@ func (q *Queries) ListCustomerContacts(ctx context.Context, arg ListCustomerCont
 			&i.UserName,
 			&i.Active,
 			&i.ProvisionedAt,
+			&i.LastProvisionedAt,
 			&i.DirectoryUpdatedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -222,7 +226,7 @@ func (q *Queries) ListEmailSharers(ctx context.Context, arg ListEmailSharersPara
 }
 
 const listProvisionedContacts = `-- name: ListProvisionedContacts :many
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
 WHERE c.merchant_id = $1::uuid AND c.provisioned_at IS NOT NULL
   AND ($2::uuid IS NULL OR c.customer_id = $2::uuid)
   AND ($3::text IS NULL OR lower(c.user_name) = lower($3::text))
@@ -267,6 +271,7 @@ func (q *Queries) ListProvisionedContacts(ctx context.Context, arg ListProvision
 			&i.UserName,
 			&i.Active,
 			&i.ProvisionedAt,
+			&i.LastProvisionedAt,
 			&i.DirectoryUpdatedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -349,7 +354,7 @@ func (q *Queries) RecordCustomerContactClaims(ctx context.Context, arg RecordCus
 }
 
 const searchCustomerContacts = `-- name: SearchCustomerContacts :many
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
 WHERE c.merchant_id = $1::uuid
   AND (c.email ILIKE $2::text OR c.user_name ILIKE $2::text OR c.display_name ILIKE $2::text)
 ORDER BY (lower(c.user_name) = lower($3::text)) DESC NULLS LAST, (lower(c.email) = lower($3::text)) DESC NULLS LAST, c.customer_id
@@ -387,6 +392,7 @@ func (q *Queries) SearchCustomerContacts(ctx context.Context, arg SearchCustomer
 			&i.UserName,
 			&i.Active,
 			&i.ProvisionedAt,
+			&i.LastProvisionedAt,
 			&i.DirectoryUpdatedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -402,7 +408,7 @@ func (q *Queries) SearchCustomerContacts(ctx context.Context, arg SearchCustomer
 }
 
 const searchCustomerContactsOfCustomers = `-- name: SearchCustomerContactsOfCustomers :many
-SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
+SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
 WHERE c.merchant_id = $1::uuid
   AND EXISTS (SELECT 1 FROM billing.customers cu WHERE cu.merchant_id = c.merchant_id AND cu.id = c.customer_id)
   AND (c.email ILIKE $2::text OR c.user_name ILIKE $2::text OR c.display_name ILIKE $2::text)
@@ -442,6 +448,7 @@ func (q *Queries) SearchCustomerContactsOfCustomers(ctx context.Context, arg Sea
 			&i.UserName,
 			&i.Active,
 			&i.ProvisionedAt,
+			&i.LastProvisionedAt,
 			&i.DirectoryUpdatedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -460,9 +467,10 @@ const updateCustomerContact = `-- name: UpdateCustomerContact :one
 UPDATE billing.customer_contacts SET
   email = $1, display_name = $2, user_name = $3,
   active = $4, provisioned_at = $5,
+  last_provisioned_at = COALESCE($5, last_provisioned_at),
   directory_updated_at = $6, updated_at = now()
 WHERE merchant_id = $7::uuid AND customer_id = $8::uuid
-RETURNING merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at
+RETURNING merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at, created_at, updated_at
 `
 
 type UpdateCustomerContactParams struct {
@@ -496,6 +504,7 @@ func (q *Queries) UpdateCustomerContact(ctx context.Context, arg UpdateCustomerC
 		&i.UserName,
 		&i.Active,
 		&i.ProvisionedAt,
+		&i.LastProvisionedAt,
 		&i.DirectoryUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,

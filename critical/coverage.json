@@ -1325,7 +1325,7 @@
     {
       "id": "OR-J07-S09",
       "journey": "J07",
-      "name": "A waiting erasure takes the contact at once and a report older than it cannot restore it"
+      "name": "A waiting erasure takes the contact at once, and the directory can provision the User again"
     },
     {
       "id": "OR-J01-S12",
@@ -5423,6 +5423,36 @@
       "name": "An import a read dates without a paid period derives no access, even for a product whose access never ends: an ended one gains none, and a live one keeps only the window its landing opened"
     },
     {
+      "id": "OR-J61-S15",
+      "journey": "J61",
+      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+    },
+    {
+      "id": "OR-J61-S16",
+      "journey": "J61",
+      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+    },
+    {
+      "id": "OR-J61-S17",
+      "journey": "J61",
+      "name": "Arming reads a held row again on the verifier's hourly retry and ends it at its paid-through instant, keeping access until then"
+    },
+    {
+      "id": "OR-J61-S18",
+      "journey": "J61",
+      "name": "A book's future end keeps access until then, a later book moves an unread end and its access together, and a read never treats a future end as a start"
+    },
+    {
+      "id": "OR-J61-S19",
+      "journey": "J61",
+      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+    },
+    {
+      "id": "OR-J61-S20",
+      "journey": "J61",
+      "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
@@ -5563,6 +5593,11 @@
       "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
     },
     {
+      "id": "OR-J23-S52",
+      "journey": "J23",
+      "name": "Totals past int64 saturate: in-flight reports of several leases fill a limit and a view still answers, and units whose sum passes int64 read as the most, never as room"
+    },
+    {
       "id": "OR-J12-S75",
       "journey": "J12",
       "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
@@ -5591,6 +5626,21 @@
       "id": "OR-J12-S80",
       "journey": "J12",
       "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
+      "id": "OR-J07-S18",
+      "journey": "J07",
+      "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
+    },
+    {
+      "id": "OR-J07-S19",
+      "journey": "J07",
+      "name": "A directory's dates pin nothing and a deleted User is provisioned again"
+    },
+    {
+      "id": "OR-J07-S20",
+      "journey": "J07",
+      "name": "A provisioning token cannot adopt a customer that signed in"
     }
   ]
 }

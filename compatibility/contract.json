@@ -40,6 +40,7 @@
       "func (c *Client) DeleteProvisioningToken(ctx context.Context, id billing.ProvisioningTokenID) error",
       "func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)",
       "func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error)",
+      "func (c *Client) EraseCustomer(ctx context.Context, customerID billing.CustomerID) error",
       "func (c *Client) EventReader() eventlog.Reader",
       "func (c *Client) ExportBillingArchive(ctx context.Context, dst io.Writer) error",
       "func (c *Client) GetAccessTenure(ctx context.Context, customerID billing.CustomerID, params billing.GetAccessTenureParams) (*billing.AccessTenure, error)",
@@ -2096,7 +2097,7 @@
       "type MutationRecord struct {\n\tPhase        string         `json:\"phase\"`\n\tProvider     Provider       `json:\"provider\"`\n\tFindingID    uuid.UUID      `json:\"finding_id,omitempty\"`\n\tFindingType  FindingType    `json:\"finding_type,omitempty\"`\n\tSubjectKey   string         `json:\"subject_key,omitempty\"`\n\tTable        string         `json:\"table\"`\n\tOperation    string         `json:\"operation\"`\n\tRowID        string         `json:\"row_id,omitempty\"`\n\tExternalID   string         `json:\"external_id,omitempty\"`\n\tRowsAffected int            `json:\"rows_affected,omitempty\"`\n\tEvidence     map[string]any `json:\"evidence,omitempty\"`\n}",
       "type PSPBinding struct {\n\tID        uuid.UUID `json:\"id\"`\n\tRail      string    `json:\"rail\"`\n\tAccountID string    `json:\"account_id\"`\n}",
       "type PSPHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
-      "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
+      "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n\n\tAgain bool `json:\"again,omitzero\" river:\"unique\"`\n}",
       "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n\tFrom       time.Time `json:\"from,omitzero\"`\n\tTo         time.Time `json:\"to,omitzero\"`\n}",
       "type ProviderReport struct {\n\tProvider Provider `json:\"provider\"`\n\tPspID    string   `json:\"psp_id,omitempty\"`\n\n\tDestructiveRunID     string           `json:\"destructive_run_id,omitempty\"`\n\tAborted              bool             `json:\"aborted,omitempty\"`\n\tError                string           `json:\"error,omitempty\"`\n\tCoverage             SnapshotCoverage `json:\"coverage\"`\n\tRemoteSubscriptions  int              `json:\"remote_subscriptions\"`\n\tRemoteTransactions   int              `json:\"remote_transactions\"`\n\tRemotePaymentMethods int              `json:\"remote_vault_entries\"`\n\tLocalSubscriptions   int              `json:\"local_subscriptions\"`\n\tFindingsByType       map[string]int   `json:\"findings_by_type,omitempty\"`\n\tFindingsBySeverity   map[string]int   `json:\"findings_by_severity,omitempty\"`\n\tNewFindings          int              `json:\"new_findings\"`\n\tUpdatedFindings      int              `json:\"updated_findings\"`\n\tRequiresReview       int              `json:\"requires_review\"`\n\tAdminRequired        int              `json:\"-\"`\n\tAutoResolved         int64            `json:\"auto_resolved\"`\n\tAutoFixed            int              `json:\"auto_fixed\"`\n\tApplySkipped         int              `json:\"apply_skipped,omitempty\"`\n\tWithheldChanges      int              `json:\"withheld_changes,omitempty\"`\n\tApplyErrors          []string         `json:\"apply_errors,omitempty\"`\n}",
       "type RemotePaymentMethod struct {\n\tRailCustomerRef string `json:\"customer_vault_id\"`\n\n\tRailMethodRef string `json:\"billing_id,omitempty\"`\n\n\tCardLast4  string          `json:\"card_last4,omitempty\"`\n\tCardExpiry string          `json:\"card_expiry,omitempty\"`\n\tEmail      string          `json:\"email,omitempty\"`\n\tRaw        json.RawMessage `json:\"raw,omitempty\"`\n}",
@@ -4971,7 +4972,8 @@
       "slog": "log/slog",
       "sync": "sync",
       "time": "time",
-      "uuid": "github.com/google/uuid"
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/pspimport/importer.go": {
       "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
@@ -5409,6 +5411,7 @@
       "clockwork": "github.com/jonboulle/clockwork",
       "config": "github.com/open-rails/openrails/internal/config",
       "context": "context",
+      "controls": "github.com/open-rails/openrails/internal/controls",
       "converge": "github.com/open-rails/openrails/internal/reconcile/converge",
       "db": "github.com/open-rails/openrails/internal/db",
       "destructive": "github.com/open-rails/openrails/internal/destructive",

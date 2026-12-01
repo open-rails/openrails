@@ -20,11 +20,13 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -316,29 +318,47 @@ func TestVerificationBinding(t *testing.T) {
 	})
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
-		// A readonly merchant's pull overwrites nothing and converges
-		// nothing: only the switch holds this pull's retractions.
-		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
-		armDestructive(t, a, true)
 		customer, key := chargebackLiveAccess(t, a, sub)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		// The import's queued reads finish first: the request the hold
-		// catches is the pull's.
-		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
+		// The import's queued reads, and any pull they queued, finish first:
+		// the request the hold catches is this pull's.
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up", "openrails.provider_refresh_requested")
+		// The operator arms the running deployment, writes full: only the
+		// switch then holds this pull's retractions.
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		armDestructive(t, a, true)
 		// NMI charged the renewal: the pull changes the book and converges it.
 		due := *sub.CurrentPeriodEndsAt
 		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
-		// The pull reads the switch as on, then the operator turns it off
-		// while the pull is reading the provider.
-		// The hold catches the pull's own first read, NMI's vault roster, not
-		// another job's request.
-		hold := p.core.Hold(func(r *http.Request) bool {
-			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/customers")
-		}, nmimock.HoldRequest)
+		// A pull reads in links, a run each, and each run reads the switch
+		// as it starts. The run of the link holding the renewal reads it on,
+		// then the operator turns it off while that run reads NMI's
+		// transactions through the renewal; an earlier link's read ends
+		// before it.
+		pulling := func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			jobs, err := fleet.JobList(ctx, river.NewJobListParams().Kinds("openrails.provider_refresh_requested").States(rivertype.JobStateRunning))
+			return err == nil && len(jobs.Jobs) > 0
+		}
+		readsRenewal := func(r *http.Request) bool {
+			if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "query.php") {
+				return false
+			}
+			body, err := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, perr := url.ParseQuery(string(body))
+			if err != nil || perr != nil || form.Get("start_date") == "" || form.Get("action_type") != "" {
+				return false
+			}
+			end := form.Get("end_date")
+			return end == "" || end >= due.UTC().Format(nmi.QueryTimeFormat)
+		}
+		hold := p.core.Hold(func(r *http.Request) bool { return readsRenewal(r) && pulling() }, nmimock.HoldRequest)
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh"})
@@ -346,7 +366,7 @@ func TestVerificationBinding(t *testing.T) {
 		select {
 		case <-hold.Arrived():
 		case <-time.After(30 * time.Second):
-			t.Fatal("the pull never read the provider")
+			t.Fatal("the pull never read the renewal")
 		}
 		armDestructive(t, a, false)
 		hold.Release()

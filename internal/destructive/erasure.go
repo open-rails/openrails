@@ -275,6 +275,9 @@ func (DrainErasuresArgs) InsertOpts() river.InsertOpts {
 // maxFollows bounds the drains queued behind running ones.
 const maxFollows = 4
 
+// ErrDrainsBusy means the running erasure drains must finish before retrying.
+var ErrDrainsBusy = errors.New("erasure drains are busy")
+
 // QueueDrain queues the merchant's erasure drain to run now, in tx. One
 // waiting for later is brought forward; one running may have read the queue
 // before tx commits, so another is queued to follow it.
@@ -294,5 +297,5 @@ func QueueDrain(ctx context.Context, d *db.DB, tx pgx.Tx, mid uuid.UUID) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("queue the erasure drain: %d drains of merchant %s are running", maxFollows, mid)
+	return fmt.Errorf("queue the erasure drain: %d drains of merchant %s are running: %w", maxFollows, mid, ErrDrainsBusy)
 }
