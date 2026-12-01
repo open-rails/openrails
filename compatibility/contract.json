@@ -4782,7 +4782,6 @@
       "errors": "errors",
       "findings": "github.com/open-rails/openrails/internal/findings",
       "fmt": "fmt",
-      "gen": "github.com/open-rails/openrails/internal/db/gen",
       "hex": "encoding/hex",
       "identity": "github.com/open-rails/openrails/internal/billingidentity",
       "identitydir": "github.com/open-rails/openrails/internal/identity",
