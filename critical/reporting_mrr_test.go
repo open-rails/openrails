@@ -517,7 +517,7 @@ func recurringMeasures(t *testing.T) {
 			cancels[fmt.Sprint(row["time"], " ", row["cancel_type"], " ", row["reversed"])] = n
 		}
 	}
-	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " chargeback false": 1, bucket(3) + " merchant false": 2,
+	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " merchant false": 1, bucket(3) + " merchant false": 2,
 		bucket(3) + " user true": 1}, cancels)
 
 	// The overview reads the same: MRR now, and every widget answers;

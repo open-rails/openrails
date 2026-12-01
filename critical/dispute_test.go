@@ -973,13 +973,13 @@ func disputeEngineRenewals(t *testing.T) {
 	}
 	m.a.clock.Advance(due.Sub(m.a.clock.Now()))
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	for _, id := range []billing.SubscriptionID{onA, onB} {
+	for _, id := range []billing.SubscriptionID{m.sub.ID, onA, onB} {
 		require.Eventually(t, func() bool {
 			renewed, err := m.a.alpha.GetSubscription(t.Context(), id)
 			return err == nil && renewed.Status == billing.SubscriptionActive && renewed.CurrentPeriodEndsAt != nil && renewed.CurrentPeriodEndsAt.After(due)
-		}, 20*time.Second, 20*time.Millisecond, "the other subscriptions renew on their existing cards")
+		}, 20*time.Second, 20*time.Millisecond, "all three paid subscriptions renew on their existing cards")
 	}
-	require.Len(t, m.p.effects(t), charges+2)
+	require.Len(t, m.p.effects(t), charges+3)
 }
 
 // Reports preserve both the card that was charged and the card now linked to the subscription.
@@ -1181,7 +1181,6 @@ func disputeNMIAttach(t *testing.T) {
 	require.Contains(t, *finding.RecommendedAction, "openrails disputes attach")
 	require.Contains(t, *finding.RecommendedAction, dispute.ID.String())
 	require.Contains(t, *finding.RecommendedAction, "ambiguous")
-	require.Contains(t, *finding.RecommendedAction, "Nothing was revoked or canceled")
 	entry["event_id"] = "ambiguous-redelivered"
 	status, body = nmiSignedDelivery(t, a, entry, "ambiguous-redelivered")
 	require.Equal(t, http.StatusOK, status, body)
@@ -1502,6 +1501,7 @@ func disputeUnbookableOnce(t *testing.T) {
 	status, raw := callback(t, m.a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 	require.Equal(t, http.StatusOK, status, raw)
 	require.Len(t, m.reversals(t), 1)
+	accessAfterRefund := m.entitled(t)
 
 	d := m.dispute("dp_unbookable", "needs_response", "chargeback", "fraudulent")
 	m.notice(t, "evt_unbookable_created", "charge.dispute.created", d)
@@ -1510,7 +1510,7 @@ func disputeUnbookableOnce(t *testing.T) {
 	m.notice(t, "evt_unbookable_withdrawn", "charge.dispute.funds_withdrawn", d)
 
 	require.Len(t, m.reversals(t), 1, "the refund leaves nothing to reverse")
-	require.True(t, m.entitled(t), "the chargeback leaves access decisions to the merchant")
+	require.Equal(t, accessAfterRefund, m.entitled(t), "the chargeback leaves the earlier refund policy in place")
 	findings, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1, "one loss, one finding to book it")
