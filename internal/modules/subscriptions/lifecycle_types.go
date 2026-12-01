@@ -275,7 +275,7 @@ type TerminalHold struct {
 }
 
 // SwitchRemedy lets an outcome the destructive switch holds apply.
-const SwitchRemedy = "Arm the merchant's destructive actions (`openrails merchant destructive arm`) to let it end, or end it by hand."
+const SwitchRemedy = "Arm the merchant's destructive actions (`openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`) to let it end, or end it by hand."
 
 func NormalizeCancelType(cancelType *models.CancelType) string {
 	if cancelType == nil {

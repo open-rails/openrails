@@ -375,7 +375,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
-		return q.AutoResolveRecoveredAbandonedIntentFindings(ctx, gen.AutoResolveRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now})
+		return q.ListRecoveredAbandonedIntentFindings(ctx, gen.ListRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now})
 	}); err != nil {
 		return nil, fmt.Errorf("health: resolve recovered abandoned-intent findings: %w", err)
 	}
@@ -398,10 +398,10 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	for i := range stuck {
 		out = append(out, stuckIntentFinding(&stuck[i], now))
 	}
-	// Stuck findings close subject-first once their intent no longer meets
+	// Stuck findings clear their records once their intent no longer meets
 	// the stuck criteria.
 	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
-		return q.AutoResolveRecoveredStuckIntentFindings(ctx, gen.AutoResolveRecoveredStuckIntentFindingsParams{
+		return q.ListRecoveredStuckIntentFindings(ctx, gen.ListRecoveredStuckIntentFindingsParams{
 			MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
 		})
 	}); err != nil {

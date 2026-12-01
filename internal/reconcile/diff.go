@@ -534,7 +534,7 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 		findings = append(findings, diffDuplicates(provider, idx, ridx)...)
 	}
 	if caps.Transactions {
-		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.changes)...)
+		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.changes, opts.Materialize)...)
 	}
 	if caps.Vault {
 		findings = append(findings, diffPaymentMethods(provider, local, ridx, traits)...)
@@ -1250,7 +1250,7 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
-func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, changes *changeBuilder) []Finding {
+func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, changes *changeBuilder, materialize bool) []Finding {
 	caps := snap.Capabilities
 	var findings []Finding
 
@@ -1311,7 +1311,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !t.positive() {
 				continue
 			}
-			findings = append(findings, makePS4(provider, t, corr, now, changes)...)
+			findings = append(findings, makePS4(provider, t, corr, now, changes, materialize)...)
 
 		case TransactionTypeRefund:
 			if !caps.Refunds || !t.Success || t.TransactionID == "" {
@@ -1347,7 +1347,7 @@ func chargedAfterCancel(status, cancelType string, canceledAt *time.Time, at tim
 	return false
 }
 
-func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, changes *changeBuilder) []Finding {
+func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, changes *changeBuilder, materialize bool) []Finding {
 	sub, how, ambiguous := corr.subForTxn(provider, t)
 	f := Finding{
 		Provider:       provider,
@@ -1410,20 +1410,15 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			action.NextBillingAt = remote.NextBillingAt
 		}
 		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
-		var afterCancel *Finding
 		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
-			f.RecommendedAction += "; the charge landed after the subscription was canceled: its refund is a proposal of its own"
-			afterCancel = &Finding{
-				Provider: provider, Type: FindingChargeAfterCancel, SubjectKey: t.TransactionID,
-				Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true,
-				LocalEvidence: localSubEvidence(sub), RemoteEvidence: remoteTxnEvidence(t),
-				RecommendedAction: "the rail charged this subscription after it was canceled; approving queues the charge's full refund once the charge is recorded",
+			// A charge this pass does not record waits for a person, and
+			// alerts; a recorded one raises its refund proposal (BackfillPayment).
+			if !materialize {
+				f.Status = FindingStatusRequiresReview
 			}
-			if changes != nil {
-				afterCancel.Change = changes.refundAfterCancel(afterCancel, sub, action)
-			}
+			f.RecommendedAction += "; the charge landed after the subscription was canceled: its refund is a proposal of its own once it is recorded"
 		}
 		// Restore the paid access promise independently of its billing cadence;
 		// a provider default without its verified service end grants nothing.
@@ -1454,9 +1449,6 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			f.RecommendedAction += "; missing subscription access is restored from the accepted access duration"
 		}
 		f.Apply = &ApplyAction{BackfillPayment: action}
-		if afterCancel != nil {
-			return []Finding{f, *afterCancel}
-		}
 	}
 	return []Finding{f}
 }

@@ -288,11 +288,11 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	}
 	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
 		if scope.Customer != nil {
-			return q.ResolveClearedCustomerFindings(ctx, gen.ResolveClearedCustomerFindingsParams{
+			return q.ListClearedCustomerFindings(ctx, gen.ListClearedCustomerFindingsParams{
 				MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
 			})
 		}
-		return q.ResolveClearedFindings(ctx, gen.ResolveClearedFindingsParams{
+		return q.ListClearedFindings(ctx, gen.ListClearedFindingsParams{
 			MerchantID: scope.Merchant.UUID(), FindingTypes: types, ObservedFrom: observedFrom, Keep: keep,
 		})
 	})
@@ -302,7 +302,7 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	return nil
 }
 
-// findingKeySep joins a finding's type and subject (ResolveClearedFindings).
+// findingKeySep joins a finding's type and subject (ListClearedFindings).
 const findingKeySep = "\x1f"
 
 // retractionHold reads the destructive gate at most once per run, at the

@@ -76,15 +76,13 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id
   AND p.released_at IS NULL
 RETURNING p.subscription_ref;
 
--- name: ClearLandedParkSubjects :many
--- A landed subscription's records leave its park's findings on its PSP.
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
-FROM billing.reconciliation_findings f
+-- name: ListLandedParkSubjects :many
+-- Select a landed subscription's open records on its PSP's park findings.
+SELECT s.* FROM billing.finding_subjects s
+JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY(sqlc.arg(subscription_refs)::text[]) AND s.cleared_at IS NULL
-  AND f.merchant_id = s.merchant_id AND f.id = s.finding_id AND f.psp_id = sqlc.arg(psp_id)::uuid
-RETURNING s.*;
+  AND f.psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: RecordCardVersionChanges :exec
 -- A new version of a card is a change of every live subscription renewing on

@@ -24,7 +24,7 @@ const (
 	// ClassInfo is state an operator may read; it never counts or alerts.
 	ClassInfo Class = "info"
 	// ClassProposal is one change a person approves or dismisses on the
-	// proposals page; it never counts in the bell or alerts.
+	// proposals page; it alerts but never counts in the bell.
 	ClassProposal Class = "proposal"
 )
 

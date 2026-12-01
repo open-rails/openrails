@@ -277,7 +277,7 @@ func closeLandedPark(ctx context.Context, q *gen.Queries, s *gen.BillingSubscrip
 		return err
 	}
 	_, err = findings.ClearWith(ctx, q, s.MerchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
-		return q.ClearLandedParkSubjects(ctx, gen.ClearLandedParkSubjectsParams{MerchantID: s.MerchantID, PspID: s.PspID, SubscriptionRefs: refs})
+		return q.ListLandedParkSubjects(ctx, gen.ListLandedParkSubjectsParams{MerchantID: s.MerchantID, PspID: s.PspID, SubscriptionRefs: refs})
 	})
 	return err
 }

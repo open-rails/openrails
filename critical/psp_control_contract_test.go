@@ -198,6 +198,36 @@ func pspRefusal(t *testing.T, err error, status int, code billing.ErrorCode) {
 }
 
 func TestPSPControls(t *testing.T) {
+	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding", func(t *testing.T) {
+		a, _ := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		finding := onlyFinding(t, a.world, merchants.DuplicateAccountFindingType)
+		require.Contains(t, findingRecords(t, a.alpha, finding.ID), finding.SubjectKey)
+		id, err := uuid.Parse(finding.SubjectKey)
+		require.NoError(t, err)
+		duplicate, err := a.alpha.GetPSP(t.Context(), billing.PSPID(id))
+		require.NoError(t, err)
+		require.NotEqual(t, billing.PSPStatusActive, duplicate.Status)
+
+		m := cfgMerchant(a.cfg, "alpha")
+		psp := m.PSPs[duplicate.Key]
+		psp.Secrets["security_key"] = "critical-distinct-nmi-key"
+		m.PSPs[duplicate.Key] = psp
+		setCfgMerchant(&a.cfg, "alpha", m)
+		a.restart(t)
+
+		rearmed, err := a.alpha.GetPSP(t.Context(), duplicate.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PSPStatusActive, rearmed.Status)
+		closed, err := a.alpha.GetFinding(t.Context(), finding.ID)
+		require.NoError(t, err)
+		require.NotNil(t, closed.ResolvedAt, "a re-armed PSP clears its duplicate finding")
+		require.Zero(t, closed.SubjectCount)
+		require.Empty(t, findingRecords(t, a.alpha, finding.ID))
+	})
 	t.Run("OR-J06-S01/routing-binds-the-verified-account-and-currency", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		psp := takingPSP(t, a.alphaRemote, pspInput())

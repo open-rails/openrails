@@ -856,7 +856,7 @@ func TestImportBook(t *testing.T) {
 			return c.count(t, "psp_reads", "true") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the later charge is read")
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's later charge is recorded")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancellation' AND evidence->>'subscription_id' = $2", sub.ID.String()), "the charge after Ann's end is reported once")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel' AND evidence->>'subscription_id' = $2", sub.ID.String()), "the charge after Ann's end is reported once")
 	})
 
 	t.Run("OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through", func(t *testing.T) {
@@ -965,7 +965,7 @@ func TestImportBook(t *testing.T) {
 		for _, sale := range []nmimock.Sale{first, second} {
 			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
 		}
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancellation'"), "both charges precede the book's end even when canceled_at is absent")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel'"), "both charges precede the book's end even when canceled_at is absent")
 	})
 }
 

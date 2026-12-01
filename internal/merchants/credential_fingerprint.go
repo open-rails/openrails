@@ -133,6 +133,9 @@ func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID
 		if err := q.ClearPSPCredentialDuplicate(ctx, gen.ClearPSPCredentialDuplicateParams{MerchantID: merchantID, ID: d.PSPID}); err != nil {
 			return err
 		}
+		if _, err := findings.Clear(ctx, q, merchantID, DuplicateAccountFindingType, d.PSPID.String()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

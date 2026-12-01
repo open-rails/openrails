@@ -5,6 +5,9 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +18,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -195,6 +200,169 @@ func TestFindingIncidents(t *testing.T) {
 		sweepAlerts(t, a.world, database)
 		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
 	})
+
+	t.Run("OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		fleet := hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		issue := findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "sub-A"}
+		raise(t, a.world, database, issue)
+		id := onlyFinding(t, a.world, issue.FindingType).ID
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id))
+
+		dismissed, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{
+			Outcome: billing.FindingDismiss, SubjectKey: issue.SubjectKey, Notes: "this occurrence was handled",
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("fixed"), dismissed.Finding.Status)
+		require.NotNil(t, dismissed.Finding.ResolvedBy, "the last record closed as the person's")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 1)
+		require.NotNil(t, records.Items[0].ClearedAt)
+		require.NotNil(t, records.Items[0].DismissedAt)
+		require.NotNil(t, records.Items[0].DismissedBy)
+
+		raise(t, a.world, database, issue)
+		reopened, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("requires_review"), reopened.Status, "a dismissed issue record seen again raises again")
+		require.EqualValues(t, 2, reopened.Episode)
+		require.EqualValues(t, 1, reopened.SubjectCount)
+		require.Nil(t, reopened.ResolvedAt)
+		records, err = a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 1)
+		require.Equal(t, issue.SubjectKey, records.Items[0].SubjectKey)
+		require.Nil(t, records.Items[0].ClearedAt)
+		require.Nil(t, records.Items[0].DismissedAt)
+		require.Nil(t, records.Items[0].DismissedBy)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 2, fleetFindingAlerts(t, fleet, id), "the new occurrence alerts again")
+
+		change := reconcile.Change{FindingChange: billing.FindingChange{Kind: billing.ChangeAdoptSubscription}}
+		raw, err := json.Marshal(change)
+		require.NoError(t, err)
+		proposal := findings.Observation{FindingType: "pull.subscription.mismatch", SubjectKey: "sub-A",
+			Change: raw, Source: ptr(string(billing.ProposalSourcePull)), EvidenceDigest: ptr(change.Digest())}
+		raise(t, a.world, database, proposal)
+		proposalID := onlyFinding(t, a.world, proposal.FindingType).ID
+		result, err := a.alpha.DismissProposals(t.Context(), billing.DismissProposalsParams{IDs: []billing.FindingID{proposalID}, Notes: "keep these terms"})
+		require.NoError(t, err)
+		require.Len(t, result.Data, 1)
+		require.Equal(t, billing.ProposalDismissed, result.Data[0].Outcome)
+		raise(t, a.world, database, proposal)
+		closed, err := a.alpha.GetFinding(t.Context(), proposalID)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("ignored"), closed.Status, "unchanged proposal evidence stays dismissed")
+		require.EqualValues(t, 1, closed.Episode)
+		require.Empty(t, findingRecords(t, a.alpha, proposalID))
+	})
+
+	t.Run("OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		database := incidentDB(t, a.world)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		mid := a.alpha.MerchantID().UUID()
+
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			n, err := findings.ClearWith(ctx, database.Gen(ctx), mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+				rows, err := q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: mid, FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+				if err != nil {
+					return nil, err
+				}
+				require.Len(t, rows, 1)
+				// Another pass sees the record after this pass selected it.
+				raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+				return rows, nil
+			})
+			require.Zero(t, n, "a record seen again after selection must stay open")
+			return err
+		}))
+		require.Contains(t, findingRecords(t, a.alpha, onlyFinding(t, a.world, "life.due_pass.refused").ID), "seen-again")
+		clearRecord(t, a.world, database, "life.due_pass.refused", "seen-again")
+
+		t.Run("clear-and-raise", func(t *testing.T) {
+			for i := range 5 {
+				raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: fmt.Sprintf("record_%d", i)})
+			}
+			id := onlyFinding(t, a.world, "life.due_pass.refused").ID
+			for batch := range 6 {
+				var wg sync.WaitGroup
+				errs := make(chan error, 10)
+				start := make(chan struct{})
+				for j := range 10 {
+					i := batch*10 + j
+					wg.Go(func() {
+						errs <- database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+							<-start
+							subject := fmt.Sprintf("record_%d", i%5)
+							if i%2 == 0 {
+								_, err := findings.Clear(ctx, database.Gen(ctx), mid, "life.due_pass.refused", subject)
+								return err
+							}
+							_, err := findings.Raise(ctx, database.Gen(ctx), findings.Observation{MerchantID: mid, FindingType: "life.due_pass.refused", SubjectKey: subject})
+							return err
+						})
+					})
+				}
+				close(start)
+				wg.Wait()
+				close(errs)
+				for err := range errs {
+					require.NoError(t, err, "clearing and raising a record must not deadlock")
+				}
+			}
+			finding, err := a.alpha.GetFinding(t.Context(), id)
+			require.NoError(t, err)
+			require.EqualValues(t, len(findingRecords(t, a.alpha, finding.ID)), finding.SubjectCount)
+		})
+
+		t.Run("opposite-moves", func(t *testing.T) {
+			for round := range 30 {
+				x, y := fmt.Sprintf("x_%d", round), fmt.Sprintf("y_%d", round)
+				raise(t, a.world, database, findings.Observation{FindingType: "life.schedule.unresolved", CauseKey: "c2", SubjectKey: x})
+				raise(t, a.world, database, findings.Observation{FindingType: "life.schedule.unresolved", CauseKey: "c1", SubjectKey: y})
+				var wg sync.WaitGroup
+				errs := make(chan error, 2)
+				start := make(chan struct{})
+				for _, o := range []findings.Observation{
+					{MerchantID: mid, FindingType: "life.schedule.unresolved", CauseKey: "c1", SubjectKey: x},
+					{MerchantID: mid, FindingType: "life.schedule.unresolved", CauseKey: "c2", SubjectKey: y},
+				} {
+					wg.Go(func() {
+						errs <- database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+							<-start
+							_, err := findings.Raise(ctx, database.Gen(ctx), o)
+							return err
+						})
+					})
+				}
+				close(start)
+				wg.Wait()
+				close(errs)
+				for err := range errs {
+					require.NoError(t, err, "opposite cause moves must not deadlock, round %d", round)
+				}
+				page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.schedule.unresolved"})
+				require.NoError(t, err)
+				require.Len(t, page.Items, 2)
+				for _, finding := range page.Items {
+					records := findingRecords(t, a.alpha, finding.ID)
+					if finding.CauseKey == "c1" {
+						require.Contains(t, records, x)
+						require.NotContains(t, records, y)
+					} else {
+						require.Equal(t, "c2", finding.CauseKey)
+						require.Contains(t, records, y)
+						require.NotContains(t, records, x)
+					}
+				}
+			}
+		})
+	})
 }
 
 // incidentDB is a handle on w's database that queues jobs, as the sweep does.
@@ -277,9 +445,10 @@ func fleetFindingAlerts(t *testing.T, fleet *river.Client[pgx.Tx], id billing.Fi
 func alertNames(args []byte, id billing.FindingID) bool {
 	var a struct {
 		Finding *struct {
-			ID uuid.UUID `json:"id"`
+			ID    uuid.UUID   `json:"id"`
+			Batch []uuid.UUID `json:"batch"`
 		} `json:"finding"`
 		Channel json.RawMessage `json:"channel"`
 	}
-	return json.Unmarshal(args, &a) == nil && a.Finding != nil && a.Finding.ID == id.UUID() && a.Channel == nil
+	return json.Unmarshal(args, &a) == nil && a.Finding != nil && (a.Finding.ID == id.UUID() || slices.Contains(a.Finding.Batch, id.UUID())) && a.Channel == nil
 }

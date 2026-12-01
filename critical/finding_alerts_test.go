@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,12 +18,205 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/alerting"
+	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/nmimock"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFindingAlerts(t *testing.T) {
+	t.Run("OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			alertEmail(w)
+			w.deps.Email = nil
+		})
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		database := incidentDB(t, a.world)
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "subscription"})
+		sweepAlerts(t, a.world, database)
+		var delivery alertjob.DeliveryArgs
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(alertjob.DeliveryKind).First(100))
+			require.NoError(t, err)
+			for _, job := range jobs.Jobs {
+				var args alertjob.DeliveryArgs
+				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+				if args.Channel != nil && args.Channel.Type == alertjob.ChannelEmail {
+					delivery = args
+					return job.State == rivertype.JobStateCancelled
+				}
+			}
+			return false
+		}, 20*time.Second, 20*time.Millisecond, "email without a sender is canceled, not retryable")
+		var findingID billing.FindingID
+		require.Eventually(t, func() bool {
+			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.alerts.undeliverable"})
+			require.NoError(t, err)
+			if len(page.Items) != 1 || !findings.IsOpen(string(page.Items[0].Status)) {
+				return false
+			}
+			findingID = page.Items[0].ID
+			records, err := a.alpha.ListFindingSubjects(t.Context(), findingID, billing.FindingSubjectListParams{})
+			require.NoError(t, err)
+			return len(records.Items) == 1 && records.Items[0].SubjectKey == "email"
+		}, 20*time.Second, 20*time.Millisecond, "the undeliverable channel has an open finding")
+
+		worker := riverjobs.OperatorAlertWorker{}
+		next := worker.NextRetry(&river.Job[alertjob.DeliveryArgs]{JobRow: &rivertype.JobRow{Attempt: 20}})
+		require.WithinRange(t, next, time.Now(), time.Now().Add(time.Hour))
+		require.Equal(t, 55, (alertjob.DeliveryArgs{}).InsertOpts().MaxAttempts)
+
+		mail := &alertRecoveryMailbox{}
+		alerts := alerting.NewService(alerting.Deps{DB: configuredDB(t, a.world), Email: alerting.NewMailSender(mail, nil)})
+		require.NoError(t, alerts.Deliver(merchant.WithID(t.Context(), a.alpha.MerchantID()), delivery))
+		require.Len(t, mail.sent, 1)
+		require.Contains(t, mail.sent[0].Text, "life.due_pass.refused")
+		undeliverable, err := a.alpha.GetFinding(t.Context(), findingID)
+		require.NoError(t, err)
+		require.Empty(t, findingRecords(t, a.alpha, undeliverable.ID), "a successful delivery clears its channel")
+		require.False(t, findings.IsOpen(string(undeliverable.Status)))
+
+		alerts = alerting.NewService(alerting.Deps{DB: configuredDB(t, a.world)})
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		require.ErrorIs(t, alerts.Deliver(ctx, delivery), alerting.ErrUndeliverable)
+		m := cfgMerchant(a.cfg, "alpha")
+		m.AlertEmail = nil
+		setCfgMerchant(&a.cfg, "alpha", m)
+		require.NoError(t, alerts.Deliver(ctx, delivery))
+		undeliverable, err = a.alpha.GetFinding(t.Context(), findingID)
+		require.NoError(t, err)
+		require.Empty(t, findingRecords(t, a.alpha, undeliverable.ID), "removing the alert address clears its channel")
+		require.False(t, findings.IsOpen(string(undeliverable.Status)))
+	})
+
+	t.Run("OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a := newAuthorityWorld(t, func(w *world) {
+			alertEmail(w)
+			w.deps.Email = mail
+		})
+		fleet := hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		const kind = "life.price_migration.stopped"
+		migration := func(key, severity string) billing.FindingID {
+			raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: key, Severity: severity})
+			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
+			require.NoError(t, err)
+			for _, f := range page.Items {
+				if f.CauseKey == key {
+					return f.ID
+				}
+			}
+			t.Fatalf("migration %s has no finding", key)
+			return billing.FindingID{}
+		}
+		mig1 := migration("mig-1", findings.SeverityHigh)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig1))
+
+		a.clock.Advance(30 * 24 * time.Hour)
+		mig2 := migration("mig-2", findings.SeverityHigh)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig2), "mig-2 alerts while mig-1 remains open")
+		migration("mig-2", findings.SeverityCritical)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 2, fleetFindingAlerts(t, fleet, mig2), "mig-2 alerts again when its severity rises")
+
+		_, err := a.alpha.ResolveFinding(t.Context(), mig1, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Migration repaired"})
+		require.NoError(t, err)
+		mig3 := migration("mig-3", findings.SeverityHigh)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig3), "mig-3 alerts after mig-1 closes while mig-2 remains open")
+
+		before, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").First(100))
+		require.NoError(t, err)
+		var ids []uuid.UUID
+		for i, key := range []string{"mig-4", "mig-5", "mig-6"} {
+			severity := findings.SeverityHigh
+			if i == 2 {
+				severity = findings.SeverityCritical
+			}
+			ids = append(ids, migration(key, severity).UUID())
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		sweepAlerts(t, a.world, database)
+		after, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").First(100))
+		require.NoError(t, err)
+		require.Len(t, after.Jobs, len(before.Jobs)+1, "three pending records queue one fan-out alert")
+		for _, job := range after.Jobs {
+			var args struct {
+				Finding *struct {
+					ID       uuid.UUID   `json:"id"`
+					Batch    []uuid.UUID `json:"batch"`
+					Severity string      `json:"severity"`
+				} `json:"finding"`
+				Channel json.RawMessage `json:"channel"`
+			}
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if args.Finding != nil && slices.Contains(ids, args.Finding.ID) {
+				require.Nil(t, args.Channel)
+				require.Equal(t, ids[0], args.Finding.ID, "the lowest-id sender leads")
+				require.Equal(t, findings.SeverityCritical, args.Finding.Severity, "the batch carries its gravest severity")
+				require.ElementsMatch(t, ids, append([]uuid.UUID{args.Finding.ID}, args.Finding.Batch...))
+			}
+		}
+		for _, id := range ids {
+			require.Equal(t, 1, fleetFindingAlerts(t, fleet, billing.FindingID(id)), "each member is named by the batch")
+		}
+
+		// Delivery still reaches the current members after the lead closes.
+		_, err = a.alpha.ResolveFinding(t.Context(), billing.FindingID(ids[0]), billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Migration repaired"})
+		require.NoError(t, err)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		require.Eventually(t, func() bool { return mail.count("Price migration stopped: 2 new") == 1 }, 20*time.Second, 20*time.Millisecond)
+		for _, email := range mail.all() {
+			if strings.Contains(email.Subject, "Price migration stopped: 2 new") {
+				require.True(t, strings.HasPrefix(email.Subject, "[CRITICAL]"))
+				require.Contains(t, email.Text, "Affected (2): mig-5, mig-6")
+				require.NotContains(t, email.Text, "mig-4")
+				require.NotContains(t, email.Text, "mig-2")
+			}
+		}
+	})
+
+	t.Run("OR-J06-S123/an-alert-states-its-findings-severity", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a := newAuthorityWorld(t, func(w *world) {
+			alertEmail(w)
+			w.deps.Email = mail
+		})
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		database := incidentDB(t, a.world)
+		const kind = "life.due_pass.refused"
+		for i, severity := range []string{findings.SeverityHigh, findings.SeverityCritical} {
+			raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "subscription", Severity: severity})
+			sweepAlerts(t, a.world, database)
+			require.Eventually(t, func() bool { return mail.count(kind) == i+1 }, 20*time.Second, 20*time.Millisecond)
+			var sent []openrails.Email
+			for _, email := range mail.all() {
+				if strings.Contains(email.Text, kind) {
+					sent = append(sent, email)
+				}
+			}
+			require.Len(t, sent, i+1)
+			require.True(t, strings.HasPrefix(sent[i].Subject, "["+strings.ToUpper(severity)+"]"), "a %s finding has subject %q", severity, sent[i].Subject)
+		}
+	})
+
 	t.Run("OR-J06-S66/a-refund-the-ledger-cannot-book-alerts-the-operator", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a := ccbillWebhookWorld(t, func(w *world) {
@@ -307,3 +501,13 @@ func (m *senderRefusingMailbox) Send(ctx context.Context, email openrails.Email)
 	}
 	return m.alertMailbox.Send(ctx, email)
 }
+
+// alertRecoveryMailbox records a delivery through the internal sender seam.
+type alertRecoveryMailbox struct{ sent []config.Email }
+
+func (m *alertRecoveryMailbox) Send(_ context.Context, email config.Email) error {
+	m.sent = append(m.sent, email)
+	return nil
+}
+
+func (m *alertRecoveryMailbox) CheckHealth(context.Context) error { return nil }
