@@ -254,7 +254,7 @@ type MessageChannel string
 const MessageEmail MessageChannel = "email"
 
 // CustomerMessage is one message to a customer about one billing fact on one
-// channel, and what became of it: the delivery log a dispute response cites.
+// channel, and what became of it: the delivery history available when reviewing a dispute.
 // It keeps no body.
 type CustomerMessage struct {
 	ID         CustomerMessageID `json:"id"`

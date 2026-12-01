@@ -3205,7 +3205,7 @@
     {
       "id": "OR-J28-S12",
       "journey": "J28",
-      "name": "An NMI chargeback batch is booked whatever its sales' dates: a chargeback of a sale 120 days old reverses it and cancels its membership, refused as no replay"
+      "name": "An NMI chargeback can match and reverse a sale 120 days old without changing subscription state."
     },
     {
       "id": "OR-J38-S73",
@@ -3400,7 +3400,7 @@
     {
       "id": "OR-J28-S16",
       "journey": "J28",
-      "name": "A replayed NMI chargeback batch, its reversal already booked, reverses and revokes nothing again: access the merchant restored after the dispute survives it"
+      "name": "An NMI chargeback repeated in another batch records one reversal and leaves access in place."
     },
     {
       "id": "OR-J48-S01",
@@ -3670,7 +3670,7 @@
     {
       "id": "OR-J46-S01",
       "journey": "J46",
-      "name": "A Stripe chargeback records one dispute with its network, reason family, code and due date, books one reversal, ends the subscription and its access, blocks the card and asks staff to review the customer; replays change nothing"
+      "name": "A Stripe chargeback books one reversal, records one dispute with its reason and evidence deadline, and raises a review finding. It leaves the card, subscription and access in place."
     },
     {
       "id": "OR-J46-S06",
@@ -3705,12 +3705,12 @@
     {
       "id": "OR-J46-S11",
       "journey": "J46",
-      "name": "A charged-back card is never charged again: the customer's other engine subscription on it keeps its paid period and waits for another card, while one on their other card renews on it"
+      "name": "A recorded chargeback leaves other engine subscriptions eligible to renew on their existing cards."
     },
     {
       "id": "OR-J46-S15",
       "journey": "J46",
-      "name": "A chargeback blocks the card its charge was taken from, never the card the subscription moved to since"
+      "name": "A chargeback leaves both the card originally charged and the current saved card active."
     },
     {
       "id": "OR-J46-S16",
@@ -3720,7 +3720,7 @@
     {
       "id": "OR-J46-S05",
       "journey": "J46",
-      "name": "An NMI chargeback batch records every entry with its code: a matched entry is its charge's, reversed, linked and its subscription canceled; an unmatched one takes the masked number's network, books nothing and still counts in the monitor"
+      "name": "An NMI chargeback batch records every entry. A matched entry books one linked debit, and an unmatched entry counts in monitoring."
     },
     {
       "id": "OR-J46-S13",
@@ -3735,32 +3735,32 @@
     {
       "id": "OR-J46-S12",
       "journey": "J46",
-      "name": "The dispute metrics equal the records: disputes by kind, reason, outcome and the disputed charge's kind, the win rate, the chargeback rate by network, the VAMP ratio with Visa's lines and ECM's with Mastercard's, fraud reports by outcome and refunds by reason; a card merchant's overview carries the dispute programs widget, whose read answers"
+      "name": "Dispute metrics equal their case records. Issuer warnings count by card network and feed the Visa VAMP ratio."
     },
     {
       "id": "OR-J46-S02",
       "journey": "J46",
-      "name": "A Stripe inquiry books, cancels and revokes nothing, its closing undoes nothing, its escalation books the chargeback once, and the reconcile pull records it without proposing it; a chargeback an advisory pull found waits for the merchant to be armed, or for a provider's notice of it"
+      "name": "A Stripe inquiry moves no money. Its escalation books one chargeback. A pull and subsequent notice preserve provider subscription state."
     },
     {
       "id": "OR-J46-S07",
       "journey": "J46",
-      "name": "An actionable early fraud warning is a fraud report Visa counts once; without waiting for the merchant's destructive arming it refunds the charge in full once (fraud_warning, fraudulent at Stripe), ends what it paid for and blocks the card whatever events repeat it; one an event calls unactionable is not acted on; a charge in dispute is not refunded; a charge with nothing left to refund is still ended; recording reports only refunds nothing; below a full posture the response waits with one alerting finding and runs when the posture is raised"
+      "name": "A repeated Stripe early fraud warning is counted once for Visa monitoring. It creates no refund and leaves subscription, access and card in place."
     },
     {
       "id": "OR-J46-S17",
       "journey": "J46",
-      "name": "An operator can attach an unmatched NMI chargeback by its original sale transaction ID or OpenRails payment ID. The attachment books one linked reversal, ends what the charge bought, and blocks the card."
+      "name": "An operator can attach an unmatched NMI chargeback by its original sale transaction ID or OpenRails payment ID. The attachment books one linked reversal and closes the ledger finding while leaving access and card state in place."
     },
     {
       "id": "OR-J46-S18",
       "journey": "J46",
-      "name": "An NMI chargeback of a refunded charge books nothing and raises no unbooked finding; the customer review advises contesting it citing the refund"
+      "name": "An NMI chargeback of a fully refunded charge is recorded without a second reversal or an unbooked finding. Customer review advises citing the earlier refund."
     },
     {
       "id": "OR-J46-S19",
       "journey": "J46",
-      "name": "A chargeback's cancel of the customer's other NMI schedule on the charged card is final: while its NMI delete waits, the schedule reads not resumable and destructive, the customer's and the merchant's resume are refused, access does not return and the delete stays queued"
+      "name": "A chargeback books its financial reversal and keeps an unrelated NMI schedule on the same card active without queuing a cancellation."
     },
     {
       "id": "OR-J46-S20",
@@ -3770,17 +3770,17 @@
     {
       "id": "OR-J46-S21",
       "journey": "J46",
-      "name": "Every notice of an unbookable Stripe chargeback is one finding"
+      "name": "All notices of a single unbookable Stripe chargeback share a ledger repair finding and leave the sale’s state under the merchant’s normal policy."
     },
     {
       "id": "OR-J46-S22",
       "journey": "J46",
-      "name": "One customer's NMI charges book the chargeback against the closest"
+      "name": "A matched NMI chargeback is booked against the closest eligible charge of one customer without changing subscription or card state."
     },
     {
       "id": "OR-J46-S23",
       "journey": "J46",
-      "name": "A CCBill chargeback naming no recorded charge books against the newest charge only when it fits"
+      "name": "CCBill chargeback matching can use the newest charge when currency and amount fit. Unmatched events still record a case and a ledger finding. Subscription state follows its provider separately."
     },
     {
       "id": "OR-J46-S24",
@@ -4015,7 +4015,7 @@
     {
       "id": "OR-J41-S20",
       "journey": "J41",
-      "name": "A chargeback reduces its schedule and the won dispute restores it, its deferral forfeited at once"
+      "name": "A chargeback reduces revenue funding and a won dispute restores the debit. Restored deferred revenue is recognized over the remaining active period."
     },
     {
       "id": "OR-J41-S21",
@@ -5515,7 +5515,7 @@
     {
       "id": "OR-J61-S21",
       "journey": "J61",
-      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+      "name": "An NMI chargeback records the debit while leaving a pending book end and the provider's still-live subscription in place."
     },
     {
       "id": "OR-J61-S22",

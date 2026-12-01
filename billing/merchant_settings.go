@@ -60,19 +60,6 @@ type MerchantCurrency struct {
 	Scale int `json:"scale"`
 }
 
-// FraudWarningRefund is what an actionable early fraud warning (an issuer's
-// fraud report on a charge not yet disputed) does.
-type FraudWarningRefund string
-
-const (
-	// FraudWarningRefundCharge refunds the charge in full, ends what it paid
-	// for and blocks its card, as a chargeback would: about 40% of reports
-	// become disputes otherwise. The default.
-	FraudWarningRefundCharge FraudWarningRefund = "refund"
-	// FraudWarningRecord records the report only.
-	FraudWarningRecord FraudWarningRefund = "record"
-)
-
 // BillingFieldMode is whether a new card's form asks for a billing detail and
 // whether OpenRails requires it.
 type BillingFieldMode string

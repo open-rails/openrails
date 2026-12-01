@@ -1270,7 +1270,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 }
 
 func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
-	s.Log.WarnContext(ctx, "Processing CCBill chargeback notification - immediate termination required", "eventType", s.Data.EventType)
+	s.Log.WarnContext(ctx, "Processing CCBill chargeback notification", "eventType", s.Data.EventType)
 
 	var data CCBillChargebackEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1300,8 +1300,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if err != nil {
 			if db.IsNotFound(err) {
 				// The chargeback may race the sale webhook: a retryable error
-				// (CCBill redelivers on non-2xx) terminates the subscription once
-				// the sale exists.
+				// (CCBill redelivers on non-2xx) can match the charge once it arrives.
 				s.Log.ErrorContext(ctx, "Chargeback event for unknown subscription; retrying until the sale materializes", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
 				return fmt.Errorf("subscription %q not found for CCBill chargeback: %w", pSubscriptionID, err)
 			}
@@ -1338,7 +1337,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				reversal, refundErr := paymentService.Refund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback)
 				if refundErr != nil {
 					ledgerErr = fmt.Errorf("record CCBill chargeback reversal: %w", refundErr)
-					s.Log.ErrorContext(ctx, "Failed to record CCBill chargeback reversal; continuing entitlement revocation", logx.Err(ledgerErr), "chargeback_transaction_id", reversalID, "original_payment_id", originalPayment.ID)
+					s.Log.ErrorContext(ctx, "Failed to record CCBill chargeback reversal", logx.Err(ledgerErr), "chargeback_transaction_id", reversalID, "original_payment_id", originalPayment.ID)
 				}
 				if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, reversal, amount, currency); err != nil {
 					return err
@@ -1353,16 +1352,6 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			s.Log.WarnContext(ctx, "Unable to resolve original payment for CCBill chargeback ledger reversal", "subscription_id", sub.ID, "rail_subscription_id", pSubscriptionID, "chargeback_transaction_id", chargebackTransactionID)
 		}
 
-		// A chargeback ends access now, even inside a paid period.
-		if sub.Status != models.StatusCanceled {
-			feedback := fmt.Sprintf("CHARGEBACK: %s", chargebackReason)
-			sub.CancelFeedback = &feedback
-		}
-		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now().UTC()},
-			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.PremiumEndReasonChargeback})
-		if err != nil {
-			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
-		}
 		if ledgerErr != nil {
 			var originalPaymentID *uuid.UUID
 			if originalPayment != nil {
@@ -1396,13 +1385,9 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				chargebackRepairAlert.Operation = "chargeback_unmatched"
 				chargebackRepairAlert.IdempotencyKey = "ccbill:chargeback_unmatched:chargeback:" + ref + ":" + psp.String()
 				chargebackRepairAlert.TransactionID = "chargeback:" + ref
-				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so OpenRails books nothing for it and will not book it later; the subscription was canceled and its access ended; review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge).", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
+				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so OpenRails books nothing for it and will not book it later; review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge).", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
 			}
 		}
-
-		s.Log.WarnContext(ctx, "User account involved in chargeback - consider fraud review", "user_id", sub.CustomerID.String(), "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency), "dispute_id", "unknown")
-
-		s.Log.ErrorContext(ctx, "Processed chargeback - subscription terminated immediately", "subscriptionID", sub.ID, "userID", sub.CustomerID.String(), "chargebackAmount", moneyutil.FormatRailMinor(chargebackAmountCents, currency), "chargebackTransactionID", chargebackTransactionID, "chargebackReasonCode", "unknown", "disputeID", "unknown", "subscriptionTerminated", true, "fraudFlag", true)
 
 		return nil
 	}); err != nil {

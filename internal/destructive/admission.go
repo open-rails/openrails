@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -57,9 +56,6 @@ func (a *Admissions) transaction(ctx context.Context, merchantID uuid.UUID, f fu
 	})
 }
 
-// DisputeSource is the autonomous source of dispute responses.
-const DisputeSource = "dispute_response"
-
 // Admit reserves the entire validated command. A trip is committed before
 // HeldError escapes. A proven no-effect retry creates a fresh immutable attempt.
 func (a *Admissions) Admit(ctx context.Context, c Command) (Action, error) {
@@ -80,7 +76,7 @@ func (a *Admissions) AdmitAutonomous(ctx context.Context, c Command, source stri
 		return Action{}, errors.New("verified command cannot become autonomous")
 	}
 	switch source {
-	case "startup_configuration", "operator_catalog", "reconciliation", DisputeSource:
+	case "startup_configuration", "operator_catalog", "reconciliation":
 	default:
 		return Action{}, errors.New("unknown autonomous destructive source")
 	}
@@ -401,9 +397,6 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		}
 		row, err = q.ClearDestructiveHold(ctx, gen.ClearDestructiveHoldParams{MerchantID: mid, ID: id, Issuer: by.Issuer, ActorID: by.ID, Reason: reason, Now: a.clock.Now().UTC()})
 		if err != nil {
-			return err
-		}
-		if err := disputejob.Wake(ctx, q); err != nil {
 			return err
 		}
 		out = holdOf(row)
