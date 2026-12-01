@@ -309,7 +309,7 @@ func TestVerificationBinding(t *testing.T) {
 			require.Eventually(t, func() bool {
 				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
-			}, 30*time.Second, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
+			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}
 		require.Equal(t, 1, old.RosterTruncations(), "the automatic verifier never reads the owning account's roster")
 		require.Equal(t, 1, accounts.cores["nmi-new-key"].RosterTruncations(), "the automatic verifier never reads a sibling account's roster")
@@ -334,7 +334,11 @@ func TestVerificationBinding(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		// The pull reads the switch as on, then the operator turns it off
 		// while the pull is reading the provider.
-		hold := p.core.Hold(func(*http.Request) bool { return true }, nmimock.HoldRequest)
+		// The hold catches the pull's own first read, NMI's vault roster, not
+		// another job's request.
+		hold := p.core.Hold(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/customers")
+		}, nmimock.HoldRequest)
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh"})

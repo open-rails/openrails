@@ -78,7 +78,7 @@ func atRiskMRR(t *testing.T, client *openrails.Client, window *billing.MetricsRa
 func destinationRead(t *testing.T, w *world, client *openrails.Client) {
 	t.Helper()
 	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "psp_sync_state"}.Sanitize()+
-		" SET read_at = $2, caught_up_at = $2, stale_since = NULL, notified_at = NULL WHERE merchant_id = $1 AND custodian_id IS NULL",
+		" SET read_at = $2, stale_since = NULL, notified_at = NULL, failing_since = NULL, failed_at = NULL, failure = NULL WHERE merchant_id = $1 AND custodian_id IS NULL",
 		client.MerchantID().UUID(), w.clock.Now().UTC())
 	require.NoError(t, err)
 }
