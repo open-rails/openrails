@@ -2975,7 +2975,7 @@
     {
       "id": "OR-J42-S06",
       "journey": "J42",
-      "name": "MRR at a past local day's start, across a daylight-saving change, is the movements before it, and the metrics read the day's movements in the merchant's zone"
+      "name": "MRR as a past local day ends (the read's instant for the day in progress), across a daylight-saving change, is the movements before it, the day named by its start, and the metrics read the day's movements in the merchant's zone"
     },
     {
       "id": "OR-J42-S07",
@@ -3490,7 +3490,7 @@
     {
       "id": "OR-J53-S06",
       "journey": "J53",
-      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; a year of subscribers gained, lost and net by day, one row a day to the last; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
+      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; a year of subscribers gained, lost and net by day, one row a day to the last; MRR, subscribers, ARPA and LTV as each month ended (the month in progress as of the read), subscriber churn of the opening base by type, NRR and GRR of the base each month began with; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
     },
     {
       "id": "OR-J53-S07",
@@ -3510,12 +3510,12 @@
     {
       "id": "OR-J53-S10",
       "journey": "J53",
-      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account equals the general ledger's income-statement transfers grouped by New York months, cash by kind equals the payments and the fees, deferred revenue at each month's start equals the transfers before it, and the waterfall predicts what the recognition job posts"
+      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account equals the general ledger's income-statement transfers grouped by New York months, cash by kind equals the payments and the fees, deferred revenue as each month ends equals the transfers before its end, and the waterfall predicts what the recognition job posts"
     },
     {
       "id": "OR-J53-S11",
       "journey": "J53",
-      "name": "Credit bought, spent and lapsed is credits sold, usage revenue and breakage, its money held at the pack's rate until it lapses; usage owed beyond the balance is usage revenue and receivable until remitted, then cash; each equals the books"
+      "name": "Credit bought, spent and lapsed is credits sold, usage revenue and breakage, its money held at the pack's rate until it lapses; usage owed beyond the balance is usage revenue and receivable until remitted (owed as the day it accrued ended), then cash; each equals the books"
     },
     {
       "id": "OR-J53-S12",
@@ -3565,7 +3565,7 @@
     {
       "id": "OR-J53-S22",
       "journey": "J53",
-      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; the morning after they subscribed read two new, one leaving and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
+      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; as the day they subscribed ended, two new, one leaving and one at risk, and nobody as the day before ended; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
     },
     {
       "id": "OR-J53-S23",
@@ -3606,6 +3606,11 @@
       "id": "OR-J53-S30",
       "journey": "J53",
       "name": "A merchant selling two products: the page lists them for the overview's product picker, MRR sums the products asked, and each product's members and their change stand alone, a customer holding both counted in each and a leave of one product a leave of that product alone"
+    },
+    {
+      "id": "OR-J53-S31",
+      "journey": "J53",
+      "name": "Alice subscribes on day 1 and Bob on day 3, two hours before the read: MRR, subscribers and members by day read each day as it ended, named by its start, and the day in progress as of the read (nothing on day 0, Alice on days 1 and 2, both on day 3), so a level's last point is its figure"
     },
     {
       "id": "OR-J53-S40",
@@ -5135,7 +5140,7 @@
     {
       "id": "OR-J42-S54",
       "journey": "J42",
-      "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure"
+      "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure, and MRR's bucket reads its level at the known-through, its figure"
     },
     {
       "id": "OR-J42-S55",

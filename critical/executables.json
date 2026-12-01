@@ -1680,7 +1680,7 @@
       "TestMRR/OR-J42-S05/ccbill-upgrade-replacing-a-subscription-is-one-expansion-an-import-is-new-at-its-start"
     ],
     "OR-J42-S06": [
-      "TestMRR/OR-J42-S06/mrr-at-a-past-local-day-equals-the-movements-before-it"
+      "TestMRR/OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it"
     ],
     "OR-J42-S07": [
       "TestMRR/OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion"
@@ -2009,6 +2009,9 @@
     ],
     "OR-J53-S30": [
       "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
+    ],
+    "OR-J53-S31": [
+      "TestReportingMRR/OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure"
     ],
     "OR-J38-S61": [
       "TestPlans/OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info"

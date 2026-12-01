@@ -110,15 +110,17 @@ func subscriptionsOnBothBases(t *testing.T) {
 		keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"}, Range: window}), "cash", "account"),
 		"both bases split by the revenue account the money funds")
 
-	// Deferred revenue at each month's start, and now: the plan's July.
+	// Deferred revenue as each month ends (the months ahead as of now), each
+	// named by its start: as June ended, the plan's July.
 	balances := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "month",
 		Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-08-31"}, Filters: map[string][]string{"account": {"deferred_revenue", "unapplied_cash"}}}), "balance", "time", "account")
-	for _, edge := range []time.Time{from, july, to} {
+	september := time.Date(2026, time.September, 1, 0, 0, 0, 0, york)
+	for label, end := range map[time.Time]time.Time{from: july, july: to, to: september} {
 		for _, account := range []string{"deferred_revenue", "unapplied_cash"} {
-			require.Equal(t, glBalanceAt(t, w, "general", account, edge), balances[edge.UTC().Format(time.RFC3339)+"|"+account], "%s at %s", account, edge)
+			require.Equal(t, glBalanceAt(t, w, "general", account, end), balances[label.UTC().Format(time.RFC3339)+"|"+account], "%s as the month from %s ended", account, label)
 		}
 	}
-	require.EqualValues(t, 4_750_000, balances[july.UTC().Format(time.RFC3339)+"|deferred_revenue"])
+	require.EqualValues(t, 4_750_000, balances[from.UTC().Format(time.RFC3339)+"|deferred_revenue"])
 	now := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"},
 		Filters: map[string][]string{"account": {"deferred_revenue"}, "currency": {"USD"}}}))
 	require.EqualValues(t, 4_750_000, whole(t, now["balance"]))
@@ -193,11 +195,11 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		days := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"time"}, Grain: "day",
 			Range: &billing.MetricsRange{Last: "3d"}, Filters: map[string][]string{"account": {"usage_receivable"}, "currency": {"USD"}}}), "balance", "time")
 		for at, value := range days {
-			edge, err := time.Parse(time.RFC3339, at)
+			day, err := time.Parse(time.RFC3339, at)
 			require.NoError(t, err)
-			require.Equal(t, glBalanceAt(t, w, "general", "usage_receivable", edge), value, at)
+			require.Equal(t, glBalanceAt(t, w, "general", "usage_receivable", day.Add(24*time.Hour)), value, "as %s ended", at)
 		}
-		require.Contains(t, days, owed.Truncate(24*time.Hour).Add(24*time.Hour).UTC().Format(time.RFC3339), "owed the day after it accrued")
+		require.Contains(t, days, owed.Truncate(24*time.Hour).UTC().Format(time.RFC3339), "owed as the day it accrued ended")
 		require.Empty(t, keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{Last: "1d"},
 			Filters: map[string][]string{"account": {"usage_receivable"}}}), "balance", "account"), "collected, nothing is owed")
 	})

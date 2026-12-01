@@ -552,6 +552,14 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 		return foldBalance(plan, st, raws, groups)
 	}
 
+	// A series read at each bucket's end names the bucket by its start.
+	var labels map[int64]time.Time
+	if st.atEnd {
+		labels = map[int64]time.Time{}
+		for i, end := range bucketEnds(plan) {
+			labels[end.UnixMicro()] = plan.Buckets[i]
+		}
+	}
 	for _, r := range raws {
 		if r.nullDim {
 			// Snapshot LEFT JOIN artifact: an empty edge yields NULL dims; the
@@ -569,6 +577,13 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 			if plan.HasTime {
 				bucket = *r.bucket
 			}
+			if labels != nil {
+				label, ok := labels[bucket.UnixMicro()]
+				if !ok {
+					return fmt.Errorf("metrics: %s read at %s, no bucket's end", st.family, bucket.Format(time.RFC3339Nano))
+				}
+				bucket = label
+			}
 		}
 		g := ensureGroup(groups, bucket, r.dims)
 		for i, m := range st.leaves {
@@ -579,8 +594,8 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 }
 
 // foldBalance turns per-bucket transfer deltas (NULL bucket = before the first
-// edge) into running balances at each bucket label: balance(e_i) = base +
-// sum(deltas of buckets before e_i). Strictly-before semantics.
+// bucket) into running balances as each bucket ends: balance(b_i) = base +
+// sum(deltas of buckets up to and including b_i).
 func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) error {
 	type combo struct {
 		dims  []string
@@ -623,15 +638,7 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 	}
 	for _, c := range combos {
 		running := append([]leaf(nil), c.base...)
-		for index, label := range plan.Buckets {
-			g := ensureGroup(groups, label, c.dims)
-			for i, m := range st.leaves {
-				g.vals[m.Name] = running[i]
-			}
-			// The last bucket's delta is outside every requested snapshot.
-			if index == len(plan.Buckets)-1 {
-				break
-			}
+		for _, label := range plan.Buckets {
 			if d, ok := c.delta[label]; ok {
 				for i := range running {
 					value, err := running[i].add(d[i])
@@ -640,6 +647,10 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 					}
 					running[i] = value
 				}
+			}
+			g := ensureGroup(groups, label, c.dims)
+			for i, m := range st.leaves {
+				g.vals[m.Name] = running[i]
 			}
 		}
 	}
