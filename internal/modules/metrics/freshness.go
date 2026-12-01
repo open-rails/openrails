@@ -33,11 +33,12 @@ type known struct {
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
-// payment in it.
+// payment in it. One whose start no read has stated may have been live in any
+// range: unknown, never absent.
 const heldSQL = `SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
-             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND s.started_at < $4
+             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND (s.started_at IS NULL OR s.started_at < $4)
                AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
