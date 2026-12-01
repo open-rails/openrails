@@ -105,7 +105,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			return prepared.replay, nil
 		}
 		receipt, err := catalogCommandOnce(ctx, s, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
-			return s.commitCatalogApplication(ctx, digest, prepared)
+			return s.commitCatalogApplication(ctx, digest, params, prepared)
 		})
 		if !errors.Is(err, errCatalogSnapshotMoved) {
 			return receipt, err
@@ -149,7 +149,7 @@ const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
 // locked snapshot and records a completed receipt when nothing was skipped.
-func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
+func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		scoped.catalogApplying = true
 		mid, err := merchant.Require(ctx)
@@ -171,7 +171,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte,
 		}
 		plan := prepared.plan
 		// A settings edit that removes a unit also takes this lock.
-		if err := scoped.checkCatalogUnits(ctx, plan.document); err != nil {
+		if err := scoped.checkCatalogUnits(ctx, document); err != nil {
 			return nil, err
 		}
 		// Scope is resolved only for a new operation. A committed replay does not

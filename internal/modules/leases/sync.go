@@ -3,13 +3,11 @@
 // reports; once it committed it inserts the usage into the event store and
 // answers views of the customers they serve.
 //
-// A sync takes no customer's lock. Its transaction locks its own lease row
-// and shares the merchant's catalog fence; its intake is append-only (the
-// lease's numbering and receipts and running totals, the posting queue row
-// held by key share), and its in-flight report writes only its own rows. Only
-// a window that must open or a failed item's charge takes that customer's
-// lock (money.PrepareUsageTx). The events follow the commit, then views are
-// read in batches, in one snapshot (views.go).
+// A sync locks its lease, shares the merchant's catalog fence, and locks
+// customers in ID order before settling new usage. Lease progress, balance
+// alerts, and the usage delivery envelope commit in the same transaction.
+// Delivery runs after commit, and views are read in batches from a snapshot
+// (views.go).
 package leases
 
 import (
@@ -67,7 +65,7 @@ const (
 	// one it has no time for is answered null and asked again.
 	workBudget = 2500 * time.Millisecond
 	// lockBudget is how long a sync's statement may wait for a lock: a
-	// posting holding a customer's queue row, or a customer whose window opens.
+	// posting holding a customer's queue row or an operation locking the customer.
 	lockBudget = workBudget - 500*time.Millisecond
 	// probeBudget bounds the event store's ping before the commit.
 	probeBudget = time.Second

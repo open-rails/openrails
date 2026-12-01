@@ -646,7 +646,7 @@
       "TestLeaseVersions/OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock"
     ],
     "OR-J24-S31": [
-      "TestLeaseVersions/OR-J24-S31/a-sync-takes-no-customer-lock-and-one-that-cannot-take-its-locks-in-time-fails-fast"
+      "TestLeaseVersions/OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once"
     ],
     "OR-J24-S32": [
       "TestLeaseVersions/OR-J24-S32/trust-levels-whose-spend-windows-share-a-key-but-not-a-cap-decide-apart"
@@ -1125,7 +1125,7 @@
       "TestPSPReconcile/OR-J38-S35/a-providers-end-records-its-cancel-kind-and-date-and-needs-no-correction"
     ],
     "OR-J22-S06": [
-      "TestCreditExpiry/OR-J22-S06/a-lapsed-lot-leaves-the-balance-when-its-watch-expires-it"
+      "TestCreditExpiry/OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot"
     ],
     "OR-J29-S08": [
       "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-leases-and-orphan-state"
@@ -1172,7 +1172,7 @@
       "TestUsageBillingContracts/OR-J26-S53/usage-pass-queues-the-charge-without-waiting-on-the-gateway"
     ],
     "OR-J22-S50": [
-      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-counts-until-its-look-expires-it"
+      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-counts-until-expiry-posts"
     ],
     "OR-J22-S51": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S51/a-refused-refund-gives-its-credit-back"
