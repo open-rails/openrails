@@ -356,8 +356,8 @@ func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
 		p.Counts = append(p.Counts, billing.ViewCount{Limit: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum, Weight: 1, Per: 1})
 	}
 	if f.money {
-		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD", PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
+		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Currency: "USD", Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
+			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
 		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: 1})
 	}
 	return p
