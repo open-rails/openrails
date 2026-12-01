@@ -251,6 +251,16 @@ type BillingCustomerLimitOverride struct {
 	UpdatedAt  time.Time
 }
 
+// A customer's own low-balance line per currency.
+type BillingCustomerLowBalanceLine struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Amount     int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 // One message to a customer about one billing fact on one channel, and its delivery. Retention: rows are deleted two years (731 days) after created_at.
 type BillingCustomerMessage struct {
 	MerchantID uuid.UUID
@@ -1028,8 +1038,6 @@ type BillingMoneySetting struct {
 	UsageCollectionDue        bool
 	// When the usage account is next checked; NULL while nothing is pending.
 	UsageDueAt *time.Time
-	// The customer's own low-balance line; NULL inherits the merchant's.
-	LowBalanceAmount *int64
 }
 
 // One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written before the commit of the transaction that made it, or at the instants of its subscriptions' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.

@@ -174,6 +174,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
 | [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 3 | `customer_contacts` |
 | [customer_destructive.sql](../internal/db/queries/customer_destructive.sql) | 3 | `customer_destructive_reservations` |
+| [customer_low_balance_lines.sql](../internal/db/queries/customer_low_balance_lines.sql) | 2 | `customer_low_balance_lines` |
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 3 | `customer_messages` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
@@ -196,7 +197,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
 | [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_grants`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
 | [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
-| [low_balance_lines.sql](../internal/db/queries/low_balance_lines.sql) | 1 | `money_settings` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
@@ -269,7 +269,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_limit_overrides`
-- `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
+- `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `grants`, `host_outbox`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`

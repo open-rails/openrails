@@ -103,7 +103,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Equal(t, "600", low[0]["available_amount"])
 		require.Equal(t, "600", low[0]["low_balance_amount"])
 	})
-	t.Run("OR-J25-S51/a-customers-own-line-is-a-setting-of-its-currency", func(t *testing.T) {
+	t.Run("OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account", func(t *testing.T) {
 		w := newWorld(t, lowAt600)
 		meterForCapture(t, w)
 		customer, _ := fundForBalance(t, w, 1000, nil)
@@ -113,6 +113,16 @@ func TestLowBalanceAmounts(t *testing.T) {
 			require.NoError(t, err)
 			return res.Settings.LowBalanceLines
 		}
+		balances := func() map[catalog.Currency]billing.Balance {
+			t.Helper()
+			read, err := w.alpha.GetCustomer(t.Context(), customer)
+			require.NoError(t, err)
+			out := map[catalog.Currency]billing.Balance{}
+			for _, b := range read.Balances {
+				out[b.Currency] = b
+			}
+			return out
+		}
 		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
 		spend(t, w.alpha, customer, "above-the-line", 150)
 		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "850 is above the customer's own 800")
@@ -121,17 +131,15 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
 		require.Equal(t, "800", low[0]["low_balance_amount"])
 
-		// A line where the customer holds nothing is that currency's first setting.
+		// A line where the customer holds nothing opens no account there.
 		require.Len(t, set("EUR", ptr(int64(5))), 2)
-		read, err := w.alpha.GetCustomer(t.Context(), customer)
+		require.NotContains(t, balances(), catalog.Currency("EUR"), "a line is no balance")
+		// Nor does it decide the account's billing mode: a credit line still
+		// opens it in arrears.
+		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)
-		balances := map[catalog.Currency]billing.Balance{}
-		for _, b := range read.Balances {
-			balances[b.Currency] = b
-		}
-		require.Contains(t, balances, catalog.Currency("EUR"), "the customer holds settings in EUR")
-		require.Equal(t, billing.BillingModePrepaid, balances["EUR"].BillingMode)
-		require.Zero(t, balances["EUR"].BalanceAmount)
+		require.Contains(t, balances(), catalog.Currency("EUR"))
+		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
 
 		// Cleared, USD inherits the merchant's line again.
 		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))

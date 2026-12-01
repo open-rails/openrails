@@ -4880,7 +4880,7 @@
     {
       "id": "OR-J25-S51",
       "journey": "J25",
-      "name": "A customer's own low-balance line is a setting of its currency: it beats the merchant's line, a line in a currency the customer holds nothing in lists that currency among its balances, prepaid and empty, and clearing it inherits the merchant's again"
+      "name": "A customer's own low-balance line is an alert setting, not an account: it beats the merchant's line and clearing it inherits the merchant's again; a line in a currency the customer holds nothing in lists no balance there and decides no billing mode, so a credit line set later still opens that account in arrears"
     },
     {
       "id": "OR-J25-S50",
