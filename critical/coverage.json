@@ -4738,6 +4738,11 @@
       "name": "The dashboard's range presets follow one rule, each counting back from today in the unit its label names (Last 7 days, Last 30 days, Last 3 months, Last 6 months, Last 12 months; months are calendar months), and a link naming one opens on it"
     },
     {
+      "id": "OR-J38-S64",
+      "journey": "J38",
+      "name": "The Reports page's Explorer names every measure and dimension plainly (Net cash collected, Monthly recurring revenue (MRR), Cash movement, Product), a closed value in its words (dispute won) and picks a product by its name, never by a typed prod_ id"
+    },
+    {
       "id": "OR-J24-S76",
       "journey": "J24",
       "name": "An hourly usage series across a clock change has the local day's 25 hours, the repeated 01:00 twice, each its own usage; by day the same window is one bucket"

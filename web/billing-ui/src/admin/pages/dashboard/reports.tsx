@@ -61,7 +61,7 @@ import {
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
-import { measureLabel, useRegistry } from "./registry"
+import { useRegistry } from "./registry"
 import { useDashboardProducts, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
@@ -74,6 +74,7 @@ import {
   renewalsQuery,
   resultCsv,
 } from "./reports-model"
+import { VIZ_LABELS } from "./widget-editor"
 import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
@@ -287,7 +288,13 @@ function Explorer({ range }: { range: DashboardRange }) {
     >
       <div className="flex flex-col gap-4">
         <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
-          <QueryBuilder draft={draft} onChange={setDraft} registry={registry} />
+          <QueryBuilder
+            draft={draft}
+            onChange={setDraft}
+            registry={registry}
+            range={metricsRange(range)}
+            products={page?.products}
+          />
           <div className="flex flex-col gap-1.5">
             <ProductPicker products={page?.products} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
@@ -296,7 +303,7 @@ function Explorer({ range }: { range: DashboardRange }) {
             <Select
               items={EXPLORE_VIZ.map((v) => ({
                 value: v,
-                label: measureLabel(v),
+                label: VIZ_LABELS[v],
               }))}
               value={viz}
               onValueChange={(v) => v && setViz(v as WidgetViz)}
@@ -307,7 +314,7 @@ function Explorer({ range }: { range: DashboardRange }) {
               <SelectContent>
                 {EXPLORE_VIZ.map((v) => (
                   <SelectItem key={v} value={v}>
-                    {measureLabel(v)}
+                    {VIZ_LABELS[v]}
                   </SelectItem>
                 ))}
               </SelectContent>

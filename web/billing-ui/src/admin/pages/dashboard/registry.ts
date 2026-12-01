@@ -13,6 +13,8 @@ import type {
   QueryMetricsParams,
 } from "#orck/admin/lib/api/metrics"
 
+import { plainName } from "./names"
+
 export type Direction = "up_is_good" | "down_is_good" | "neutral"
 
 export interface Registry {
@@ -87,11 +89,14 @@ const ACRONYMS: Record<string, string> = {
   vamp: "VAMP",
   ecm: "ECM",
   bin: "BIN",
+  nmi: "NMI",
 }
 
-// measureLabel names a measure or column for people: mrr_movements reads
-// "MRR movements".
+// measureLabel names a measure or column for people: its plain name
+// (names.ts), else its code in words (nmi_history reads "NMI history").
 export function measureLabel(name: string): string {
+  const plain = plainName(name)
+  if (plain) return plain
   const words = name
     .split("_")
     .filter(Boolean)

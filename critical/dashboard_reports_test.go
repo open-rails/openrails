@@ -19,6 +19,17 @@ func TestDashboardReports(t *testing.T) {
 		staff := consoleStaff(t, a, "console-ranges", billing.MerchantMetricsRead)
 		consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-range-presets-count-back-in-their-own-unit")
 	})
+	t.Run("OR-J38-S64/console-explorer-reads-plain-names-and-picks-a-product-by-name", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold membership", Entitlements: []string{"gold:paid"}})
+		require.NoError(t, err)
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "gold-monthly", UnitAmount: 10_000_000, Currency: "USD",
+			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		require.NoError(t, err)
+		staff := consoleStaff(t, a, "console-explorer", billing.MerchantMetricsRead)
+		consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "product": "Gold membership"}, nil,
+			"console-explorer-reads-plain-names-and-picks-a-product-by-name")
+	})
 }
 
 // Alice's monthly renewal comes due at noon on a month's last day and is

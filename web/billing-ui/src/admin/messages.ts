@@ -902,6 +902,7 @@ export const billingAdminMessages = {
   "alerts@example.com": "alerts@example.com",
   "api-tokens": "api-tokens",
   archived: "archived",
+  operations: "operations",
   "at the first renewal from ": "at the first renewal from ",
   blocked: "blocked",
   breadcrumb: "breadcrumb",

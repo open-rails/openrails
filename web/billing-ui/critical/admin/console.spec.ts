@@ -1190,6 +1190,37 @@ test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
   ])
 })
 
+test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
+  page,
+}) => {
+  // The Explorer names measures and dimensions in words, a value in its
+  // words, and picks a product by its name, never its id.
+  const fx = await fixture<{ product: string }>(page)
+  await open(page, "/reports")
+  const measure = page.getByRole("combobox", { name: "Measure" })
+  await expect(measure).toHaveText("Net cash collected")
+  await measure.click()
+  await expect(
+    page.getByRole("option", {
+      name: "Monthly recurring revenue (MRR)",
+      exact: true,
+    })
+  ).toHaveCount(1)
+  await page.keyboard.press("Escape")
+  const where = page.getByRole("combobox", { name: "Only where" })
+  await where.click()
+  await page.getByRole("option", { name: "Cash movement", exact: true }).click()
+  await expect(
+    page.getByRole("button", { name: "dispute won", exact: true })
+  ).toBeVisible()
+  await where.click()
+  await page.getByRole("option", { name: "Product", exact: true }).click()
+  const product = page.getByRole("button", { name: fx.product, exact: true })
+  await product.click()
+  await expect(product).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
