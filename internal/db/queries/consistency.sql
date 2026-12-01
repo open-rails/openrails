@@ -110,12 +110,51 @@ JOIN LATERAL (SELECT line.product_id, prod.key::text AS product_key
 ORDER BY e.invoice_id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ConOverlappingHistoryCharges :many
+-- A subscription's charges no accepted schedule cycle holds, each its own
+-- bill of one cadence from the charge (provider_pre_schedule), where one was
+-- made on a day the bill before it still covered: a period charged twice
+-- that no single bill shows. Oldest first, each with its bill and its net of
+-- settled and pending refunds; the caller walks them into periods.
+WITH charges AS (
+    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at, p.transaction_id, p.rail,
+           o.total, o.period_ends_at,
+           p.amount + COALESCE((SELECT SUM(r.amount) FROM billing.payments r
+             WHERE r.merchant_id=p.merchant_id AND r.refunded_payment_id=p.id
+               AND r.status IN ('succeeded','pending') AND r.deleted_at IS NULL),0) AS net_amount,
+           lag(o.period_ends_at) OVER (PARTITION BY p.subscription_id ORDER BY p.purchased_at, p.id) AS prior_ends_at
+    FROM billing.payments p
+    JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id
+    WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
+      AND p.subscription_id IS NOT NULL AND p.status IN ('succeeded','refunded')
+      AND p.money_movement='rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
+      AND o.period_ends_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id=o.merchant_id AND b.invoice_id=o.id AND b.source_kind='provider_pre_schedule')
+      AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id=sqlc.narg(customer_id)::uuid)
+), overlapping AS (
+    SELECT DISTINCT subscription_id FROM charges
+    WHERE (purchased_at AT TIME ZONE 'UTC')::date < (prior_ends_at AT TIME ZONE 'UTC')::date
+)
+SELECT c.subscription_id, MIN(c.customer_id::text)::text AS user_id, s.psp_id, s.product_id, prod.key::text AS product_key,
+       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', c.net_amount, 'purchased_at', c.purchased_at,
+           'transaction_id', c.transaction_id, 'rail', c.rail, 'invoice_id', c.invoice_id, 'total', c.total, 'currency', c.currency,
+           'period_ends_at', c.period_ends_at) ORDER BY c.purchased_at, c.id) AS charges
+FROM charges c
+JOIN overlapping ov ON ov.subscription_id=c.subscription_id
+JOIN billing.subscriptions s ON s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.id=c.subscription_id
+JOIN billing.products prod ON prod.merchant_id=s.merchant_id AND prod.id=s.product_id
+GROUP BY c.subscription_id, s.psp_id, s.product_id, prod.key
+ORDER BY c.subscription_id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- consistency.subscription.duplicate: subscriptions a read confirmed live
 -- (active, past_due or awaiting_method; neither unverified nor pending) and
 -- not canceling, each beside another that gives one account the same thing:
 -- the same product, the same tier group or a live entitlement in common, on
--- one customer or on customers sharing an email (lowercased). A customer's run
--- reads it and the customers sharing its email ("" when it has none).
+-- one customer or on customers sharing an email (lowercased). A landed row
+-- awaiting the read that settles it is left out: until then its start, which
+-- decides the pair's order, may still move. A customer's run reads it and the
+-- customers sharing its email ("" when it has none).
 -- Earliest begun first; a subscription never charged has the zero instant as
 -- its last charge.
 -- name: ConDuplicateSubscriptions :many
@@ -152,6 +191,8 @@ WITH scope AS (
     ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+                      AND r.reason IN ('import', 'resolve_schedule', 'roster'))
 )
 SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
        l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,

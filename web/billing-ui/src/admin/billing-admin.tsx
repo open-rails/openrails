@@ -22,7 +22,7 @@ import {
   type AdminContextValue,
 } from "./context"
 import { AdminRouter, useLocation } from "./router"
-import { AdminPages, preloadAdminPage } from "./routes"
+import { AdminPages, matchAdminRoute, preloadAdminPage } from "./routes"
 import { ConfirmProvider } from "./components/confirm"
 import { NoAccess } from "./components/no-access"
 import { NotificationBell } from "./components/notification-bell"
@@ -214,7 +214,8 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   const hostSettings =
     (host.settingsTabs?.length ?? 0) > 0 &&
     (pathname === "/settings" || pathname === "/")
-  const area = areaOf(pathname, access)
+  // A page that does not exist says so, whatever the caller may open.
+  const area = matchAdminRoute(pathname) ? areaOf(pathname, access) : null
   if ((!hasAnyArea(access) && !hostSettings) || area?.allowed === false)
     return <NoAccess area={area?.name} />
   // A switch remounts the merchant's pages: nothing of the previous
