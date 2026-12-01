@@ -96,7 +96,8 @@ const (
 	// under the name its earlier transfers carry.
 	OpInvoice Operation = "order"
 
-	OpCreditExpire Operation = "credit_expire"
+	OpCreditExpire     Operation = "credit_expire"
+	OpCreditAdjustment           = books.OpCreditAdjustment
 
 	OpArrearsAccrual Operation = "arrears_accrual" // MoneyService.AccrueOwed
 	OpUsagePosting   Operation = "usage_posting"   // one posting of a customer's usage in a period

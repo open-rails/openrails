@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/owed"
-	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -427,11 +426,11 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 // (owed.SyncUsageReversals), before current's own general-ledger posting
 // (books.PostReversal), which finds a usage invoice payment's reversal booked.
 func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
-	if err := purchasedcredits.New(s.db, s.clock).ApplyReversal(ctx, paymentID, current); err != nil {
-		return err
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
 		return err
 	}
 	return owed.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())

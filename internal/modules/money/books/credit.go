@@ -43,9 +43,9 @@ import (
 // OpCreditIssue is the operation a paid lot's price is deferred at.
 const OpCreditIssue Operation = "credit_issue"
 
-// OpCreditRefund is the operation a reversal of a lot's payment posts at, in
-// both books.
-const OpCreditRefund Operation = "purchased_credit_refund"
+// OpCreditAdjustment records the ordinary removal of live units and
+// the corresponding release of deferred value.
+const OpCreditAdjustment Operation = "credit_adjustment"
 
 // CreditLot is a credit lot as the general ledger books it.
 type CreditLot struct {
@@ -336,121 +336,23 @@ func (b *Books) RepayFromCredit(ctx context.Context, l CreditLot, units int64, c
 	return b.postLot(ctx, l, Ref{Type: PromotionalCredit}, Ref{Type: UsageRevenue}, units-accrued, l.Unit, PromotionalCreditApplied, unaccrued, at)
 }
 
-// CreditReversal is a refund or chargeback of a booked lot's payment, l
-// being the lot after the units book took its units.
-type CreditReversal struct {
-	// Reversal is the negative payment.
-	Reversal   uuid.UUID
-	Chargeback bool
-	// Cash is what the reversal returned of the lot's price, from CashAccount.
-	Cash        int64
-	CashAccount Ref
-	// At is when the reversal settled, Now when it is booked.
-	At, Now time.Time
-	// Zone is the merchant's accounting zone, for the schedules the lot's
-	// spends funded.
-	Zone *time.Location
-}
+const unbookedCreditFindingType = "books.credit.unbooked"
 
-// The labels of a reversal's legs, by what of the lot's money they return.
-const (
-	reversedDeferred   = "money_deferred"
-	reversedExcess     = "money_deferred_excess"
-	reversedRecognized = "money_recognized"
-	// reversedRecognizedDeferred is a recovery's part of what a schedule's
-	// reduction took from deferred revenue.
-	reversedRecognizedDeferred = "money_recognized_deferred"
-)
-
-// ReverseCredit returns the credit line's cash. It reduces the lot's
-// deferred revenue to the value of its remaining units. Any other returned
-// cash reduces what the lot's redeemed units funded.
-func (b *Books) ReverseCredit(ctx context.Context, l CreditLot, r CreditReversal) error {
-	if !l.Booked() || r.Cash <= 0 {
-		return nil
-	}
-	coord := func(label string) Coord {
-		return Coord{Operation: OpCreditRefund, Source: label, SourceID: r.Reversal.String()}
-	}
-	deferred := max(l.Deferred()-l.Worth(l.Remaining), 0)
-	paid := min(deferred, r.Cash)
-	contra, deferredType, recognizedType := Refunds, RefundDeferred, RefundRecognized
-	if r.Chargeback {
-		contra, deferredType, recognizedType = Chargebacks, ChargebackDeferred, ChargebackRecognized
-	}
-	c := l.PaidCurrency
-	recognized := r.Cash - paid
-	shares, err := b.lotTakes(ctx, l, recognized)
+// unbookedCreditReversal records, once per lot, that a reversal moved a lot's units
+// while the general ledger never booked the lot (its payment's cash did not
+// apply: books.credit.unapplied).
+func (b *Books) unbookedCreditReversal(ctx context.Context, g gen.BillingCreditGrant, paymentID, reversalID uuid.UUID) error {
+	raw, err := json.Marshal(map[string]any{"credit_grant_id": g.ID, "payment_id": paymentID, "reversal_id": reversalID, "unit": g.Unit, "paid_currency": g.PaidCurrency})
 	if err != nil {
 		return err
 	}
-	for _, sh := range shares {
-		recognized -= sh.amount
-	}
-	for _, leg := range []struct {
-		debit, credit Ref
-		amount        int64
-		typ           TransferType
-		label         string
-	}{
-		{l.deferredRef(), r.CashAccount, paid, deferredType, reversedDeferred},
-		{l.deferredRef(), Ref{Type: contra}, deferred - paid, deferredType, reversedExcess},
-		{Ref{Type: contra}, r.CashAccount, recognized, recognizedType, reversedRecognized},
-	} {
-		if err := b.postLot(ctx, l, leg.debit, leg.credit, leg.amount, c, leg.typ, coord(leg.label), r.At); err != nil {
-			return err
-		}
-	}
-	legs := scheduleLegs{lot: l, cash: r.CashAccount, contra: contra, deferredType: deferredType, recognizedType: recognizedType,
-		coord: coord(reversedRecognized), at: r.At, now: r.Now, loc: r.Zone}
-	for _, sh := range shares {
-		if err := b.changeSchedule(ctx, sh, true, legs); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// CreditRecovery recovers the money a chargeback took from the credit
-// line, leaving the units it removed off the balance.
-type CreditRecovery struct {
-	Recovery, Origin uuid.UUID
-	Cash, Deferred   int64
-	CashAccount      Ref
-	At, Now          time.Time
-	Zone             *time.Location
-}
-
-// RecoverCredit restores what the chargeback took from funded schedules and
-// contra revenue. Money formerly deferred on the credit lot stays unapplied.
-func (b *Books) RecoverCredit(ctx context.Context, l CreditLot, r CreditRecovery) error {
-	if r.Cash <= 0 {
-		return nil
-	}
-	coord := func(label string) Coord {
-		return Coord{Operation: OpCreditRefund, Source: label + "_restore:" + r.Origin.String(), SourceID: r.Recovery.String()}
-	}
-	recognized := r.Cash - r.Deferred
-	shares, err := b.lotRestores(ctx, l, r.Origin, recognized)
+	action := "The general ledger never booked this credit lot: its reversals withdraw its units, and their money is booked against the payment. Book the lot's price (see books.credit.unapplied) to settle its deferred revenue."
+	_, err = findings.Raise(ctx, b.q, findings.Observation{
+		MerchantID: g.MerchantID, FindingType: unbookedCreditFindingType, SubjectKey: "credit_grant:" + g.ID.String(),
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+	})
 	if err != nil {
-		return err
-	}
-	for _, sh := range shares {
-		recognized -= sh.amount
-	}
-	contra := Ref{Type: Chargebacks}
-	if err := b.postLot(ctx, l, r.CashAccount, Ref{Type: UnappliedCash}, r.Deferred, l.PaidCurrency, DisputeWon, coord(reversedDeferred), r.At); err != nil {
-		return err
-	}
-	if err := b.postLot(ctx, l, r.CashAccount, contra, recognized, l.PaidCurrency, DisputeWon, coord(reversedRecognized), r.At); err != nil {
-		return err
-	}
-	legs := scheduleLegs{lot: l, cash: r.CashAccount, contra: Chargebacks, coord: coord(reversedRecognized),
-		deferredSource: coord(reversedRecognizedDeferred).Source, at: r.At, now: r.Now, loc: r.Zone}
-	for _, sh := range shares {
-		if err := b.changeSchedule(ctx, sh, false, legs); err != nil {
-			return err
-		}
+		return fmt.Errorf("raise %s: %w", unbookedCreditFindingType, err)
 	}
 	return nil
 }

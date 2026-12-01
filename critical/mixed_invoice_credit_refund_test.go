@@ -203,38 +203,20 @@ func mixedRefusedRefund(t *testing.T) {
 	read, err := a.alpha.GetPayment(t.Context(), payment)
 	require.NoError(t, err)
 	require.Zero(t, read.AmountRefunded)
-	// The refund took the lot off the balance when it was asked for, and gave
-	// it back when the provider refused it; its money never left deferral.
+	// The pending refund never moved units or deferred cash.
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	lot := paymentLot(t, a.alpha, m.customer, payment)
-	grant, err := a.alpha.GetCreditGrant(t.Context(), lot)
-	require.NoError(t, err)
+	grant := lotMatchesLedger(t, a.world, lot)
 	require.EqualValues(t, 25_000_000, grant.RemainingAmount)
-	require.Zero(t, grant.RefundedAmount, "the refund is net of its restore")
-	var withdrawn, restored int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(amount) FILTER (WHERE transfer_type = 'credit_refund'), 0), COALESCE(sum(amount) FILTER (WHERE transfer_type = 'credit_refund_restore'), 0) FROM "+
-		pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" WHERE merchant_id = $1 AND credit_grant_id = $2 AND book = 'units'", a.alpha.MerchantID().UUID(), lot.UUID()).Scan(&withdrawn, &restored))
-	require.EqualValues(t, 25_000_000, withdrawn)
-	require.EqualValues(t, 25_000_000, restored)
+	require.Zero(t, grant.RefundedAmount)
 	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
-	transactions, err := a.alpha.ListBalanceTransactions(t.Context(), m.customer, billing.BalanceTransactionListParams{Currency: "USD"})
-	require.NoError(t, err)
-	amounts := map[billing.BalanceTransactionType][]int64{}
-	for _, entry := range transactions.Items {
-		if entry.CreditGrantID != nil && *entry.CreditGrantID == lot {
-			amounts[entry.Type] = append(amounts[entry.Type], entry.Amount)
-		}
-	}
-	require.Equal(t, []int64{-25_000_000}, amounts[billing.BalanceTransactionRefundFailed])
-	require.Equal(t, []int64{25_000_000}, amounts[billing.BalanceTransactionRefundReversed])
+	require.EqualValues(t, 10_000_000, glBalance(t, a.world, "deferred_revenue_credit"))
+	require.Empty(t, balanceFacts(t, a.world, m.customer, "balance.depleted"))
 
-	// The refund temporarily depleted the balance. The restore recovered it,
-	// so a later deduction can send another depletion event.
-	require.Len(t, balanceFacts(t, a.world, m.customer, "balance.depleted"), 1)
 	meterForCapture(t, a.world)
 	a.clock.Advance(time.Second)
 	spend(t, a.alpha, m.customer, "refused-refund-later-spend", 25_000_000)
-	require.Len(t, balanceFacts(t, a.world, m.customer, "balance.depleted"), 2)
+	require.Len(t, balanceFacts(t, a.world, m.customer, "balance.depleted"), 1)
 }
 
 func mixedRefundRefusedAcrossLapse(t *testing.T) {
@@ -261,7 +243,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 15_000_000, 0, 15_000_000)
+	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -283,14 +265,6 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	require.EqualValues(t, 25_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RefundedAmount)
 	require.Equal(t, billing.CreditGrantExpired, grant.State)
-	var expired, restored int
-	var restoredAmount int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE lt.transfer_type = 'credit_expire'), count(*) FILTER (WHERE lt.transfer_type = 'credit_refund_restore' AND ca.account_type = 'units_expired'), COALESCE(sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund_restore' AND ca.account_type = 'units_expired'), 0) FROM "+
-		pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" lt JOIN "+pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()+" ca ON ca.id = lt.credit_account_id AND ca.merchant_id = lt.merchant_id WHERE lt.merchant_id = $1 AND lt.credit_grant_id = $2 AND lt.book = 'units'",
-		a.alpha.MerchantID().UUID(), lot.UUID()).Scan(&expired, &restored, &restoredAmount))
-	require.Equal(t, 1, expired)
-	require.Equal(t, 1, restored)
-	require.EqualValues(t, 10_000_000, restoredAmount)
 	deferred, released := lotMoney(t, a.world, lot)
 	require.Equal(t, deferred, released)
 	var breakage int64
@@ -327,12 +301,12 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	stillReserved, err := a.alpha.GetCreditGrant(t.Context(), lot)
 	require.NoError(t, err)
-	require.Zero(t, stillReserved.RemainingAmount)
+	require.EqualValues(t, 25_000_000, stillReserved.RemainingAmount)
 	require.Zero(t, stillReserved.ExpiredAmount)
 	gate.unblock()
 	select {
@@ -372,7 +346,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.lostRefundResponse = true
 	p.mu.Unlock()
 	_, _ = a.alpha.RefundPayment(t.Context(), "excess-first", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Part back"})
-	balance(t, a.alpha, m.customer, 5, 0, 5)
+	balance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
 		func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
@@ -394,7 +368,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	balance(t, a.alpha, m.customer, 7, 0, 7)
 	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -422,20 +396,14 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
-	var excess int
-	var amount int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(sum(lt.amount), 0) FROM "+booksTable(a.world, "ledger_transfers")+
-		" lt JOIN "+booksTable(a.world, "ledger_accounts")+" da ON da.id=lt.debit_account_id AND da.merchant_id=lt.merchant_id JOIN "+booksTable(a.world, "ledger_accounts")+
-		" ca ON ca.id=lt.credit_account_id AND ca.merchant_id=lt.merchant_id WHERE lt.merchant_id=$1 AND lt.credit_grant_id=$2 AND lt.book='units' AND lt.source='credit_excess' AND da.account_type='units_refunded' AND ca.account_type='units_expired'",
-		a.alpha.MerchantID().UUID(), lot.UUID()).Scan(&excess, &amount))
-	require.Equal(t, 1, excess)
-	require.EqualValues(t, 1, amount)
+	grant = lotMatchesLedger(t, a.world, lot)
+	require.EqualValues(t, 7, grant.ExpiredAmount)
+	require.Zero(t, grant.RefundedAmount)
 	deferred, released := lotMoney(t, a.world, lot)
 	require.Equal(t, deferred, released)
-	// The retired unit breaks $1.428572; the refunds take that part from recognized revenue.
-	require.ElementsMatch(t, []int64{5_714_285, 2_857_143}, lotLegs(t, a.world, lot, "refund_deferred"))
-	require.ElementsMatch(t, []int64{285_715, 1_142_857}, lotLegs(t, a.world, lot, "refund_recognized"))
-	require.Equal(t, []int64{1_428_572}, lotLegs(t, a.world, lot, "credit_breakage"))
+	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
+	require.ElementsMatch(t, []int64{6_000_000, 4_000_000}, lotLegs(t, a.world, lot, "refund_recognized"))
+	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "credit_breakage"))
 	require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 }
 
@@ -459,7 +427,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	p.lostRefundResponse = true
 	p.mu.Unlock()
 	_, _ = a.alpha.RefundPayment(t.Context(), "arrears-excess-first", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Part back"})
-	balance(t, a.alpha, m.customer, 5, 0, 5)
+	balance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
 		func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
@@ -481,12 +449,12 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	balance(t, a.alpha, m.customer, 7, 0, 7)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	stillReserved, err := a.alpha.GetCreditGrant(t.Context(), lot)
 	require.NoError(t, err)
-	require.Zero(t, stillReserved.RemainingAmount)
+	require.EqualValues(t, 7, stillReserved.RemainingAmount)
 	require.Zero(t, stillReserved.ExpiredAmount)
 	gate.unblock()
 	select {
@@ -497,12 +465,12 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	read, err := a.alpha.GetPayment(t.Context(), payment)
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, read.AmountRefunded)
-	balance(t, a.alpha, m.customer, 1, 0, 1)
+	balance(t, a.alpha, m.customer, 3, 0, 3)
 	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	grant, err = a.alpha.GetCreditGrant(t.Context(), lot)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, grant.ExpiredAmount)
+	require.EqualValues(t, 3, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 }
@@ -565,19 +533,18 @@ func mixedReversals(t *testing.T) {
 		read, err = a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 2, "the won dispute is recorded")
-		// The recovered $100 restores what the chargeback took from the lot.
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		// The recovery brings back the cash, with the original lot exhausted.
+		balance(t, a.alpha, m.customer, 0, 0, 0)
 		lot := paymentLot(t, a.alpha, m.customer, payment)
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "chargeback_deferred"))
-		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"), "its money returns to deferral")
+		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"), "the credit line’s recovered cash is recorded")
 		deferred, released := lotMoney(t, a.world, lot)
-		require.EqualValues(t, 10_000_000, deferred-released)
+		require.Zero(t, deferred-released)
 	})
 }
 
-// A $10 chargeback takes the credit line; a $90 refund then finds none to take
-// and refunds the toolkit. Its share was decided when it settled: the credit
-// the won dispute restores stays with the customer.
+// A $10 chargeback takes the credit line and a $90 refund returns the
+// toolkit's cash. The dispute win does not reissue the credits.
 func mixedDisputeAroundRefund(t *testing.T) {
 	m := newMixedSale(t)
 	a := m.a
@@ -599,15 +566,16 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	read, err := a.alpha.GetPayment(t.Context(), payment)
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 3, "the chargeback, the refund and the won dispute are recorded")
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	balance(t, a.alpha, m.customer, 0, 0, 0)
 	var withdrawals int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE merchant_id = $1 AND operation = 'purchased_credit_refund' AND source_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID().String()).Scan(&withdrawals))
+		" WHERE merchant_id = $1 AND book = 'units' AND operation = 'credit_adjustment' AND source_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID().String()).Scan(&withdrawals))
 	require.Zero(t, withdrawals, "the refund took none of the restored credit")
 	lot := paymentLot(t, a.alpha, m.customer, payment)
 	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "chargeback_deferred"))
 	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"))
 	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
 	deferred, released := lotMoney(t, a.world, lot)
-	require.EqualValues(t, 10_000_000, deferred-released, "the restored credit's money is deferred again")
+	require.Zero(t, deferred-released)
+	require.EqualValues(t, 10_000_000, unappliedCash(t, a.world, "USD"))
 }

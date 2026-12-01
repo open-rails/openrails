@@ -133,15 +133,15 @@ func lotViewEqualsLedger(t *testing.T) {
 	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
 	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
-	// Restore: the won dispute puts the pack back.
+	// Recovery leaves the adjusted lot and the other available credit as they stood.
 	dispute["status"] = "won"
 	m.notice(t, "evt_lot_counters_dispute_won", "charge.dispute.closed", dispute)
 	lot = lotMatchesLedger(t, w, pack.ID)
-	require.Zero(t, lot.RefundedAmount)
-	require.EqualValues(t, 25_000_000, lot.RemainingAmount)
-	require.Equal(t, billing.CreditGrantActive, lot.State)
+	require.EqualValues(t, 25_000_000, lot.RefundedAmount)
+	require.Zero(t, lot.RemainingAmount)
+	require.Equal(t, billing.CreditGrantRefunded, lot.State)
 	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID, topUp[0].ID} {
 		lotMatchesLedger(t, w, id)
@@ -155,7 +155,7 @@ func lotViewEqualsLedger(t *testing.T) {
 	table := pgx.Identifier{w.schema, "credit_grants"}.Sanitize()
 	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_credit_grant_facts")
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET units_debited = units_debited + 1 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), pack.ID.UUID())
+	_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET units_credited = units_credited + 1 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), pack.ID.UUID())
 	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_credit_grant_facts")
 	require.NoError(t, err)
@@ -353,8 +353,8 @@ func expiredLotReversalView(t *testing.T) {
 	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
 	_, reversal := s.chargeback(t, payment, "dp_expired_pack", 2500)
 	read = lotMatchesLedger(t, w, lot)
-	require.EqualValues(t, 27_500_000, read.ExpiredAmount)
-	require.EqualValues(t, 27_500_000, read.RefundedAmount)
+	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
+	require.Zero(t, read.RefundedAmount)
 	s.recover(t, payment, reversal, 25_000_000, "dp_expired_pack_recovered")
 	read = lotMatchesLedger(t, w, lot)
 	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
