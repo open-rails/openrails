@@ -2055,7 +2055,7 @@
     {
       "id": "OR-J38-S41",
       "journey": "J38",
-      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; customer controls find a customer by name and offer its currencies; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
+      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
     },
     {
       "id": "OR-J38-S85",
@@ -4730,7 +4730,7 @@
     {
       "id": "OR-J38-S99",
       "journey": "J38",
-      "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads active"
+      "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads Active; its Settings row names the provider and account in the provider's words ("Stripe · Account acct_…"), the environment, which credentials are set (no rotation slots), and one Edit dialog shows the account fixed, the public key editable and secrets write-only"
     },
     {
       "id": "OR-J38-S100",

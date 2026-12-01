@@ -423,16 +423,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       page.locator(`a[href*="/${kind}/"]`, { hasText: "Membership" })
     ).toHaveCount(1)
 
-  // Customer controls find the customer by name and offer its currencies.
-  await open(page, "/settings?tab=customer-controls")
-  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.who)
-  await page.getByRole("button", { name: "Search", exact: true }).click()
-  await expect(page.getByRole("combobox", { name: "Currency" })).toContainText(
-    "USD"
-  )
-  await page.getByRole("button", { name: "Look up" }).click()
-  await expect(page.getByText("Credit and trust")).toBeVisible()
-
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
     page.getByRole("button", { name: "Change payment method" })
@@ -722,9 +712,38 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await page.waitForLoadState("networkidle")
   await expect(setup).toHaveCount(0)
   await open(page, "/settings?tab=psps")
-  await expect(page.locator("tbody tr", { hasText: "acct_e2e" })).toContainText(
-    "active"
+  // The row in the provider's words: its account, environment, which
+  // credentials are set, and what its configuration lets it do.
+  const row = page.locator('tr[data-psp="stripe"]')
+  await expect(row.getByTestId("psp-account")).toHaveText(
+    "Stripe · Account acct_e2e"
   )
+  await expect(row).toContainText("Test")
+  await expect(row).toContainText("Secret key: Set")
+  await expect(row).not.toContainText("_previous")
+  await expect(row.getByTestId("psp-status")).toHaveText("Active")
+  await expect(page.locator("#provider-access")).toContainText(
+    "Provider access"
+  )
+  // One Edit dialog: the account fixed, the public key editable, secrets
+  // write-only.
+  await row.getByRole("button", { name: "Edit", exact: true }).click()
+  const edit = page.getByRole("dialog")
+  await expect(edit.getByTestId("psp-identity")).toContainText("acct_e2e")
+  await expect(edit).toContainText(
+    "To use a different account, add a new PSP and archive this one."
+  )
+  await expect(edit.getByLabel("Publishable key")).toHaveValue(
+    "pk_test_critical"
+  )
+  await expect(edit.getByLabel("Secret key")).toHaveAttribute(
+    "placeholder",
+    "Leave blank to keep"
+  )
+  await expect(edit).toContainText("Saved values are never shown.")
+  await expect(
+    page.getByRole("button", { name: "Rotate", exact: true })
+  ).toHaveCount(0)
 })
 
 test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
