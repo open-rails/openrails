@@ -94,8 +94,8 @@ type ListPSPBoundProviderRefsParams struct {
 
 type ListPSPBoundProviderRefsRow struct {
 	Ref                   string
-	Amount                int64
-	Currency              string
+	Amount                *int64
+	Currency              *string
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 }

@@ -1,3 +1,4 @@
+import { priceAmountLabel } from "#orck/admin/pages/catalog/price-format"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { FACT_TILES } from "#orck/admin/lib/tile-grids"
 import { useAdminServices } from "#orck/admin/context"
@@ -12,10 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fact } from "#orck/admin/components/fact-card"
 import { MissingRecord } from "#orck/admin/components/missing-record"
 import { FormFieldErrors } from "#orck/admin/components/form-field-errors"
-import {
-  StatusBadge,
-  statusLabel,
-} from "#orck/admin/components/status-badge"
+import { StatusBadge, statusLabel } from "#orck/admin/components/status-badge"
 import { TypedConfirmDialog } from "#orck/admin/components/typed-confirm-dialog"
 import { Badge } from "#orck/admin/components/ui/badge"
 import { Button } from "#orck/admin/components/ui/button"
@@ -65,7 +63,6 @@ import {
   formatNativeAmount,
   railLabel,
 } from "#orck/admin/lib/format"
-
 
 import { ChangeSubscriptionDialog } from "#orck/admin/pages/subscriptions/change-subscription-dialog"
 import { dunningSummary } from "#orck/admin/pages/subscriptions/dunning"
@@ -242,9 +239,7 @@ export function SubscriptionDetailPage() {
           {sub.started_at ? formatDay(sub.started_at) : adminText("Unknown")}
         </Fact>
         <Fact
-          label={adminText(
-            sub.state === "ended" ? "Ended" : "Current period"
-          )}
+          label={adminText(sub.state === "ended" ? "Ended" : "Current period")}
         >
           {sub.state === "ended" ? (
             sub.ended_at ? (
@@ -718,10 +713,7 @@ function ScheduledChangeBadge({ change }: { change: ScheduledChange }) {
   return (
     <Badge className="bg-held-surface text-held">
       {change.source === "migration" ? "migrates" : "changes"}
-      <AdminMessage id={" to"} />{" "}
-      {toPrice
-        ? formatNativeAmount(toPrice.unit_amount, toPrice.currency)
-        : "…"}{" "}
+      <AdminMessage id={" to"} /> {toPrice ? priceAmountLabel(toPrice) : "…"}{" "}
       <AdminMessage id={"at the first renewal from "} />
       {formatDate(change.effective_at)}
     </Badge>

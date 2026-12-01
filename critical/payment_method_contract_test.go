@@ -184,7 +184,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		product, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
-		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 30_000_000, Currency: "USD"})
+		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})

@@ -246,15 +246,15 @@ products:
     display_name: Gold
     entitlements: [member:gold]
     prices:
-      monthly: {amount: 20 USD, billing_interval: 1 month}
-      launch: {amount: 15 USD, billing_interval: 1 month, archived: true}
+      monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 1 month}}
+      launch: {kind: fixed, archived: true, fixed: {amount: 15 USD, billing_interval: 1 month}}
     provider_prices:
       ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
   bronze:
     display_name: Bronze
     entitlements: [member:bronze]
     prices:
-      monthly: {amount: 5 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
 `))
 		require.NoError(t, err)
 		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})

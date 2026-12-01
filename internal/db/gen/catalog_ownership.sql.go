@@ -112,15 +112,17 @@ func (q *Queries) ListCatalogFieldOwners(ctx context.Context, merchantID uuid.UU
 }
 
 const listCatalogMeterRevisions = `-- name: ListCatalogMeterRevisions :many
-SELECT key, revision
-FROM billing.catalog_meters
-WHERE merchant_id = $1::uuid
-ORDER BY key
+SELECT m.key, m.revision,
+  EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key) AS referenced_by_price
+FROM billing.catalog_meters m
+WHERE m.merchant_id = $1::uuid
+ORDER BY m.key
 `
 
 type ListCatalogMeterRevisionsRow struct {
-	Key      string
-	Revision int64
+	Key               string
+	Revision          int64
+	ReferencedByPrice bool
 }
 
 func (q *Queries) ListCatalogMeterRevisions(ctx context.Context, merchantID uuid.UUID) ([]ListCatalogMeterRevisionsRow, error) {
@@ -132,7 +134,7 @@ func (q *Queries) ListCatalogMeterRevisions(ctx context.Context, merchantID uuid
 	var items []ListCatalogMeterRevisionsRow
 	for rows.Next() {
 		var i ListCatalogMeterRevisionsRow
-		if err := rows.Scan(&i.Key, &i.Revision); err != nil {
+		if err := rows.Scan(&i.Key, &i.Revision, &i.ReferencedByPrice); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -144,7 +146,7 @@ func (q *Queries) ListCatalogMeterRevisions(ctx context.Context, merchantID uuid
 }
 
 const listCatalogStatePrices = `-- name: ListCatalogStatePrices :many
-SELECT p.id, p.product_id, p.key, p.revision AS version, p.public_id, p.amount, p.currency, p.access_duration_hours, p.billing_interval_hours,
+SELECT p.id, p.product_id, p.key, p.revision AS version, p.public_id, p.kind, p.meter_key, p.metered_terms, p.amount, p.currency, p.access_duration_hours, p.billing_interval_hours,
        p.trial_unit_amount, p.trial_duration_hours, p.customer_amount, p.quantity, p.archived, p.provider_owned, p.sell_via, p.billing_interval_months, p.provider_access_default, p.provider_snapshot,
        COALESCE((
            SELECT jsonb_object_agg(COALESCE(psp.key, psp.id::text), binding.configuration || jsonb_strip_nulls(jsonb_build_object(
@@ -168,8 +170,11 @@ type ListCatalogStatePricesRow struct {
 	Key                   string
 	Version               int64
 	PublicID              string
-	Amount                int64
-	Currency              string
+	Kind                  string
+	MeterKey              *string
+	MeteredTerms          []byte
+	Amount                *int64
+	Currency              *string
 	AccessDurationHours   *int32
 	BillingIntervalHours  *int32
 	TrialUnitAmount       *int64
@@ -202,6 +207,9 @@ func (q *Queries) ListCatalogStatePrices(ctx context.Context, merchantID uuid.UU
 			&i.Key,
 			&i.Version,
 			&i.PublicID,
+			&i.Kind,
+			&i.MeterKey,
+			&i.MeteredTerms,
 			&i.Amount,
 			&i.Currency,
 			&i.AccessDurationHours,
@@ -336,7 +344,7 @@ type StepMeterRevisionsParams struct {
 	Keys       []string
 }
 
-// A meter's rate card is part of the meter.
+// Meter revisions track only changes in its definition.
 func (q *Queries) StepMeterRevisions(ctx context.Context, arg StepMeterRevisionsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, stepMeterRevisions, arg.MerchantID, arg.Keys)
 	if err != nil {

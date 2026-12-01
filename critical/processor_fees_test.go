@@ -83,7 +83,7 @@ func TestProcessorFees(t *testing.T) {
 		// + 30p is 76p), and the euro books take none. A read Stripe fails
 		// waits, and the pass and the charge stand.
 		m.p.core.SetSettlement("gbp", 0.8)
-		price := mrrPlan(t, m.a.alpha, "fees-eur", billing.CreatePriceParams{UnitAmount: 20_000_000, Currency: "EUR", BillingIntervalMonths: ptr(1)})
+		price := mrrPlan(t, m.a.alpha, "fees-eur", billing.CreatePriceParams{Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(1)}})
 		buyMRRPlan(t, m.a, m.p, price, 20_000_000, "fees-eur")
 		m.p.core.Intercept(func(r *http.Request) bool {
 			return r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "balance_transaction")

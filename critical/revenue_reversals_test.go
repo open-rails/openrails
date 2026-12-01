@@ -540,7 +540,7 @@ func TestRevenueReversals(t *testing.T) {
 			gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 			item, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"item:owned"}})
 			require.NoError(t, err)
-			itemPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", UnitAmount: 30_000_000, Currency: "USD"})
+			itemPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 			require.NoError(t, err)
 			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.InvoiceLineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
 			input := billing.CreateMyInvoiceParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
@@ -730,12 +730,12 @@ func TestRevenueReversals(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		item, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable})
 		require.NoError(t, err)
-		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", UnitAmount: 90_000_000, Currency: "USD"})
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 		require.NoError(t, err)
 		pack, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
 			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
-		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", UnitAmount: 10_000_000, Currency: "USD"})
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		itemPrice, packPrice := priceUUID(t, a.world, item.ID.UUID()), priceUUID(t, a.world, pack.ID.UUID())
 		customer := uuid.MustParse(a.alice.ID)

@@ -5,7 +5,6 @@ import type {
   DunningPlan,
   AdminAccess,
   AlertWebhook,
-  Allowance,
   Application,
   CatalogApplicationReceipt,
   Connection,
@@ -39,7 +38,6 @@ import type {
   PriceKeyMovement,
   Product,
   PublicConfig,
-  RatePrice,
   Renewal,
   RefundPaymentParams,
   SharedCard,
@@ -217,17 +215,8 @@ export interface UsageMeterRequest {
   aggregation: "sum" | "count"
   unit?: string
   group_by: Record<string, string>
-  // Omitted keeps the meter's rate card; null removes it.
-  rate_card?: DefaultUsageRateCardRequest | null
   // The meter's revision this edit read; 0 for a new meter.
   expected_revision?: number
-}
-
-export interface DefaultUsageRateCardRequest {
-  product_id: string
-  filter: Record<string, string[]>
-  price: RatePrice
-  allowance?: Allowance
 }
 
 export type { CatalogApplicationReceipt } from "#orck/client/generated/wire"
@@ -525,22 +514,6 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
-  // putUsageMeterRateCard sets a meter's rate card, or removes it with null.
-  // The rate card is a field of the meter, so the meter is restated with it.
-  const putUsageMeterRateCard = (
-    meter: Meter,
-    rateCard: DefaultUsageRateCardRequest | null
-  ) =>
-    putUsageMeter(meter.key, {
-      event_type: meter.event_type,
-      value_property: meter.value_property,
-      aggregation: meter.aggregation as UsageMeterRequest["aggregation"],
-      unit: meter.unit,
-      group_by: meter.group_by ?? {},
-      rate_card: rateCard,
-      expected_revision: meter.revision,
-    })
-
   const listPrices = (
     limit: number,
     cursor?: string,
@@ -712,7 +685,11 @@ export function createEndpoints(client: AdminClient) {
   ) =>
     api<FindingResolution>(`/merchant/findings/${id}/resolve`, {
       method: "POST",
-      body: { outcome, notes, ...(subjectKey ? { subject_key: subjectKey } : {}) },
+      body: {
+        outcome,
+        notes,
+        ...(subjectKey ? { subject_key: subjectKey } : {}),
+      },
     })
 
   // listDestructiveHolds reads the holds the destructive-action limit opened.
@@ -914,7 +891,6 @@ export function createEndpoints(client: AdminClient) {
     listUsageMeters,
     getUsageMeter,
     putUsageMeter,
-    putUsageMeterRateCard,
     listPrices,
     createPrice,
     getPrice,

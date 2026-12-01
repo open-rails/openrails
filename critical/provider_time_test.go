@@ -355,7 +355,7 @@ func TestProviderTime(t *testing.T) {
 
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", UnitAmount: 6_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
 		require.NoError(t, err)
 		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)

@@ -1319,10 +1319,8 @@ func (q *Queries) ListOpenGeneralLedgerAccounts(ctx context.Context, merchantID 
 }
 
 const listSellableCurrencies = `-- name: ListSellableCurrencies :many
-SELECT currency::text AS currency FROM billing.prices WHERE merchant_id = $1::uuid
-UNION
-SELECT (price->>'currency')::text FROM billing.catalog_rate_cards
-WHERE merchant_id = $1::uuid AND price->>'currency' IS NOT NULL
+SELECT DISTINCT COALESCE(currency, '')::text AS currency FROM billing.prices
+WHERE merchant_id = $1::uuid AND currency IS NOT NULL
 `
 
 // ListSellableCurrencies: every currency the merchant's catalog prices in.

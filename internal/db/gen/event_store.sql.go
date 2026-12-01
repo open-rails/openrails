@@ -12,6 +12,40 @@ import (
 	"github.com/google/uuid"
 )
 
+const archiveDormantMeteredPrices = `-- name: ArchiveDormantMeteredPrices :many
+
+UPDATE billing.prices SET archived = true, updated_at = now()
+WHERE merchant_id = $1::uuid AND kind = 'metered' AND NOT archived AND deleted_at IS NULL
+RETURNING product_id, key
+`
+
+type ArchiveDormantMeteredPricesRow struct {
+	ProductID uuid.UUID
+	Key       string
+}
+
+// Without an event store, applying a document that declares no usage removes
+// the merchant's dormant usage catalog, dependents first.
+func (q *Queries) ArchiveDormantMeteredPrices(ctx context.Context, merchantID uuid.UUID) ([]ArchiveDormantMeteredPricesRow, error) {
+	rows, err := q.db.Query(ctx, archiveDormantMeteredPrices, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ArchiveDormantMeteredPricesRow
+	for rows.Next() {
+		var i ArchiveDormantMeteredPricesRow
+		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const attachEventStore = `-- name: AttachEventStore :one
 
 WITH recorded AS (
@@ -89,7 +123,8 @@ func (q *Queries) DeleteDormantLimits(ctx context.Context, merchantID uuid.UUID)
 }
 
 const deleteDormantMeters = `-- name: DeleteDormantMeters :exec
-DELETE FROM billing.catalog_meters WHERE merchant_id = $1::uuid
+DELETE FROM billing.catalog_meters m WHERE m.merchant_id = $1::uuid
+  AND NOT EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key)
 `
 
 func (q *Queries) DeleteDormantMeters(ctx context.Context, merchantID uuid.UUID) error {
@@ -106,22 +141,13 @@ func (q *Queries) DeleteDormantProductLimits(ctx context.Context, merchantID uui
 	return err
 }
 
-const deleteDormantRateCards = `-- name: DeleteDormantRateCards :exec
-
-DELETE FROM billing.catalog_rate_cards WHERE merchant_id = $1::uuid
-`
-
-// Without an event store, applying a document that declares no usage removes
-// the merchant's dormant usage catalog, dependents first.
-func (q *Queries) DeleteDormantRateCards(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantRateCards, merchantID)
-	return err
-}
-
 const deleteDormantUsageOwners = `-- name: DeleteDormantUsageOwners :exec
-DELETE FROM billing.catalog_field_owners
-WHERE merchant_id = $1::uuid
-  AND (object IN ('meter', 'limit') OR (object = 'product' AND field IN ('rate_cards', 'limits')))
+DELETE FROM billing.catalog_field_owners owner
+WHERE owner.merchant_id = $1::uuid
+  AND (object = 'limit' OR (object = 'product' AND field = 'limits')
+       OR (object = 'meter' AND NOT EXISTS (
+          SELECT 1 FROM billing.catalog_meters m WHERE m.merchant_id = owner.merchant_id AND m.key = owner.key
+       )))
 `
 
 func (q *Queries) DeleteDormantUsageOwners(ctx context.Context, merchantID uuid.UUID) error {
@@ -134,7 +160,7 @@ SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
     UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
-    UNION ALL SELECT merchant_id, 'rate_cards'::text FROM billing.catalog_rate_cards
+    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived
     UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
 ) o
 GROUP BY o.merchant_id, o.kind
@@ -147,7 +173,7 @@ type ListUsageCatalogObjectsRow struct {
 	Objects    int64
 }
 
-// The meters, limits, rate cards and product limits each merchant keeps,
+// The meters, limits, active metered prices and product limits each merchant keeps,
 // dormant on a deployment without an event store.
 func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatalogObjectsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageCatalogObjects)

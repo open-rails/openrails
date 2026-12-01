@@ -79,7 +79,7 @@ func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkPa
 }
 
 const listCCBillProductPrices = `-- name: ListCCBillProductPrices :many
-SELECT price.id, price.product_id, price.amount, price.currency, price.archived, price.created_at, price.updated_at, price.merchant_id, price.access_duration_hours, price.trial_unit_amount, price.trial_duration_hours, price.key, price.revision, price.customer_amount, price.billing_interval_hours, price.quantity, price.deleted_at, price.public_id, price.provider_owned, price.provider_psp_id, price.provider_snapshot, price.billing_interval_months, price.provider_access_default, price.sell_via, binding.recurring_billing_option_id, binding.flex_id
+SELECT price.id, price.product_id, price.kind, price.amount, price.currency, price.archived, price.created_at, price.updated_at, price.merchant_id, price.access_duration_hours, price.trial_unit_amount, price.trial_duration_hours, price.key, price.revision, price.customer_amount, price.billing_interval_hours, price.quantity, price.deleted_at, price.public_id, price.provider_owned, price.provider_psp_id, price.provider_snapshot, price.billing_interval_months, price.provider_access_default, price.sell_via, price.meter_key, price.metered_terms, binding.recurring_billing_option_id, binding.flex_id
 FROM billing.prices price
 JOIN billing.price_psp_bindings binding ON binding.merchant_id = price.merchant_id AND binding.price_id = price.id
 JOIN billing.psps psp ON psp.merchant_id = binding.merchant_id AND psp.id = binding.psp_id
@@ -114,6 +114,7 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 		if err := rows.Scan(
 			&i.BillingPrice.ID,
 			&i.BillingPrice.ProductID,
+			&i.BillingPrice.Kind,
 			&i.BillingPrice.Amount,
 			&i.BillingPrice.Currency,
 			&i.BillingPrice.Archived,
@@ -136,6 +137,8 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 			&i.BillingPrice.BillingIntervalMonths,
 			&i.BillingPrice.ProviderAccessDefault,
 			&i.BillingPrice.SellVia,
+			&i.BillingPrice.MeterKey,
+			&i.BillingPrice.MeteredTerms,
 			&i.RecurringBillingOptionID,
 			&i.FlexID,
 		); err != nil {

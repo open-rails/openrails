@@ -39,7 +39,14 @@ limits:
     - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
 products:
   pro: {display_name: Pro, limits: {five_hour: "1000", weekly: "1500"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  chat: {display_name: Chat, prices:
+                               input-tokens:
+                                 kind: metered
+                                 currency: USD
+                                 metered:
+                                   meter: input-tokens
+                                   pricing:
+                                     model: dynamic}
 `
 
 // unitPlan counts work units toward a daily quota that admits only whole
@@ -54,7 +61,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {quota: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // weightedPlan counts input and output tokens toward one cap: output weighs
@@ -73,7 +87,14 @@ limits:
     - {meter: output-tokens, weight: 6, per: 1000, filter: {model: [large]}}
 products:
   pro: {display_name: Pro, limits: {tokens: "100"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  chat: {display_name: Chat, prices:
+                               input-tokens:
+                                 kind: metered
+                                 currency: USD
+                                 metered:
+                                   meter: input-tokens
+                                   pricing:
+                                     model: dynamic}
 `
 
 func usageAdmission(customer billing.CustomerID, id, eventType string, dims map[string]int64, meta map[string]any) billing.AdmitParams {

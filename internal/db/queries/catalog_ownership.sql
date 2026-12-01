@@ -10,7 +10,7 @@ ORDER BY key;
 
 -- name: ListCatalogStatePrices :many
 -- Every version of every price key, with its PSP links and the key's revision.
-SELECT p.id, p.product_id, p.key, p.revision AS version, p.public_id, p.amount, p.currency, p.access_duration_hours, p.billing_interval_hours,
+SELECT p.id, p.product_id, p.key, p.revision AS version, p.public_id, p.kind, p.meter_key, p.metered_terms, p.amount, p.currency, p.access_duration_hours, p.billing_interval_hours,
        p.trial_unit_amount, p.trial_duration_hours, p.customer_amount, p.quantity, p.archived, p.provider_owned, p.sell_via, p.billing_interval_months, p.provider_access_default, p.provider_snapshot,
        COALESCE((
            SELECT jsonb_object_agg(COALESCE(psp.key, psp.id::text), binding.configuration || jsonb_strip_nulls(jsonb_build_object(
@@ -28,10 +28,11 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
 ORDER BY p.product_id, p.key, p.revision;
 
 -- name: ListCatalogMeterRevisions :many
-SELECT key, revision
-FROM billing.catalog_meters
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-ORDER BY key;
+SELECT m.key, m.revision,
+  EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key) AS referenced_by_price
+FROM billing.catalog_meters m
+WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
+ORDER BY m.key;
 
 -- name: ListCatalogFieldOwners :many
 SELECT object, key, price_key, field, manager, actor, set_at
@@ -61,7 +62,7 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND o.object = f.object AND o.key = f.key AND o.price_key = f.price_key;
 
 -- name: StepMeterRevisions :execrows
--- A meter's rate card is part of the meter.
+-- Meter revisions track only changes in its definition.
 UPDATE billing.catalog_meters
 SET revision = revision + 1, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND key = ANY(sqlc.arg(keys)::text[]);

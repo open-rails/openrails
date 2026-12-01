@@ -36,7 +36,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {quota: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // burstSession counts work units toward a twenty-second session.
@@ -50,7 +57,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {burst: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // minuteQuota counts work units toward one-minute windows on the epoch's
@@ -64,7 +78,14 @@ limits:
     reset: {kind: fixed, window_seconds: 60, anchor: subscription}
     counts: [{meter: work}]
 products:
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // lapsePlan counts work units toward a limit of each reset kind a window
@@ -96,7 +117,14 @@ limits:
     counts: [{meter: work}]
 products:
   plan: {display_name: Plan, limits: {quota: "100", weekly: "500", recent: "100", visit: "100", ever: "1000"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  metered: {display_name: Metered, prices:
+                                     work:
+                                       kind: metered
+                                       currency: USD
+                                       metered:
+                                         meter: work
+                                         pricing:
+                                           model: dynamic}
 `
 
 // sameWindowTrust caps one spend window apart by trust level.
@@ -209,8 +237,8 @@ func TestLeaseVersions(t *testing.T) {
 
 		// A price change reaches the gate with its next view; usage admitted
 		// before it and settled after is priced by the cards in force.
-		params.RateCard.Value.Price.PerUnit.UnitAmount = 300
-		_, err := w.alpha.SetMeter(t.Context(), "compute", params)
+		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		_, err := w.alpha.CreatePrice(t.Context(), params)
 		require.NoError(t, err)
 		admitted := usageInput(customer, "before-the-edit", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))

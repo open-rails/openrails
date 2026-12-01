@@ -33,7 +33,7 @@ func publicSale(t *testing.T, a *authorityWorld, key string, amount int64, hours
 	t.Helper()
 	product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Public contract " + key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{"library:read"}})
 	require.NoError(t, err)
-	price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: amount, Currency: "USD", AccessDurationHours: hours})
+	price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return product, price
 }
@@ -65,9 +65,9 @@ products:
     tier_rank: 2
     entitlements: [member:gold]
     prices:
-      monthly: {amount: 20 USD, billing_interval: 1 month}
-      weekly: {amount: 6 USD, billing_interval: 7 days, access_duration: 8 days}
-      launch: {amount: 15 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 1 month}}
+      weekly: {kind: fixed, fixed: {amount: 6 USD, billing_interval: 7 days, access_duration: 8 days}}
+      launch: {kind: fixed, fixed: {amount: 15 USD, billing_interval: 1 month}}
     provider_prices:
       ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
       ccbill-pass: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000021", amount: 5 USD, billing_interval: 2 days, one_off: true}
@@ -77,12 +77,12 @@ products:
     tier_rank: 1
     entitlements: [member:bronze]
     prices:
-      monthly: {amount: 5 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   pass:
     display_name: Day pass
     entitlements: [pass]
     prices:
-      day: {amount: 1.50 USD, access_duration: 1 day}
+      day: {kind: fixed, fixed: {amount: 1.50 USD, access_duration: 1 day}}
 `))
 		require.NoError(t, err)
 		first, err := api.ApplyCatalog(ctx, document, billing.ApplyCatalogParams{})
@@ -103,9 +103,9 @@ products:
 		require.NoError(t, err)
 		_, err = api.UpdateProduct(ctx, ids["gold"], billing.UpdateProductParams{Description: catalog.Value("The gold plan")})
 		require.NoError(t, err)
-		_, err = api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", UnitAmount: 7_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)})
+		_, err = api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)}})
 		require.NoError(t, err)
-		launch, err := api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", UnitAmount: 12_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		launch, err := api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		_, err = api.UpdatePrice(ctx, launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
@@ -202,7 +202,7 @@ products:
 			require.NoError(t, rows.Err())
 			return out
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"amount":"1 USD"}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
@@ -348,7 +348,7 @@ products:
 		a, _ := newPaymentWorld(t)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team"})
 		require.NoError(t, err)
-		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}
+		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}}
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var first billing.Price
@@ -373,7 +373,7 @@ products:
 
 		// A file-owned price exercises the same change without an edit-ownership
 		// conflict; another product's rename must commit in the same document.
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"file-team":{"display_name":"File team","prices":{"seats":{"amount":"10.00 USD","billing_interval":"30 days","quantity":{"min":1,"max":10}}}},"other":{"display_name":"Original name"}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"file-team":{"display_name":"File team","prices":{"seats":{"kind":"fixed","fixed":{"amount":"10.00 USD","billing_interval":"30 days","quantity":{"min":1,"max":10}}}}},"other":{"display_name":"Original name"}}}`))
 		require.NoError(t, err)
 		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
 		require.NoError(t, err)
@@ -538,41 +538,47 @@ products:
 		_, err = a.alphaRemote.GetMeter(t.Context(), "mixed-case")
 		require.ErrorIs(t, err, billing.ErrNotFound, "editing must not create a normalized alias")
 
-		// The optional card operations use the same exact meter key.
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "meter-card", DisplayName: "Meter card"})
+		// Metered prices version independently of the exact meter key.
+		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "metered", DisplayName: "Metered"})
 		require.NoError(t, err)
-		params.ExpectedRevision = nil
-		params.RateCard = catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD", PerUnit: &catalog.PerUnitPrice{UnitAmount: 1, DivideBy: 1}}})
-		read, err = a.alphaRemote.SetMeter(t.Context(), "Mixed Case", params)
-		require.NoError(t, err)
-		require.NotNil(t, read.RateCard)
-		cardIdentity := func() string {
-			var value string
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT jsonb_build_array(id, created_at, product_id, ordinal)::text FROM "+pgx.Identifier{a.schema, "catalog_rate_cards"}.Sanitize()+" WHERE merchant_id=$1 AND meter_key=$2", a.alpha.MerchantID().UUID(), "Mixed Case").Scan(&value))
-			return value
+		price := billing.CreatePriceParams{ProductID: product.ID, Key: "requests", Kind: catalog.PriceMetered, Currency: "USD",
+			Metered: &catalog.MeteredPrice{Meter: "Mixed Case", MeteredTerms: catalog.MeteredTerms{
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1, DivideBy: 1}},
+			}},
 		}
-		identity, meterCreated := cardIdentity(), read.CreatedAt
-		params.RateCard.Value.Price.PerUnit.UnitAmount = 2
-		_, err = a.alphaRemote.SetMeter(t.Context(), "Mixed Case", params)
+		first, err := a.alphaRemote.CreatePrice(t.Context(), price)
 		require.NoError(t, err)
-		require.Equal(t, identity, cardIdentity())
-		declared, err := catalog.ParseApplicationJSON([]byte(`{
-			"schema_version":1,
-			"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
-			"products":{"meter-card":{"rate_cards":[{"meter":"Mixed Case","price":{"model":"per_unit","currency":"USD","per_unit":{"unit_amount":"3","divide_by":1}}}]}}
-		}`))
+		created, err := a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		require.NoError(t, err)
+		require.Equal(t, first.ID, *created.PriceID)
+		price.Metered.Pricing.PerUnit.UnitAmount = 2
+		second, err := a.alphaRemote.CreatePrice(t.Context(), price)
+		require.NoError(t, err)
+		require.NotEqual(t, first.ID, second.ID)
+		old, err := a.alphaRemote.GetPrice(t.Context(), first.ID)
+		require.NoError(t, err)
+		require.True(t, old.Archived)
+		require.EqualValues(t, 1, old.Metered.Pricing.PerUnit.UnitAmount)
+		declared, err := catalog.ParseApplicationJSON([]byte(`
+			{"schema_version":1,"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
+			 "products":{"metered":{"prices":{"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case",
+				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"3","divide_by":1}}}}}}}}
+		`))
 		require.NoError(t, err)
 		_, err = a.alphaRemote.ApplyCatalog(t.Context(), declared, billing.ApplyCatalogParams{Force: true})
 		require.NoError(t, err)
-		require.Equal(t, identity, cardIdentity())
 		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, meterCreated, read.CreatedAt)
-		require.EqualValues(t, 3, read.RateCard.Price.PerUnit.UnitAmount)
-		params.RateCard = catalog.Null[billing.MeterRateCardParams]()
-		read, err = a.alphaRemote.SetMeter(t.Context(), "Mixed Case", params)
+		require.Equal(t, created.CreatedAt, read.CreatedAt)
+		require.Equal(t, created.Revision, read.Revision)
+		currentPrice, err := a.alphaRemote.GetPrice(t.Context(), *read.PriceID)
 		require.NoError(t, err)
-		require.Nil(t, read.RateCard)
+		require.EqualValues(t, 3, currentPrice.Metered.Pricing.PerUnit.UnitAmount)
+		_, err = a.alphaRemote.UpdatePrice(t.Context(), currentPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		require.NoError(t, err)
+		require.Nil(t, read.PriceID)
 
 		references, err := catalog.ParseApplicationJSON([]byte(`{
 			"schema_version":1,
@@ -581,7 +587,7 @@ products:
 				"mixed":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Mixed Case"}]},
 				"jobs":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Jobs"}]}
 			},
-			"products":{"document-meter-card":{"display_name":"Document meter card","rate_cards":[{"meter":"Mixed Case","price":{"model":"per_unit","currency":"USD","per_unit":{"unit_amount":"1","divide_by":1}}}]}}
+			"products":{"document-metered":{"display_name":"Document metered","prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
 		receipt, err = a.alphaRemote.ApplyCatalog(t.Context(), references, billing.ApplyCatalogParams{})
@@ -594,21 +600,41 @@ products:
 		}
 		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
 		require.NoError(t, err)
-		require.NotNil(t, read.RateCard)
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"document-meter-card"}})
+		require.NotNil(t, read.PriceID)
+		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"document-metered"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
-		require.Equal(t, products.Items[0].ID, read.RateCard.ProductID)
+		meteredPrice, err := a.alphaRemote.GetPrice(t.Context(), *read.PriceID)
+		require.NoError(t, err)
+		require.Equal(t, products.Items[0].ID, meteredPrice.ProductID)
+		require.Len(t, products.Items[0].Prices, 2, "a product exposes both variants through one Price catalog")
+		buyable := billing.BuyerPrices(products.Items[0].Prices)
+		require.Len(t, buyable, 1)
+		require.Equal(t, catalog.PriceFixed, buyable[0].Kind)
+		_, err = a.alphaRemote.CreateInvoice(t.Context(), "metered-is-not-a-checkout-price", billing.CreateInvoiceParams{
+			CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: meteredPrice.ID}},
+		})
+		require.Error(t, err)
+		duplicate := price
+		duplicate.Key = "another-active-price"
+		_, err = a.alphaRemote.CreatePrice(t.Context(), duplicate)
+		require.ErrorIs(t, err, billing.ErrConflict, "there is one active price per meter")
+		equal, err := a.alphaRemote.ApplyCatalog(t.Context(), references, billing.ApplyCatalogParams{})
+		require.NoError(t, err)
+		require.True(t, equal.Replayed)
+
 		for _, key := range []string{"jobs", "Jobs"} {
 			read, err := a.alphaRemote.GetMeter(t.Context(), key)
 			require.NoError(t, err)
 			require.Equal(t, key, read.Key)
 		}
 
-		// Remove the card so only the limit prevents the aggregation change.
-		read, err = a.alphaRemote.SetMeter(t.Context(), "Mixed Case", params)
+		// Archive the price so only the limit prevents the aggregation change.
+		_, err = a.alphaRemote.UpdatePrice(t.Context(), meteredPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		require.Nil(t, read.RateCard)
+		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		require.NoError(t, err)
+		require.Nil(t, read.PriceID)
 		before := *read
 		status, raw = a.request(t, http.MethodPut, path, a.alphaKey.Secret, billing.SetMeterParams{EventType: "refused", ValueProperty: "units", Aggregation: catalog.AggregationMax})
 		require.Equal(t, http.StatusConflict, status, string(raw))
@@ -691,7 +717,7 @@ products:
 				units    int64
 				currency string
 			}{{"9.99 USD", 9_990_000, "USD"}, {"0.000001 USD", 1, "USD"}, {"9223372036854.775807 USD", math.MaxInt64, "USD"}, {"0.000000001 SOL", 1, "SOL"}} {
-				doc, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"exact":{"display_name":"Exact","prices":{"exact":{"amount":%q}}}}}`, sample.input)))
+				doc, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"exact":{"display_name":"Exact","prices":{"exact":{"kind":"fixed","fixed":{"amount":%q}}}}}}`, sample.input)))
 				require.NoError(t, err)
 				price := doc.Products["exact"].Prices["exact"]
 				require.Equal(t, sample.units, price.UnitAmount.Value)
@@ -743,16 +769,16 @@ products:
 		})
 		for _, amount := range []string{"9.9900001 USD", "9223372036854.775808 USD", "9.99 UNKNOWN", "-1 USD"} {
 			t.Run(amount, func(t *testing.T) {
-				_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"bad":{"display_name":"Bad","prices":{"bad":{"amount":%q}}}}}`, amount)))
+				_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"bad":{"display_name":"Bad","prices":{"bad":{"kind":"fixed","fixed":{"amount":%q}}}}}}`, amount)))
 				require.Error(t, err, "a public catalog document must refuse rounding, overflow, unknown currencies and negative prices")
 			})
 		}
 		a, provider := newPaymentWorld(t)
 		product, price := publicSale(t, a, "input-boundaries", 9_990_000, nil)
 		for _, invalid := range []billing.CreatePriceParams{
-			{ProductID: product.ID, Key: "wrong-currency", UnitAmount: 1, Currency: "UNKNOWN"},
-			{ProductID: product.ID, Key: "negative", UnitAmount: -1, Currency: "USD"},
-			{ProductID: product.ID, Key: "unsupported-trial", UnitAmount: 1_000_000, Currency: "USD", TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)},
+			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1}},
+			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: -1}},
+			{ProductID: product.ID, Key: "unsupported-trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1_000_000, TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)}},
 		} {
 			_, err := a.alphaRemote.CreatePrice(t.Context(), invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)
@@ -772,7 +798,7 @@ products:
 	})
 	t.Run("OR-J05-S03/replay-manual-ownership-and-revision-conflicts", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"declared":{"display_name":"Declared name","entitlements":["declared:read"],"prices":{"standard":{"amount":"9.99 USD"}}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"declared":{"display_name":"Declared name","entitlements":["declared:read"],"prices":{"standard":{"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}}}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
 		require.NoError(t, err)
@@ -839,7 +865,7 @@ products:
 		product, price := publicSale(t, a, "immutable", 9_990_000, ptr(24))
 		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
-		next, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, UnitAmount: 14_990_000, Currency: "USD", AccessDurationHours: ptr(48), ExpectedRevision: &price.Revision})
+		next, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 14_990_000, AccessDurationHours: ptr(48)}})
 		require.NoError(t, err)
 		require.NotEqual(t, price.ID, next.ID)
 		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -885,7 +911,7 @@ products:
 	})
 	t.Run("OR-J05-S13/prune-keeps-a-refused-price-and-its-ownership", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"pro":{"display_name":"Pro","prices":{"monthly":{"amount":"10.00 USD","billing_interval":"30 days"},"omitted":{"amount":"2.00 USD"}}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"pro":{"display_name":"Pro","prices":{"monthly":{"kind":"fixed","fixed":{"amount":"10.00 USD","billing_interval":"30 days"}},"omitted":{"kind":"fixed","fixed":{"amount":"2.00 USD"}}}}}}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
 		require.NoError(t, err)
@@ -904,7 +930,7 @@ products:
 		require.NoError(t, a.pool.QueryRow(t.Context(), ownersQuery, a.alpha.MerchantID().UUID()).Scan(&ownersBefore))
 		require.NotEmpty(t, ownersBefore)
 
-		prune, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"prune":true,"products":{"pro":{"display_name":"Pro","prices":{"monthly":{"amount":"10.00 USD","billing_interval":"30 days","sell_via":["solana"]}}}}}`))
+		prune, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"prune":true,"products":{"pro":{"display_name":"Pro","prices":{"monthly":{"kind":"fixed","fixed":{"amount":"10.00 USD","billing_interval":"30 days","sell_via":["solana"]}}}}}}`))
 		require.NoError(t, err)
 		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), prune, billing.ApplyCatalogParams{})
 		require.NoError(t, err)

@@ -32,8 +32,8 @@ func providerVariants(t *testing.T) {
 	flex := ccbillMemberPrice(t, a.alpha)
 	read, err := a.alpha.GetPrice(t.Context(), flex)
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", UnitAmount: 10_000_000, Currency: "USD",
-		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-b", PSP: "ccbill", FlexID: "critical-flex-b",
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
