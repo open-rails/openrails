@@ -4,14 +4,18 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,6 +60,79 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S134/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted", func(t *testing.T) {
+		a, p := newPSPWorld(t)
+		for i := range 30 {
+			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+				"alert_email": fmt.Sprintf("ops%d@alpha.example", i),
+			})
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		for _, table := range []string{"destructive_actions", "destructive_holds"} {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+
+				" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
+			require.Zero(t, n, table)
+		}
+		var findings int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+			" WHERE merchant_id = $1 AND finding_type = 'life.destructive.hold' AND resolved_at IS NULL", a.alpha.MerchantID().UUID()).Scan(&findings))
+		require.Zero(t, findings)
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, map[string]any{
+			"name": "operations", "url": "https://alerts.example/hook",
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+
+		takingPSP(t, a.alpha, pspInput())
+		sub := membershipOnCard(t, a, p.provider, 720, stripemock.Card{Brand: "visa", Last4: "4242"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewing"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	})
+
+	t.Run("OR-J06-S135/configuration-edits-have-their-own-rolling-hour-limit", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		for i := range 120 {
+			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+				"alert_email": fmt.Sprintf("ops%d@alpha.example", i),
+			})
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		before := recoveryConfiguration(t, a)
+		for _, edit := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"alert_email": "refused@alpha.example"}},
+			{http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "refused", "url": "https://alerts.example/refused"}},
+			{http.MethodPost, "/v1/merchant/psps", pspInput()},
+		} {
+			status, retry, raw, err := breakerCall(t.Context(), a, edit.method, edit.path, a.alphaKey.Secret, edit.body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+			require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+			require.Contains(t, string(raw), "configuration edits are limited to 120 an hour per merchant")
+			seconds, err := strconv.Atoi(retry)
+			require.NoError(t, err)
+			require.Equal(t, 3600, seconds)
+			require.Equal(t, before, recoveryConfiguration(t, a))
+		}
+		hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
+		require.NoError(t, err)
+		require.Empty(t, hooks.Items)
+		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Empty(t, psps.Items)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.betaKey.Secret, map[string]any{"alert_email": "ops@beta.example"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		controls, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "Host setup"})
+		require.NoError(t, err)
+		require.True(t, controls.DestructiveArmed)
+
+		a.clock.Advance(time.Hour + time.Second)
+		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "later@alpha.example"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	})
+
 	t.Run("OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		for _, tc := range []struct {

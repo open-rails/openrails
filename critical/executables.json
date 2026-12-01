@@ -1007,6 +1007,12 @@
     "OR-J06-S133": [
       "TestMerchantConfigRecovery/OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted"
     ],
+    "OR-J06-S134": [
+      "TestMerchantConfigRecovery/OR-J06-S134/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted"
+    ],
+    "OR-J06-S135": [
+      "TestMerchantConfigRecovery/OR-J06-S135/configuration-edits-have-their-own-rolling-hour-limit"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

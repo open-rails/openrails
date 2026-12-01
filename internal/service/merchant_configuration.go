@@ -114,13 +114,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	terms := params
-	terms.ExpectedRevision = nil
-	ctx, finishEdit, err := cache.BeginEdit(ctx, terms)
-	if err != nil {
-		return nil, err
-	}
-	defer finishEdit()
 	for attempt := 0; ; attempt++ {
 		set, err := cache.Reload(ctx, mid)
 		if err != nil {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -41,13 +40,11 @@ type Cache struct {
 	// reloads are the background reloads running; Close waits for them.
 	reloads sync.WaitGroup
 
-	mu             sync.Mutex
-	reconcile      SyncFunc
-	record         RecordFunc
-	announce       func(context.Context, billing.MerchantID) error
-	entries        map[billing.MerchantID]*entry
-	admissions     *destructive.Admissions
-	fingerprintKey []byte
+	mu        sync.Mutex
+	reconcile SyncFunc
+	record    RecordFunc
+	announce  func(context.Context, billing.MerchantID) error
+	entries   map[billing.MerchantID]*entry
 	// hold refuses every load and write until Release.
 	hold error
 	Log  *slog.Logger
@@ -99,8 +96,7 @@ func NewCache(logger *slog.Logger, source Source) *Cache {
 func (c *Cache) Source() Source { return c.source }
 
 // Hold refuses every load and write with why until Release: the source is
-// not ready to serve (Vault has not answered, so neither the admission gate
-// nor the fingerprint key is set).
+// not ready to serve (Vault has not answered).
 func (c *Cache) Hold(why error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -464,8 +460,7 @@ func (c *Cache) writeRevision(id billing.MerchantID, name string, cas int64) int
 
 // PutMerchant writes the merchant document at revision cas.
 func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
-	cas = c.writeRevision(id, MerchantDoc, cas)
-	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func() (int64, error) {
+	return c.put(ctx, id, MerchantDoc, doc, cas, func(cas int64) (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
 	})
@@ -473,8 +468,7 @@ func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merc
 
 // PutPSP writes one PSP document at revision cas.
 func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
-	cas = c.writeRevision(id, PSPDoc(key), cas)
-	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func() (int64, error) {
+	return c.put(ctx, id, PSPDoc(key), doc, cas, func(cas int64) (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})
@@ -482,10 +476,28 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
-	cas = c.writeRevision(id, CustodianDoc(key), cas)
-	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func() (int64, error) {
+	return c.put(ctx, id, CustodianDoc(key), doc, cas, func(cas int64) (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err
+	})
+}
+
+// put writes document name, next, at revision cas through the history
+// recorder, then reloads the merchant and announces it.
+func (c *Cache) put(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(cas int64) (int64, error)) (Set, error) {
+	if !c.Writable() {
+		return Set{}, ErrReadOnly
+	}
+	if err := c.held(); err != nil {
+		return Set{}, err
+	}
+	before, err := c.source.Load(ctx, id)
+	if err != nil {
+		return Set{}, err
+	}
+	cas = c.writeRevision(id, name, cas)
+	return c.write(ctx, id, func() error {
+		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return write(cas) })
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,6 +29,18 @@ import (
 // A credential is compared only with the value the replica held at the
 // version history last recorded, and recorded only as "changed".
 
+// ConfigEditsPerHour limits configuration edits through the API and console.
+const ConfigEditsPerHour = 120
+
+// ConfigEditLimitedError refuses another configuration edit until RetryAfter.
+type ConfigEditLimitedError struct {
+	RetryAfter time.Duration
+}
+
+func (e *ConfigEditLimitedError) Error() string {
+	return fmt.Sprintf("configuration edits are limited to %d an hour per merchant", ConfigEditsPerHour)
+}
+
 // RecordConfigWrite is the cache's RecordFunc.
 func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, name string, before merchantdocs.Set, next any, put func() (int64, error)) error {
 	if s == nil || s.pool == nil {
@@ -40,6 +53,17 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 		q := gen.New(tx)
 		if err := q.LockConfigurationHistory(ctx, id.UUID()); err != nil {
 			return err
+		}
+		now := s.now()
+		provenance := history.ProvenanceAt(ctx, now)
+		if provenance.Source == billing.LogSourceAPI || provenance.Source == billing.LogSourceConsole {
+			recent, err := q.CountRecentConfigurationEdits(ctx, gen.CountRecentConfigurationEditsParams{MerchantID: id.UUID(), Since: now.Add(-time.Hour), Now: now})
+			if err != nil {
+				return err
+			}
+			if recent.Edits >= ConfigEditsPerHour {
+				return &ConfigEditLimitedError{RetryAfter: max(time.Second, recent.OldestAt.Add(time.Hour).Sub(now))}
+			}
 		}
 		revision, err := put()
 		if err != nil {
@@ -58,7 +82,7 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 			return err
 		}
 		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
-		return s.recordDocuments(ctx, q, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))
+		return s.recordDocuments(ctx, q, id, recorded, prior, written, []string{name}, provenance)
 	})
 	if putErr != nil {
 		return putErr

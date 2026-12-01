@@ -155,7 +155,7 @@ func (r *Runtime) ServeMerchantsService(ctx context.Context) error {
 }
 
 // readyMerchantConfig arms the Vault-held configuration: the fingerprint key
-// for the admission gate and duplicate detection, and the edit listener.
+// for duplicate detection, and the edit listener.
 // Nothing to do for a file.
 func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 	vault, ok := r.MerchantConfig.Source().(*merchantdocs.VaultSource)
@@ -173,9 +173,6 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 	key, err := vault.FingerprintKey(ctx)
 	if err != nil {
 		return fmt.Errorf("initialize merchant services: Vault holds merchant configuration and is unreachable: %w", err)
-	}
-	if err := r.MerchantConfig.SetDestructiveAdmissions(r.DestructiveAdmissions, key); err != nil {
-		return fmt.Errorf("initialize configuration admission: %w", err)
 	}
 	fingerprints, err := merchants.NewCredentialFingerprinter(key)
 	if err != nil {

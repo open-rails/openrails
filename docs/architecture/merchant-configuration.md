@@ -71,11 +71,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`)
   and applies `secrets.scim_token` (`scim.Declare`); `followPSPPosture`,
   `followStripeWebhooks` and others react to the change.
-- **Edits** (Vault only). `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write with
-  check-and-set (`expected_revision`, `409 revision_mismatch`). A change to a billable,
-  access, routing or security field is a destructive `configuration_change`
-  (`destructive.ConfigurationChange`), compared by keyed HMAC fingerprints, never
-  values. A write of unknown outcome must be reconciled first (`ErrWriteUncertain`).
+- **Edits** (Vault only). `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write with check-and-set (`expected_revision`, `409 revision_mismatch`). Configuration edits are not destructive actions. API, console and in-process host edits are limited to 120 an hour per merchant; further edits answer `429 rate_limit_exceeded` with `Retry-After`. OpenRails' own writes and CLI edits are not limited or counted.
 
 ### History
 
@@ -230,18 +226,14 @@ Checks:
 - OR-J06-S05: merchant URLs and provider redirects cannot reach a private peer.
 
 ### 9. Destructive-action safeguards
-Configuration edits are admitted destructive actions with an actor. A purge needs its
-phrase, row count, inventory, the destructive gate and an actor; retirement refuses
-any activity; archives fence provider writes until an operator arms (`set_by`). Gaps:
-`SoftDelete`, `Restore` and `Rename` record no actor, and a purge leaves
-`customer_contacts` and `provisioning_tokens`.
+
+Configuration edits are not destructive actions; API, console and in-process host edits have their own limit of 120 an hour per merchant. A purge needs its phrase, row count, inventory, the destructive gate and an actor; retirement refuses any activity; archives fence provider writes until an operator arms (`set_by`). Gaps: `SoftDelete`, `Restore` and `Rename` record no actor, and a purge leaves `customer_contacts` and `provisioning_tokens`.
 
 Checks:
-- `Cache.admittedWrite` admits `destructive.ConfigurationChange`, one unit per changed
-  target.
+- `RecordConfigWrite` checks API, console and in-process host edits under `LockConfigurationHistory`, counting their configuration entries in `change_log` over the preceding hour.
 - `Service.Purge` checks `PurgeConfirmPhrase`, `ExpectRows`, `AllowDestructive` and
   `CountMatchingPurgeInventories` before deleting.
-- `DestructiveArchiveBarrier` refuses an export or a restore beside a destructive action still `reserved`, `started` or `uncertain` (an ordinary catalog or configuration edit aside) or an uncleared hold, and a restore within 24 hours, by the deployment's clock, of a prune or approval run that can still be undone (OR-J34-S41, S42, S43).
+- `DestructiveArchiveBarrier` refuses an export or a restore beside a destructive action still `reserved`, `started` or `uncertain` (an ordinary catalog edit aside) or an uncleared hold, and a restore within 24 hours, by the deployment's clock, of a prune or approval run that can still be undone (OR-J34-S41, S42, S43).
 
 ## Tests
 
@@ -258,7 +250,4 @@ Checks:
 - **J06** (PSP configuration): OR-J06-S01 to S06 and S08; S07 is in
   [imports](imports.md); S30, S31 and S60 to S65 are in
   [payment providers](payment-providers.md).
-- Gaps: nothing covers a refused Vault document (previous version serving, its
-  finding), a declaration beside Vault, the cross-replica reload, Vault down at start,
-  the `configuration_change` admission or `ErrWriteUncertain`. These packages have no
-  tests of their own.
+- Gaps: nothing covers a refused Vault document (previous version serving, its finding), a declaration beside Vault, the cross-replica reload or Vault down at start. These packages have no tests of their own.

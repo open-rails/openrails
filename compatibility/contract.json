@@ -1854,8 +1854,7 @@
       "func (p PSP) MarshalJSON() ([]byte, error) {\n\treturn json.Marshal(config.PSPDocument(p).Fields())\n}",
       "type AlertWebhook struct {\n\tID        billing.AlertWebhookID     `json:\"id\"`\n\tName      string                     `json:\"name,omitempty\"`\n\tURL       string                     `json:\"url\"`\n\tFormat    billing.AlertWebhookFormat `json:\"format\"`\n\tEnabled   bool                       `json:\"enabled\"`\n\tCreatedAt time.Time                  `json:\"created_at\"`\n\tUpdatedAt time.Time                  `json:\"updated_at\"`\n}",
       "type Merchant struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\n\tbilling.MerchantSettings\n\tAlertWebhooks []AlertWebhook  `json:\"alert_webhooks,omitempty\"`\n\tSecrets       MerchantSecrets `json:\"secrets,omitzero\"`\n}",
-      "type MerchantSecrets struct {\n\tSCIMToken string `json:\"scim_token,omitempty\"`\n}",
-      "type configurationChange struct {\n\tTarget string `json:\"target\"`\n\tBefore string `json:\"before\"`\n\tAfter  string `json:\"after\"`\n}"
+      "type MerchantSecrets struct {\n\tSCIMToken string `json:\"scim_token,omitempty\"`\n}"
     ],
     "internal/merchants": [
       "type SecretCleanupArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tRunID      uuid.UUID `json:\"run_id\" river:\"unique\"`\n}",
@@ -3807,16 +3806,6 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5",
       "wake": "github.com/open-rails/openrails/internal/intents/wake"
-    },
-    "internal/merchantdocs/destructive.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "errors": "errors",
-      "fmt": "fmt",
-      "hex": "encoding/hex",
-      "hmac": "crypto/hmac",
-      "json": "encoding/json",
-      "sha256": "crypto/sha256",
-      "slices": "slices"
     },
     "internal/merchantdocs/docs.go": {
       "billing": "github.com/open-rails/openrails/billing",
