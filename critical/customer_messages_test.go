@@ -70,8 +70,6 @@ func TestCustomerMessages(t *testing.T) {
 		mail := &alertMailbox{}
 		atRenderer := make(chan struct{}, 2)
 		release := make(chan struct{})
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.Email = mail
 			w.deps.MessageRenderer = func(ctx context.Context, _ billing.MessageData) (billing.MessageContent, bool, error) {
@@ -92,6 +90,8 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, billing.MessageQueued, msgs[0].Status)
 		args := billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: msgs[0].ID.UUID()}
 		service := embedded.Graph(a.engine).Runtime.Messages
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		result := make(chan error, 2)
 		for range 2 {
 			go func() { result <- service.Send(ctx, args, false) }()

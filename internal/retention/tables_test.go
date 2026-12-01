@@ -81,7 +81,7 @@ func tableComments(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range tableComment.FindAllStringSubmatch(string(sql), -1) {
+		for _, m := range tableComment.FindAllStringSubmatch(postgresmigrations.IncludeSharedDDL(string(sql)), -1) {
 			out[m[1]] = strings.ReplaceAll(m[2], "''", "'")
 		}
 	}
