@@ -646,7 +646,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   ).toBeVisible()
   const net = page.locator('[data-widget="kpi-net-expansion"]')
   await expect(net.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion MRR"
+    "Upgrades less downgrades"
   )
   await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
   await expect(net.locator("[data-change]")).toHaveAttribute(
@@ -655,7 +655,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   )
   const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
   await expect(rate.locator("span.uppercase[title]")).toHaveText(
-    "Net expansion rate"
+    "Growth from existing customers"
   )
   await expect(rate).toContainText("150")
   // Alice first upgraded 35 days after she first paid; nobody was new in
@@ -669,9 +669,9 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "—"
   )
   for (const [tile, says] of [
-    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion", "Its standard name: net expansion MRR."],
     ["kpi-net-expansion-rate", "not churn"],
-    ["kpi-entry-arpa", "a new customer began with"],
+    ["kpi-entry-arpa", "Its standard name: entry ARPA"],
     ["kpi-first-upgrade", "first upgrade"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
@@ -1140,6 +1140,89 @@ test("console-member-tiles-count-each-product-apart", async ({ page }) => {
   expect(narrowed.length).toBeGreaterThan(0)
   for (const batch of narrowed)
     expect(batch.page?.products).toEqual([silver.id])
+})
+
+test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
+  page,
+}) => {
+  // A renewal due on a month's last day, declined, then collected two days
+  // later: Monthly renewals counts it paid in the month it came due, as the
+  // renewal rates do, not in the month its payment went through.
+  const fx = await fixture<{
+    from: string
+    to: string
+    due: string
+    paid: string
+  }>(page)
+  await open(page, `/reports?from=${fx.from}&to=${fx.to}`)
+  const report = page.locator('[data-report="monthly-renewals"]')
+  await expect(
+    report.locator(`tr[data-month="${fx.due}"] [data-cell="renewals"]`)
+  ).toHaveText("1")
+  await expect(
+    report.locator(`tr[data-month="${fx.paid}"] [data-cell="renewals"]`)
+  ).toHaveText("0")
+})
+
+test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
+  // One rule: a preset counts back in the unit its label names, three
+  // calendar months for Last 3 months and twelve for Last 12 months.
+  await open(page, "/reports?range=3m")
+  const picker = page.getByRole("combobox", { name: "Date range" })
+  await expect(picker).toHaveText("Last 3 months")
+  await picker.click()
+  await expect(page.getByRole("option")).toHaveText([
+    "Last 7 days",
+    "Last 30 days",
+    "Last 3 months",
+    "Last 6 months",
+    "Last 12 months",
+    "Custom range",
+  ])
+})
+
+test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
+  page,
+}) => {
+  // The Explorer names measures and dimensions in words, a value in its
+  // words, and picks a product by its name, never its id.
+  const fx = await fixture<{ product: string }>(page)
+  await open(page, "/reports")
+  const measure = page.getByRole("combobox", { name: "Measure" })
+  await expect(measure).toHaveText("Net cash collected")
+  await measure.click()
+  await expect(
+    page.getByRole("option", {
+      name: "Monthly recurring revenue (MRR)",
+      exact: true,
+    })
+  ).toHaveCount(1)
+  await page.keyboard.press("Escape")
+  const where = page.getByRole("combobox", { name: "Only where" })
+  await where.click()
+  await page.getByRole("option", { name: "Cash movement", exact: true }).click()
+  await expect(
+    page.getByRole("button", { name: "dispute won", exact: true })
+  ).toBeVisible()
+  await where.click()
+  await page.getByRole("option", { name: "Product", exact: true }).click()
+  const product = page.getByRole("button", { name: fx.product, exact: true })
+  await product.click()
+  await expect(product).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
+})
+
+test("console-marks-figures-resting-on-legacy-records", async ({ page }) => {
+  // Renewals known only from what a legacy book reported, no provider read
+  // confirming them: the figures resting on them say so.
+  await open(page, "/")
+  await expect(
+    page.locator('[data-widget="kpi-first-try-rebill"] [data-reported]')
+  ).toHaveText("Legacy records")
+  await open(page, "/reports")
+  await expect(
+    page.locator('[data-report="monthly-renewals"] [data-reported]')
+  ).toHaveText("Legacy records")
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {

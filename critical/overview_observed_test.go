@@ -328,10 +328,10 @@ func membersByState(t *testing.T) {
 		"Dave in dunning, Bob leaving, Alice stable, Carol back and Frank new, Erin comped")
 	require.EqualValues(t, 6, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: now}))["members"]), "the states add up")
 
-	// Each day as it stood: the morning after they subscribed, Carol was
+	// Each day as it ended: as the day they subscribed ended, Carol was
 	// leaving and Dave's card was expiring before his renewal.
 	days := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"time", "member_state"}, Grain: "day",
-		Range: &billing.MetricsRange{From: start.Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}})
+		Range: &billing.MetricsRange{From: start.Add(-day).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}})
 	daily := map[string]map[string]int64{}
 	for _, row := range days {
 		bucket := fmt.Sprint(row["time"])
@@ -342,9 +342,9 @@ func membersByState(t *testing.T) {
 			daily[bucket][fmt.Sprint(row["member_state"])] = n
 		}
 	}
-	morning := start.Truncate(day).Add(day).Format(time.RFC3339)
-	require.Equal(t, map[string]int64{"new": 2, "leaving": 1, "at_risk": 1}, daily[morning], "the day after they subscribed")
-	require.Empty(t, daily[start.Truncate(day).Format(time.RFC3339)], "nobody held access as the first day began")
+	first := start.Truncate(day)
+	require.Equal(t, map[string]int64{"new": 2, "leaving": 1, "at_risk": 1}, daily[first.Format(time.RFC3339)], "as the day they subscribed ended")
+	require.Empty(t, daily[first.Add(-day).Format(time.RFC3339)], "nobody held access as the day before ended")
 
 	// The overview leads with the owner's tiles in his order, then Members
 	// (the breakdown, today's and each day's), then Revenue. Over its range,

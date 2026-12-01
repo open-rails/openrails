@@ -43,7 +43,7 @@ import { sparkQuery, widgetQuery, type DashboardView } from "./range"
 import type { Registry } from "./registry"
 import { WidgetVizView } from "./widget-viz"
 
-const VIZ_LABELS: Record<WidgetViz, string> = {
+export const VIZ_LABELS: Record<WidgetViz, string> = {
   kpi: "KPI tile (value, change, sparkline)",
   forecast: "Forecast (a figure and the measures that reach it)",
   breakdown: "Breakdown (a count and its parts)",
@@ -211,6 +211,8 @@ export function WidgetEditor({
                 draft={draft}
                 onChange={setDraft}
                 registry={registry}
+                range={shown.range}
+                products={view.offered}
               />
               <div className="flex items-start gap-3">
                 <Switch

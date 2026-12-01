@@ -293,8 +293,8 @@ export const billingAdminMessages = {
   Records: "Records",
   Reload: "Reload",
   Retired: "Retired",
-  "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
-    "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
+  "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
+    "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
   "Review records": "Review records",
   "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.":
     "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.",
@@ -468,7 +468,7 @@ export const billingAdminMessages = {
   "Last failure: ": "Last failure: ",
   "Last seen": "Last seen",
   "Last validated ": "Last validated ",
-  "Last year": "Last year",
+  "Last 12 months": "Last 12 months",
   "Leave blank to use the meter key.": "Leave blank to use the meter key.",
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",
@@ -890,6 +890,7 @@ export const billingAdminMessages = {
   "alerts@example.com": "alerts@example.com",
   "api-tokens": "api-tokens",
   archived: "archived",
+  operations: "operations",
   "at the first renewal from ": "at the first renewal from ",
   blocked: "blocked",
   breadcrumb: "breadcrumb",
@@ -1093,6 +1094,10 @@ export const billingAdminMessages = {
   "Then by": "Then by",
   "Only where": "Only where",
   "(none)": "(none)",
+  "Legacy records": "Legacy records",
+  "from legacy records, not yet confirmed by their provider":
+    "from legacy records, not yet confirmed by their provider",
+  "Its standard name:": "Its standard name:",
   "Values, comma separated": "Values, comma separated",
   Explore: "Explore",
   "Chart any measure, split by its dimensions, over the range picked.":

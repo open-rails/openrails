@@ -41,8 +41,18 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
      OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = $1::uuid))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_grants WHERE credit_grants.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND purchase_number IS NOT NULL)::boolean AS has_checkouts,
-    ((SELECT count(DISTINCT (prices.product_id, prices.key)) FROM billing.prices WHERE prices.merchant_id = $1::uuid AND prices.deleted_at IS NULL
-        AND (prices.billing_interval_hours IS NOT NULL OR prices.billing_interval_months IS NOT NULL)) > 1)::boolean AS has_plans
+    ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
+        CROSS JOIN LATERAL (SELECT o.key FROM billing.prices o
+          WHERE o.merchant_id = p.merchant_id AND o.product_id = p.product_id
+            AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
+              AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
+              AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
+              AND o.trial_unit_amount IS NOT DISTINCT FROM p.trial_unit_amount
+              AND o.trial_duration_hours IS NOT DISTINCT FROM p.trial_duration_hours
+              AND o.quantity IS NOT DISTINCT FROM p.quantity)
+          ORDER BY o.provider_owned, o.key, o.revision LIMIT 1) r
+      WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
+        AND (p.billing_interval_hours IS NOT NULL OR p.billing_interval_months IS NOT NULL)) > 1)::boolean AS has_plans
 `
 
 type GetDashboardProfileRow struct {
@@ -57,7 +67,9 @@ type GetDashboardProfileRow struct {
 // What the merchant's data shows it sells: subscriptions, card payments,
 // metered usage, purchased credit lots, checkouts and more than one
 // recurring plan (a product's recurring price key; its revisions are one
-// plan). Decides the default dashboard.
+// plan, and a provider's price on another of its product's terms is that
+// one's plan, as the metrics' planPrices reads it). Decides the default
+// dashboard.
 func (q *Queries) GetDashboardProfile(ctx context.Context, merchantID uuid.UUID) (GetDashboardProfileRow, error) {
 	row := q.db.QueryRow(ctx, getDashboardProfile, merchantID)
 	var i GetDashboardProfileRow
