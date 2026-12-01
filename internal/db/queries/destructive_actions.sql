@@ -61,12 +61,25 @@ VALUES(sqlc.arg(merchant_id),sqlc.arg(id),sqlc.arg(scope),sqlc.arg(scope_key),sq
 -- name: GetDestructiveHold :one
 SELECT * FROM billing.destructive_holds WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid;
 
+-- A merchant's holds are its own and the deployment's open trip, wherever it
+-- opened: that trip refuses every merchant's destructive actions.
 -- name: ListDestructiveHolds :many
-SELECT * FROM billing.destructive_holds WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
+SELECT * FROM billing.destructive_holds
+WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+  AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDestructiveHoldsByIDs :many
-SELECT * FROM billing.destructive_holds WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]) ORDER BY id;
+SELECT * FROM billing.destructive_holds
+WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id;
+
+-- The merchant whose hold a merchant reads as id: its own, or where the
+-- deployment's open trip opened.
+-- name: GetDestructiveHoldHome :one
+SELECT merchant_id FROM billing.destructive_holds
+WHERE id=sqlc.arg(id)::uuid AND (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+ORDER BY merchant_id=sqlc.arg(merchant_id)::uuid DESC LIMIT 1;
 
 -- Operator discovery returns only incident addresses; tenant details use a scoped read.
 -- name: ListOpenDestructiveHoldAddresses :many

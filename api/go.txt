@@ -2118,6 +2118,7 @@ pkg openrails/billing, type DestructiveHold struct
 pkg openrails/billing, type DestructiveHold struct, Action string `json:"action"`
 pkg openrails/billing, type DestructiveHold struct, Ceiling int64 `json:"ceiling"`
 pkg openrails/billing, type DestructiveHold struct, ClearedAt *time.Time `json:"cleared_at"`
+pkg openrails/billing, type DestructiveHold struct, EndsAt *time.Time `json:"ends_at"`
 pkg openrails/billing, type DestructiveHold struct, ID DestructiveHoldID `json:"id"`
 pkg openrails/billing, type DestructiveHold struct, MerchantID MerchantID `json:"merchant_id"`
 pkg openrails/billing, type DestructiveHold struct, Observed int64 `json:"observed"`

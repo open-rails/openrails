@@ -501,6 +501,12 @@ func find(defs []Definition, key string) (Definition, bool) {
 // MaxAdjustment bounds one adjustment's units.
 const MaxAdjustment = int64(1) << 53
 
+// MaxUnits bounds the units one usage item counts toward a limit (more is
+// refused, so garbage never fills a lifetime limit for good) and one in-flight
+// report holds (more is held as this): far above any real count at any scale a
+// unit may have, yet sums of many stay exact.
+const MaxUnits = MaxAdjustment
+
 // Adjust adds amount to the capacity of the customer's current window of
 // def, opening a session or first-use window not yet open, and answers the
 // customer's line after and the window it adjusted. The caller holds the

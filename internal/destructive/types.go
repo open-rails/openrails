@@ -182,7 +182,7 @@ const (
 // Hold is a breaker trip or an erasure hold. MerchantID is the triggering
 // merchant, not the authority boundary of a deployment trip. ClearedBy is
 // the person who reset it; a trip whose windows rolled back under quota ended
-// with none.
+// with none. EndsAt is when an open trip's windows roll back (endsAt).
 type Hold struct {
 	ID           uuid.UUID
 	MerchantID   uuid.UUID
@@ -199,6 +199,7 @@ type Hold struct {
 	ClearedAt    *time.Time
 	ClearedBy    *Actor
 	ClearReason  string
+	EndsAt       *time.Time
 }
 
 // HoldProjector MUST commit the finding, typed event and durable delivery job

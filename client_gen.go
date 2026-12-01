@@ -1248,7 +1248,9 @@ func (c *Client) ListEvents(ctx context.Context, params billing.EventListParams)
 }
 
 // ListDestructiveHolds lists the destructive-action breaker's trips and the
-// erasure holds that originated at this merchant.
+// erasure holds that originated at this merchant, and the deployment's open
+// trip wherever it opened: it refuses this merchant's destructive actions
+// too. An open trip says when its windows roll back under quota (EndsAt).
 func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.DestructiveHoldListParams) (*billing.ListPage[billing.DestructiveHold], error) {
 	var out billing.ListPage[billing.DestructiveHold]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/destructive-holds", query: params}, &out); err != nil {
@@ -1262,9 +1264,10 @@ func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.Destru
 // It needs a person other than the one whose action opened it: for the
 // merchant's trip one holding merchant:config:manage, for its
 // contact-erasure hold merchant:provisioning:manage, for any
-// root:admin-rate-limits:unlock, which alone resets a deployment trip. Over
-// HTTP a self-acting human's own credential; in process the handle ActingFor
-// names them, once the host has authenticated them.
+// root:admin-rate-limits:unlock, which alone resets a deployment trip, from
+// any merchant while it is open. Over HTTP a self-acting human's own
+// credential; in process the handle ActingFor names them, once the host has
+// authenticated them.
 func (c *Client) ClearDestructiveHold(ctx context.Context, id billing.DestructiveHoldID, params billing.ClearDestructiveHoldParams) (*billing.DestructiveHold, error) {
 	var out billing.DestructiveHold
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/destructive-holds/{id}/clear", args: []string{id.String()}, body: params}, &out); err != nil {

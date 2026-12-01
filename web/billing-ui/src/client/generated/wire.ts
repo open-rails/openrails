@@ -906,6 +906,7 @@ export type DestructiveHold = {
   ceiling: number
   opened_at: string
   cleared_at: string | null
+  ends_at: string | null
 }
 
 export type DismissProposalsParams = {
