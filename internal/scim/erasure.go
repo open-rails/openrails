@@ -28,7 +28,8 @@ import (
 // again, so that part is reversible. What cannot be undone, the customer's
 // notification facts and message log, runs at once within the scope's
 // budget, and otherwise waits for the queue (DrainErasures). SCIM answers 204
-// and then 404 for the User; a report older than the erasure loses to it.
+// and then 404 for the User, which the directory can provision again. An
+// erasure that finds the drains busy answers 503, to be retried.
 
 var errNoAdmissions = errorf(http.StatusServiceUnavailable, "", "erasure is not available")
 
@@ -214,6 +215,8 @@ func (s *Server) erasureError(ctx context.Context, err error) *Error {
 		return nil
 	case errors.As(err, &refused):
 		return refused
+	case errors.Is(err, destructive.ErrDrainsBusy):
+		return errorf(http.StatusServiceUnavailable, "", "the erasure drains are busy; retry later")
 	}
 	s.Log.ErrorContext(ctx, "scim: erasure failed", logx.Err(err))
 	return errInternal

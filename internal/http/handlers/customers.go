@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"errors"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/scim"
@@ -66,6 +69,10 @@ func EraseCustomer(r *httprequest.Request) {
 		return
 	}
 	err = scim.EraseCustomer(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, mid, customer.UUID())
+	if errors.Is(err, destructive.ErrDrainsBusy) {
+		r.ErrorCode(billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
+		return
+	}
 	if err != nil {
 		writeRefusal(r, err, "customer erasure failed")
 		return
