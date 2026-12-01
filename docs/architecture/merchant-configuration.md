@@ -115,7 +115,7 @@ answers `503`, so the provider retries.
 - **Restore** (`merchantarchive.Restore`). The header's merchant and tenant must be the
   target's. In one merchant transaction: `destructiveArchiveBarrier`, a
   `billing_restore` receipt (`BeginBillingRestore`), the rows, `validateReferences`,
-  due work rebuilt for this merchant (credit expiry and running-charge deadlines, `RebuildDelinquencyDue`,
+  due work rebuilt for this merchant (credit expiry and running-charge deadlines,
   `RebuildUsageDue`), live operations queued for their due time (`queueWakes`), the
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
