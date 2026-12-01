@@ -1343,6 +1343,9 @@
     "OR-J16-S83": [
       "TestResumedCollection/OR-J16-S83/a-subscription-unpaid-past-the-cutoff-ends-without-a-charge"
     ],
+    "OR-J16-S84": [
+      "TestResumedCollection/OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first"
+    ],
     "OR-J16-S54": [
       "TestDunningSchedule/OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning"
     ],

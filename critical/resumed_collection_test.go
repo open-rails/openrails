@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -48,6 +50,44 @@ func (n *nmiEnds) reads() int {
 // card sets what the card answers OpenRails' next attempt: "" approves.
 func (n *nmiEnds) card(code string) {
 	n.p.core.EditVault(n.vault, func(v *nmimock.Vault) { v.Card.Decline = code })
+}
+
+// importBob imports bob's weekly NMI schedule on alice's price, paid once
+// now, and returns it and its vault.
+func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
+	t.Helper()
+	a, p := n.a, n.p
+	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour)
+	vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "5100"})
+	vault := p.core.Vault(vaultID)
+	scheduleID := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: "legacy-nmi-membership-bob"})
+	initial := p.core.AddScheduleSale(scheduleID, started)
+	require.NoError(t, p.persist(t.Context()))
+	customer := billing.CustomerID(uuid.MustParse(a.bob.ID))
+	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
+		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("5100")}}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "bob-nmi-membership", Customer: customer, Price: n.sub.PriceID, Rail: "nmi", RailSubscriptionID: scheduleID, StartedAt: started, PaidThrough: &due,
+			PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID},
+			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
+		Transactions: []billing.DeclaredTransaction{{SourceID: "bob-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
+	}
+	imported, err := a.alpha.ImportBilling(t.Context(), book)
+	require.NoError(t, err)
+	require.Contains(t, imported.Imported, "bob-nmi-membership")
+	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Len(t, subs.Items, 1)
+	return &subs.Items[0], vaultID
+}
+
+// rebills counts the subscription's dunning attempts OpenRails admitted.
+func (n *nmiEnds) rebills(t *testing.T, id billing.SubscriptionID) int {
+	t.Helper()
+	var count int
+	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill'", n.a.alpha.MerchantID().UUID(), id.UUID()).Scan(&count))
+	return count
 }
 
 func TestResumedCollection(t *testing.T) {
@@ -127,5 +167,41 @@ func TestResumedCollection(t *testing.T) {
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "NMI's schedule is stopped")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
 		n.p.money(t, 1, 1000)
+	})
+
+	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
+		n := newNMIEnds(t)
+		start := n.a.clock.Now() // UTC midnight
+		_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
+		require.NoError(t, err)
+		n.a.clock.Advance(5 * 24 * time.Hour)
+		bob, bobVault := n.importBob(t) // paid five days after alice
+		n.card("202")
+		n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
+		n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+		require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
+		require.NoError(t, n.p.persist(t.Context()))
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		subscriptionState(t, n.a, bob.ID, "past_due")
+
+		// One resumed attempt a day: bob, paid more recently, first; his
+		// retries keep their days ahead of alice's first attempt, which waits
+		// and then gets her whole schedule from it.
+		want := [][2]int{{0, 1}, {0, 2}, {0, 3}, {1, 3}, {2, 3}, {3, 3}}
+		for day, counts := range want {
+			n.a.clock.Advance(start.Add(time.Duration(36+day)*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			wakeOperations(t, fleet)
+			require.Eventually(t, func() bool {
+				return n.rebills(t, n.sub.ID) == counts[0] && n.rebills(t, bob.ID) == counts[1]
+			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
+			settleOperations(t, fleet)
+		}
+		subscriptionState(t, n.a, bob.ID, "canceled")
+		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
+		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
 	})
 }

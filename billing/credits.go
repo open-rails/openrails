@@ -426,6 +426,11 @@ type MerchantSettings struct {
 	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
 	// stored policy; the built-in one applies until a merchant declares one.
 	DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`
+	// ResumedAttemptsPerDay caps the attempts the merchant's resumed dunning
+	// cases (renewals missed while OpenRails was not collecting) make together
+	// each UTC day: nil is 50, 0 holds them. On-time renewals and their
+	// retries are never counted.
+	ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
 	// Checkout is the checkout's settings (embed origins, billing fields); a
 	// patch replaces it whole.
 	Checkout *MerchantCheckoutSettings `json:"checkout,omitempty"`

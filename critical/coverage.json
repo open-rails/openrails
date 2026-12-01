@@ -2588,6 +2588,11 @@
       "name": "A subscription last paid more than six months before collection resumes ends unpaid without a charge, and its NMI schedule is stopped"
     },
     {
+      "id": "OR-J16-S84",
+      "journey": "J16",
+      "name": "Resumed cases drain under the merchant's daily budget of resumed attempts: the most recently paid first, a started case's retries ahead of a new case's first attempt, and a case the budget delays still makes its whole schedule from its first own attempt"
+    },
+    {
       "id": "OR-J16-S54",
       "journey": "J16",
       "name": "A provider-declared failure inside the merchant's longer dunning schedule stays in dunning: converge reads the subscription's case policy, not the built-in window"
