@@ -82,7 +82,6 @@ import {
 import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
 import { ControlsCard } from "./controls"
-import { CustomerName } from "#orck/admin/components/customer-name"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.

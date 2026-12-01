@@ -12,7 +12,6 @@ import {
   StatusBadge,
   statusLabel,
 } from "#orck/admin/components/status-badge"
-import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
 
 import type { Invoice } from "#orck/client/generated/wire"

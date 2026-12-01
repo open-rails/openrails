@@ -38,6 +38,8 @@ import (
 // "auth" makes them wait for Authenticate.
 type Card struct {
 	Brand, Last4, Decline string
+	// ExpMonth and ExpYear are its expiry; zero is 12/2035.
+	ExpMonth, ExpYear int
 }
 
 // LedgerEntry is the money one succeeded PaymentIntent moved, in minor units

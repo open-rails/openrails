@@ -1,4 +1,5 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
+import { CustomerName } from "#orck/admin/components/customer-name"
 import { useAdminServices } from "#orck/admin/context"
 import * as React from "react"
 import { useNavigate } from "#orck/admin/router"
@@ -19,7 +20,6 @@ import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import {
   formatDate,
   formatNativeAmount,
-  rowCustomer,
   shortId,
 } from "#orck/admin/lib/format"
 
@@ -131,7 +131,9 @@ export function DunningPage() {
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
       header: adminText("Customer"),
-      cell: ({ row }) => rowCustomer(row.original),
+      cell: ({ row }) => (
+        <CustomerName contact={row.original.customer_contact} />
+      ),
     },
     {
       header: adminText("Attempts"),

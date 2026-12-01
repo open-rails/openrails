@@ -69,7 +69,6 @@ import {
 } from "#orck/admin/lib/format"
 import type {
   CustomerContact,
-  ProductAccessGrant,
 } from "#orck/client/generated/wire"
 
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
@@ -704,7 +703,7 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
 
 // accessSource says in words what an access window comes from.
 function accessSource(
-  g: ProductAccessGrant,
+  g: { source_type: string; grant_reason?: string | null; note?: string | null },
   text: (message: string) => string
 ): string {
   switch (g.source_type) {
@@ -714,13 +713,14 @@ function accessSource(
       return text("Renewal grace")
     case "purchase":
       return text("Purchase")
-    case "grant": {
-      const why = {
+    default: {
+      const reasons: Record<string, string> = {
         comp: "Complimentary",
         staff: "Granted by staff",
         import: "Imported",
         migration: "Carried over",
-      }[g.grant_reason ?? "staff"]
+      }
+      const why = reasons[g.grant_reason ?? "staff"] ?? "Granted by staff"
       return g.note ? `${text(why)}: ${g.note}` : text(why)
     }
   }

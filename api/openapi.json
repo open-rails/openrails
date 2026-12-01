@@ -1659,6 +1659,55 @@
         ]
       }
     },
+    "/v1/catalog/document": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "GetCatalogDocument",
+        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Without the event store it leaves out meters, limits and rate cards.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Application"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": null,
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/catalog/meters": {
       "get": {
         "tags": [
@@ -3005,6 +3054,13 @@
             }
           },
           {
+            "name": "product_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "rail",
             "in": "query",
             "schema": {
@@ -3047,7 +3103,40 @@
               "enum": [
                 "canceled_at",
                 "created_at",
-                "current_period_ends_at"
+                "current_period_ends_at",
+                "started_at"
+              ]
+            }
+          },
+          {
+            "name": "started_after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "started_before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "ended",
+                "ending",
+                "needs_payment_method",
+                "overdue",
+                "pending",
+                "unconfirmed"
               ]
             }
           },
@@ -3127,6 +3216,55 @@
         "x-openrails-error-sets": [
           "tier:merchant",
           "request"
+        ]
+      }
+    },
+    "/v1/admin/subscriptions/dunning-plan": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetDunningPlan",
+        "description": "GetDunningPlan returns the resumed dunning backlog as the merchant's daily budget will take it: resumed cases waiting for a first attempt, then overdue NMI renewals no read has settled, each with its budget day.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DunningPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": null,
+        "x-openrails-error-sets": [
+          "tier:merchant"
         ]
       }
     },
@@ -3273,7 +3411,7 @@
           "admin"
         ],
         "operationId": "CancelSubscription",
-        "description": "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and returns the subscription. Both stop provider billing.",
+        "description": "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and returns the subscription. Both stop provider billing. StopDunning ends a subscription in dunning now as a payment that failed.",
         "parameters": [
           {
             "name": "id",
@@ -5569,6 +5707,13 @@
             "in": "query",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "members",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -8422,6 +8567,19 @@
             }
           },
           {
+            "name": "transaction_id",
+            "in": "query",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 100
+            }
+          },
+          {
             "name": "until",
             "in": "query",
             "schema": {
@@ -10203,6 +10361,75 @@
         "x-openrails-error-sets": [
           "tier:merchant",
           "request"
+        ]
+      }
+    },
+    "/v1/merchant/connections": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListConnections",
+        "description": "ListConnections is each PSP still carrying work and its link to the provider: the PSP with its status and how far its record is complete, when its last webhook arrived and how many were refused or out of step since the start of yesterday (UTC), and how many subscriptions wait for a read of it.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Connection"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
         ]
       }
     },
@@ -12208,6 +12435,13 @@
             }
           },
           {
+            "name": "price_ref",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "psp",
             "in": "query",
             "schema": {
@@ -13517,298 +13751,6 @@
         ]
       }
     },
-    "/v1/merchant/proposals": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListProposals",
-        "description": "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe first. Pull names the PSP import whose pull raised them.",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "adopt_subscription",
-                "cancel_provider_schedule",
-                "cancel_subscription",
-                "collect_skipped_renewal",
-                "correct_subscription",
-                "create_subscription",
-                "record_charge",
-                "record_refund",
-                "refund_charge_after_cancel",
-                "revoke_access",
-                "update_card"
-              ]
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "psp_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "pull_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "source",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "pull",
-                "verification"
-              ]
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Finding"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/proposals/approve": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ApproveProposals",
-        "description": "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is required: a retry with it answers the first call's results.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApproveProposalsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProposalResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "finding_not_actionable",
-          "idempotency_key_in_use",
-          "idempotency_key_required",
-          "idempotency_key_reused",
-          "invalid_param",
-          "person_required",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/proposals/dismiss": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DismissProposals",
-        "description": "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person signed in, or the in-process host, dismisses.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DismissProposalsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProposalResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "invalid_param",
-          "person_required",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/merchant/findings/{id}/resolve": {
       "post": {
         "tags": [
@@ -14234,6 +14176,298 @@
           "permission_required",
           "person_required",
           "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/pending-actions/proposals": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListProposals",
+        "description": "ListProposals pages the changes OpenRails will not make without a person: what a read of the merchant's providers found. Open ones unless Status is set, most severe first, then oldest; params narrow them to a PSP, a change kind or what raised them. Pull names the PSP import whose pull raised them.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 100
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "adopt_subscription",
+                "cancel_provider_schedule",
+                "cancel_subscription",
+                "collect_skipped_renewal",
+                "correct_subscription",
+                "create_subscription",
+                "record_charge",
+                "record_refund",
+                "refund_charge_after_cancel",
+                "revoke_access",
+                "update_card"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "psp_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pull_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pull",
+                "verification"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Finding"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:read",
+          "root": "root:pending-actions:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/pending-actions/proposals/approve": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ApproveProposals",
+        "description": "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is required: a retry with it answers the first call's results.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveProposalsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:manage",
+          "root": "root:pending-actions:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "finding_not_actionable",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "person_required",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/pending-actions/proposals/dismiss": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DismissProposals",
+        "description": "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person signed in, or the in-process host, dismisses.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissProposalsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:manage",
+          "root": "root:pending-actions:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "invalid_param",
+          "person_required",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -15600,7 +15834,10 @@
               "$ref": "#/components/schemas/ApplyLimit"
             }
           }
-        }
+        },
+        "required": [
+          "schema_version"
+        ]
       },
       "ApplyLimit": {
         "type": "object",
@@ -16134,7 +16371,10 @@
               }
             ]
           }
-        }
+        },
+        "required": [
+          "psp"
+        ]
       },
       "ApproveProposalsParams": {
         "type": "object",
@@ -16690,6 +16930,9 @@
             "type": "boolean"
           },
           "account_deletion": {
+            "type": "boolean"
+          },
+          "stop_dunning": {
             "type": "boolean"
           }
         }
@@ -17371,6 +17614,64 @@
             "$ref": "#/components/schemas/CustodianCaptureReference"
           }
         }
+      },
+      "Connection": {
+        "type": "object",
+        "properties": {
+          "psp": {
+            "$ref": "#/components/schemas/PSP"
+          },
+          "webhooks": {
+            "$ref": "#/components/schemas/ConnectionWebhooks"
+          },
+          "reads": {
+            "$ref": "#/components/schemas/ConnectionReads"
+          }
+        },
+        "required": [
+          "psp",
+          "webhooks",
+          "reads"
+        ]
+      },
+      "ConnectionReads": {
+        "type": "object",
+        "properties": {
+          "queued": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ]
+      },
+      "ConnectionWebhooks": {
+        "type": "object",
+        "properties": {
+          "last_received_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "errors_since": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "last_received_at",
+          "errors",
+          "errors_since"
+        ]
       },
       "CreateAlertWebhookParams": {
         "type": "object",
@@ -20082,6 +20383,86 @@
           }
         }
       },
+      "DunningPlan": {
+        "type": "object",
+        "properties": {
+          "attempts_per_day": {
+            "type": "integer"
+          },
+          "cases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DunningPlanCase"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attempts_per_day",
+          "cases",
+          "truncated"
+        ]
+      },
+      "DunningPlanCase": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "awaiting_method",
+              "canceled",
+              "past_due",
+              "pending",
+              "unverified"
+            ]
+          },
+          "last_paid_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "day": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "awaiting_read": {
+            "type": "boolean"
+          },
+          "ends_unpaid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subscription_id",
+          "customer_id",
+          "status",
+          "last_paid_at",
+          "day",
+          "awaiting_read",
+          "ends_unpaid"
+        ]
+      },
       "DunningPolicy": {
         "type": "object",
         "properties": {
@@ -20321,7 +20702,10 @@
           "to": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "from"
+        ]
       },
       "ErrorDetails": {
         "type": "object",
@@ -23457,6 +23841,9 @@
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"
           },
+          "resumed_attempts_per_day": {
+            "type": "integer"
+          },
           "checkout": {
             "$ref": "#/components/schemas/MerchantCheckoutSettings"
           },
@@ -24481,6 +24868,26 @@
           "armed": {
             "type": "boolean"
           },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived",
+              "credentials_rejected",
+              "draining",
+              "not_configured"
+            ]
+          },
+          "status_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "freshness": {
             "$ref": "#/components/schemas/PSPFreshness"
           },
@@ -24551,6 +24958,8 @@
           "archived",
           "open_obligations",
           "armed",
+          "status",
+          "status_reason",
           "freshness",
           "credentials",
           "revision",
@@ -24617,6 +25026,9 @@
           "configured": {
             "type": "boolean"
           },
+          "required": {
+            "type": "boolean"
+          },
           "validated_at": {
             "oneOf": [
               {
@@ -24631,6 +25043,7 @@
         },
         "required": [
           "configured",
+          "required",
           "validated_at"
         ]
       },
@@ -26027,6 +26440,9 @@
           },
           "customer_id": {
             "type": "string"
+          },
+          "customer_contact": {
+            "$ref": "#/components/schemas/CustomerContact"
           },
           "amount": {
             "type": "string",
@@ -28772,7 +29188,10 @@
           "price": {
             "$ref": "#/components/schemas/RatePrice"
           }
-        }
+        },
+        "required": [
+          "price"
+        ]
       },
       "RatePrice": {
         "type": "object",
@@ -29795,6 +30214,28 @@
               "unverified"
             ]
           },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "ended",
+              "ending",
+              "needs_payment_method",
+              "overdue",
+              "pending",
+              "unconfirmed"
+            ]
+          },
+          "terms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionTerms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unverified_reason": {
             "oneOf": [
               {
@@ -29971,6 +30412,8 @@
           "rail",
           "rail_subscription_id",
           "status",
+          "state",
+          "terms",
           "unverified_reason",
           "scheduled_change",
           "payment_method_id",
@@ -30298,6 +30741,30 @@
                 "type": "null"
               }
             ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resumed": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -30307,7 +30774,10 @@
           "next_retry_at",
           "final_retry_at",
           "waiting_for_new_card",
-          "last_failure_reason"
+          "last_failure_reason",
+          "amount",
+          "currency",
+          "resumed"
         ]
       },
       "SubscriptionHistory": {
@@ -30694,6 +31164,57 @@
           "replayed"
         ]
       },
+      "SubscriptionTerms": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "currency": {
+            "type": "string"
+          },
+          "interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monthly_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "price",
+              "provider"
+            ]
+          }
+        },
+        "required": [
+          "amount",
+          "currency",
+          "interval_months",
+          "interval_hours",
+          "monthly_amount",
+          "source"
+        ]
+      },
       "SyncLeasesParams": {
         "type": "object",
         "properties": {
@@ -31016,6 +31537,9 @@
           },
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"
+          },
+          "resumed_attempts_per_day": {
+            "type": "integer"
           },
           "checkout": {
             "$ref": "#/components/schemas/MerchantCheckoutSettings"

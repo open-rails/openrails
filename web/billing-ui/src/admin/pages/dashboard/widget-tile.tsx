@@ -86,7 +86,6 @@ import {
   type RangeWords,
 } from "./range"
 import { productNotes, tileInfo, type TileInfo } from "./info"
-import { ReportedMark } from "./reported"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
@@ -345,7 +344,6 @@ function QueryTile({
                 asOf={data ? staleAsOf(data) : null}
               />
             )}
-            <ReportedMark result={data} className="mt-px" />
           </div>
           {!empty && narrowable && psps.length > 1 ? (
             <Select
