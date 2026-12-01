@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -26,30 +27,17 @@ import (
 )
 
 func TestCancellationCustody(t *testing.T) {
-	t.Run("OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment", func(t *testing.T) {
-		check := func(t *testing.T, a *authorityWorld, payment billing.Payment, severity string, change bool) {
+	t.Run("OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment", func(t *testing.T) {
+		// afterCancel is every charge-after-cancellation finding of alpha.
+		afterCancel := func(t *testing.T, a *authorityWorld) []billing.Finding {
 			t.Helper()
 			var found []billing.Finding
-			for _, typ := range []string{"life.charge_after_cancel", "pull.charge.after_cancel", "pull.charge.after_cancellation"} {
+			for _, typ := range []string{"life.charge_after_cancel", "pull.charge.after_cancel"} {
 				page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: typ})
 				require.NoError(t, err)
 				found = append(found, page.Items...)
 			}
-			require.Len(t, found, 1, "one charge raises one finding across all cancellation paths")
-			f := found[0]
-			require.Equal(t, "pull.charge.after_cancel", f.Type)
-			require.Equal(t, billing.FindingClassProposal, f.Class)
-			require.Equal(t, "payment:"+payment.ID.UUID().String(), f.CauseKey)
-			require.Equal(t, f.CauseKey, f.SubjectKey)
-			require.Equal(t, severity, f.Severity)
-			require.Equal(t, payment.PSPID, f.PSPID)
-			if change {
-				require.NotNil(t, f.Change)
-				require.Equal(t, billing.ChangeRefundChargeAfterCancel, f.Change.Kind)
-			} else {
-				require.Nil(t, f.Change)
-				require.Contains(t, *f.RecommendedAction, "Confirm the refund completes")
-			}
+			return found
 		}
 		t.Run("provider", func(t *testing.T) {
 			a := ccbillWebhookWorld(t)
@@ -67,7 +55,16 @@ func TestCancellationCustody(t *testing.T) {
 			payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: member.Customer})
 			require.NoError(t, err)
 			require.Len(t, payments.Items, 1)
-			check(t, a, payments.Items[0], "critical", true)
+			found := afterCancel(t, a)
+			require.Len(t, found, 1, "a provider's charge is one refund proposal, whichever path finds it")
+			f := found[0]
+			require.Equal(t, "pull.charge.after_cancel", f.Type)
+			require.Equal(t, billing.FindingClassProposal, f.Class)
+			require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), f.CauseKey)
+			require.Equal(t, "critical", f.Severity)
+			require.Equal(t, payments.Items[0].PSPID, f.PSPID)
+			require.NotNil(t, f.Change, "a proposal carries its change")
+			require.Equal(t, billing.ChangeRefundChargeAfterCancel, f.Change.Kind)
 		})
 		t.Run("engine", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
@@ -79,7 +76,8 @@ func TestCancellationCustody(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 			p.core.Reveal()
 			rt := embedded.Graph(a.engine).Runtime
-			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
 				return err
@@ -87,21 +85,58 @@ func TestCancellationCustody(t *testing.T) {
 			require.Equal(t, intents.StatusSucceeded, row.Status)
 			payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
 			require.NoError(t, err)
-			for _, payment := range payments.Items {
-				if payment.TransactionID == intents.EvidenceString(row, "transaction_id") {
-					check(t, a, payment, "high", false)
-					require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-						current, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, sub.ID.UUID())
-						if err != nil {
-							return err
-						}
-						return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
-					}))
-					check(t, a, payment, "high", false)
-					return
+			var payment *billing.Payment
+			for i := range payments.Items {
+				if payments.Items[i].TransactionID == intents.EvidenceString(row, "transaction_id") {
+					payment = &payments.Items[i]
 				}
 			}
-			t.Fatal("the accepted renewal has no recorded payment")
+			require.NotNil(t, payment, "the accepted renewal has a recorded payment")
+
+			// The engine's own charge is an issue, not a proposal: one finding
+			// per PSP, the payment its record, its refund already queued.
+			found := afterCancel(t, a)
+			require.Len(t, found, 1)
+			f := found[0]
+			require.Equal(t, "life.charge_after_cancel", f.Type)
+			require.Equal(t, billing.FindingClassIssue, f.Class)
+			require.Empty(t, f.CauseKey, "one finding per type and PSP")
+			require.Equal(t, payment.PSPID, f.PSPID)
+			require.Equal(t, "high", f.Severity, "its refund is queued")
+			require.Nil(t, f.Change)
+			require.Equal(t, []string{"payment:" + payment.ID.UUID().String()}, findingRecords(t, a.alpha, f.ID))
+			// A provider read of the same charge proposes nothing: the queued
+			// refund covers it.
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				current, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, sub.ID.UUID())
+				if err != nil {
+					return err
+				}
+				return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
+			}))
+			require.Len(t, afterCancel(t, a), 1)
+
+			// The bell counts it.
+			before, err := a.alpha.GetFindingSummary(t.Context())
+			require.NoError(t, err)
+			_, err = a.alpha.AcknowledgeFindings(t.Context(), billing.AcknowledgeFindingsParams{IDs: []billing.FindingID{f.ID}})
+			require.NoError(t, err)
+			after, err := a.alpha.GetFindingSummary(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, before.NeedsAttention-1, after.NeedsAttention, "the bell counted the charge")
+
+			// The refund completes: its record clears and the finding closes.
+			fleet := startFleet(t, a.world)
+			require.Eventually(t, func() bool {
+				wakeJobs(t, fleet, "openrails.provider_operation")
+				closed, err := a.alpha.GetFinding(t.Context(), f.ID)
+				require.NoError(t, err)
+				return !findings.IsOpen(string(closed.Status))
+			}, 15*time.Second, 20*time.Millisecond, "the completed refund closes the charge's finding")
+			require.Empty(t, findingRecords(t, a.alpha, f.ID))
+			var refunded int64
+			require.NoError(t, p.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(refunded),0) FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()).Scan(&refunded))
+			require.Positive(t, refunded, "NMI refunded the charge")
 		})
 	})
 	t.Run("OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal", func(t *testing.T) {
@@ -133,6 +168,9 @@ func TestCancellationCustody(t *testing.T) {
 			require.Equal(t, "critical", after.Items[0].Severity)
 			require.NotNil(t, after.Items[0].Change)
 			require.Equal(t, billing.ChangeRefundChargeAfterCancel, after.Items[0].Change.Kind)
+			engine, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.charge_after_cancel"})
+			require.NoError(t, err)
+			require.Empty(t, engine.Items, "a provider's charge is never the engine's issue")
 		}
 
 		// Enforced, the pull records the charge and raises its refund proposal.

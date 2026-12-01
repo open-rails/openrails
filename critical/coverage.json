@@ -1760,7 +1760,7 @@
     {
       "id": "OR-J06-S126",
       "journey": "J06",
-      "name": "A charge after cancellation is one proposal keyed by its payment, whichever path finds it: high when its refund is queued, critical when none is"
+      "name": "A charge after cancellation is one finding keyed by its payment: a provider's is a refund proposal with its change; the engine's own is a life.charge_after_cancel issue the bell counts, closed when its refund completes"
     },
     {
       "id": "OR-J06-S127",

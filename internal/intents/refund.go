@@ -189,6 +189,12 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 		if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
 			return err
 		}
+		// The engine's charge after a cancel is settled by its refund.
+		if p.RefundReason == billing.RefundChargedAfterCancel {
+			if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, ChargeAfterCancelFindingType, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
+				return err
+			}
+		}
 		if !p.RevokeAccess {
 			return nil
 		}

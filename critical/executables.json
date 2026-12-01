@@ -981,9 +981,9 @@
       "TestFindingAlerts/OR-J06-S125/an-alert-its-channel-cannot-deliver-raises-a-finding-and-waits-for-the-channel"
     ],
     "OR-J06-S126": [
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/provider",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/engine"
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/provider",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/engine"
     ],
     "OR-J06-S127": [
       "TestCancellationCustody/OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal"
