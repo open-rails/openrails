@@ -22,8 +22,8 @@ import (
 // and the records each affects, count what the bell shows, acknowledge or
 // snooze episodes in bulk, and resolve one at a time (approve runs a
 // structured recommendation; resolve closes the episode). Approving in bulk
-// is not offered: bulk destructive operations are what the volume breaker
-// guards against.
+// is not offered: bulk destructive operations are what the destructive-action
+// breaker guards against.
 
 func findingsStore(r *httprequest.Request) (*reconcile.PGStore, bool) {
 	if r.State == nil || r.State.DB == nil {

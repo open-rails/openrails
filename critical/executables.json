@@ -386,9 +386,9 @@
       "TestUnarmedCancels/OR-J17-S14/a-staff-cancel-on-an-unarmed-merchant-is-still-held"
     ],
     "OR-J17-S15": [
-      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-spending-the-card-budget",
-      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-spending-the-card-budget/nmi",
-      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-spending-the-card-budget/ccbill"
+      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker",
+      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker/nmi",
+      "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker/ccbill"
     ],
     "OR-J17-S16": [
       "TestSubscriptionGrantRevocations/OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked"
@@ -856,7 +856,7 @@
       "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-a-day-after-a-prune-that-can-be-undone"
     ],
     "OR-J34-S34": [
-      "TestDestructiveSafeguards/OR-J34-S34/a-staff-card-removal-spends-no-customer-action-budget"
+      "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"
     ],
     "OR-J34-S37": [
       "TestDestructiveSafeguards/OR-J34-S37/a-merchants-books-land-one-at-a-time"
@@ -2669,7 +2669,7 @@
       "TestMerchantControls/OR-J06-S81/unreadable-controls-deny-writes-rebills-and-destructive-actions"
     ],
     "OR-J06-S83": [
-      "TestFindingAlerts/OR-J06-S83/customer-cancels-spend-no-budget-and-card-removals-past-the-cap-alert-staff-once"
+      "TestFindingAlerts/OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-alerts-staff-once"
     ],
     "OR-J06-S84": [
       "TestStandaloneAuthSurface/OR-J06-S84/auth-settings-beyond-the-key-path-refuse-boot"
@@ -2758,8 +2758,8 @@
       "TestCCBillIdentity/OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain"
     ],
     "OR-J19-S15": [
-      "TestPriceMigrationScale/OR-J19-S15/one-short",
-      "TestPriceMigrationScale/OR-J19-S15/exactly",
+      "TestPriceMigrationScale/OR-J19-S15/hour-spent",
+      "TestPriceMigrationScale/OR-J19-S15/room-for-one",
       "TestPriceMigrationScale/OR-J19-S15"
     ],
     "OR-J19-S16": [
@@ -3507,6 +3507,29 @@
     ],
     "OR-J23-S51": [
       "TestCalendarProductLimits/OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary"
+    ],
+    "OR-J34-S45": [
+      "TestDestructiveBreaker/OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker"
+    ],
+    "OR-J34-S46": [
+      "TestDestructiveBreaker/OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant"
+    ],
+    "OR-J34-S47": [
+      "TestDestructiveBreaker/OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait"
+    ],
+    "OR-J34-S48": [
+      "TestDestructiveBreaker/OR-J34-S48/a-trip-ends-by-itself-once-its-window-rolls-back"
+    ],
+    "OR-J34-S49": [
+      "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows",
+      "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows/merchant",
+      "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows/deployment"
+    ],
+    "OR-J34-S50": [
+      "TestDestructiveBreaker/OR-J34-S50/a-days-ordinary-churn-under-its-customers-quota-trips-nothing"
+    ],
+    "OR-J34-S51": [
+      "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
     ]
   }
 }

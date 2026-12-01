@@ -400,7 +400,7 @@ products:
 		a, _, sub := purchasedMembershipWith(t, 24, func(w *world) {
 			directory.Lookup = w.deps.UserInfo
 			w.deps.UserInfo = directory
-		})
+		}, merchantHourly(5))
 		// Staff lists name each row's customer; with the directory down they
 		// still list, by customer id.
 		contacts := func() []*billing.CustomerContact {
@@ -439,7 +439,7 @@ products:
 		for _, grant := range grants[:5] {
 			require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
-		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke is held")
+		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
@@ -452,7 +452,8 @@ products:
 				RecommendedAction: "accounts/nmi/0000000: nmi account 0000000 has no declared credentials but holds 2 cards in its vault, 0 subscriptions it bills itself and 0 subscriptions OpenRails renews on it; declare the account's credentials under any PSP key."})
 			return err
 		}))
-		// Someone other than the held staff member, holding root's permissions.
+		// Someone other than the staff member whose revoke tripped it, holding
+		// root's permissions.
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 
 		missing := map[string]string{"customer": billing.CustomerID(uuid.New()).String(), "subscription": billing.SubscriptionID(uuid.New()).String(), "payment": billing.PaymentID(uuid.New()).String()}

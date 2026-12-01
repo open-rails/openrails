@@ -550,7 +550,7 @@
     {
       "id": "OR-J17-S15",
       "journey": "J17",
-      "name": "Six distinct customers can cancel NMI or CCBill schedules within an hour without card-removal reservations or a wave finding; all provider stops execute on a disarmed merchant"
+      "name": "Six distinct customers can cancel NMI or CCBill schedules within an hour under the merchant's destructive-action quota without tripping it; all provider stops execute on a disarmed merchant"
     },
     {
       "id": "OR-J17-S16",
@@ -1240,12 +1240,12 @@
     {
       "id": "OR-J34-S01",
       "journey": "J34",
-      "name": "Destructive ceiling records and enforces hold for original actor and command"
+      "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
     },
     {
       "id": "OR-J34-S02",
       "journey": "J34",
-      "name": "Wrong authority cannot clear a hold or evade it through impersonation"
+      "name": "Wrong authority cannot reset a merchant's trip or evade it through impersonation; the merchant's configuration manager resets it without root unlock"
     },
     {
       "id": "OR-J34-S03",
@@ -2110,12 +2110,47 @@
     {
       "id": "OR-J34-S34",
       "journey": "J34",
-      "name": "A staff card removal is a staff admission and spends no customer-action budget"
+      "name": "A card removal counts once against the merchant's quota whoever asks: a staff removal as its admitted action, a customer's own as its operation; the next past the quota is refused"
     },
     {
       "id": "OR-J34-S37",
       "journey": "J34",
       "name": "A merchant's books land one at a time: a second waits on the first and then skips what it landed"
+    },
+    {
+      "id": "OR-J34-S45",
+      "journey": "J34",
+      "name": "A burst of customers' own cancels past the merchant's hourly quota is refused 429 with Retry-After and trips the merchant's breaker once: one merchant-scope trip naming the triggering customer and target, one critical finding, one host event and one operator alert; another merchant is untouched"
+    },
+    {
+      "id": "OR-J34-S46",
+      "journey": "J34",
+      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened and refuses a merchant still under its own quota"
+    },
+    {
+      "id": "OR-J34-S47",
+      "journey": "J34",
+      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, then runs once after the trip ends"
+    },
+    {
+      "id": "OR-J34-S48",
+      "journey": "J34",
+      "name": "A trip ends by itself once its window rolls back under quota: the next action is admitted, the trip ends with no person, its finding resolves and the host hears it cleared; a reset of the ended trip answers 409"
+    },
+    {
+      "id": "OR-J34-S49",
+      "journey": "J34",
+      "name": "A merchant's trip is reset only by a person holding merchant:config:manage other than the one who tripped it, never by an application or delegation; a deployment's trip only by root:admin-rate-limits:unlock; a reset restarts the scope's windows"
+    },
+    {
+      "id": "OR-J34-S50",
+      "journey": "J34",
+      "name": "A day's ordinary churn, a price change's burst of customer cancels included, within the quotas its active customers allow is admitted with no trip or finding; the day's quota is exactly what they allow"
+    },
+    {
+      "id": "OR-J34-S51",
+      "journey": "J34",
+      "name": "Concurrent customer cancels at the edge of the merchant's quota admit exactly what fits: the rest are refused 429, only the admitted take effect, and one trip opens"
     },
     {
       "id": "OR-J16-S30",
@@ -4115,7 +4150,7 @@
     {
       "id": "OR-J06-S83",
       "journey": "J06",
-      "name": "Six distinct customers can cancel within an hour without a wave finding; card removals past the merchant cap are refused 429 and alert staff once; another customer can still cancel after that cap is exhausted"
+      "name": "Customer cancels and card removals share the merchant's destructive-action quota: past it a removal and a cancel are refused 429, one critical breaker finding records the trip, and staff are alerted once however many refusals follow"
     },
     {
       "id": "OR-J06-S84",
@@ -4155,7 +4190,7 @@
     {
       "id": "OR-J19-S10",
       "journey": "J19",
-      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the actor's ceiling is refused whole"
+      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the merchant's hourly quota is refused whole"
     },
     {
       "id": "OR-J19-S11",
@@ -4260,7 +4295,7 @@
     {
       "id": "OR-J19-S15",
       "journey": "J19",
-      "name": "A migration's subscribers and the source it archives are one destructive command: staff one unit short is refused whole, nothing recorded or archived; at exactly the limit it succeeds with no hold"
+      "name": "A migration is one destructive action whatever its subscribers and the source it archives (its provider writes are each gated as they execute): with the hour's quota spent it is refused whole, nothing recorded or archived; with room for one it succeeds with no trip"
     },
     {
       "id": "OR-J19-S16",
@@ -4470,7 +4505,7 @@
     {
       "id": "OR-J09-S71",
       "journey": "J09",
-      "name": "Definitive NMI gateway refusals reopen the invoice with the response taxonomy, without card-decline attempts or a retained new-card vault"
+      "name": "Definitive NMI gateway refusals reopen the invoice with the response taxonomy, without card-decline attempts; the new-card vault a refused sale made is removed by a queued decline cleanup"
     },
     {
       "id": "OR-J09-S72",

@@ -1,38 +1,59 @@
 package destructive
 
-// Limits are how many destructive actions staff may take in a rolling hour
-// and day before a hold stops them: each actor's, each merchant's and the
-// deployment's. The merchant and deployment limits are floors that rise by
-// one per 400 (hour) and 100 (day) active customers. Contact erasures keep
-// their own budget per merchant, whose floors rise with its directory; past
-// it they wait rather than fail.
+// Quota is a window's limit: Floor, rising by one per Per customers active in
+// the scope (a live paid subscription or a payment in the last 30 days).
+type Quota struct{ Floor, Per int64 }
+
+func (q Quota) at(active int64) int64 { return max(q.Floor, ceil(active, q.Per)) }
+
+// required is how many active customers lift q to n.
+func (q Quota) required(n int64) int64 { return (n-1)*q.Per + 1 }
+
+// Windows are a scope's rolling-hour and rolling-day quotas.
+type Windows struct{ Hour, Day Quota }
+
+// Limits are the breaker's quotas on destructive actions, per merchant and
+// per deployment, and the erasure budget's floors. A deployment quota is
+// never under twice the largest merchant's, so one merchant spending its whole
+// quota cannot trip every other merchant; one that is reset and spends it again
+// within the window brings the deployment to its quota, and root is alerted at
+// the next action anywhere. Decline cleanups have quotas of their
+// own. Contact erasures keep their own budget per merchant, whose floors rise
+// with its directory; past it they wait rather than fail.
 //
-// Counted actions are refunds, cancellations, payment-method removal, access
-// and credit revocation, write-offs, and changes that archive or remove an
-// existing catalog object's billable, access or routing terms; creating an
-// object spends nothing, nor do replays and proven no-ops. A batch counts its
-// targets. The actor is the verified issuer and invoker. An in-process call
-// that names no invoker is the host's own work: audited, it spends nothing
-// and no hold stops it. A breach answers 429 and opens a hold that persists
-// until a person clears it (openrails destructive-holds): a legitimate bulk
-// job asks staff to clear it.
+// Every destructive action counts once, whoever asks: a customer's own
+// cancel or card removal; a staff, host or automation command (refunds,
+// cancellations, payment-method removal, access and credit revocation,
+// write-offs, changes that archive or remove a catalog object's billable,
+// access or routing terms); and an irreversible provider write no admitted
+// action owns. A command counts once whatever it touches (a price
+// migration's subscribers, a catalog or configuration change's objects): the
+// irreversible provider writes it causes are each gated as they execute. A
+// batch counts each of its commands; replays and proven no-ops spend nothing.
+// Past a quota the action is refused (429) and the scope trips: a critical
+// finding alerts staff, every new destructive action in the scope is
+// refused and queued irreversible provider writes are held. The trip ends by
+// itself once the windows roll back under quota, or when a person resets it
+// (the merchant's configuration manager for a merchant, root for the
+// deployment); a reset restarts the windows.
 type Limits struct {
-	ActorPerHour, ActorPerDay           int64
-	MerchantPerHour, MerchantPerDay     int64
-	DeploymentPerHour, DeploymentPerDay int64
-	ErasurePerHour, ErasurePerDay       int64
+	Merchant, Deployment               Windows
+	CleanupMerchant, CleanupDeployment Windows
+	ErasurePerHour, ErasurePerDay      int64
 }
 
-// DefaultLimits are the limits every deployment runs with.
+// DefaultLimits are the limits every deployment runs with. An ordinary bad
+// day, a price change's wave of cancels included, stays under them.
 var DefaultLimits = Limits{
-	ActorPerHour: 5, ActorPerDay: 15,
-	MerchantPerHour: 15, MerchantPerDay: 25,
-	DeploymentPerHour: 50, DeploymentPerDay: 100,
-	ErasurePerHour: 100, ErasurePerDay: 1000,
+	Merchant:          Windows{Hour: Quota{Floor: 20, Per: 50}, Day: Quota{Floor: 50, Per: 20}},
+	Deployment:        Windows{Hour: Quota{Floor: 100, Per: 100}, Day: Quota{Floor: 250, Per: 40}},
+	CleanupMerchant:   Windows{Hour: Quota{Floor: 100, Per: 25}, Day: Quota{Floor: 500, Per: 5}},
+	CleanupDeployment: Windows{Hour: Quota{Floor: 500, Per: 50}, Day: Quota{Floor: 2500, Per: 10}},
+	ErasurePerHour:    100, ErasurePerDay: 1000,
 }
 
 // SetLimits replaces a's limits: a test seam, so a scenario trips or clears
-// a hold in a few actions. Production runs with DefaultLimits.
+// the breaker in a few actions. Production runs with DefaultLimits.
 func (a *Admissions) SetLimits(l Limits) {
 	if a != nil {
 		a.policy.Store(&l)

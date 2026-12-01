@@ -137,7 +137,7 @@ func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.Subscripti
 	if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id); err != nil {
 		return fmt.Errorf("reload subscription %s: %w", id, err)
 	}
-	if err := intents.NewProviderCancelScheduler(d, nil, intents.OriginProvider, cause).ScheduleProviderCancel(ctx, sub, timeutil.FirstClock(lc.Clock()).Now()); err != nil {
+	if err := intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause).ScheduleProviderCancel(ctx, sub, timeutil.FirstClock(lc.Clock()).Now()); err != nil {
 		return fmt.Errorf("queue provider cancel for %s: %w", id, err)
 	}
 	return nil

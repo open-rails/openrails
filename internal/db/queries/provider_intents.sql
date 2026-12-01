@@ -332,23 +332,6 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(
 ORDER BY created_at DESC, id
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
--- Destructive intents that reached the provider in the rolling window: succeeded
--- by executed_at, unresolved outcomes (unknown_needs_verify, failed_*) by last
--- transition, and in_flight ones only once the breaker sent their current
--- attempt (a claim alone sends nothing). Parks were never attempted.
--- name: CountDestructiveProviderIntentsExecutedSince :one
-SELECT count(*) FROM billing.provider_intents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND destructive_action_id IS NULL
-  AND intent_type = ANY (sqlc.arg(intent_types)::text[])
-  AND (
-        (executed_at IS NOT NULL AND executed_at >= sqlc.arg(since)::timestamptz)
-        OR (status IN ('unknown_needs_verify', 'failed_retryable', 'failed_terminal')
-            AND updated_at >= sqlc.arg(since)::timestamptz)
-        -- admitted by the breaker and executing now
-        OR (status = 'in_flight' AND sent_attempt = attempts)
-      );
-
 -- name: MarkProviderIntentSent :execrows
 -- The breaker admits the in-flight intent's current attempt to the provider:
 -- only the claim that holds it, never a stale executor's.
@@ -356,51 +339,6 @@ UPDATE billing.provider_intents SET sent_attempt = attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'in_flight'
   AND attempts = sqlc.arg(attempt)::int;
 
--- name: LockDestructiveBreaker :exec
--- Serializes one merchant's breaker admissions; an admission marks its
--- attempt sent before the lock is released, so the next check counts it.
-SELECT pg_advisory_xact_lock(hashtextextended('openrails.destructive_breaker:' || sqlc.arg(merchant_id)::uuid::text, 0));
-
--- The breaker's budget baseline: max(floor, pct of active subscriptions).
--- name: CountActiveSubscriptionsByMerchant :one
-SELECT count(*) FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'active'
-  AND deleted_at IS NULL;
-
--- The breaker's per-merchant standing finding: one per (type, cause).
--- name: GetReconciliationFindingByIdentity :one
-SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND finding_type = sqlc.arg(finding_type)
-  AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text;
-
--- Anti-credential-compromise rate ceiling: every destructive user/admin
--- operation posts an intent before it executes, so a rolling-window count over
--- created_at stops a burst at the producer.
-
--- Destructive user/admin intents this invoker created in the window, across
--- merchants: one stolen credential operating across merchants is the shape
--- this leg must see.
--- name: CountDestructiveIntentsByActorSince :one
-SELECT count(*)::bigint
-FROM billing.provider_intents
-WHERE actor = sqlc.arg(actor)::text
-  AND destructive_action_id IS NULL
-  AND origin IN ('user', 'admin')
-  AND intent_type = ANY(sqlc.arg(intent_types)::text[])
-  AND created_at >= sqlc.arg(since)::timestamptz;
-
--- ONE merchant's destructive intents in the window, for a caller-supplied
--- origin set. {user,admin} is the anti-theft wall; {system} the automation
--- wall. They are separate windows over disjoint origin sets.
--- name: CountDestructiveIntentsForMerchantSince :one
-SELECT count(*)::bigint
-FROM billing.provider_intents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND destructive_action_id IS NULL
-  AND origin = ANY(sqlc.arg(origins)::text[])
-  AND intent_type = ANY(sqlc.arg(intent_types)::text[])
-  AND created_at >= sqlc.arg(since)::timestamptz;
 
 -- name: GetProviderIntentByIdempotencyKey :one
 SELECT * FROM billing.provider_intents
@@ -729,14 +667,11 @@ WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uui
   AND NOT (
         pi.intent_type = ANY (sqlc.arg(breaker_held_types)::text[])
         AND EXISTS (
-            SELECT 1 FROM billing.reconciliation_findings f
-            WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.merchant_id = pi.merchant_id
-              AND f.finding_type = 'life.provider_intent.held_bulk'
-              AND f.status IN ('reconcile_required', 'requires_review')
+            SELECT 1 FROM billing.destructive_holds h
+            WHERE h.cleared_at IS NULL AND h.scope_key = ANY (sqlc.arg(trip_keys)::text[])
         )
       )
   AND pi.intent_type <> 'subscription_collection';
-
 
 -- name: RecoverAbandonedProviderIntentByID :execrows
 UPDATE billing.provider_intents
