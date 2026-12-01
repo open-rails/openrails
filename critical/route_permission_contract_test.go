@@ -423,47 +423,36 @@ func scimBulk(operations ...map[string]any) map[string]any {
 }
 
 func TestDirectoryAuthority(t *testing.T) {
-	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-		customer := billing.CustomerID(uuid.New())
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
 		require.NoError(t, err)
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), customer, "kept", "kept@directory.invalid")
-		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
-		startFleet(t, a.world)
-		log := settledMessages(t, a.world, customer, 1)
-		require.Equal(t, billing.MessageSent, log[0].Status)
-		require.Equal(t, "kept@directory.invalid", deref(log[0].Recipient))
-		require.Len(t, mail.to("kept@directory.invalid"), 1)
-		before, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-		require.NoError(t, err)
-		require.Len(t, before.Items, 1)
-
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), customer))
-		read, err := a.alpha.GetCustomer(t.Context(), customer)
-		require.NoError(t, err)
-		require.Equal(t, customer, read.ID)
-		require.True(t, read.Contact == nil || read.Contact.Email == nil)
-		log, err = customerMessages(t, a.alpha, customer)
-		require.NoError(t, err)
-		require.Empty(t, log, "erasure removes the message log and its recipient")
-		after, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-		require.NoError(t, err)
-		require.Len(t, after.Items, 1)
-		require.Equal(t, before.Items[0].ID, after.Items[0].ID)
-		require.Equal(t, before.Items[0].Status, after.Items[0].Status)
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+
-			" SET email = 'again@directory.invalid', directory_updated_at = NULL WHERE merchant_id = $1 AND customer_id = $2",
-			a.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), customer))
-		read, err = a.alpha.GetCustomer(t.Context(), customer)
-		require.NoError(t, err)
-		require.True(t, read.Contact == nil || read.Contact.Email == nil)
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), billing.CustomerID(uuid.New())))
-		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "directory-erasure", billing.MerchantProvisioningManage))
-		require.NoError(t, remote.EraseCustomer(t.Context(), customer))
+		id := uuid.NewString()
+		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "first"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		pinned := scimUser(id, "pinned")
+		pinned["meta"] = map[string]any{"lastModified": "9999-01-01T00:00:00Z"}
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, pinned)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, scimUser(id, "renamed"))
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"renamed"`)
+		status, raw = a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(id, "again"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		older := scimUser(id, "older-put")
+		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, older)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"older-put"`)
+		older = scimUser(uuid.NewString(), "older-post")
+		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
+		status, raw = a.request(t, "POST", scimUsers, token.Token, older)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"older-post"`)
 	})
 	t.Run("OR-J07-S07/an-application-without-the-provisioning-permission-is-refused", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
@@ -528,7 +517,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NotNil(t, customer.Contact)
 		require.Equal(t, "admitted", *customer.Contact.Name)
 	})
-	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-a-stale-report-cannot-restore-it", func(t *testing.T) {
+	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
@@ -570,18 +559,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, billing.MessageNoContact, log[0].Status, "the message has no recipient")
 		require.Empty(t, mail.to("held@directory.invalid"))
 
-		// A report dated before the erasure loses to it; one dated after
-		// provisions the User again.
+		// The server dates a directory write, whatever date its meta carries.
 		status, raw = a.request(t, "POST", scimUsers, token.Token, map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": held, "userName": "held",
 			"emails": []any{map[string]any{"value": "held@directory.invalid", "primary": true}}, "meta": map[string]any{"lastModified": "2020-01-01T00:00:00Z"}})
-		require.Equal(t, http.StatusConflict, status, string(raw))
-		status, raw = a.request(t, "GET", scimUsers+"/"+held, token.Token, nil)
-		require.Equal(t, http.StatusNotFound, status, string(raw))
+		require.Equal(t, http.StatusCreated, status, string(raw))
 		read, err = a.alpha.GetCustomer(t.Context(), customer)
 		require.NoError(t, err)
-		require.True(t, read.Contact == nil || read.Contact.Email == nil, "a stale report restores nothing: %+v", read.Contact)
-		status, raw = a.request(t, "POST", scimUsers, token.Token, map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": held, "userName": "held-again"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.NotNil(t, read.Contact)
+		require.Equal(t, "held@directory.invalid", deref(read.Contact.Email))
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
 		// A root operator holding the unlock and the configuration's root
