@@ -397,9 +397,12 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 	for _, s := range subs {
 		byRail[s.RailSubscriptionID] = s
 		byID[s.ID] = s
+		// An undated row's last attempt is read as resolveNMIChunk reads it.
+		at := now.Add(-firstReadLookback)
 		if s.CurrentPeriodEndsAt != nil {
-			earliest = minTime(earliest, s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt)))
+			at = s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
 		}
+		earliest = minTime(earliest, at)
 	}
 	since = maxTime(since, earliest)
 	cp, err := loadCheckpoint(ctx, v.DB, mid, psp, since)
