@@ -539,20 +539,24 @@ func (q *Queries) FindingSubjectRecorded(ctx context.Context, arg FindingSubject
 	return recorded, err
 }
 
-const getOpenFindingSubject = `-- name: GetOpenFindingSubject :one
+const getFindingSubjectByType = `-- name: GetFindingSubjectByType :one
 SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
-WHERE merchant_id = $1::uuid AND finding_id = $2::uuid
-  AND subject_key = $3::text AND cleared_at IS NULL
+WHERE merchant_id = $1::uuid AND finding_type = $2::text
+  AND subject_key = $3::text
+ORDER BY cleared_at IS NULL DESC, last_seen_at DESC
+LIMIT 1
 `
 
-type GetOpenFindingSubjectParams struct {
-	MerchantID uuid.UUID
-	FindingID  uuid.UUID
-	SubjectKey string
+type GetFindingSubjectByTypeParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	SubjectKey  string
 }
 
-func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingSubjectParams) (BillingFindingSubject, error) {
-	row := q.db.QueryRow(ctx, getOpenFindingSubject, arg.MerchantID, arg.FindingID, arg.SubjectKey)
+// A record of a type by its key, on whichever of the type's findings holds it:
+// an open one, else the one last seen.
+func (q *Queries) GetFindingSubjectByType(ctx context.Context, arg GetFindingSubjectByTypeParams) (BillingFindingSubject, error) {
+	row := q.db.QueryRow(ctx, getFindingSubjectByType, arg.MerchantID, arg.FindingType, arg.SubjectKey)
 	var i BillingFindingSubject
 	err := row.Scan(
 		&i.MerchantID,
@@ -570,23 +574,20 @@ func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingS
 	return i, err
 }
 
-const getOpenFindingSubjectByType = `-- name: GetOpenFindingSubjectByType :one
+const getOpenFindingSubject = `-- name: GetOpenFindingSubject :one
 SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
+WHERE merchant_id = $1::uuid AND finding_id = $2::uuid
   AND subject_key = $3::text AND cleared_at IS NULL
-ORDER BY last_seen_at DESC
-LIMIT 1
 `
 
-type GetOpenFindingSubjectByTypeParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
+type GetOpenFindingSubjectParams struct {
+	MerchantID uuid.UUID
+	FindingID  uuid.UUID
+	SubjectKey string
 }
 
-// An open record of a type by its key, on whichever of the type's findings holds it.
-func (q *Queries) GetOpenFindingSubjectByType(ctx context.Context, arg GetOpenFindingSubjectByTypeParams) (BillingFindingSubject, error) {
-	row := q.db.QueryRow(ctx, getOpenFindingSubjectByType, arg.MerchantID, arg.FindingType, arg.SubjectKey)
+func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingSubjectParams) (BillingFindingSubject, error) {
+	row := q.db.QueryRow(ctx, getOpenFindingSubject, arg.MerchantID, arg.FindingID, arg.SubjectKey)
 	var i BillingFindingSubject
 	err := row.Scan(
 		&i.MerchantID,
