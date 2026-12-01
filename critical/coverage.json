@@ -5675,7 +5675,7 @@
     {
       "id": "OR-J23-S52",
       "journey": "J23",
-      "name": "Totals past int64 saturate: in-flight reports of several leases fill a limit and a view still answers, and units whose sum passes int64 read as the most, never as room"
+      "name": "A lease sync refuses a usage item counting more than limits.MaxUnits toward a limit, alone, while the next settles; an in-flight amount past it holds that much and a view still answers"
     },
     {
       "id": "OR-J23-S53",
