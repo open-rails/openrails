@@ -450,16 +450,25 @@ func byPSP(subs []*models.Subscription) [][]*models.Subscription {
 	return out
 }
 
-// loadUnverified loads the rows of ids that are still unverified and read
-// from a provider (engine rows are resolved by the collection engine).
+// loadUnverified loads the rows of ids the Verifier reads one by one: still
+// unverified, read from a provider (engine rows are resolved by the
+// collection engine), and with no queued read of an import or roster walk,
+// which owns the row: it is not read twice, nor its charges placed before
+// the read accepts the terms they bill. A queued read that failed waits out
+// its backoff, and the Verifier's reads may settle its row meanwhile.
 func loadUnverified(ctx context.Context, database *db.DB, mid billing.MerchantID, ids []uuid.UUID) ([]*models.Subscription, error) {
 	live, err := database.Gen(ctx).ListUnverifiedSubscriptionIDsIn(ctx, gen.ListUnverifiedSubscriptionIDsInParams{MerchantID: mid.UUID(), Ids: ids})
 	if err != nil {
 		return nil, fmt.Errorf("verify: list unverified: %w", err)
 	}
+	return loadRows(ctx, database, live)
+}
+
+// loadRows loads the subscriptions of ids.
+func loadRows(ctx context.Context, database *db.DB, ids []uuid.UUID) ([]*models.Subscription, error) {
 	repo := subscriptions.NewSubscriptionRepo(database)
-	out := make([]*models.Subscription, 0, len(live))
-	for _, id := range live {
+	out := make([]*models.Subscription, 0, len(ids))
+	for _, id := range ids {
 		sub, err := repo.GetByID(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("verify: load %s: %w", id, err)

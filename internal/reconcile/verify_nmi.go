@@ -501,7 +501,9 @@ func listUnverifiedNMI(ctx context.Context, database *db.DB, mid billing.Merchan
 	if err != nil {
 		return nil, fmt.Errorf("verify: list unverified nmi rows: %w", err)
 	}
-	return loadUnverified(ctx, database, mid, ids)
+	// The whole roster settles every unverified row, queued reads' too: it
+	// is one read of the account, not one a row.
+	return loadRows(ctx, database, ids)
 }
 
 // recordedCharges is each row's recorded charges (payments) and declines

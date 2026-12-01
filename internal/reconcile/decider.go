@@ -956,12 +956,19 @@ func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Tim
 			break
 		}
 	}
-	if remote != nil && remote.Status == SubscriptionStatusPastDue && remote.LastBilledAt != nil && !remote.LastBilledAt.After(now) {
+	if remote != nil && remote.Status == SubscriptionStatusPastDue {
 		// Stripe retries the renewal that opened its current period: the row
-		// was paid through that period's start, and is past due from it.
-		paid := remote.LastBilledAt.UTC()
-		return Decision{Kind: TransitionPastDue, NewPeriodEnd: &paid, GraceEndsAt: laterOf(paid, now).Add(PeriodGrace), Backfill: subscriptionTransactions(sub, snap),
-			RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt, Reason: "first_read_stripe_retrying"}, true
+		// was paid through that period's start, and is past due from it. A
+		// read by id states it as PeriodStart, a pull as LastBilledAt.
+		opened := remote.PeriodStart
+		if opened == nil {
+			opened = remote.LastBilledAt
+		}
+		if opened != nil && !opened.After(now) {
+			paid := opened.UTC()
+			return Decision{Kind: TransitionPastDue, NewPeriodEnd: &paid, GraceEndsAt: laterOf(paid, now).Add(PeriodGrace), Backfill: subscriptionTransactions(sub, snap),
+				RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt, Reason: "first_read_stripe_retrying"}, true
+		}
 	}
 	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
 		return Decision{}, false

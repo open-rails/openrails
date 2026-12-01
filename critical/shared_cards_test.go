@@ -95,9 +95,11 @@ func (w *sharedCardWorld) subscriptionOf(t *testing.T, m claimed) billing.Subscr
 }
 
 // endDan: NMI deletes Dan's schedule and a read ends his subscription, so
-// Cat is the only one subscribed on their card.
+// Cat is the only one subscribed on their card. The end is a cancellation,
+// which waits for arming.
 func (w *sharedCardWorld) endDan(t *testing.T) {
 	t.Helper()
+	armDestructive(t, w.a, true)
 	w.p.core.DeleteSchedule(w.dan.schedule)
 	_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.subscriptionOf(t, w.dan)}})
 	require.NoError(t, err)

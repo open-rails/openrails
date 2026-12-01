@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -53,9 +54,15 @@ func newDupWorldWith(t *testing.T, setup dupSetup) *dupWorld {
 	second := claimed{customer: kept.customer, vault: kept.vault}
 	plan, amount, price := "weekly", "10.00", c.price
 	if setup.newSKU {
-		// A newer SKU of the same membership: its own product and plan.
+		// A newer SKU of the same membership: its own product and plan. Two
+		// recurring products granting one entitlement share a tier group.
 		c.p.core.AddPlan(nmimock.Plan{ID: "weekly-v2", Name: "Weekly v2", Amount: "10.00", Days: 7})
-		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership-v2", DisplayName: "NMI membership v2", Entitlements: []string{"nmi:member"}})
+		older, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		_, err = c.a.alpha.UpdateProduct(t.Context(), older.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-membership"), TierRank: catalog.Value(1)})
+		require.NoError(t, err)
+		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership-v2", DisplayName: "NMI membership v2",
+			TierGroup: ptr("nmi-membership"), TierRank: 2, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		v2, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly-v2", PSP: "nmi", PlanID: "weekly-v2", Currency: "USD"})
 		require.NoError(t, err)
@@ -180,7 +187,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
 		require.Equal(t, "cancel_duplicate_and_refund", local["recommendation"].(map[string]any)["action"])
 
-		// A read that finds the duplicate ended raises nothing more.
+		// A read that finds the duplicate ended raises nothing more; its end
+		// is a cancellation, which waits for arming.
+		armDestructive(t, w.a, true)
 		w.p.core.DeleteSchedule(w.second)
 		_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
@@ -247,8 +256,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.NotNil(t, records[0].ClearedAt)
 		require.Nil(t, records[0].DismissedAt)
 
+		// Each held operation sleeps until the writes change.
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
-		settle(t, w.fleet, "openrails.provider_operation")
+		settleOperations(t, w.fleet)
 		require.True(t, w.p.core.ScheduleLive(w.second), "no delete reaches NMI")
 		require.Zero(t, w.p.core.ScheduleDeletes(w.second))
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")
@@ -330,6 +340,7 @@ func TestEmailDuplicates(t *testing.T) {
 		require.Len(t, records, 1)
 
 		// The kept one ends at NMI; the record is the other customer's.
+		armDestructive(t, w.a, true)
 		w.p.core.DeleteSchedule(w.kept.schedule)
 		_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
 		require.NoError(t, err)

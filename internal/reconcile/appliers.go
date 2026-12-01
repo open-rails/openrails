@@ -194,7 +194,8 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 // remote-only rail subscription. Idempotent: when a local subscription already
 // carries the rail subscription id, the insert returns no row and nothing else
 // runs. Its product is granted through the subscription-sourced path while the
-// remote period still runs.
+// remote period still runs, in the insert's transaction: no reader sees the
+// row without its access.
 func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a MaterializeSubscriptionAction) (MaterializeResult, error) {
 	if a.Rail == string(models.RailSolana) || a.Provider == ProviderSolana {
 		return MaterializeResult{}, errors.New("Solana materialization requires its accepted purchase and verified chain receipt")
@@ -206,54 +207,50 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if a.StartedAt.IsZero() {
 		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
 	}
-	rows, err := subscriptionlog.Write(ctx, w.DB.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
-			MerchantID:         tid.UUID(),
-			Status:             string(a.Status),
-			Rail:               a.Rail,
-			RailSubscriptionID: a.RailSubscriptionID,
-			PeriodStartsAt:     a.PeriodStartsAt,
-			PeriodEndsAt:       a.PeriodEndsAt,
-			StartedAt:          a.StartedAt,
-			CustomerID:         a.CustomerID,
-			PriceID:            a.PriceID,
-			Rails:              localRailNames(a.Provider),
-			PspID:              a.PspID,
-			CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+	var res MaterializeResult
+	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		rows, err := subscriptionlog.Write(ctx, q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
+				MerchantID:         tid.UUID(),
+				Status:             string(a.Status),
+				Rail:               a.Rail,
+				RailSubscriptionID: a.RailSubscriptionID,
+				PeriodStartsAt:     a.PeriodStartsAt,
+				PeriodEndsAt:       a.PeriodEndsAt,
+				StartedAt:          a.StartedAt,
+				CustomerID:         a.CustomerID,
+				PriceID:            a.PriceID,
+				Rails:              localRailNames(a.Provider),
+				PspID:              a.PspID,
+				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+			})
 		})
+		if err != nil || len(rows) == 0 {
+			return err // none: already materialized (or price vanished)
+		}
+		res = MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
+		// Explicit access is independent of billing; a provider DEFAULT requires
+		// this observed service period's verified end and never means
+		// indefinite. A period of unknown start is held from now, its end the
+		// provider's; an evidence start opens no window.
+		var stated *time.Time
+		if a.StartStated {
+			stated = &a.StartedAt
+		}
+		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+		if !ok || accessEnd != nil && !accessEnd.After(w.now()) {
+			return nil
+		}
+		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), w.now).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
+		return err
 	})
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	if len(rows) == 0 {
-		return MaterializeResult{}, nil // already materialized (or price vanished): no-op
+	if !res.Created {
+		return res, nil
 	}
-	res := MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
-
-	// Explicit access is independent of billing; a provider DEFAULT requires
-	// this observed service period's verified end and never means indefinite.
-	// A period of unknown start is held from now, its end the provider's; an
-	// evidence start opens no window.
-	now := w.now()
-	var stated *time.Time
-	if a.StartStated {
-		stated = &a.StartedAt
-	}
-	start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
-	if ok && (accessEnd == nil || accessEnd.After(now)) {
-		granted, err := w.GrantAccess(ctx, GrantAccessAction{
-			SubscriptionID: res.SubscriptionID,
-			CustomerID:     a.CustomerID,
-			ProductID:      rows[0].ProductID,
-			StartsAt:       start,
-			EndsAt:         accessEnd,
-		})
-		if err != nil {
-			return res, err
-		}
-		res.AccessGranted = granted
-	}
-
 	if a.Backfill != nil {
 		b := *a.Backfill
 		subID := res.SubscriptionID

@@ -515,7 +515,7 @@ func (q *Queries) GetInitialMembershipForArchive(ctx context.Context, arg GetIni
 const getInitialMembershipForUpdate = `-- name: GetInitialMembershipForUpdate :one
 SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type GetInitialMembershipForUpdateParams struct {
@@ -917,7 +917,7 @@ func (q *Queries) GetSubscriptionByID(ctx context.Context, arg GetSubscriptionBy
 const getSubscriptionByIDForUpdate = `-- name: GetSubscriptionByIDForUpdate :one
 SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type GetSubscriptionByIDForUpdateParams struct {
@@ -926,6 +926,9 @@ type GetSubscriptionByIDForUpdateParams struct {
 }
 
 // Lifecycle read-modify-writes hold this lock through their transaction.
+// NO KEY: no write changes a subscription's key, so a row referencing it
+// (its MRR lines, access, payments) is inserted without waiting on the lock;
+// every subscription lock is taken so.
 func (q *Queries) GetSubscriptionByIDForUpdate(ctx context.Context, arg GetSubscriptionByIDForUpdateParams) (BillingSubscription, error) {
 	row := q.db.QueryRow(ctx, getSubscriptionByIDForUpdate, arg.ID, arg.MerchantID)
 	var i BillingSubscription
@@ -1058,7 +1061,7 @@ WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
   AND sub.deleted_at IS NULL
 LIMIT 1
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type GetSubscriptionByPSPSubIDForUpdateParams struct {
@@ -1068,7 +1071,7 @@ type GetSubscriptionByPSPSubIDForUpdateParams struct {
 	RailSubscriptionID string
 }
 
-// Row-locked variant for webhook apply read-modify-writes: FOR UPDATE across
+// Row-locked variant for webhook apply read-modify-writes: locked across
 // the read so a concurrent full-row UpdateAt can't clobber it.
 func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg GetSubscriptionByPSPSubIDForUpdateParams) (BillingSubscription, error) {
 	row := q.db.QueryRow(ctx, getSubscriptionByPSPSubIDForUpdate,
@@ -3305,7 +3308,7 @@ WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
                   WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
                     AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')))
 ORDER BY s.id
-FOR UPDATE OF s
+FOR NO KEY UPDATE OF s
 `
 
 type ListSubscriptionsFollowingDefaultParams struct {

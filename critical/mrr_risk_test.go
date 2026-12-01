@@ -72,6 +72,17 @@ func atRiskMRR(t *testing.T, client *openrails.Client, window *billing.MetricsRa
 	return out
 }
 
+// destinationRead records the restored merchant's PSPs read through now at
+// w, as the destination's first read of each does: w holds none of the
+// restored merchant's credentials to read them itself.
+func destinationRead(t *testing.T, w *world, client *openrails.Client) {
+	t.Helper()
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "psp_sync_state"}.Sanitize()+
+		" SET read_at = $2, stale_since = NULL, notified_at = NULL, failing_since = NULL, failed_at = NULL, failure = NULL WHERE merchant_id = $1 AND custodian_id IS NULL",
+		client.MerchantID().UUID(), w.clock.Now().UTC())
+	require.NoError(t, err)
+}
+
 // recoveryRate is at_risk_recovery_rate over window per currency.
 func recoveryRate(t *testing.T, client *openrails.Client, window *billing.MetricsRange) map[string]float64 {
 	t.Helper()
@@ -526,7 +537,15 @@ func TestMRRRisk(t *testing.T) {
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskPastDue}, risk.Reasons)
 		require.Equal(t, billing.MRRRiskPastDue, risk.EntryReason)
 		require.Equal(t, []string{"past_due open [past_due]"}, riskCases(t, target, client, sub.ID))
+		// The destination knows the restored PSP through nothing until it
+		// reads it: its at-risk MRR is unknown, never zero.
 		window := riskWindow(began, a.clock.Now().Add(time.Second))
+		unread := metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: window})
+		require.NotEmpty(t, unread)
+		for _, row := range unread {
+			require.Nil(t, row["mrr_at_risk"])
+		}
+		destinationRead(t, target, client)
 		require.Equal(t, map[string]int64{"USD": weeklyTenMRR}, atRiskMRR(t, client, window))
 		// A past read reads the restored episodes.
 		past := riskWindow(began, a.clock.Now().Add(-time.Minute))

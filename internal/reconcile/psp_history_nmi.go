@@ -467,21 +467,24 @@ func tieCharges(ctx context.Context, client *nmi.NMIClient, candidates map[strin
 }
 
 // recordUnplacedCharge records an approved sale no subscription holds as its
-// customer's payment, with a finding; a decline or reversal of it is only the
-// finding.
+// customer's payment, with a finding, in one transaction; a decline or
+// reversal of it is only the finding.
 func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, c *nmiCharge, now time.Time) error {
 	id := strings.TrimSpace(c.raw.TransactionID)
-	for i := range c.txns {
-		t := &c.txns[i]
-		if t.Success && t.Type == TransactionTypeSale {
-			if err := recordCustomerPayment(ctx, d, merchantID, psp, c.customer, id, t, nil, now); err != nil {
-				return fmt.Errorf("record %s as a customer payment: %w", id, err)
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		for i := range c.txns {
+			t := &c.txns[i]
+			if t.Success && t.Type == TransactionTypeSale {
+				if err := recordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
+					return fmt.Errorf("record %s as a customer payment: %w", id, err)
+				}
 			}
 		}
-	}
-	return noteHistory(ctx, d.Gen(ctx), merchantID, psp, FindingHistoryUnplaced, "transaction:"+id,
-		map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "vault": c.raw.Vault()},
-		"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
+		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, FindingHistoryUnplaced, "transaction:"+id,
+			map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "vault": c.raw.Vault()},
+			"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
+	})
 }
 
 func noteHistory(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, kind, subject string, evidence map[string]any, action string) error {

@@ -30,7 +30,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		// and CCBill renews it.
 		renewed := a.clock.Now().UTC().Truncate(time.Second)
 		importCCBillBook(t, a.alpha, renewed.Add(-time.Hour), billing.DeclaredSubscription{SourceID: "legacy-ccbill", Customer: alice, Product: price.ProductID, Rail: "ccbill",
-			RailSubscriptionID: "334455667700000101"})
+			RailSubscriptionID: "0334455667700000101"})
 		ccbillRenewal(t, a, "0334455667700000101", "0912233445500000901", "10.00", renewed, 30)
 		kept := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionActive, kept.Status)

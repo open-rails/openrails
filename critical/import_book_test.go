@@ -790,11 +790,11 @@ func TestImportBook(t *testing.T) {
 			customer := m.customer.UUID()
 			_, err = converge.NewConvergeEngine(database, c.a.clock).Converge(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), converge.Scope{Merchant: c.a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
-			require.Zero(t, c.count(t, "grants", "customer_id = $2 AND source_type = 'subscription'", customer), "no subscription window is derived")
+			require.Zero(t, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription'", customer), "no subscription window is derived")
 		}
 		require.False(t, entitled(t, c.a.alpha, ivy.customer, "nmi:forever"), "an ended import gains no access from its read")
 		require.True(t, entitled(t, c.a.alpha, jay.customer, "nmi:forever"), "unverified keeps access")
-		require.NotZero(t, c.count(t, "grants", "customer_id = $2 AND source_type = 'grace'", jay.customer.UUID()), "his landing's window")
+		require.NotZero(t, c.count(t, "product_access", "customer_id = $2 AND source_type = 'grace'", jay.customer.UUID()), "his landing's window")
 	})
 
 	t.Run("OR-J61-S15/a-held-reads-row-ends-where-the-book-says", func(t *testing.T) {

@@ -658,21 +658,43 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		emit(r.AccessID, r.UserID, r.ProductID, r.SourceType, r.SourceID, r.PaymentID)
 	}
 
-	// consistency.duplicate.provider_charge: a subscription bill charged past
-	// its frozen total, its period charged twice. One record per extra charge,
-	// each with its own refund (held while the merchant is read-only), never
-	// automatic.
+	// consistency.duplicate.provider_charge: a subscription period charged
+	// twice, a bill charged past its frozen total or a pre-schedule charge
+	// made inside the bill before it. One record per extra charge, each with
+	// its own refund (held while the merchant is read-only), never automatic.
 	dupCharges, err := q.ConDuplicateChargesSamePeriod(ctx, gen.ConDuplicateChargesSamePeriodParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate charges: %w", err)
 	}
 	markTruncated(ctx, len(dupCharges), findingDuplicateCharge)
+	var periods []chargedPeriod
 	for i := range dupCharges {
-		extra, err := duplicateChargeFindings(&dupCharges[i])
+		p, err := billPeriod(&dupCharges[i])
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, extra...)
+		periods = append(periods, p)
+	}
+	overlaps, err := q.ConOverlappingHistoryCharges(ctx, gen.ConOverlappingHistoryChargesParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
+	if err != nil {
+		return nil, fmt.Errorf("con: scan overlapping pre-schedule charges: %w", err)
+	}
+	markTruncated(ctx, len(overlaps), findingDuplicateCharge)
+	for i := range overlaps {
+		p, err := historyPeriods(&overlaps[i])
+		if err != nil {
+			return nil, err
+		}
+		periods = append(periods, p...)
+	}
+	extra := map[string]bool{}
+	for _, p := range periods {
+		for _, f := range duplicateChargeFindings(p) {
+			if !extra[f.SubjectKey] {
+				extra[f.SubjectKey] = true
+				out = append(out, f)
+			}
+		}
 	}
 
 	// consistency.duplicate.ownership — more than one live paid ownership

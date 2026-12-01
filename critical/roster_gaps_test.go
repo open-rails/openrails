@@ -18,7 +18,10 @@ import (
 func TestRosterGaps(t *testing.T) {
 	t.Run("OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-is-unattributed", func(t *testing.T) {
 		c := newClaimWorld(t)
-		held := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		// The book's schedule, billed twice: its read finds it live.
+		held := c.schedule(t, c.now.Add(-12*claimDay), c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(held.schedule, held.start)
+		c.p.core.AddScheduleSale(held.schedule, held.start.Add(7*claimDay))
 		// A member whose card the book holds, billed by a schedule it lacks.
 		member := billing.CustomerID(uuid.New())
 		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "5100"})

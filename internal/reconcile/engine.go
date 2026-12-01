@@ -474,11 +474,20 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		return rep, nil, nil, nil, fmt.Errorf("respell provider subscription ids: %w", err)
 	}
 
-	localLive := 0
+	// The cancel budget's book is every row a pass may end: the live ones
+	// and those unverified, awaiting their provider. The roster breaker
+	// weighs the live ones.
+	localLive, endable := 0, 0
 	for i := range local.Subscriptions {
 		s := &local.Subscriptions[i]
-		if s.IsLive() && s.RailSubscriptionID != "" {
+		if s.RailSubscriptionID == "" {
+			continue
+		}
+		if s.IsLive() {
 			localLive++
+		}
+		if s.awaitsProvider() {
+			endable++
 		}
 	}
 
@@ -593,13 +602,13 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	// other guard sees). Over the cap the pass applies nothing (findings are
 	// still persisted as the operator's evidence) and halts the merchant.
 	plannedCancels := countPlannedCancellations(findings)
-	capExceeded, capReason := e.CancelBudget.Exceeded(plannedCancels, localLive)
+	capExceeded, capReason := e.CancelBudget.Exceeded(plannedCancels, endable)
 	if params.Mutations != nil && !params.Mutations.Overwrite {
 		capExceeded = false
 	}
-	opsmetric.Emit(ctx, e.Log, opsmetric.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "allowed", e.CancelBudget.Limit(localLive), "capped", capExceeded, "path", "pull"})
+	opsmetric.Emit(ctx, e.Log, opsmetric.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "local_endable", endable, "allowed", e.CancelBudget.Limit(endable), "capped", capExceeded, "path", "pull"})
 	if capExceeded {
-		findings = append(findings, cancellationCapFinding(provider, plannedCancels, localLive, len(snap.Subscriptions), capReason))
+		findings = append(findings, cancellationCapFinding(provider, plannedCancels, endable, len(snap.Subscriptions), capReason))
 	}
 
 	// Persist findings (stable identity: upsert by (tenant, provider, type,
@@ -643,7 +652,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	if capExceeded {
 		rep.Aborted = true
 		rep.ApplySkipped += len(applyByID)
-		e.Log.ErrorContext(ctx, "reconcile: cancellation cap exceeded; applied nothing and halted this merchant's pass", "provider", provider, "planned_cancellations", plannedCancels, "local_live", localLive, "remote_live", len(snap.Subscriptions))
+		e.Log.ErrorContext(ctx, "reconcile: cancellation cap exceeded; applied nothing and halted this merchant's pass", "provider", provider, "planned_cancellations", plannedCancels, "local_endable", endable, "remote_live", len(snap.Subscriptions))
 		return rep, records, planned, appliedChanges, errors.New(capReason)
 	}
 

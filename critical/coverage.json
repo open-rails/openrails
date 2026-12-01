@@ -1325,7 +1325,7 @@
     {
       "id": "OR-J07-S09",
       "journey": "J07",
-      "name": "A waiting erasure takes the contact at once and a report older than it cannot restore it"
+      "name": "A waiting erasure takes the contact at once, and the directory can provision the User again"
     },
     {
       "id": "OR-J01-S12",
@@ -1895,7 +1895,7 @@
     {
       "id": "OR-J15-S13",
       "journey": "J15",
-      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids"
+      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids; its queued read owns it: no Verifier read, no unresolved bill"
     },
     {
       "id": "OR-J15-S14",
@@ -4910,7 +4910,7 @@
     {
       "id": "OR-J04-S93",
       "journey": "J04",
-      "name": "A normal successful renewal adds only its existing three grant rows and two product access rows"
+      "name": "A normal successful renewal adds only its two product access rows"
     },
     {
       "id": "OR-J04-S94",
@@ -5616,6 +5616,21 @@
       "id": "OR-J12-S80",
       "journey": "J12",
       "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
+      "id": "OR-J07-S18",
+      "journey": "J07",
+      "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
+    },
+    {
+      "id": "OR-J07-S19",
+      "journey": "J07",
+      "name": "A directory's dates pin nothing and a deleted User is provisioned again"
+    },
+    {
+      "id": "OR-J07-S20",
+      "journey": "J07",
+      "name": "A provisioning token cannot adopt a customer that signed in"
     }
   ]
 }

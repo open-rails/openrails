@@ -3,12 +3,15 @@
 package critical_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -194,13 +197,55 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 	p.core.RunDue()
 	require.NoError(t, p.persist(t.Context()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool {
-		sub, err := a.alpha.GetSubscription(t.Context(), live.subs[0])
-		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.After(live.dues[0])
-	}, 20*time.Second, 20*time.Millisecond, "live's renewal is read")
+	renewalRead(t, a, fleet, live)
 	catchUpsSettled(t, fleet)
 	require.True(t, pspFreshness(t, a.alpha, liveKey).Current)
 	return a, nmi, live
+}
+
+// renewalRead waits for live's first member to be read renewed: active,
+// paid past its due. Otherwise it fails naming what it last saw and the
+// work left: the member, its queued reads and every unfinished job.
+func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], live legacyNMIBook) {
+	t.Helper()
+	var last string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		sub, err := a.alpha.GetSubscription(t.Context(), live.subs[0])
+		if err != nil {
+			last = err.Error()
+			continue
+		}
+		if sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.After(live.dues[0]) {
+			return
+		}
+		last = fmt.Sprintf("%s through %v", sub.Status, sub.CurrentPeriodEndsAt)
+	}
+	rows, err := a.pool.Query(t.Context(), "SELECT reason, due_at, attempts, coalesce(last_error, '') FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	var reads []string
+	for rows.Next() {
+		var reason, lastError string
+		var due time.Time
+		var attempts int
+		require.NoError(t, rows.Scan(&reason, &due, &attempts, &lastError))
+		reads = append(reads, fmt.Sprintf("%s due %s after %d: %s", reason, due.UTC().Format(time.RFC3339), attempts, lastError))
+	}
+	require.NoError(t, rows.Err())
+	var verification string
+	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', unverified_at, reads, last_read_at, last_error) FROM "+
+		pgx.Identifier{a.schema, "subscription_verifications"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
+	if err != nil {
+		verification = err.Error()
+	}
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(100))
+	require.NoError(t, err)
+	var waiting []string
+	for _, j := range jobs.Jobs {
+		waiting = append(waiting, fmt.Sprintf("%s %s at %s %v", j.Kind, j.State, j.ScheduledAt.UTC().Format(time.RFC3339), j.Errors))
+	}
+	t.Fatalf("live's renewal is not read: the member is %s (due %s, clock %s); verification %s; reads %q; jobs %q", last,
+		live.dues[0].UTC().Format(time.RFC3339), a.clock.Now().UTC().Format(time.RFC3339), verification, reads, waiting)
 }
 
 // cashByDay is the cash series over window under filters, by bucket.
@@ -333,7 +378,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		a, _, _ := staleAndLive(t, true)
 		staff := consoleStaff(t, a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-dashboard-notes-what-is-out-of-date")
-		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+		require.NotZero(t, counts["POST /v1/metrics/batch"], "the dashboard reads its widgets")
 	})
 
 	t.Run("OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure", func(t *testing.T) {

@@ -140,7 +140,14 @@ func snoozes(t *testing.T, fleet *river.Client[pgx.Tx]) int64 {
 // what the world logged when it does not come.
 func waitParked(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], snoozes int64, msg string) {
 	t.Helper()
-	if assert.Eventually(t, func() bool { return parked(t, fleet, snoozes) }, 20*time.Second, 50*time.Millisecond, msg) {
+	waitRecovery(t, h, fleet, func() bool { return parked(t, fleet, snoozes) }, msg)
+}
+
+// waitRecovery waits for cond, showing the recovery job and what the world
+// logged when it does not come.
+func waitRecovery(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], cond func() bool, msg string) {
+	t.Helper()
+	if assert.Eventually(t, cond, 20*time.Second, 50*time.Millisecond, msg) {
 		return
 	}
 	for _, job := range recoveryJobs(t, fleet) {
@@ -182,7 +189,7 @@ func TestPSPHolds(t *testing.T) {
 		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
 
 		// The read waits a day for the key: no error, no retry, no attempt.
-		require.Eventually(t, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, 20*time.Second, 50*time.Millisecond, "the recovery parks or fails")
+		waitRecovery(t, h, fleet, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, "the recovery parks or fails")
 		require.Empty(t, recoveryJobs(t, fleet)[0].Errors, "a held PSP is no error")
 		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.

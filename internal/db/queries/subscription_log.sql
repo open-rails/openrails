@@ -7,7 +7,7 @@
 SELECT * FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
