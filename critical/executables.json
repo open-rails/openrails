@@ -2171,6 +2171,11 @@
       "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/refunded-duplicate",
       "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/two-kept"
     ],
+    "OR-J46-S25": [
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment",
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/original-card",
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/legacy-fallback"
+    ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
     ],
