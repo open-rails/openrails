@@ -949,9 +949,9 @@
       "TestBackgroundJobs/OR-J06-S07/psp-import-commits-with-its-job"
     ],
     "OR-J06-S08": [
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/test-account-leaves-test-mode",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode"
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again",
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again/live-account-enters-test-mode",
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again/test-account-leaves-test-mode"
     ],
     "OR-J06-S09": [
       "TestPSPControls/OR-J06-S09/a-live-stripe-key-of-another-account-is-mismatched-and-never-armed"
@@ -969,21 +969,21 @@
       "TestFindingIncidents/OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks"
     ],
     "OR-J06-S122": [
-      "TestFindingAlerts/OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once"
+      "TestFindingAlerts/OR-J06-S122/records-of-one-subject-alert-once-per-type-and-psp-while-one-stays-open"
     ],
     "OR-J06-S123": [
       "TestFindingAlerts/OR-J06-S123/an-alert-states-its-findings-severity"
     ],
     "OR-J06-S124": [
-      "TestFindingIncidents/OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed"
+      "TestFindingIncidents/OR-J06-S124/a-dismissed-record-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence"
     ],
     "OR-J06-S125": [
-      "TestFindingAlerts/OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry"
+      "TestFindingAlerts/OR-J06-S125/an-alert-its-channel-cannot-deliver-raises-a-finding-and-waits-for-the-channel"
     ],
     "OR-J06-S126": [
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/provider",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/engine"
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/provider",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/engine"
     ],
     "OR-J06-S127": [
       "TestCancellationCustody/OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal"
@@ -992,40 +992,46 @@
       "TestPSPControls/OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding"
     ],
     "OR-J06-S129": [
-      "TestMerchantConfigRecovery/OR-J06-S129/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision"
-    ],
-    "OR-J06-S130": [
-      "TestMerchantConfigRecovery/OR-J06-S130/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault"
-    ],
-    "OR-J06-S131": [
-      "TestMerchantConfigRecovery/OR-J06-S131/a-new-broken-psp-document-is-reported-until-deleted"
-    ],
-    "OR-J06-S132": [
-      "TestMerchantConfigRecovery/OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner"
-    ],
-    "OR-J06-S133": [
-      "TestMerchantConfigRecovery/OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted"
-    ],
-    "OR-J06-S134": [
-      "TestMerchantConfigRecovery/OR-J06-S134/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted"
-    ],
-    "OR-J06-S135": [
-      "TestMerchantConfigRecovery/OR-J06-S135/configuration-edits-have-their-own-rolling-hour-limit"
-    ],
-    "OR-J06-S136": [
-      "TestMerchantConfigRecovery/OR-J06-S136/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept"
-    ],
-    "OR-J06-S137": [
-      "TestMerchantConfigRecovery/OR-J06-S137/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms"
-    ],
-    "OR-J06-S138": [
-      "TestMerchantConfigRecovery/OR-J06-S138/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once"
-    ],
-    "OR-J06-S139": [
-      "TestMerchantConfigRecovery/OR-J06-S139/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover"
+      "TestFindingAlerts/OR-J06-S129/a-record-graver-than-its-groups-alert-alerts-again"
     ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
+    ],
+    "OR-J06-S130": [
+      "TestFindingAlerts/OR-J06-S130/a-delivery-whose-retries-run-out-raises-a-finding-and-waits-for-the-channel"
+    ],
+    "OR-J06-S131": [
+      "TestMerchantConfigRecovery/OR-J06-S131/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision"
+    ],
+    "OR-J06-S132": [
+      "TestMerchantConfigRecovery/OR-J06-S132/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault"
+    ],
+    "OR-J06-S133": [
+      "TestMerchantConfigRecovery/OR-J06-S133/a-new-broken-psp-document-is-reported-until-deleted"
+    ],
+    "OR-J06-S134": [
+      "TestMerchantConfigRecovery/OR-J06-S134/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner"
+    ],
+    "OR-J06-S135": [
+      "TestMerchantConfigRecovery/OR-J06-S135/day-settings-above-3650-are-refused-and-3650-is-accepted"
+    ],
+    "OR-J06-S136": [
+      "TestMerchantConfigRecovery/OR-J06-S136/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted"
+    ],
+    "OR-J06-S137": [
+      "TestMerchantConfigRecovery/OR-J06-S137/configuration-edits-have-their-own-rolling-hour-limit"
+    ],
+    "OR-J06-S138": [
+      "TestMerchantConfigRecovery/OR-J06-S138/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept"
+    ],
+    "OR-J06-S139": [
+      "TestMerchantConfigRecovery/OR-J06-S139/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms"
+    ],
+    "OR-J06-S140": [
+      "TestMerchantConfigRecovery/OR-J06-S140/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once"
+    ],
+    "OR-J06-S141": [
+      "TestMerchantConfigRecovery/OR-J06-S141/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover"
     ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
@@ -1268,6 +1274,9 @@
     ],
     "OR-J26-S61": [
       "TestUsageBillingContracts/OR-J26-S61/a-policys-cap-in-another-currency-binds-no-dollar-money"
+    ],
+    "OR-J26-S62": [
+      "TestCreditLotCounters/OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot"
     ],
     "OR-J26-S63": [
       "TestUsageBillingContracts/OR-J26-S63/a-usage-invoices-period-covers-the-usage-it-bills"
@@ -2931,9 +2940,6 @@
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-reserved-then-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled"
     ],
-    "OR-J40-S67": [
-      "TestUsageReceivable/OR-J40-S67/usage-invoices-leave-sub-cent-remainders-owed-for-the-next-invoice"
-    ],
     "OR-J40-S50": [
       "TestBooksMeasures/OR-J40-S50/every-books-measure-answers-from-rollups-and-a-past-value-stays"
     ],
@@ -3526,10 +3532,10 @@
       "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
     "OR-J61-S15": [
-      "TestImportBook/OR-J61-S15/a-held-reads-row-ends-where-the-book-says"
+      "TestImportBook/OR-J61-S15/a-books-end-of-a-held-row-is-a-conflict"
     ],
     "OR-J61-S16": [
-      "TestImportBook/OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported"
+      "TestImportBook/OR-J61-S16/a-books-end-of-a-read-schedule-leaves-its-next-charge-a-renewal"
     ],
     "OR-J61-S17": [
       "TestImportBook/OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through"
@@ -3538,10 +3544,16 @@
       "TestImportBook/OR-J61-S18/a-books-future-end-keeps-access-until-then"
     ],
     "OR-J61-S19": [
-      "TestImportBook/OR-J61-S19/an-unknown-start-stays-unknown"
+      "TestImportBook/OR-J61-S19/a-read-dates-an-unknown-start-by-its-record"
     ],
     "OR-J61-S20": [
       "TestImportBook/OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end"
+    ],
+    "OR-J61-S21": [
+      "TestImportBook/OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end"
+    ],
+    "OR-J61-S22": [
+      "TestImportBook/OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book"
     ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
@@ -3585,7 +3597,7 @@
       "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
     ],
     "OR-J15-S25": [
-      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-issue-record-closes-as-the-persons-and-raises-again"
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
     ],
     "OR-J15-S26": [
       "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"
@@ -3682,8 +3694,23 @@
     "OR-J07-S19": [
       "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
     ],
-    "OR-J07-S20": [
-      "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
+    "OR-J07-S21": [
+      "TestDirectoryAuthority/OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest"
+    ],
+    "OR-J61-S30": [
+      "TestBookAccess/OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
+    ],
+    "OR-J61-S31": [
+      "TestBookAccess/OR-J61-S31/an-imported-cancel-a-read-cannot-date-keeps-its-books-end"
+    ],
+    "OR-J61-S32": [
+      "TestBookAccess/OR-J61-S32/a-comp-running-past-the-paid-through-is-untouched"
+    ],
+    "OR-J61-S33": [
+      "TestBookAccess/OR-J61-S33/a-live-import-a-read-dates-keeps-its-renewal-grace"
+    ],
+    "OR-J61-S34": [
+      "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
     ]
   }
 }

@@ -96,7 +96,7 @@
     "TestPSPControls": 45.7,
     "TestPSPImport": 123.3,
     "TestPSPImportSafeguards": 13.2,
-    "TestPSPPostureExpiry": 7,
+    "TestPSPPostureArming": 7,
     "TestPSPReconcile": 84.2,
     "TestPaymentMethodContracts": 36.7,
     "TestPaymentReplay": 21.1,

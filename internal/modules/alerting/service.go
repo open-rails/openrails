@@ -25,7 +25,7 @@ import (
 type Deps struct {
 	DB *db.DB
 	// Email is the outbound alert-email sender seam (may be nil: email
-	// deliveries then raise an undeliverable finding).
+	// deliveries then raise an undeliverable finding and wait for one).
 	Email *MailSender
 	// Outbound is the SSRF policy for merchant-supplied webhook sinks (#SEC-21).
 	// The zero value is the strict production policy: publicly routable

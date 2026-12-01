@@ -841,7 +841,6 @@ CREATE TABLE billing.customer_contacts (
     user_name text CHECK (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256),
     active boolean,
     provisioned_at timestamptz,
-    last_provisioned_at timestamptz,
     directory_updated_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -851,8 +850,7 @@ CREATE TABLE billing.customer_contacts (
 COMMENT ON TABLE billing.customer_contacts IS 'A customer''s email, name and username as the merchant''s directory last reported them (SCIM, its import or the customer''s sign-in), used to address and show it.';
 COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown but never enforced.';
 COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'The User''s SCIM meta.created; NULL when no SCIM client holds it.';
-COMMENT ON COLUMN billing.customer_contacts.last_provisioned_at IS 'When a SCIM client last provisioned the User; never cleared by a DELETE or an erasure, so the directory may provision again a User it provisioned before.';
-COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values, as it reported (SCIM meta.lastModified, a token''s updated_at); older reports are ignored.';
+COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values: a SCIM write or erasure by OpenRails'' clock, an import by its as_of; NULL from a sign-in''s undated claims. An older write is ignored.';
 COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'Last write here, served as SCIM meta.lastModified.';
 
 CREATE INDEX customer_contacts_email_idx ON billing.customer_contacts (merchant_id, lower(email))
@@ -1532,6 +1530,7 @@ CREATE TABLE billing.subscriptions (
     CONSTRAINT subscriptions_unverified_reason_check
         CHECK ((status = 'unverified') = (unverified_reason IS NOT NULL) AND (unverified_reason IS NULL OR unverified_reason IN ('awaiting_provider', 'unconfirmed'))),
     CONSTRAINT subscriptions_provider_ended_canceled_check CHECK (status = 'canceled' OR provider_ended_at IS NULL),
+    CONSTRAINT subscriptions_started_check CHECK (started_at IS NOT NULL OR provider_read_at IS NULL),
     CONSTRAINT subscriptions_resumed_case_check CHECK (resumed_at IS NULL OR status IN ('past_due', 'awaiting_method'))
 );
 COMMENT ON TABLE billing.subscriptions IS 'Customers'' subscriptions to recurring prices, whether OpenRails or the PSP runs the billing: status, current period, card, retry state and how it ended.';
@@ -1553,11 +1552,11 @@ COMMENT ON COLUMN billing.subscriptions.retry_advised_at IS 'The earliest retry 
 COMMENT ON COLUMN billing.subscriptions.checkout_invoice_id IS 'The checkout whose payment created the subscription; NULL for one bought before checkouts were recorded, imported or started at its provider.';
 COMMENT ON COLUMN billing.subscriptions.unverified_reason IS 'Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.';
 COMMENT ON COLUMN billing.subscriptions.provider_ended_at IS 'When OpenRails ended the subscription at its provider ahead of its paid period''s end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.';
-COMMENT ON COLUMN billing.subscriptions.started_at IS 'When it began: as its provider states it, else the earliest evidence (its period, a charge, its cancel decision, its end). NULL while nothing dates it.';
+COMMENT ON COLUMN billing.subscriptions.started_at IS 'When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).';
 COMMENT ON COLUMN billing.subscriptions.current_period_starts_at IS 'When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle''s start). Its cycle is its price''s.';
 COMMENT ON COLUMN billing.subscriptions.ended_at IS 'When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.';
 COMMENT ON COLUMN billing.subscriptions.resumed_at IS 'A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case''s window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal''s due date, and outside dunning.';
-COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, a pull''s decision or an approved proposal. A book''s end of one a read holds live (active, past_due, awaiting_method) is a conflict, not an end; NULL, none has (an imported row awaiting its first read).';
+COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, a pull''s decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).';
 
 CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions (merchant_id, canceled_at DESC, id DESC)
     WHERE deleted_at IS NULL AND canceled_at IS NOT NULL;
@@ -1659,7 +1658,7 @@ CREATE TABLE billing.subscription_changes (
     operation_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscription_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule')),
+    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule', 'access')),
     CONSTRAINT subscription_changes_status_check CHECK ((kind = 'status') = (to_status IS NOT NULL)),
     CONSTRAINT subscription_changes_real_transition_check CHECK (
         kind <> 'status'
@@ -1670,7 +1669,7 @@ CREATE TABLE billing.subscription_changes (
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
-COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, and retry-schedule changes. Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
+COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
 COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
 COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
@@ -2564,6 +2563,7 @@ CREATE TABLE billing.product_access (
     actor text CHECK (octet_length(actor) BETWEEN 1 AND 255),
     grant_reason text CHECK (grant_reason IN ('comp', 'staff', 'import', 'migration')),
     note text CHECK (note <> ''),
+    provisional boolean NOT NULL,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT product_access_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT product_access_destructive_run_id_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
@@ -2572,7 +2572,8 @@ CREATE TABLE billing.product_access (
     CONSTRAINT product_access_valid_time_window_check CHECK (ends_at IS NULL OR starts_at < ends_at),
     CONSTRAINT product_access_granted_window_check CHECK (granted_ends_at IS NULL OR (starts_at < granted_ends_at AND ends_at IS NOT NULL AND ends_at <= granted_ends_at)),
     CONSTRAINT product_access_revoke_fields_together_check CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL)),
-    CONSTRAINT product_access_grant_attribution_check CHECK ((source_type = 'grant') = (grant_reason IS NOT NULL) AND (grant_reason IS NULL OR actor IS NOT NULL))
+    CONSTRAINT product_access_grant_attribution_check CHECK ((source_type = 'grant') = (grant_reason IS NOT NULL) AND (grant_reason IS NULL OR actor IS NOT NULL)),
+    CONSTRAINT product_access_provisional_check CHECK (NOT provisional OR source_type = 'grace')
 );
 COMMENT ON TABLE billing.product_access IS 'Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.';
 COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
@@ -2584,6 +2585,7 @@ COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives: it
 COMMENT ON COLUMN billing.product_access.actor IS 'Who granted a free product: the operator or credential.';
 COMMENT ON COLUMN billing.product_access.grant_reason IS 'Why a free product was granted: comp, staff, import or migration; set exactly on free grants.';
 COMMENT ON COLUMN billing.product_access.note IS 'A free grant''s free-text note.';
+COMMENT ON COLUMN billing.product_access.provisional IS 'Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription''s paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book''s end.';
 
 CREATE INDEX product_access_closed_at_idx ON billing.product_access (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone)))
     WHERE (ends_at IS NOT NULL OR revoked_at IS NOT NULL) AND deleted_at IS NULL;
@@ -3699,7 +3701,7 @@ COMMENT ON TABLE billing.import_records IS 'One row per imported source record (
 COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: a subscription, payment method, access window or customer.';
 COMMENT ON COLUMN billing.import_records.facts IS 'A roster record''s identity facts (email, username, order id, vault ids), read by its rules.';
 COMMENT ON COLUMN billing.import_records.manual_customer_id IS 'The customer the merchant linked a roster record to by hand; it wins over every rule.';
-COMMENT ON COLUMN billing.import_records.pending_end IS 'A book''s end reason and feedback, held while a provider read keeps the subscription live; applied when a read ends it.';
+COMMENT ON COLUMN billing.import_records.pending_end IS 'A book''s end reason and feedback, held while a provider read keeps the subscription live. When its provider ends it, the reason applies where the end states none (provider, unknown) and the feedback where it has none, never to a chargeback; any other cancel that says why drops it.';
 COMMENT ON COLUMN billing.import_records.manual_price_id IS 'The provider price the merchant picked for a roster subscription whose provider names no plan (CCBill).';
 -- An import finding's cause counts its subscriptions on one PSP.
 CREATE INDEX import_records_cause_idx ON billing.import_records (merchant_id, psp_id, state, reason)

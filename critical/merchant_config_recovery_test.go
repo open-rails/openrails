@@ -68,7 +68,7 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
-	t.Run("OR-J06-S138/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once", func(t *testing.T) {
+	t.Run("OR-J06-S140/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		recoveryConfiguration(t, a)
 		patch := filepath.Join(t.TempDir(), "patch.yaml")
@@ -89,7 +89,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, "CLI shop", next)
 	})
 
-	t.Run("OR-J06-S139/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover", func(t *testing.T) {
+	t.Run("OR-J06-S141/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover", func(t *testing.T) {
 		var stalled atomic.Bool
 		resume := make(chan struct{})
 		a, _ := newPSPWorld(t, func(w *world) {
@@ -163,7 +163,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, "Recovered shop", recoveryConfiguration(t, a)["display_name"])
 	})
 
-	t.Run("OR-J06-S136/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept", func(t *testing.T) {
+	t.Run("OR-J06-S138/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
 			"profile": map[string]any{"support_url": "https://alpha.example/support", "billing_url": "https://alpha.example/billing", "logo_url": "https://alpha.example/logo"},
@@ -206,7 +206,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.NotContains(t, recoveryConfiguration(t, a), "profile")
 	})
 
-	t.Run("OR-J06-S137/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms", func(t *testing.T) {
+	t.Run("OR-J06-S139/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		body := map[string]any{"name": "operations", "url": "https://alerts.example/hook"}
 		headers := map[string]string{"Idempotency-Key": "operations-hook"}
@@ -244,7 +244,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.NotEqual(t, listed.Data[1].ID, listed.Data[2].ID)
 	})
 
-	t.Run("OR-J06-S134/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted", func(t *testing.T) {
+	t.Run("OR-J06-S136/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		for i := range 30 {
 			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
@@ -273,7 +273,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 	})
 
-	t.Run("OR-J06-S135/configuration-edits-have-their-own-rolling-hour-limit", func(t *testing.T) {
+	t.Run("OR-J06-S137/configuration-edits-have-their-own-rolling-hour-limit", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		for i := range 120 {
 			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
@@ -317,7 +317,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 	})
 
-	t.Run("OR-J06-S133/day-settings-above-3650-are-refused-and-3650-is-accepted", func(t *testing.T) {
+	t.Run("OR-J06-S135/day-settings-above-3650-are-refused-and-3650-is-accepted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		for _, tc := range []struct {
 			field   string
@@ -346,7 +346,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J06-S132/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner", func(t *testing.T) {
+	t.Run("OR-J06-S134/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		fields := []string{"support_url", "subscribe_url", "billing_url", "terms_url", "privacy_url"}
 		type result struct {
@@ -424,7 +424,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.Equal(t, 4, conflicted)
 	})
 
-	t.Run("OR-J06-S129/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision", func(t *testing.T) {
+	t.Run("OR-J06-S131/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{
 			MerchantSettings: &billing.MerchantSettings{AlertEmail: ptr("ops@alpha.example")},
@@ -462,7 +462,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J06-S130/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault", func(t *testing.T) {
+	t.Run("OR-J06-S132/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{
 			MerchantSettings: &billing.MerchantSettings{AlertEmail: ptr("ops@alpha.example")},
@@ -500,7 +500,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		require.ElementsMatch(t, []string{"merchant", "psps/stripe"}, refusedConfigDocuments(t, a))
 	})
 
-	t.Run("OR-J06-S131/a-new-broken-psp-document-is-reported-until-deleted", func(t *testing.T) {
+	t.Run("OR-J06-S133/a-new-broken-psp-document-is-reported-until-deleted", func(t *testing.T) {
 		logs := &capturedLogs{}
 		a, _ := newPSPWorld(t, func(w *world) {
 			w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))

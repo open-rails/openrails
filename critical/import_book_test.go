@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -797,37 +799,51 @@ func TestImportBook(t *testing.T) {
 		require.NotZero(t, c.count(t, "product_access", "customer_id = $2 AND source_type = 'grace'", jay.customer.UUID()), "his landing's window")
 	})
 
-	t.Run("OR-J61-S15/a-held-reads-row-ends-where-the-book-says", func(t *testing.T) {
+	t.Run("OR-J61-S15/a-books-end-of-a-held-row-is-a-conflict", func(t *testing.T) {
 		c := newClaimWorld(t)
 		members, subs, ends, fleet := c.heldCancel(t, 2)
 		m, sub, end := members[0], subs[0], ends[0]
 
+		// A read settled both and the switch holds NMI's end: unverified is no
+		// licence for the book to end them.
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
 			c.subscription(m, "sub-held-0", &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeMerchant, Feedback: "second"}),
 			c.subscription(members[1], "sub-held-1", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeChargeback})}})
-		require.ElementsMatch(t, []string{"sub-held-0", "sub-held-1"}, res.Updated, "the book ends held rows: %v", res.Reasons)
-		require.Empty(t, res.Skipped, "a held row is not live at its provider")
-		require.NotContains(t, res.Reasons["sub-held-0"], "live_at_provider", "the held read is no live evidence")
-		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'cancel_type' = 'merchant' AND pending_end->>'cancel_feedback' = 'second'", sub.ID.UUID()), "the applied end replaces the older pending end")
-		s := c.stored(t, m)
-		require.Equal(t, "canceled", s.Status, "the book's end applies")
-		require.NotNil(t, s.Ended, "the book dates the end")
-		require.True(t, end.Equal(*s.Ended), "ended_at is the book's paid-through instant: got %s, want %s", *s.Ended, end)
-		c.accessUntil(t, m, end)
-		_, open := graceWindows(t, c.a, sub.ID.UUID())
-		require.Empty(t, open, "the book leaves no open-ended grace")
-		require.False(t, entitled(t, c.a.alpha, members[1].customer, "nmi:member"), "a chargeback revokes paid access too")
+		require.ElementsMatch(t, []string{"sub-held-0", "sub-held-1"}, res.Skipped, "%v", res.Reasons)
+		require.Empty(t, res.Updated, "a book ends no row a read has settled")
+		for _, source := range []string{"sub-held-0", "sub-held-1"} {
+			require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons[source]))
+			require.Equal(t, "conflict", c.record(t, "subscription", source).State)
+		}
+		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'cancel_type' = 'merchant' AND pending_end->>'cancel_feedback' = 'second'", sub.ID.UUID()), "the newer end replaces the pending one")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			return c.count(t, "psp_reads", "true") == 0
-		}, 3*time.Minute, 100*time.Millisecond, "the queued reads settle")
-		s = c.stored(t, m)
-		require.Equal(t, "merchant", s.CancelType, "the older pending end cannot replace the book's reason")
-		require.Equal(t, ptr("second"), s.Feedback, "the older pending end cannot replace the book's feedback")
+		}, 3*time.Minute, 100*time.Millisecond, "the conflicts' reads settle")
+		for _, held := range members {
+			require.Equal(t, "unverified", c.stored(t, held).Status, "the book's end cancels nothing")
+			require.True(t, entitled(t, c.a.alpha, held.customer, "nmi:member"), "the paid period a read recorded stands, a chargeback's included")
+		}
+		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
+		require.Empty(t, c.p.core.Calls())
 		require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "the book never arms destructive actions")
+
+		// Armed, the read that ends it applies the book's newest end.
+		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
+		armDestructive(t, c.a, true)
+		c.a.clock.Advance(time.Hour + time.Minute)
+		require.False(t, runPass(t, fleet), "the billing pass queues the due verification")
+		require.Eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "the due retry applies the provider's end")
+		s := c.stored(t, m)
+		require.NotNil(t, s.Ended, "the read dates the end")
+		require.True(t, end.Equal(*s.Ended), "the read's end, its paid-through: got %s, want %s", *s.Ended, end)
+		require.Equal(t, "merchant", s.CancelType, "the book's newest reason")
+		require.Equal(t, ptr("second"), s.Feedback, "the book's newest feedback")
+		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "an applied end is no longer pending")
 	})
 
-	t.Run("OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported", func(t *testing.T) {
+	t.Run("OR-J61-S16/a-books-end-of-a-read-schedule-leaves-its-next-charge-a-renewal", func(t *testing.T) {
 		c := newClaimWorld(t)
 		ann := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", nil)}})
@@ -840,23 +856,26 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "unverified", c.stored(t, ann).Status, "NMI states no paid period")
 		require.Nil(t, c.stored(t, ann).PeriodEnd, "there was no sale")
 
-		end := c.a.clock.Now()
-		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser})}})
-		require.Equal(t, []string{"sub-ann"}, res.Updated, "the book ends an unverified row: %v", res.Reasons)
-		require.Equal(t, "canceled", c.stored(t, ann).Status, "the book's end applies")
-		// The schedule bills again after the book ended it.
+		// NMI still runs the schedule the book says ended.
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser})}})
+		require.Equal(t, []string{"sub-ann"}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-ann"]))
+		require.Equal(t, "unverified", c.stored(t, ann).Status, "the book's end cancels nothing")
 		c.a.clock.Advance(claimDay)
 		sale := c.p.core.AddScheduleSale(ann.schedule, c.a.clock.Now())
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
 		settle(t, fleet, "openrails.psp_reads")
 		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
-		require.NoError(t, err, "request the charge after the end")
+		require.NoError(t, err, "request the schedule's next charge")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			return c.count(t, "psp_reads", "true") == 0
-		}, 3*time.Minute, 100*time.Millisecond, "the later charge is read")
-		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's later charge is recorded")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel' AND evidence->>'subscription_id' = $2", sub.ID.String()), "the charge after Ann's end is reported once")
+		}, 3*time.Minute, 100*time.Millisecond, "the next charge is read")
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
+		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
+		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is refunded or stopped at NMI")
+		require.Empty(t, c.p.core.Calls())
 	})
 
 	t.Run("OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through", func(t *testing.T) {
@@ -918,7 +937,7 @@ func TestImportBook(t *testing.T) {
 		require.False(t, s.Started.After(c.a.clock.Now()), "a future end is no start; NMI's record dates it")
 	})
 
-	t.Run("OR-J61-S19/an-unknown-start-stays-unknown", func(t *testing.T) {
+	t.Run("OR-J61-S19/a-read-dates-an-unknown-start-by-its-record", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// NMI never held either schedule; only Gus's book dates an end.
 		live := claimed{customer: billing.CustomerID(uuid.New()), schedule: "5050505050"}
@@ -928,7 +947,7 @@ func TestImportBook(t *testing.T) {
 			c.subscription(live, "sub-live", nil), c.subscription(gus, "sub-gus", &billing.DeclaredEnd{At: end})}})
 		require.Empty(t, res.Blocked, "both rows land: %v", res.Reasons)
 		require.Len(t, res.Imported, 2, "both unknown schedules are imported")
-		require.Nil(t, c.stored(t, live).Started, "the live book states no start")
+		require.Nil(t, c.stored(t, live).Started, "no read has dated the live row")
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
@@ -939,14 +958,16 @@ func TestImportBook(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, live.customer)
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscription_verifications", "subscription_id = $2 AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1 && c.count(t, "psp_reads", "true") == 0
-		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes without a start")
-		require.Equal(t, "unverified", c.stored(t, live).Status, "provider absence proves no end")
-		require.NotNil(t, c.stored(t, live).Read, "the live row was stamped by a read")
-		require.Nil(t, c.stored(t, live).Started, "no evidence dates the start; the landing time is not a start")
-		s := c.stored(t, gus)
-		require.Equal(t, "canceled", s.Status, "Gus's book still ends him")
-		require.NotNil(t, s.Started, "Gus's end is evidence of his start")
-		require.True(t, end.Equal(*s.Started), "Gus starts at his end, never at landing: got %s, want %s", *s.Started, end)
+		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
+		s := c.stored(t, live)
+		require.Equal(t, "unverified", s.Status, "provider absence proves no end")
+		require.NotNil(t, s.Read, "the live row was stamped by a read")
+		require.NotNil(t, s.Started, "a read that settles a row dates its start")
+		require.WithinDuration(t, c.now, *s.Started, time.Second, "its only evidence is its record: when it landed")
+		g := c.stored(t, gus)
+		require.Equal(t, "canceled", g.Status, "Gus's book still ends him")
+		require.NotNil(t, g.Started, "Gus's end is evidence of his start")
+		require.True(t, end.Equal(*g.Started), "Gus starts at his end, his earliest evidence: got %s, want %s", *g.Started, end)
 	})
 
 	t.Run("OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end", func(t *testing.T) {
@@ -965,7 +986,125 @@ func TestImportBook(t *testing.T) {
 		for _, sale := range []nmimock.Sale{first, second} {
 			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
 		}
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel'"), "both charges precede the book's end even when canceled_at is absent")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type IN ('pull.charge.after_cancel', 'life.charge_after_cancel')"), "both charges precede the book's end even when canceled_at is absent")
+	})
+
+	t.Run("OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end", func(t *testing.T) {
+		c := newClaimWorld(t)
+		ann := c.schedule(t, c.now.Add(-4*claimDay), c.now.Add(3*claimDay))
+		sale := c.p.core.AddScheduleSale(ann.schedule, ann.start)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", nil)}})
+		require.Equal(t, []string{"sub-ann"}, res.Imported, "%v", res.Reasons)
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
+		require.Equal(t, "active", c.stored(t, ann).Status, "NMI states a paid period")
+		sub := onlySubscription(t, c.a.alpha, ann.customer)
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the read records her sale")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", sub.ID.UUID()), "the read links the card NMI bills")
+
+		// The book says she left; NMI still runs the schedule, so the book's
+		// end waits for a read to end it.
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser, Feedback: "too expensive"})}})
+		require.Equal(t, []string{"sub-ann"}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-ann"]))
+		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the book's end is pending")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the conflict's read settles")
+
+		// Her bank charges the sale back: a cancel that says why.
+		status, body := nmiSignedDelivery(t, c.a, map[string]any{"event_id": "ann-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": "cb-ann", "date": ann.start.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "ann-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, c.a)
+		canceled := subscriptionState(t, c.a, sub.ID, "canceled")
+		require.NotNil(t, canceled.CancelType)
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the chargeback drops the book's pending end")
+
+		// A read lands after it.
+		before := c.stored(t, ann).Read
+		c.a.clock.Advance(time.Hour)
+		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		require.NoError(t, err, "request a read after the chargeback")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			s := c.stored(t, ann)
+			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
+		s := c.stored(t, ann)
+		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
+		require.NotNil(t, s.Feedback)
+		require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
+	})
+
+	t.Run("OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		a := ccbillWebhookWorld(t, func(w *world) {
+			declareCCBill(w, dataLink.URL())
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
+			// The refresh reads and ends live rows only under full writes.
+			w.posture = "full"
+		})
+		armWorldDestructive(t, a.world, true)
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		lapsed, paid := now.Add(-48*time.Hour), now.Add(10*ccbillDay)
+		late, member := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		lateRow, lateSale := legacyCCBillMember(late, price, "0223344556600000901", "0812233445500000901", lapsed)
+		memberRow, memberSale := legacyCCBillMember(member, price, "0223344556600000902", "0812233445500000902", paid)
+		land := importLegacyCCBill(t, a, now)
+		land(lateRow, lateSale)
+		land(memberRow, memberSale)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, member).Status, "CCBill's renewal pays her period")
+
+		// The source records why each left. CCBill still bills her, so her
+		// end waits on her record for CCBill to end her.
+		left := func(row billing.DeclaredSubscription, at time.Time, feedback string) billing.DeclaredSubscription {
+			row.End = &billing.DeclaredEnd{At: at, CancelType: billing.CancelTypeUser, Feedback: feedback}
+			return row
+		}
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+			Subscriptions: []billing.DeclaredSubscription{left(lateRow, lapsed, "too expensive"), left(memberRow, paid, "moving on")}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Contains(t, res.Skipped, memberRow.SourceID, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons[memberRow.SourceID]))
+
+		// No webhook came. DataLink lists a rebill that simply stopped after
+		// the paid time ran out, and her own cancel inside it, which CCBill
+		// states without her words.
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: lateRow.RailSubscriptionID, At: now.Add(-30 * time.Minute), Expires: lapsed})
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: memberRow.RailSubscriptionID, At: now.Add(-2 * time.Hour), Expires: paid})
+		fleet := quietFleet(t, a.world)
+		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
+
+		for _, want := range []struct {
+			customer billing.CustomerID
+			feedback string
+			why      string
+		}{{late, "too expensive", "the read states no reason: the book's lands"}, {member, "moving on", "CCBill's member cancel stands, the book's words with it"}} {
+			s := onlySubscription(t, a.alpha, want.customer)
+			require.Equal(t, billing.SubscriptionCanceled, s.Status, "the refresh ends it")
+			require.NotNil(t, s.CancelType)
+			require.Equal(t, billing.CancelTypeUser, *s.CancelType, want.why)
+			require.NotNil(t, s.CancelFeedback, want.why)
+			require.Equal(t, want.feedback, *s.CancelFeedback, want.why)
+		}
+		require.True(t, entitledTo(t, a.alpha, member, "ccbill:member"), "she keeps the time paid for")
+		var pending int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND pending_end IS NOT NULL",
+			a.alpha.MerchantID().UUID()).Scan(&pending))
+		require.Zero(t, pending, "each applied end is no longer pending")
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 }
 

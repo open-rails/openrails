@@ -5931,7 +5931,7 @@
           "admin"
         ],
         "operationId": "EraseCustomer",
-        "description": "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant never billed is a no-op.",
+        "description": "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant has no record of is a no-op.",
         "parameters": [
           {
             "name": "customer_id",
@@ -5966,8 +5966,8 @@
         ],
         "x-openrails-auth": "merchant",
         "x-openrails-permission": {
-          "merchant": "merchant:provisioning:manage",
-          "root": "root:provisioning:manage"
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
         },
         "x-openrails-errors": [
           "invalid_customer_id",

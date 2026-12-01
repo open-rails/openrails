@@ -479,7 +479,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		// 10 USD of usage and 12 h 10 s at 0.36 USD an hour, to the pass.
-		require.EqualValues(t, 14_320_000, invoice.Total)
+		require.EqualValues(t, 14_321_000, invoice.Total)
 		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 10, 0, time.UTC), invoice.Usage.PeriodEndsAt.UTC().Truncate(time.Second))
 	})
 	t.Run("OR-J26-S64/running-charges-bill-on-the-merchants-usage-terms-without-clickhouse", func(t *testing.T) {
@@ -498,7 +498,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		// 12 h 10 s at 0.36 USD an hour, to the pass.
-		require.EqualValues(t, 4_320_000, invoice.Total)
+		require.EqualValues(t, 4_321_000, invoice.Total)
 		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 10, 0, time.UTC), invoice.Usage.PeriodEndsAt.UTC().Truncate(time.Second))
 	})
 	t.Run("OR-J26-S56/usage-reported-after-its-days-invoice-is-owed-after-that-invoice", func(t *testing.T) {
