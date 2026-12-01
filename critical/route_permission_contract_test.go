@@ -423,6 +423,103 @@ func scimBulk(operations ...map[string]any) map[string]any {
 }
 
 func TestDirectoryAuthority(t *testing.T) {
+	t.Run("OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
+		require.NoError(t, err)
+		status, raw := a.request(t, "GET", "/v1/me", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		var signedIn *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), alice.UUID()).Scan(&signedIn))
+		require.NotNil(t, signedIn)
+		before, err := a.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, before.Contact)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.alice.ID, "adopted"))
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"scimType":"uniqueness"`)
+		after, err := a.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Equal(t, before.Contact, after.Contact)
+		status, raw = a.request(t, "GET", scimUsers+"/"+a.alice.ID, token.Token, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+
+		require.NoError(t, a.alpha.EraseCustomer(t.Context(), alice))
+		var email, display, userName *string
+		var provisioned, lastProvisioned, directoryAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT email, display_name, user_name, provisioned_at, last_provisioned_at, directory_updated_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), alice.UUID()).Scan(&email, &display, &userName, &provisioned, &lastProvisioned, &directoryAt))
+		require.Nil(t, email)
+		require.Nil(t, display)
+		require.Nil(t, userName)
+		require.Nil(t, provisioned)
+		require.Nil(t, lastProvisioned)
+		require.NotNil(t, directoryAt)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.alice.ID, "adopted-after-erasure"))
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"scimType":"uniqueness"`)
+		status, raw = a.request(t, "GET", scimUsers+"/"+a.alice.ID, token.Token, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.bob.ID, "own-user"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		status, raw = a.request(t, "GET", "/v1/me", a.bobToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(a.bob.ID)).Scan(&signedIn))
+		require.NotNil(t, signedIn)
+		status, raw = a.request(t, "DELETE", scimUsers+"/"+a.bob.ID, token.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provisioned_at, last_provisioned_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(a.bob.ID)).Scan(&provisioned, &lastProvisioned))
+		require.Nil(t, provisioned)
+		require.NotNil(t, lastProvisioned)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.bob.ID, "own-again"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+
+		for range 8 {
+			customer := authtest.NewUser(t, a.auth)
+			id := customer.ID
+			customerToken := signIn(t, a.auth, customer).AccessToken
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var signInStatus, postStatus int
+			var signInRaw, postRaw []byte
+			var signInErr, postErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				signInStatus, signInRaw, signInErr = a.do(t.Context(), "GET", "/v1/me", customerToken, nil)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				postStatus, postRaw, postErr = a.do(t.Context(), "POST", scimUsers, token.Token, scimUser(id, id))
+			}()
+			close(start)
+			wg.Wait()
+			require.NoError(t, signInErr)
+			require.NoError(t, postErr)
+			require.Equal(t, http.StatusOK, signInStatus, string(signInRaw))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(id)).Scan(&signedIn))
+			require.NotNil(t, signedIn)
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provisioned_at, last_provisioned_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(id)).Scan(&provisioned, &lastProvisioned))
+			status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
+			switch postStatus {
+			case http.StatusCreated:
+				require.NotNil(t, provisioned)
+				require.NotNil(t, lastProvisioned)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), `"userName":"`+id+`"`)
+			case http.StatusConflict:
+				require.Contains(t, string(postRaw), `"scimType":"uniqueness"`)
+				require.Nil(t, provisioned)
+				require.Nil(t, lastProvisioned)
+				require.Equal(t, http.StatusNotFound, status, string(raw))
+			default:
+				t.Fatalf("concurrent provision: %d: %s", postStatus, postRaw)
+			}
+		}
+	})
 	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})

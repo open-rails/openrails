@@ -239,38 +239,39 @@ func TestCustomerDirectory(t *testing.T) {
 		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
 		require.NoError(t, err)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		signedIn := func(token string) *billing.CustomerContact {
+		signedIn := func(token string, id billing.CustomerID) *billing.CustomerContact {
 			t.Helper()
 			status, raw := a.request(t, http.MethodGet, "/v1/me", token, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			customer, err := a.alpha.GetCustomer(t.Context(), alice)
+			customer, err := a.alpha.GetCustomer(t.Context(), id)
 			require.NoError(t, err)
 			return customer.Contact
 		}
 		unverified := a.signedToken(t, func(_ map[string]any, claims map[string]any) {
 			claims["email"], claims["email_verified"], claims["username"] = "unverified@claims.invalid", false, "alice-claimed"
 		})
-		contact := signedIn(unverified)
+		contact := signedIn(unverified, alice)
 		require.NotNil(t, contact)
 		require.Nil(t, contact.Email, "an unverified email is never kept")
 		require.Equal(t, "alice-claimed", deref(contact.Username))
-		contact = signedIn(a.aliceToken)
+		contact = signedIn(a.aliceToken, alice)
 		require.Equal(t, a.alice.Email, deref(contact.Email), "undated claims replace undated claims")
 		require.Equal(t, a.alice.Username, deref(contact.Username))
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": a.alice.ID, "userName": "alice-directory", "displayName": "Alice Directory",
-			"emails": []any{map[string]any{"value": "alice@directory.invalid", "primary": true}}}
+		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
+		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": a.bob.ID, "userName": "bob-directory", "displayName": "Bob Directory",
+			"emails": []any{map[string]any{"value": "bob@directory.invalid", "primary": true}}}
 		status, raw := a.request(t, http.MethodPost, scimUsers, provisioner.Token, user)
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		contact = signedIn(a.aliceToken)
-		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace the directory's dated push")
-		require.Equal(t, "alice-directory", deref(contact.Username))
-		status, raw = a.request(t, http.MethodDelete, scimUsers+"/"+a.alice.ID, provisioner.Token, nil)
+		contact = signedIn(a.bobToken, bob)
+		require.Equal(t, "bob@directory.invalid", deref(contact.Email), "undated claims never replace the directory's dated push")
+		require.Equal(t, "bob-directory", deref(contact.Username))
+		status, raw = a.request(t, http.MethodDelete, scimUsers+"/"+a.bob.ID, provisioner.Token, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		contact = signedIn(a.aliceToken)
+		contact = signedIn(a.bobToken, bob)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
-		paidExternally(t, a, alice, messageSale(t, a), "erased-claims-receipt")
+		paidExternally(t, a, bob, messageSale(t, a), "erased-claims-receipt")
 		startFleet(t, a.world)
-		log := settledMessages(t, a.world, alice, 1)
+		log := settledMessages(t, a.world, bob, 1)
 		require.Equal(t, billing.MessageNoContact, log[0].Status)
 		require.Empty(t, mail.all())
 	})

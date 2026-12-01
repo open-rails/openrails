@@ -54,15 +54,16 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.provisioned_at IS NOT NU
   AND (sqlc.narg(email)::text IS NULL OR lower(c.email) = lower(sqlc.narg(email)::text));
 
 -- name: InsertCustomerContact :one
-INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at)
+INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, last_provisioned_at, directory_updated_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.narg(email), sqlc.narg(display_name), sqlc.narg(user_name),
-        sqlc.narg(active), sqlc.narg(provisioned_at), sqlc.narg(directory_updated_at))
+        sqlc.narg(active), sqlc.narg(provisioned_at), sqlc.narg(provisioned_at), sqlc.narg(directory_updated_at))
 RETURNING *;
 
 -- name: UpdateCustomerContact :one
 UPDATE billing.customer_contacts SET
   email = sqlc.narg(email), display_name = sqlc.narg(display_name), user_name = sqlc.narg(user_name),
   active = sqlc.narg(active), provisioned_at = sqlc.narg(provisioned_at),
+  last_provisioned_at = COALESCE(sqlc.narg(provisioned_at), last_provisioned_at),
   directory_updated_at = sqlc.narg(directory_updated_at), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
 RETURNING *;

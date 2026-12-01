@@ -5596,6 +5596,11 @@
       "id": "OR-J07-S19",
       "journey": "J07",
       "name": "A directory's dates pin nothing and a deleted User is provisioned again"
+    },
+    {
+      "id": "OR-J07-S20",
+      "journey": "J07",
+      "name": "A provisioning token cannot adopt a customer that signed in"
     }
   ]
 }
