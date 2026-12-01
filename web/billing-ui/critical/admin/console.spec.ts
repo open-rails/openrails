@@ -1173,6 +1173,23 @@ test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
   ).toHaveText("0")
 })
 
+test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
+  // One rule: a preset counts back in the unit its label names, three
+  // calendar months for Last 3 months and twelve for Last 12 months.
+  await open(page, "/reports?range=3m")
+  const picker = page.getByRole("combobox", { name: "Date range" })
+  await expect(picker).toHaveText("Last 3 months")
+  await picker.click()
+  await expect(page.getByRole("option")).toHaveText([
+    "Last 7 days",
+    "Last 30 days",
+    "Last 3 months",
+    "Last 6 months",
+    "Last 12 months",
+    "Custom range",
+  ])
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)

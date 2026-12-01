@@ -476,7 +476,7 @@ export const billingAdminMessages = {
   "Last failure: ": "Last failure: ",
   "Last seen": "Last seen",
   "Last validated ": "Last validated ",
-  "Last year": "Last year",
+  "Last 12 months": "Last 12 months",
   "Leave blank to use the meter key.": "Leave blank to use the meter key.",
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",

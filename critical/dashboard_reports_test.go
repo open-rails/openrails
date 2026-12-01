@@ -14,6 +14,11 @@ import (
 // The dashboard's Reports page and range picker as a merchant reads them.
 func TestDashboardReports(t *testing.T) {
 	t.Run("OR-J38-S62/console-reports-count-renewals-paid-by-the-month-they-came-due", renewalsReport)
+	t.Run("OR-J38-S63/console-range-presets-count-back-in-their-own-unit", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		staff := consoleStaff(t, a, "console-ranges", billing.MerchantMetricsRead)
+		consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-range-presets-count-back-in-their-own-unit")
+	})
 }
 
 // Alice's monthly renewal comes due at noon on a month's last day and is

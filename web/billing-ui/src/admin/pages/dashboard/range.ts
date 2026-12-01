@@ -15,12 +15,15 @@ import { GROUP_DIM } from "./lib"
 import { productScoped, type ProductView } from "./products"
 import type { Registry } from "./registry"
 
+// RANGE_PRESETS count back from today, today included, in the unit their
+// label names: days in days, months in calendar months ("3m" from 30
+// November is 1 September to 30 November), as the API reads "last".
 export const RANGE_PRESETS = [
   { value: "7d", label: "Last 7 days" },
   { value: "30d", label: "Last 30 days" },
-  { value: "90d", label: "Last 3 months" },
+  { value: "3m", label: "Last 3 months" },
   { value: "6m", label: "Last 6 months" },
-  { value: "1y", label: "Last year" },
+  { value: "12m", label: "Last 12 months" },
 ] as const
 
 export const DEFAULT_PRESET = "30d"
@@ -258,29 +261,27 @@ export interface RangeWords {
   last: string
 }
 
-// rangeWords names range and its comparison in words.
+const UNITS: Record<string, string> = {
+  d: "days",
+  w: "weeks",
+  m: "months",
+  y: "years",
+}
+
+// rangeWords names range and its comparison in words, a preset in its own
+// unit.
 export function rangeWords(
   range: DashboardRange,
   compare?: Compare
 ): RangeWords {
-  const span = !("from" in range)
-    ? ({
-        "7d": "7 days",
-        "30d": "30 days",
-        "90d": "3 months",
-        "6m": "6 months",
-        "1y": "year",
-      }[range.preset] ?? `${rangeDays(range)} days`)
+  const preset = "from" in range ? null : /^(\d+)([dwmy])$/.exec(range.preset)
+  const span = preset
+    ? `${preset[1]} ${UNITS[preset[2]]}`
     : `${rangeDays(range)} days`
-  const last = span === "year" ? "in the last year" : `in the last ${span}`
+  const last = `in the last ${span}`
   if (compare === "previous_year")
     return { previous: "a year before", ago: "a year before", last }
-  return {
-    previous:
-      span === "year" ? "in the previous year" : `in the previous ${span}`,
-    ago: span === "year" ? "a year ago" : `${span} ago`,
-    last,
-  }
+  return { previous: `in the previous ${span}`, ago: `${span} ago`, last }
 }
 
 // undatedQuery is the renewals no one has dated over a forecast's range,
