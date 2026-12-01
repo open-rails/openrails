@@ -318,14 +318,17 @@ func TestVerificationBinding(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		armDestructive(t, a, true)
 		customer, key := unretractedGrant(t, a)
-		// NMI charged the renewal: the pull changes the book and converges it.
-		due := *sub.CurrentPeriodEndsAt
-		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
+		// The import's queued reads finish first: the request the hold
+		// catches is the pull's.
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
+		// NMI charged the renewal: the pull changes the book and converges it.
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		// The pull reads the switch as on, then the operator turns it off
 		// while the pull is reading the provider.
 		hold := p.core.Hold(func(*http.Request) bool { return true }, nmimock.HoldRequest)

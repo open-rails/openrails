@@ -34,8 +34,8 @@ RETURNING *;
 -- name: BindObservedInvoiceOwner :execrows
 UPDATE billing.invoices o SET collection_owner = sqlc.arg(collection_owner)::text, psp_id = sqlc.arg(psp_id)::uuid
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.id = sqlc.arg(invoice_id)::uuid
-  AND (o.psp_id IS NULL OR o.psp_id = sqlc.arg(psp_id)::uuid)
-  AND (o.collection_owner = sqlc.arg(collection_owner)::text OR
+  AND ((o.collection_owner = sqlc.arg(collection_owner)::text AND (o.psp_id IS NULL OR o.psp_id = sqlc.arg(psp_id)::uuid)) OR
+      -- A checkout no provider bill holds is the provider's whose charge paid it, whichever PSP its last attempt used.
       (o.origin IN ('customer', 'merchant') AND NOT EXISTS (
        SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id = o.merchant_id AND b.invoice_id = o.id)));
 

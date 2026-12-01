@@ -111,8 +111,8 @@ func scheduleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription,
 // them: settled history before its first cycle, or the cycle they pay. A
 // record that disagrees, or no record, keeps the finding open with the
 // provider's evidence. Host and legacy rows never shape the schedule. Only
-// NMI's record states recurring terms today; a rail whose pull reads none
-// (CCBill) keeps its schedules unresolved.
+// NMI's record states recurring terms; a CCBill schedule takes its price's
+// from the earliest DataLink rebill billing that price.
 
 // ProviderScheduleResult counts one pull's schedule acceptances.
 type ProviderScheduleResult struct{ Accepted, Unresolved, Replayed int }
@@ -172,6 +172,13 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 			}
 			if !sub.Status.Live() || sub.RailSubscriptionID == "" {
 				continue
+			}
+			if sub.Rail == models.RailCCBill {
+				// CCBill's roster states no terms: its rebills date them.
+				if err := w.acceptCCBillRebillSchedule(ctx, sub, snap, now); err != nil {
+					failed.Add(billing.SubscriptionID(sub.ID).String(), err)
+					continue
+				}
 			}
 			entry := roster[sub.RailSubscriptionID]
 			source, err := w.acceptProviderSchedule(ctx, sub, entry, exhaustive, prices, causes, now)

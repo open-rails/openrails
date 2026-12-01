@@ -256,11 +256,18 @@ func settleImport(t *testing.T, w *world) {
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
-		_, err := verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
-		require.NoError(t, err)
-		// The read queues the stale PSP's catch-up, which ends the book's
-		// episode; left to a fleet, it may only run once the PSP is down.
-		if psp.Armed && psp.Freshness.StaleSince != nil {
+		// Read until its queue drains (a roster gap it lands is read next);
+		// then the catch-up its job queues ends the book's stale episode.
+		var wait *time.Duration
+		for range 10 {
+			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
+			require.NoError(t, err)
+			if wait == nil || *wait > 0 {
+				break
+			}
+		}
+		// A disarmed PSP runs no catch-up.
+		if wait == nil && psp.Armed {
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}

@@ -203,11 +203,13 @@ func ApplyCCBillRenewal(ctx context.Context, d *db.DB, sub *models.Subscription,
 
 // acceptCCBillRenewalSchedule declares the schedule a CCBill subscription
 // with none bills by: its price, from the renewal's billing day, when the
-// renewal bills that price at its cycle. CCBill states the days; neither the
-// book nor the paid-through shapes them. A canceled one takes it too: the
-// renewal is then recorded on it and its cancel decides what it grants.
+// renewal bills that price (at its cycle, when it states one: a renewal
+// callback does, a DataLink REBILL row does not). Neither the book nor the
+// paid-through shapes it. A canceled one takes it too: the renewal is then
+// recorded on it and its cancel decides what it grants.
 func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subscription, t CCBillTerms, now time.Time) (bool, error) {
-	if sub.PriceID == uuid.Nil || t.Source != CCBillRenewal || t.RenewedOn.IsZero() || t.CycleDays <= 0 || t.TransactionID == "" {
+	if sub.PriceID == uuid.Nil || t.RenewedOn.IsZero() || t.TransactionID == "" ||
+		!(t.Source == CCBillRenewal && t.CycleDays > 0 || t.Source == CCBillRebill) {
 		return false, nil
 	}
 	q := d.Gen(ctx)
@@ -228,13 +230,43 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err != nil {
 		return false, err
 	}
-	if err := observed.DeclareSchedule(ctx, d, CCBillRenewal+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
+	if err := observed.DeclareSchedule(ctx, d, t.Source+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
 	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// acceptCCBillRebillSchedule accepts, for a priced CCBill subscription with
+// no schedule, the one its price states from the earliest rebill the read
+// lists that bills that price: the read's rebills then pay its cycles.
+func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *models.Subscription, snap *RemoteSnapshot, now time.Time) error {
+	var first *RemoteTransaction
+	for i := range snap.Transactions {
+		t := &snap.Transactions[i]
+		if t.Type != TransactionTypeSale || !t.Success || t.TransactionID == "" || t.OccurredAt.IsZero() || t.Amount == "" ||
+			!rails.SameSubscription(string(models.RailCCBill), t.SubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		if first == nil || t.OccurredAt.Before(first.OccurredAt) {
+			first = t
+		}
+	}
+	if first == nil || sub.PriceID == uuid.Nil {
+		return nil
+	}
+	terms := CCBillTerms{Source: CCBillRebill, TransactionID: first.TransactionID, At: first.OccurredAt, RenewedOn: first.OccurredAt.UTC(), Amount: first.Amount, Accounting: true}
+	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := w.DB.NewWithPgxTx(tx)
+		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		_, err = acceptCCBillRenewalSchedule(ctx, d, locked, terms, now)
+		return err
+	})
 }
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's

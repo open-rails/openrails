@@ -432,7 +432,7 @@ func (im *Importer) stage(ctx context.Context, row gen.BillingImport, recs []sta
 func (im *Importer) stageBatches(ctx context.Context, row gen.BillingImport, recs []staged, merge bool) error {
 	for start := 0; start < len(recs); start += stageBatch {
 		chunk := recs[start:min(start+stageBatch, len(recs))]
-		p := gen.UpsertPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID}
+		p := gen.UpsertPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID, PspID: pspOf(row)}
 		seen := map[string]bool{}
 		for _, r := range chunk {
 			key := string(r.kind) + "\x1f" + r.ref
@@ -481,7 +481,7 @@ func (im *Importer) mergeRecords(ctx context.Context, p gen.MergePSPImportRecord
 			}
 			seen[key] = true
 		}
-		batch := gen.MergePSPImportRecordsParams{MerchantID: p.MerchantID, ImportID: p.ImportID, Kinds: p.Kinds[from:to], Refs: p.Refs[from:to],
+		batch := gen.MergePSPImportRecordsParams{MerchantID: p.MerchantID, ImportID: p.ImportID, PspID: p.PspID, Kinds: p.Kinds[from:to], Refs: p.Refs[from:to],
 			CustomerRefs: p.CustomerRefs[from:to], SubscriptionRefs: p.SubscriptionRefs[from:to], OccurredAts: p.OccurredAts[from:to],
 			Facts: p.Facts[from:to], Data: p.Data[from:to]}
 		if err := im.DB.Gen(ctx).MergePSPImportRecords(ctx, batch); err != nil {
