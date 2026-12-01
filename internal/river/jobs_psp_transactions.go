@@ -56,7 +56,7 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 		if held != nil {
 			// The PSP's catch-up reports the hold; this sleeps until a
 			// change of its configuration wakes it.
-			return river.JobSnooze(psphold.Recheck)
+			return psphold.Sleep(ctx, job.JobRow)
 		}
 	}
 	var err error

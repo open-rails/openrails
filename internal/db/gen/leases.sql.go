@@ -255,7 +255,7 @@ func (q *Queries) RenewLease(ctx context.Context, arg RenewLeaseParams) error {
 }
 
 const sumWindowHeld = `-- name: SumWindowHeld :one
-SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT SUM(f.amount)
+SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
     FROM billing.lease_in_flight f
     JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
     WHERE f.merchant_id = $2::uuid AND f.customer_id = $3::uuid
@@ -274,7 +274,8 @@ type SumWindowHeldParams struct {
 }
 
 // What live gates other than except_lease report in flight of a limit; only
-// a read of its current window counts it (in_flight).
+// a read of its current window counts it (in_flight). The total saturates:
+// reports of several leases may add up past bigint.
 func (q *Queries) SumWindowHeld(ctx context.Context, arg SumWindowHeldParams) (int64, error) {
 	row := q.db.QueryRow(ctx, sumWindowHeld,
 		arg.InFlight,
