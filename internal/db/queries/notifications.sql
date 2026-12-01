@@ -51,3 +51,71 @@ SELECT pg_advisory_xact_lock_shared(hashtextextended('openrails.notification_ord
 
 -- name: LockNotificationOrdering :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.notification_ordering:' || sqlc.arg(merchant_id)::uuid::text, 0));
+
+-- name: InboxRestoreRequired :one
+-- Whether a billing restore still blocks the merchant's inbox publication.
+SELECT EXISTS (SELECT 1 FROM billing.merchant_controls
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND inbox_restore_required)::boolean AS required;
+
+-- name: RequireInboxRestore :execrows
+-- A billing restore blocks the inbox until its ordering is restored; it lands
+-- the merchant's controls first.
+UPDATE billing.merchant_controls SET inbox_restore_required = true WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+
+-- name: ClearInboxRestore :exec
+UPDATE billing.merchant_controls SET inbox_restore_required = false
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND inbox_restore_required;
+
+-- name: PublishNotificationIssue :one
+-- An issue's next revision: unchanged when it already publishes this source
+-- fact, else one more.
+INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(issue_key)::text, 1, false, sqlc.narg(source_event)::uuid)
+ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
+    revision = CASE WHEN NOT current.withdrawn AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event
+                    THEN current.revision ELSE current.revision + 1 END,
+    withdrawn = false, source_event = EXCLUDED.source_event
+RETURNING revision;
+
+-- name: WithdrawNotificationIssue :one
+-- Withdraws a published issue; none when it never was or is withdrawn.
+UPDATE billing.notification_issue_revisions SET revision = revision + 1, withdrawn = true, source_event = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND issue_key = sqlc.arg(issue_key)::text AND NOT withdrawn
+RETURNING revision;
+
+-- name: ListNotificationOrdering :many
+SELECT customer_id, issue_key, revision, withdrawn, source_event FROM billing.notification_issue_revisions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid ORDER BY customer_id, issue_key;
+
+-- name: RestoreNotificationIssue :one
+-- Merges one issue of a source snapshot, never lowering a known revision: no
+-- row when newer state differs.
+INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(issue_key)::text, sqlc.arg(revision)::bigint,
+        sqlc.arg(withdrawn)::boolean, sqlc.narg(source_event)::uuid)
+ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
+    revision = EXCLUDED.revision, withdrawn = EXCLUDED.withdrawn, source_event = EXCLUDED.source_event
+WHERE current.revision < EXCLUDED.revision
+   OR (current.revision = EXCLUDED.revision AND current.withdrawn = EXCLUDED.withdrawn
+       AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event)
+RETURNING revision;
+
+-- name: ActiveCustomerSubscriptionExists :one
+SELECT EXISTS (SELECT 1 FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(subscription_id)::uuid AND status = 'active')::boolean AS active;
+
+-- name: ListRestoredProductSubscriptions :many
+-- The customer's subscriptions to subscription_id's product, itself
+-- included, whose access is live at at_time.
+SELECT prior.id FROM billing.subscriptions prior
+JOIN billing.subscriptions current ON current.merchant_id = prior.merchant_id
+ AND current.customer_id = prior.customer_id AND current.product_id = prior.product_id
+WHERE current.merchant_id = sqlc.arg(merchant_id)::uuid AND current.customer_id = sqlc.arg(customer_id)::uuid
+  AND current.id = sqlc.arg(subscription_id)::uuid
+  AND EXISTS (SELECT 1 FROM billing.product_access access WHERE access.merchant_id = prior.merchant_id
+   AND access.customer_id = prior.customer_id AND access.product_id = prior.product_id
+   AND access.deleted_at IS NULL AND access.starts_at <= sqlc.arg(at_time)::timestamptz
+   AND LEAST(COALESCE(access.ends_at, 'infinity'), COALESCE(access.revoked_at, 'infinity')) > sqlc.arg(at_time)::timestamptz)
+ORDER BY prior.id;

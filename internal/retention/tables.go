@@ -32,7 +32,6 @@ var Tables = map[string]Table{
 	"destructive_holds":            {Permanent, permanent},
 	"notification_events":          {Rows, "rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers."},
 	"notification_issue_revisions": {Class: State},
-	"notification_channel_state":   {Class: State},
 	// Money, grants, owed usage and receipts.
 	"ledger_accounts":               {Permanent, permanent},
 	"ledger_transfers":              {Permanent, permanent},

@@ -322,9 +322,11 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO billing.notification_channel_state(merchant_id,restore_required)
-VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
+		// Landed readonly above, so the controls row exists.
+		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
 			return err
+		} else if n != 1 {
+			return fmt.Errorf("restore: merchant %s has no controls to hold its inbox", id)
 		}
 		// The archive carries no rollups or totals: they are rebuilt from
 		// the transfers and payments it restored, and proved at commit.

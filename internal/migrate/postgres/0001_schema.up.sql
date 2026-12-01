@@ -192,6 +192,7 @@ CREATE TABLE billing.merchant_controls (
     rebills_held boolean NOT NULL,
     destructive_armed boolean NOT NULL,
     first_pull_completed_at timestamptz,
+    inbox_restore_required boolean NOT NULL DEFAULT false,
     changed_by text CHECK (changed_by <> ''),
     reason text CHECK (reason <> ''),
     changed_at timestamptz,
@@ -203,6 +204,7 @@ COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: limited 
 COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
 COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
+COMMENT ON COLUMN billing.merchant_controls.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
 -- Exclusive work holds a lease row its holder renews while it runs, not a
 -- session's advisory lock: no connection is held for it, and a holder that
@@ -4219,13 +4221,6 @@ CREATE TABLE billing.notification_issue_revisions (
     CONSTRAINT notification_issue_revisions_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.notification_issue_revisions IS 'Producer ordering of account-notification issues.';
-
-CREATE TABLE billing.notification_channel_state (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    restore_required boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (merchant_id)
-);
-COMMENT ON TABLE billing.notification_channel_state IS 'Whether a restore still blocks the merchant''s inbox publication.';
 
 CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,

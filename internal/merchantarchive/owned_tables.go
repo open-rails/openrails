@@ -57,7 +57,6 @@ var ownedTables = []string{
 	"network_activity_daily",
 	"notification_events",
 	"notification_issue_revisions",
-	"notification_channel_state",
 	"invoice_lines",
 	"invoices",
 	"owed_items",

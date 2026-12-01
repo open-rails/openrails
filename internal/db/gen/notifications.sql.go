@@ -12,6 +12,134 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeCustomerSubscriptionExists = `-- name: ActiveCustomerSubscriptionExists :one
+SELECT EXISTS (SELECT 1 FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND id = $3::uuid AND status = 'active')::boolean AS active
+`
+
+type ActiveCustomerSubscriptionExistsParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg ActiveCustomerSubscriptionExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, activeCustomerSubscriptionExists, arg.MerchantID, arg.CustomerID, arg.SubscriptionID)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const clearInboxRestore = `-- name: ClearInboxRestore :exec
+UPDATE billing.merchant_controls SET inbox_restore_required = false
+WHERE merchant_id = $1::uuid AND inbox_restore_required
+`
+
+func (q *Queries) ClearInboxRestore(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearInboxRestore, merchantID)
+	return err
+}
+
+const inboxRestoreRequired = `-- name: InboxRestoreRequired :one
+SELECT EXISTS (SELECT 1 FROM billing.merchant_controls
+WHERE merchant_id = $1::uuid AND inbox_restore_required)::boolean AS required
+`
+
+// Whether a billing restore still blocks the merchant's inbox publication.
+func (q *Queries) InboxRestoreRequired(ctx context.Context, merchantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, inboxRestoreRequired, merchantID)
+	var required bool
+	err := row.Scan(&required)
+	return required, err
+}
+
+const listNotificationOrdering = `-- name: ListNotificationOrdering :many
+SELECT customer_id, issue_key, revision, withdrawn, source_event FROM billing.notification_issue_revisions
+WHERE merchant_id = $1::uuid ORDER BY customer_id, issue_key
+`
+
+type ListNotificationOrderingRow struct {
+	CustomerID  uuid.UUID
+	IssueKey    string
+	Revision    int64
+	Withdrawn   bool
+	SourceEvent *uuid.UUID
+}
+
+func (q *Queries) ListNotificationOrdering(ctx context.Context, merchantID uuid.UUID) ([]ListNotificationOrderingRow, error) {
+	rows, err := q.db.Query(ctx, listNotificationOrdering, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNotificationOrderingRow
+	for rows.Next() {
+		var i ListNotificationOrderingRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.IssueKey,
+			&i.Revision,
+			&i.Withdrawn,
+			&i.SourceEvent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRestoredProductSubscriptions = `-- name: ListRestoredProductSubscriptions :many
+SELECT prior.id FROM billing.subscriptions prior
+JOIN billing.subscriptions current ON current.merchant_id = prior.merchant_id
+ AND current.customer_id = prior.customer_id AND current.product_id = prior.product_id
+WHERE current.merchant_id = $1::uuid AND current.customer_id = $2::uuid
+  AND current.id = $3::uuid
+  AND EXISTS (SELECT 1 FROM billing.product_access access WHERE access.merchant_id = prior.merchant_id
+   AND access.customer_id = prior.customer_id AND access.product_id = prior.product_id
+   AND access.deleted_at IS NULL AND access.starts_at <= $4::timestamptz
+   AND LEAST(COALESCE(access.ends_at, 'infinity'), COALESCE(access.revoked_at, 'infinity')) > $4::timestamptz)
+ORDER BY prior.id
+`
+
+type ListRestoredProductSubscriptionsParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	SubscriptionID uuid.UUID
+	AtTime         time.Time
+}
+
+// The customer's subscriptions to subscription_id's product, itself
+// included, whose access is live at at_time.
+func (q *Queries) ListRestoredProductSubscriptions(ctx context.Context, arg ListRestoredProductSubscriptionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRestoredProductSubscriptions,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.SubscriptionID,
+		arg.AtTime,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockNotificationOrdering = `-- name: LockNotificationOrdering :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.notification_ordering:' || $1::uuid::text, 0))
 `
@@ -37,6 +165,37 @@ func (q *Queries) PremiumEndedNotificationExistsSince(ctx context.Context, arg P
 	var found bool
 	err := row.Scan(&found)
 	return found, err
+}
+
+const publishNotificationIssue = `-- name: PublishNotificationIssue :one
+INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
+VALUES ($1::uuid, $2::uuid, $3::text, 1, false, $4::uuid)
+ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
+    revision = CASE WHEN NOT current.withdrawn AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event
+                    THEN current.revision ELSE current.revision + 1 END,
+    withdrawn = false, source_event = EXCLUDED.source_event
+RETURNING revision
+`
+
+type PublishNotificationIssueParams struct {
+	MerchantID  uuid.UUID
+	CustomerID  uuid.UUID
+	IssueKey    string
+	SourceEvent *uuid.UUID
+}
+
+// An issue's next revision: unchanged when it already publishes this source
+// fact, else one more.
+func (q *Queries) PublishNotificationIssue(ctx context.Context, arg PublishNotificationIssueParams) (int64, error) {
+	row := q.db.QueryRow(ctx, publishNotificationIssue,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.IssueKey,
+		arg.SourceEvent,
+	)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
 }
 
 const recordNotification = `-- name: RecordNotification :one
@@ -87,6 +246,57 @@ func (q *Queries) RecordNotification(ctx context.Context, arg RecordNotification
 	var i RecordNotificationRow
 	err := row.Scan(&i.CreatedAt, &i.MessageID)
 	return i, err
+}
+
+const requireInboxRestore = `-- name: RequireInboxRestore :execrows
+UPDATE billing.merchant_controls SET inbox_restore_required = true WHERE merchant_id = $1::uuid
+`
+
+// A billing restore blocks the inbox until its ordering is restored; it lands
+// the merchant's controls first.
+func (q *Queries) RequireInboxRestore(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, requireInboxRestore, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const restoreNotificationIssue = `-- name: RestoreNotificationIssue :one
+INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
+VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint,
+        $5::boolean, $6::uuid)
+ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
+    revision = EXCLUDED.revision, withdrawn = EXCLUDED.withdrawn, source_event = EXCLUDED.source_event
+WHERE current.revision < EXCLUDED.revision
+   OR (current.revision = EXCLUDED.revision AND current.withdrawn = EXCLUDED.withdrawn
+       AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event)
+RETURNING revision
+`
+
+type RestoreNotificationIssueParams struct {
+	MerchantID  uuid.UUID
+	CustomerID  uuid.UUID
+	IssueKey    string
+	Revision    int64
+	Withdrawn   bool
+	SourceEvent *uuid.UUID
+}
+
+// Merges one issue of a source snapshot, never lowering a known revision: no
+// row when newer state differs.
+func (q *Queries) RestoreNotificationIssue(ctx context.Context, arg RestoreNotificationIssueParams) (int64, error) {
+	row := q.db.QueryRow(ctx, restoreNotificationIssue,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.IssueKey,
+		arg.Revision,
+		arg.Withdrawn,
+		arg.SourceEvent,
+	)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
 }
 
 const shareNotificationOrdering = `-- name: ShareNotificationOrdering :exec
@@ -145,4 +355,25 @@ func (q *Queries) SubscriptionNotificationAccess(ctx context.Context, arg Subscr
 	var i SubscriptionNotificationAccessRow
 	err := row.Scan(&i.Retained, &i.RetainedUntil, &i.ClosedAt)
 	return i, err
+}
+
+const withdrawNotificationIssue = `-- name: WithdrawNotificationIssue :one
+UPDATE billing.notification_issue_revisions SET revision = revision + 1, withdrawn = true, source_event = NULL
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND issue_key = $3::text AND NOT withdrawn
+RETURNING revision
+`
+
+type WithdrawNotificationIssueParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	IssueKey   string
+}
+
+// Withdraws a published issue; none when it never was or is withdrawn.
+func (q *Queries) WithdrawNotificationIssue(ctx context.Context, arg WithdrawNotificationIssueParams) (int64, error) {
+	row := q.db.QueryRow(ctx, withdrawNotificationIssue, arg.MerchantID, arg.CustomerID, arg.IssueKey)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
 }

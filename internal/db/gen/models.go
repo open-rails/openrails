@@ -987,6 +987,8 @@ type BillingMerchantControl struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
+	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
+	InboxRestoreRequired bool
 	ChangedBy            *string
 	Reason               *string
 	ChangedAt            *time.Time
@@ -1131,12 +1133,6 @@ type BillingNetworkActivityDaily struct {
 	FraudChargebackAmount int64
 	FraudReports          int64
 	FraudReportAmount     int64
-}
-
-// Whether a restore still blocks the merchant's inbox publication.
-type BillingNotificationChannelState struct {
-	MerchantID      uuid.UUID
-	RestoreRequired bool
 }
 
 // Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.
