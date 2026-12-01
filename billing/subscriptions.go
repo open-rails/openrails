@@ -242,6 +242,13 @@ type SubscriptionDunning struct {
 	FinalRetryAt      *time.Time     `json:"final_retry_at"`
 	WaitingForNewCard bool           `json:"waiting_for_new_card"`
 	LastFailureReason *DeclineReason `json:"last_failure_reason"`
+	// Amount and Currency are the renewal being collected, at its price for
+	// its seats; both null when the price is unknown.
+	Amount   *int64            `json:"amount,string"`
+	Currency *catalog.Currency `json:"currency"`
+	// Resumed marks a renewal missed while OpenRails was not collecting: its
+	// attempts draw on the merchant's resumed_attempts_per_day.
+	Resumed bool `json:"resumed"`
 }
 
 // SubscriptionAccess is how a customer currently holds premium access: Kind
@@ -287,6 +294,11 @@ type CancelSubscriptionParams struct {
 	// account deletion is canceled locally and its provider schedule delete
 	// waits for the operator's arming.
 	AccountDeletion bool `json:"account_deletion,omitempty"`
+	// StopDunning ends a subscription in dunning (past_due or
+	// awaiting_method) now, as a payment that failed (expired): access ends,
+	// and its provider schedule's stop waits while destructive provider
+	// actions are disarmed. Anything else is refused subscription_not_active.
+	StopDunning bool `json:"stop_dunning,omitempty"`
 }
 
 // SetSubscriptionPaymentMethodParams gives a subscription its own card, another
