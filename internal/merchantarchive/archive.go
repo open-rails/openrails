@@ -314,11 +314,11 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		// Landed readonly above, so the controls row exists.
+		// Hold the inbox in the same transaction as the restored book.
 		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
 			return err
 		} else if n != 1 {
-			return fmt.Errorf("restore: merchant %s has no controls to hold its inbox", id)
+			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
 		}
 		// The archive carries no rollups or totals: they are rebuilt from
 		// the transfers and payments it restored, and proved at commit.

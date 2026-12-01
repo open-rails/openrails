@@ -50,9 +50,11 @@ SELECT EXISTS (SELECT 1 FROM billing.merchant_controls
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND inbox_restore_required)::boolean AS required;
 
 -- name: RequireInboxRestore :execrows
--- A billing restore blocks the inbox until its ordering is restored; it lands
--- the merchant's controls first.
-UPDATE billing.merchant_controls SET inbox_restore_required = true WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+-- A billing restore blocks the inbox until its ordering is restored. A
+-- merchant without explicit controls keeps its readonly, held defaults.
+INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, inbox_restore_required)
+VALUES (sqlc.arg(merchant_id)::uuid, 'readonly', true, false, true)
+ON CONFLICT (merchant_id) DO UPDATE SET inbox_restore_required = true;
 
 -- name: ClearInboxRestore :exec
 UPDATE billing.merchant_controls SET inbox_restore_required = false
