@@ -134,9 +134,12 @@ SELECT * FROM billing.subscriptions WHERE subscriptions.merchant_id = sqlc.arg(m
 
 -- name: GetSubscriptionByIDForUpdate :one
 -- Lifecycle read-modify-writes hold this lock through their transaction.
+-- NO KEY: no write changes a subscription's key, so a row referencing it
+-- (its MRR lines, access, payments) is inserted without waiting on the lock;
+-- every subscription lock is taken so.
 SELECT * FROM billing.subscriptions WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: ListSubscriptionsByIDs :many
 SELECT * FROM billing.subscriptions WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
@@ -178,7 +181,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(ps
 LIMIT 1;
 
 -- name: GetSubscriptionByPSPSubIDForUpdate :one
--- Row-locked variant for webhook apply read-modify-writes: FOR UPDATE across
+-- Row-locked variant for webhook apply read-modify-writes: locked across
 -- the read so a concurrent full-row UpdateAt can't clobber it.
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(psp_id)::uuid
@@ -186,7 +189,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(ps
   AND sub.rail_subscription_key = billing.rail_subscription_key(sqlc.arg(rail)::text, sqlc.arg(rail_subscription_id)::text)
   AND sub.deleted_at IS NULL
 LIMIT 1
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: ListSubscriptionsByPSPSubIDs :many
 -- GetSubscriptionByPSPSubID for many provider ids, each row with the id it
@@ -766,7 +769,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
                   WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
                     AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')))
 ORDER BY s.id
-FOR UPDATE OF s;
+FOR NO KEY UPDATE OF s;
 
 -- CROSS-MERCHANT: merchants with due dunning work. Four legs, each served by
 -- its own partial index so a pass reads only due rows: provider-billed NMI
@@ -914,7 +917,7 @@ RETURNING *;
 -- Accepted completion must see tombstones so it never resurrects a membership.
 SELECT * FROM billing.subscriptions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: GetInitialMembershipForArchive :one
 SELECT * FROM billing.subscriptions

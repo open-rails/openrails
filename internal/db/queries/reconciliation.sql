@@ -729,10 +729,15 @@ SELECT EXISTS (
 )::bool AS paid;
 
 -- name: ListUnverifiedSubscriptionIDsIn :many
-SELECT id FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL;
+-- The named rows the Verifier reads one by one: unverified, read from a
+-- provider, and with no queued read of an import or roster walk, which owns
+-- the row until it is done.
+SELECT s.id FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[])
+  AND s.status = 'unverified' AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster'));
 
 -- CROSS-MERCHANT: route due verification ids. The workers read the owning PSP
 -- and apply decisions inside each merchant's scope.
@@ -746,6 +751,8 @@ WHERE COALESCE(v.last_read_at, v.unverified_at) <= sqlc.arg(read_before)::timest
   AND s.status = 'unverified' AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster'))
 ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -761,6 +768,8 @@ WHERE v.last_read_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster'))
 ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 

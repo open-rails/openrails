@@ -176,11 +176,20 @@ func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) er
 }
 
 const dateImportedCancellations = `-- name: DateImportedCancellations :exec
-UPDATE billing.subscription_cancellations c
-SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
+WITH dated AS (
+    UPDATE billing.subscription_cancellations c
+    SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
+    FROM billing.subscriptions s
+    WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
+      AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
+    RETURNING c.subscription_id
+)
+INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
+SELECT s.merchant_id, s.id, s.cancel_type, COALESCE(s.canceled_at, LEAST(s.ended_at, s.updated_at))
 FROM billing.subscriptions s
-WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
+WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
+  AND s.status = 'canceled' AND s.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM dated d WHERE d.subscription_id = s.id)
 `
 
 type DateImportedCancellationsParams struct {
@@ -189,7 +198,8 @@ type DateImportedCancellationsParams struct {
 }
 
 // The cancel decisions those ends recorded are dated as their source dated
-// them, else by the earliest evidence: the end, or when it was recorded.
+// them, else by the earliest evidence: the end, or when it was recorded. A
+// row that landed already ended records its decision here.
 func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImportedCancellationsParams) error {
 	_, err := q.db.Exec(ctx, dateImportedCancellations, arg.MerchantID, arg.SubscriptionIds)
 	return err
@@ -593,7 +603,7 @@ const lockImportSubscriptions = `-- name: LockImportSubscriptions :many
 SELECT id, status, provider_read_at, ended_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type LockImportSubscriptionsParams struct {

@@ -256,11 +256,19 @@ func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []in
 	return out
 }
 
-// awaitActive waits for the read of NMI an adoption queues: it dates the
-// customer's adopted subscription and records its charge.
+// awaitActive waits for the read of NMI an adoption queues (psp_reads): it
+// accepts the schedule's terms and records its charge. The Verifier may date
+// the row active first, from NMI's recurring report, which states no terms to
+// place the charge on.
 func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
 	t.Helper()
+	queued := "SELECT count(*) FROM " + pgx.Identifier{tw.schema, "psp_reads"}.Sanitize() + " r JOIN " + pgx.Identifier{tw.schema, "subscriptions"}.Sanitize() +
+		" s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id WHERE s.customer_id = $1"
 	require.Eventually(t, func() bool {
+		var reads int
+		if err := tw.pool.QueryRow(t.Context(), queued, customer.UUID()).Scan(&reads); err != nil || reads > 0 {
+			return false
+		}
 		subs := tw.subscriptions(t, customer)
 		for _, s := range subs {
 			if s.Status != billing.SubscriptionActive {
@@ -598,10 +606,16 @@ func TestProviderTrailing(t *testing.T) {
 		tw.ownVault(t, customerOf(tw.alice), aliceVault)
 		adopted := tw.nmiSchedule(t, aliceVault, "gold", "20.00")
 		reads := tw.nmi.Reads()["v5:plans/{id}"]
+		verified := tw.nmi.Reads()["query:recurring"]
 		nmiNotice(t, tw.server.URL, "evt_adopt", "recurring.subscription.add", map[string]any{"subscription_id": adopted})
 		nmiNotice(t, tw.server.URL, "evt_adopt_sale", "transaction.sale.success", map[string]any{"transaction_id": "t1", "subscription": map[string]any{"subscription_id": adopted}})
 		completedOnce(t, tw.fleet, kindConverge)
 		awaitActive(t, tw, customerOf(tw.alice))
+		// The adoption lands unverified with its read queued, which owns it:
+		// the Verifier does not read it too, and its sale is placed, never
+		// left an unresolved bill.
+		require.Equal(t, verified, tw.nmi.Reads()["query:recurring"], "the Verifier reads no row its queued read owns")
+		require.Empty(t, tw.findings(t, "pull.bill.unresolved"), "no charge waits as an unresolved bill")
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, gold.ID, *subs[0].PriceID)
@@ -968,7 +982,8 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "high", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
 		require.Equal(t, "plan_missing", finding.Evidence["reason"])
-		require.Contains(t, *finding.RecommendedAction, later)
+		require.Equal(t, later, finding.SubjectKey, "the finding names the schedule")
+		require.Contains(t, *finding.RecommendedAction, "give each a plan at the provider")
 		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "no fix could wake a park")
 		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}))
 

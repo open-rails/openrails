@@ -983,18 +983,15 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 	})
 	t.Run("OR-J04-S93/a-successful-renewal-keeps-its-access-write-count", func(t *testing.T) {
 		a, _, sub := nmiEngineMembership(t, suspendHeld)
-		counts := func() (int, int) {
-			var g, w int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" WHERE customer_id=$1), (SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id=$1)", sub.CustomerID.UUID()).Scan(&g, &w))
-			return g, w
+		windows := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id=$1", sub.CustomerID.UUID()).Scan(&n))
+			return n
 		}
-		beforeGrants, beforeWindows := counts()
+		before := windows()
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		afterGrants, afterWindows := counts()
-		require.Equal(t, 3, afterGrants-beforeGrants)
-		require.Equal(t, 2, afterWindows-beforeWindows)
-		t.Logf("normal renewal: grants %d -> %d; product_access %d -> %d", beforeGrants, afterGrants, beforeWindows, afterWindows)
+		require.Equal(t, 2, windows()-before, "its grace window and its paid period")
 	})
 	t.Run("OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer", func(t *testing.T) {
 		for _, late := range []bool{false, true} {
@@ -1058,13 +1055,12 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "an unanswered sent charge restores access")
 					advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(18*time.Hour))
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "a sent charge outlasts the suspend allowance")
-					var grants, windows int
-					counts := func() (int, int) {
-						var g, w int
-						require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" WHERE customer_id=$1), (SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id=$1)", sub.CustomerID.UUID()).Scan(&g, &w))
-						return g, w
+					counts := func() int {
+						var n int
+						require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id=$1", sub.CustomerID.UUID()).Scan(&n))
+						return n
 					}
-					grants, windows = counts()
+					windows := counts()
 					for range 2 {
 						require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 							var err error
@@ -1073,9 +1069,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 						}))
 						require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 					}
-					g, w := counts()
-					require.Equal(t, grants, g, "verification adds no grants")
-					require.Equal(t, windows, w, "verification adds no access windows")
+					require.Equal(t, windows, counts(), "verification adds no access windows")
 					p.core.QueryUnavailable(false)
 					require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 						var err error

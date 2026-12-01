@@ -321,7 +321,7 @@ func TestBackgroundJobs(t *testing.T) {
 			err := progress(w.engine)(t.Context())
 			return err != nil && strings.Contains(err.Error(), "no River leader")
 		}, 30*time.Second, 100*time.Millisecond, "the stopped fleet's own probe says so")
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - make_interval(secs => $2), expires_at = now() - make_interval(secs => $2) + interval '48 minutes' WHERE kind = $1",
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - make_interval(secs => $2), expires_at = now() - make_interval(secs => $2) + interval '48 minutes' WHERE key = $1",
 			riverjobs.KindBillingPass, (window + time.Minute).Seconds())
 		require.NoError(t, err)
 		err = upFor(other, bSchema)

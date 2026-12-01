@@ -133,7 +133,7 @@ func listHold(t *testing.T, client *openrails.Client, id billing.DestructiveHold
 func tripFinding(t *testing.T, client *openrails.Client, hold billing.DestructiveHold) billing.Finding {
 	t.Helper()
 	for _, f := range trips(t, client) {
-		if f.CauseKey == hold.ID.String() || f.SubjectKey == hold.ID.String() {
+		if f.SubjectKey == hold.ID.UUID().String() {
 			return f
 		}
 	}
@@ -443,6 +443,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 			// The reset restarts the merchant's windows: two more fit the same
 			// hour, and the next trips it again.
+			a.clock.Advance(time.Minute)
 			for _, g := range grants[2:4] {
 				status, raw := revoke(g)
 				require.Equal(t, http.StatusNoContent, status, string(raw))

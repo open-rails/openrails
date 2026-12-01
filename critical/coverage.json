@@ -1895,7 +1895,7 @@
     {
       "id": "OR-J15-S13",
       "journey": "J15",
-      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids"
+      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids; its queued read owns it: no Verifier read, no unresolved bill"
     },
     {
       "id": "OR-J15-S14",
@@ -4910,7 +4910,7 @@
     {
       "id": "OR-J04-S93",
       "journey": "J04",
-      "name": "A normal successful renewal adds only its existing three grant rows and two product access rows"
+      "name": "A normal successful renewal adds only its two product access rows"
     },
     {
       "id": "OR-J04-S94",

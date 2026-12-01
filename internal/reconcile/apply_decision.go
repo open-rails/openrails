@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -51,6 +52,16 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}); err != nil {
 			return applied, fmt.Errorf("apply decision: the provider's start: %w", err)
 		}
+	}
+	// A queued read settles its row, stamping it, before it is decided:
+	// stamping it again at that read would read its import record again and
+	// undo what the settlement recorded (a plan no price maps).
+	rows, err := database.Gen(ctx).ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{MerchantID: merchantID, Ids: []uuid.UUID{id}})
+	if err != nil {
+		return applied, fmt.Errorf("apply decision: read the row's provider read: %w", err)
+	}
+	if len(rows) == 1 && rows[0].ProviderReadAt != nil && !rows[0].ProviderReadAt.Before(d.ReadAt) {
+		return applied, nil
 	}
 	return applied, subscriptions.StampProviderRead(ctx, database.Gen(ctx), merchantID, id, d.ReadAt)
 }

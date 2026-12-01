@@ -316,6 +316,9 @@ func TestVerificationBinding(t *testing.T) {
 	})
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
+		// A readonly merchant's pull overwrites nothing and converges
+		// nothing: only the switch holds this pull's retractions.
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 		armDestructive(t, a, true)
 		customer, key := chargebackLiveAccess(t, a, sub)
 		fleet := hostFleet(t, a.world)
