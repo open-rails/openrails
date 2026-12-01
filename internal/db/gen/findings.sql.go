@@ -400,34 +400,6 @@ func (q *Queries) DismissFindingSubject(ctx context.Context, arg DismissFindingS
 	return items, nil
 }
 
-const findingGroupAlerted = `-- name: FindingGroupAlerted :one
-SELECT EXISTS (SELECT 1 FROM billing.reconciliation_findings
-    WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NOT DISTINCT FROM $3::uuid AND id <> $4::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND notified_episode = episode)::boolean AS alerted
-`
-
-type FindingGroupAlertedParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	PspID       *uuid.UUID
-	ID          uuid.UUID
-}
-
-// Whether another open finding of the type on the PSP alerted its episode:
-// findings of one subject alert once per group.
-func (q *Queries) FindingGroupAlerted(ctx context.Context, arg FindingGroupAlertedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, findingGroupAlerted,
-		arg.MerchantID,
-		arg.FindingType,
-		arg.PspID,
-		arg.ID,
-	)
-	var alerted bool
-	err := row.Scan(&alerted)
-	return alerted, err
-}
-
 const findingSubjectRecorded = `-- name: FindingSubjectRecorded :one
 SELECT EXISTS (SELECT 1 FROM billing.finding_subjects
     WHERE merchant_id = $1::uuid AND finding_type = $2::text
@@ -446,6 +418,67 @@ func (q *Queries) FindingSubjectRecorded(ctx context.Context, arg FindingSubject
 	var recorded bool
 	err := row.Scan(&recorded)
 	return recorded, err
+}
+
+const getDueFindingAlert = `-- name: GetDueFindingAlert :one
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND alert_pending_at <= now() - make_interval(secs => $3::double precision)
+`
+
+type GetDueFindingAlertParams struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	WindowSeconds float64
+}
+
+func (q *Queries) GetDueFindingAlert(ctx context.Context, arg GetDueFindingAlertParams) (BillingReconciliationFinding, error) {
+	row := q.db.QueryRow(ctx, getDueFindingAlert, arg.MerchantID, arg.ID, arg.WindowSeconds)
+	var i BillingReconciliationFinding
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.FindingType,
+		&i.Rail,
+		&i.PspID,
+		&i.CauseKey,
+		&i.Severity,
+		&i.Status,
+		&i.RecommendedAction,
+		&i.FirstSeenRun,
+		&i.LastSeenRun,
+		&i.LastSeenAt,
+		&i.ResolvedAt,
+		&i.Resolution,
+		&i.OperatorNotes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Evidence,
+		&i.ResolvedBy,
+		&i.NotifiedAt,
+		&i.NotifiedSeverity,
+		&i.Change,
+		&i.Source,
+		&i.EvidenceDigest,
+		&i.ApprovalRunID,
+		&i.ImportID,
+		&i.DismissedAt,
+		&i.Episode,
+		&i.OpenedAt,
+		&i.PreviousResolvedAt,
+		&i.SubjectCount,
+		&i.AlertPendingAt,
+		&i.NotifiedEpisode,
+		&i.AcknowledgedEpisode,
+		&i.AcknowledgedAt,
+		&i.AcknowledgedBy,
+		&i.SnoozedUntil,
+		&i.SnoozedEpisode,
+		&i.SnoozedSeverity,
+		&i.SnoozedBy,
+		&i.LastSubjectKey,
+	)
+	return i, err
 }
 
 const getFindingSubjectByType = `-- name: GetFindingSubjectByType :one
@@ -512,6 +545,84 @@ func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingS
 		&i.DismissedBy,
 	)
 	return i, err
+}
+
+const listCurrentFindingAlertBatch = `-- name: ListCurrentFindingAlertBatch :many
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
+WHERE merchant_id = billing.current_merchant_id() AND id = ANY($1::uuid[])
+  AND status = 'requires_review' AND notified_episode = episode
+  AND acknowledged_episode IS DISTINCT FROM episode
+  AND NOT COALESCE(snoozed_until > $2::timestamptz AND snoozed_episode = episode
+           AND (snoozed_severity IS NULL
+                OR array_position(ARRAY['critical', 'high', 'medium', 'low'], severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], snoozed_severity)), false)
+ORDER BY id
+`
+
+type ListCurrentFindingAlertBatchParams struct {
+	Ids []uuid.UUID
+	Now time.Time
+}
+
+func (q *Queries) ListCurrentFindingAlertBatch(ctx context.Context, arg ListCurrentFindingAlertBatchParams) ([]BillingReconciliationFinding, error) {
+	rows, err := q.db.Query(ctx, listCurrentFindingAlertBatch, arg.Ids, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingReconciliationFinding
+	for rows.Next() {
+		var i BillingReconciliationFinding
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.FindingType,
+			&i.Rail,
+			&i.PspID,
+			&i.CauseKey,
+			&i.Severity,
+			&i.Status,
+			&i.RecommendedAction,
+			&i.FirstSeenRun,
+			&i.LastSeenRun,
+			&i.LastSeenAt,
+			&i.ResolvedAt,
+			&i.Resolution,
+			&i.OperatorNotes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Evidence,
+			&i.ResolvedBy,
+			&i.NotifiedAt,
+			&i.NotifiedSeverity,
+			&i.Change,
+			&i.Source,
+			&i.EvidenceDigest,
+			&i.ApprovalRunID,
+			&i.ImportID,
+			&i.DismissedAt,
+			&i.Episode,
+			&i.OpenedAt,
+			&i.PreviousResolvedAt,
+			&i.SubjectCount,
+			&i.AlertPendingAt,
+			&i.NotifiedEpisode,
+			&i.AcknowledgedEpisode,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.SnoozedUntil,
+			&i.SnoozedEpisode,
+			&i.SnoozedSeverity,
+			&i.SnoozedBy,
+			&i.LastSubjectKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDueFindingAlerts = `-- name: ListDueFindingAlerts :many
@@ -813,53 +924,6 @@ func (q *Queries) ListFindingSubjectsToClear(ctx context.Context, arg ListFindin
 	return items, nil
 }
 
-const listOpenFindingGroup = `-- name: ListOpenFindingGroup :many
-SELECT cause_key, count(*) OVER ()::bigint AS total FROM billing.reconciliation_findings
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NOT DISTINCT FROM $3::uuid AND status IN ('reconcile_required', 'requires_review')
-ORDER BY opened_at, id
-LIMIT $4::int
-`
-
-type ListOpenFindingGroupParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	PspID       *uuid.UUID
-	RowLimit    int32
-}
-
-type ListOpenFindingGroupRow struct {
-	CauseKey string
-	Total    int64
-}
-
-// The open findings of a type on a PSP, oldest first: the digest of a group
-// alert.
-func (q *Queries) ListOpenFindingGroup(ctx context.Context, arg ListOpenFindingGroupParams) ([]ListOpenFindingGroupRow, error) {
-	rows, err := q.db.Query(ctx, listOpenFindingGroup,
-		arg.MerchantID,
-		arg.FindingType,
-		arg.PspID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListOpenFindingGroupRow
-	for rows.Next() {
-		var i ListOpenFindingGroupRow
-		if err := rows.Scan(&i.CauseKey, &i.Total); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOpenFindingSubjectKeys = `-- name: ListOpenFindingSubjectKeys :many
 SELECT subject_key FROM billing.finding_subjects
 WHERE merchant_id = $1::uuid AND finding_type = $2::text AND cleared_at IS NULL
@@ -1088,6 +1152,83 @@ func (q *Queries) LockObservationFindings(ctx context.Context, arg LockObservati
 		arg.SubjectKey,
 	)
 	return err
+}
+
+const lockPendingFindingAlertGroup = `-- name: LockPendingFindingAlertGroup :many
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
+WHERE merchant_id = $1::uuid AND finding_type = $2::text
+  AND psp_id IS NOT DISTINCT FROM $3::uuid AND alert_pending_at IS NOT NULL
+ORDER BY id
+FOR UPDATE SKIP LOCKED
+`
+
+type LockPendingFindingAlertGroupParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	PspID       *uuid.UUID
+}
+
+// Lock the pending group in the same order as raisers lock findings.
+func (q *Queries) LockPendingFindingAlertGroup(ctx context.Context, arg LockPendingFindingAlertGroupParams) ([]BillingReconciliationFinding, error) {
+	rows, err := q.db.Query(ctx, lockPendingFindingAlertGroup, arg.MerchantID, arg.FindingType, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingReconciliationFinding
+	for rows.Next() {
+		var i BillingReconciliationFinding
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.FindingType,
+			&i.Rail,
+			&i.PspID,
+			&i.CauseKey,
+			&i.Severity,
+			&i.Status,
+			&i.RecommendedAction,
+			&i.FirstSeenRun,
+			&i.LastSeenRun,
+			&i.LastSeenAt,
+			&i.ResolvedAt,
+			&i.Resolution,
+			&i.OperatorNotes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Evidence,
+			&i.ResolvedBy,
+			&i.NotifiedAt,
+			&i.NotifiedSeverity,
+			&i.Change,
+			&i.Source,
+			&i.EvidenceDigest,
+			&i.ApprovalRunID,
+			&i.ImportID,
+			&i.DismissedAt,
+			&i.Episode,
+			&i.OpenedAt,
+			&i.PreviousResolvedAt,
+			&i.SubjectCount,
+			&i.AlertPendingAt,
+			&i.NotifiedEpisode,
+			&i.AcknowledgedEpisode,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.SnoozedUntil,
+			&i.SnoozedEpisode,
+			&i.SnoozedSeverity,
+			&i.SnoozedBy,
+			&i.LastSubjectKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recountFindingSubjects = `-- name: RecountFindingSubjects :exec

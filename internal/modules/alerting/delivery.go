@@ -35,8 +35,8 @@ func (s *Service) Channels(ctx context.Context, a DeliveryArgs) ([]ChannelRef, e
 	}
 	email, hooks := true, true
 	if a.Finding != nil {
-		_, current, err := s.episode(ctx, *a.Finding)
-		if err != nil || !current {
+		current, err := s.episode(ctx, *a.Finding)
+		if err != nil || len(current) == 0 {
 			return nil, err
 		}
 		email = a.Finding.Channel == string(findings.AlertEmail)
@@ -87,60 +87,71 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 		alert = s.pspAlert(*a.PSP)
 		key = "psp:" + a.PSP.ID.String() + ":" + strconv.FormatInt(a.PSP.StaleSince.UnixMicro(), 10) + ":" + strconv.FormatBool(a.PSP.Recovered)
 	case a.Finding != nil:
-		row, current, err := s.episode(ctx, *a.Finding)
-		if err != nil || !current {
+		current, err := s.episode(ctx, *a.Finding)
+		if err != nil || len(current) == 0 {
 			return err
 		}
-		digest, err := s.digest(ctx, row)
+		digest, err := s.digest(ctx, current)
 		if err != nil {
 			return err
 		}
+		row := current[0]
+		row.Severity = a.Finding.Severity
 		alert = s.findingAlert(row, digest)
-		key = "finding:" + row.ID.String() + ":" + strconv.FormatInt(int64(a.Finding.Episode), 10) + ":" + a.Finding.Severity
+		key = "finding:" + a.Finding.ID.String() + ":" + strconv.FormatInt(int64(a.Finding.Episode), 10) + ":" + a.Finding.Severity
 	default:
 		return errors.New("operator alert names no source")
 	}
 	return s.deliverOnce(ctx, *a.Channel, alert, key)
 }
 
-// episode reads the finding f names; current while f's episode is open,
-// needs a person and is neither acknowledged nor snoozed.
-func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingReconciliationFinding, bool, error) {
-	var row gen.BillingReconciliationFinding
+// episode reads the current senders: the lead's episode, and batch members
+// whose current episode was claimed, still needs a person and is neither
+// acknowledged nor snoozed.
+func (s *Service) episode(ctx context.Context, f FindingAlert) ([]gen.BillingReconciliationFinding, error) {
+	var current []gen.BillingReconciliationFinding
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		var err error
-		row, err = s.db.Gen(ctx).GetReconciliationFinding(ctx, f.ID)
-		return err
+		q := s.db.Gen(ctx)
+		row, err := q.GetReconciliationFinding(ctx, f.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && row.Status == findings.StatusRequiresReview && row.Episode == f.Episode &&
+			!findings.Acknowledged(row) && !findings.Snoozed(row, s.now()) {
+			current = append(current, row)
+		}
+		if len(f.Batch) > 0 {
+			batch, err := q.ListCurrentFindingAlertBatch(ctx, gen.ListCurrentFindingAlertBatchParams{Ids: f.Batch, Now: s.now()})
+			if err != nil {
+				return err
+			}
+			current = append(current, batch...)
+		}
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return row, false, nil
-	}
-	if err != nil {
-		return row, false, err
-	}
-	current := row.Status == findings.StatusRequiresReview && row.Episode == f.Episode &&
-		!findings.Acknowledged(row) && !findings.Snoozed(row, s.now())
-	return row, current, nil
+	return current, err
 }
 
 // digestSize is how many affected records an alert names.
 const digestSize = 10
 
-// digest is how many records the finding's cause affects now and the first
-// of them; for findings of one subject, the open findings of its group (type
-// and PSP), which alert once.
-func (s *Service) digest(ctx context.Context, row gen.BillingReconciliationFinding) (findingDigest, error) {
+// digest counts the current senders of a per-record batch, or the records
+// affected by a finding's cause.
+func (s *Service) digest(ctx context.Context, current []gen.BillingReconciliationFinding) (findingDigest, error) {
 	var out findingDigest
-	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		q := s.db.Gen(ctx)
-		if spec, ok := findings.Lookup(row.FindingType); ok && spec.Cause == findings.CauseSubject {
-			group, err := q.ListOpenFindingGroup(ctx, gen.ListOpenFindingGroupParams{MerchantID: row.MerchantID, FindingType: row.FindingType, PspID: row.PspID, RowLimit: digestSize})
-			for _, g := range group {
-				out.total, out.first = g.Total, append(out.first, g.CauseKey)
+	row := current[0]
+	if spec, ok := findings.Lookup(row.FindingType); ok && spec.Cause == findings.CauseSubject {
+		out.total = int64(len(current))
+		for _, f := range current {
+			if len(out.first) == digestSize {
+				break
 			}
-			return err
+			out.first = append(out.first, f.CauseKey)
 		}
-		subjects, err := q.ListFindingSubjects(ctx, gen.ListFindingSubjectsParams{MerchantID: row.MerchantID, FindingID: row.ID, RowLimit: digestSize})
+		return out, nil
+	}
+	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		subjects, err := s.db.Gen(ctx).ListFindingSubjects(ctx, gen.ListFindingSubjectsParams{MerchantID: row.MerchantID, FindingID: row.ID, RowLimit: digestSize})
 		for _, subject := range subjects {
 			out.first = append(out.first, subject.SubjectKey)
 		}

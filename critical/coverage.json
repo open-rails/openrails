@@ -1738,6 +1738,16 @@
       "name": "Clearing a record while it is raised again, and moving records between two causes in opposite directions, never deadlock: every path locks the finding first"
     },
     {
+      "id": "OR-J06-S122",
+      "journey": "J06",
+      "name": "A per-record finding alerts on its first sighting however many of its kind are open, again when its severity rises, and records first seen in one digest window alert once together"
+    },
+    {
+      "id": "OR-J06-S123",
+      "journey": "J06",
+      "name": "An alert states its finding's own severity: a high finding is emailed as high, not critical"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

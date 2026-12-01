@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -365,9 +366,10 @@ func fleetFindingAlerts(t *testing.T, fleet *river.Client[pgx.Tx], id billing.Fi
 func alertNames(args []byte, id billing.FindingID) bool {
 	var a struct {
 		Finding *struct {
-			ID uuid.UUID `json:"id"`
+			ID    uuid.UUID   `json:"id"`
+			Batch []uuid.UUID `json:"batch"`
 		} `json:"finding"`
 		Channel json.RawMessage `json:"channel"`
 	}
-	return json.Unmarshal(args, &a) == nil && a.Finding != nil && a.Finding.ID == id.UUID() && a.Channel == nil
+	return json.Unmarshal(args, &a) == nil && a.Finding != nil && (a.Finding.ID == id.UUID() || slices.Contains(a.Finding.Batch, id.UUID())) && a.Channel == nil
 }

@@ -15,12 +15,8 @@ import (
 // findingAlert is the alert of row's episode, naming the first of the records
 // its cause affects.
 func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest findingDigest) Alert {
-	severity := SeverityWarning
-	if row.Severity == findings.SeverityCritical || row.Severity == findings.SeverityHigh {
-		severity = SeverityCritical
-	}
 	return Alert{
-		Severity:      severity,
+		Severity:      Severity(row.Severity),
 		Title:         findingTitle(row, digest),
 		Summary:       findingSummary(row, digest),
 		DashboardLink: s.findingLink(row.ID),
@@ -31,6 +27,9 @@ func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest find
 func findingTitle(row gen.BillingReconciliationFinding, digest findingDigest) string {
 	label := findings.LabelOf(row.FindingType)
 	if digest.total > 1 {
+		if spec, ok := findings.Lookup(row.FindingType); ok && spec.Cause == findings.CauseSubject {
+			return fmt.Sprintf("%s: %d new", label, digest.total)
+		}
 		return fmt.Sprintf("%s: %d affected", label, digest.total)
 	}
 	return label

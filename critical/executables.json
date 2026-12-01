@@ -969,6 +969,12 @@
     "OR-J06-S121": [
       "TestFindingIncidents/OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks"
     ],
+    "OR-J06-S122": [
+      "TestFindingAlerts/OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once"
+    ],
+    "OR-J06-S123": [
+      "TestFindingAlerts/OR-J06-S123/an-alert-states-its-findings-severity"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],
