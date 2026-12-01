@@ -198,11 +198,8 @@ func WakePSPReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID) erro
 	if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
 		return err
 	}
-	switch {
-	case res.Job.State == rivertype.JobStateRunning:
+	if res.Job.State == rivertype.JobStateRunning {
 		return d.QueueRiverJobNowTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp, Again: true}, nil)
-	case res.Job.State == rivertype.JobStateAvailable && !res.Job.ScheduledAt.After(time.Now()):
-		return nil // about to run
 	}
 	// Asleep until a later row is due (scheduled, retrying, or a short
 	// snooze River keeps available): it runs now.
