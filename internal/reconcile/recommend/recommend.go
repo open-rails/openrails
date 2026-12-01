@@ -39,8 +39,8 @@ const (
 	// required); reason (string, optional — recorded as the grant note).
 	ActionGrantProduct = "grant_product"
 	// ActionAckResume is a plain resolution with no side effects; machinery
-	// keyed off the finding status (e.g. the intents volume breaker) re-arms
-	// when the finding leaves the open states. Params: none.
+	// keyed off the finding status re-arms when the finding leaves the open
+	// states. Params: none.
 	ActionAckResume = "ack_resume"
 )
 

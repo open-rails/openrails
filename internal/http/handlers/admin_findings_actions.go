@@ -165,8 +165,8 @@ func executeFindingAction(r *httprequest.Request, finding reconcile.FindingRecor
 	result := map[string]any{"action": action}
 	switch action {
 	case recommend.ActionAckResume:
-		// Plain resolution: machinery keyed off the finding status (e.g. the
-		// volume breaker) re-arms once the finding leaves the open states.
+		// Plain resolution: machinery keyed off the finding status re-arms
+		// once the finding leaves the open states.
 		return result, nil
 	case recommend.ActionRevokeProductAccess:
 		return result, executeRevokeProductAccess(r, params, result)
