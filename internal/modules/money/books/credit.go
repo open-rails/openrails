@@ -52,7 +52,7 @@ type CreditLot struct {
 	ID, Customer uuid.UUID
 	Unit         string
 	Units        int64
-	// Funding is credit_grants.funding_source.
+	// Funding is credit_lots.funding_source.
 	Funding string
 	// PaidAmount is what was paid for the lot in PaidCurrency; 0 for a gift.
 	PaidAmount   int64
@@ -65,7 +65,7 @@ type CreditLot struct {
 }
 
 // CreditLotOf reads a lot's row.
-func CreditLotOf(g gen.BillingCreditGrant) CreditLot {
+func CreditLotOf(g gen.BillingCreditLot) CreditLot {
 	lot := CreditLot{
 		ID: g.ID, Customer: g.CustomerID, Unit: g.Unit, Units: g.Units, Funding: g.FundingSource,
 		Product: g.ProductID, CreatedAt: g.CreatedAt, Remaining: g.UnitsCredited - g.UnitsDebited,
@@ -341,7 +341,7 @@ const unbookedCreditFindingType = "books.credit.unbooked"
 // unbookedCreditReversal records, once per lot, that a reversal moved a lot's units
 // while the general ledger never booked the lot (its payment's cash did not
 // apply: books.credit.unapplied).
-func (b *Books) unbookedCreditReversal(ctx context.Context, g gen.BillingCreditGrant, paymentID, reversalID uuid.UUID) error {
+func (b *Books) unbookedCreditReversal(ctx context.Context, g gen.BillingCreditLot, paymentID, reversalID uuid.UUID) error {
 	raw, err := json.Marshal(map[string]any{"credit_grant_id": g.ID, "payment_id": paymentID, "reversal_id": reversalID, "unit": g.Unit, "paid_currency": g.PaidCurrency})
 	if err != nil {
 		return err

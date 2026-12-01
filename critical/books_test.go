@@ -241,7 +241,7 @@ func TestBooks(t *testing.T) {
 		// the lot counts it unspent; the units book's coordinate lookup reads
 		// the units leg, though the general ledger's posted after it.
 		var lot uuid.UUID
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id=$1 AND customer_id=$2", mid, c).Scan(&lot))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND customer_id=$2", mid, c).Scan(&lot))
 		reversal := books.Coord{Operation: "usage_reversal", Source: "critical", SourceID: "period"}
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 			l := ledger.New(q, mid)
@@ -954,7 +954,7 @@ products:
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
 				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach",
-				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
+				"credit_lots_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
 				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
 				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})
 		require.NoError(t, err)
@@ -965,7 +965,7 @@ products:
 		// invariant and append-only facts whose counters only grow.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "customer_paid_totals", "network_activity_daily"})
+			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_lots", "customer_paid_totals", "network_activity_daily"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -974,7 +974,7 @@ products:
 			"ledger_transfers.immutable_ledger_transfers", "ledger_transfers.immutable_ledger_transfers_truncate", "ledger_transfers.trg_ledger_transfers_book_rules",
 			"ledger_type_totals.guard_ledger_type_totals", "ledger_type_totals.immutable_ledger_type_totals_truncate",
 			"ledger_daily.guard_ledger_daily", "ledger_daily.immutable_ledger_daily_truncate",
-			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
+			"credit_lots.guard_credit_lot_facts", "credit_lots.immutable_credit_lots_truncate",
 		}, triggers)
 		// A counter never goes back, whoever writes it.
 		customer := billing.CustomerID(uuid.New())
@@ -982,7 +982,7 @@ products:
 		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "ledger_accounts")+" SET credits_posted = credits_posted - 1 WHERE merchant_id = $1 AND customer_id = $2",
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.ErrorContains(t, err, "counters only grow")
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "credit_grants")+" SET units_credited = units_credited - 1 WHERE merchant_id = $1 AND customer_id = $2",
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "credit_lots")+" SET units_credited = units_credited - 1 WHERE merchant_id = $1 AND customer_id = $2",
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.ErrorContains(t, err, "counters only grow")
 		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID())

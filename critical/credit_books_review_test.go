@@ -134,7 +134,7 @@ func (s *creditShop) owes(t *testing.T, amount int64, request string) {
 func lotUnits(t *testing.T, w *world, lot uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_credited - units_debited FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_credited - units_debited FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
 		w.alpha.MerchantID().UUID(), lot).Scan(&units))
 	return units
 }
@@ -153,7 +153,7 @@ func restoresCreditBooks(t *testing.T) {
 	// A pack bought before the credit books: its units posted, its price
 	// never deferred.
 	before := uuid.New()
-	lots := booksTable(w, "credit_grants")
+	lots := booksTable(w, "credit_lots")
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.Background()) }()
@@ -178,7 +178,7 @@ func restoresCreditBooks(t *testing.T) {
 	for _, lot := range []billing.CreditGrantID{booked, billing.CreditGrantID(before)} {
 		sd, sr := lotMoney(t, w, lot)
 		var td, tr int64
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(target, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(target, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
 			w.alpha.MerchantID().UUID(), lot.UUID()).Scan(&td, &tr))
 		require.Equal(t, [2]int64{sd, sr}, [2]int64{td, tr}, "lot %s keeps its money", lot)
 	}

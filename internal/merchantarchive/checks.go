@@ -364,13 +364,13 @@ var referenceChecks = []rowCheck{
 
 	// A paid lot keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"credit_grants", `payment_id IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_grants.payment_id
-    AND p.status='succeeded' AND p.customer_id=credit_grants.customer_id AND p.currency=credit_grants.paid_currency
+	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_lots.payment_id
+    AND p.status='succeeded' AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=credit_grants.product_id AND l.credit_grant IS NOT NULL
-        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_grants.units
-        AND l.amount=credit_grants.paid_amount))`},
+        AND l.product_id=credit_lots.product_id AND l.credit_grant IS NOT NULL
+        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
+        AND l.amount=credit_lots.paid_amount))`},
 
 	{"provider_intents", `intent_type='nmi_vault_delete' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
@@ -408,16 +408,16 @@ var referenceChecks = []rowCheck{
 	// currency of a lot that paid it: of the lot it names (a spend, a
 	// reversal's share), else of one that paid its line (a recognition).
 	{"ledger_transfers", `(customer_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=ledger_transfers.customer_id))
-	 OR (credit_grant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.credit_grants g
+	 OR (credit_grant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.credit_lots g
    WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.customer_id=ledger_transfers.customer_id))
 	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=ledger_transfers.invoice_id AND o.customer_id=ledger_transfers.customer_id
 	   AND (o.currency=ledger_transfers.currency
 	     OR ledger_transfers.book='general' AND o.currency <> ALL(` + registryCurrencies + `)
-	       AND (ledger_transfers.credit_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM billing.credit_grants g
+	       AND (ledger_transfers.credit_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM billing.credit_lots g
 	           JOIN billing.ledger_transfers s ON s.merchant_id=g.merchant_id AND s.credit_grant_id=g.id
 	           WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.paid_currency=ledger_transfers.currency AND s.book='units' AND s.invoice_id=o.id)
 	         OR ledger_transfers.credit_grant_id IS NULL AND EXISTS(SELECT 1 FROM billing.ledger_transfers s
-	           JOIN billing.credit_grants g ON g.merchant_id=s.merchant_id AND g.id=s.credit_grant_id
+	           JOIN billing.credit_lots g ON g.merchant_id=s.merchant_id AND g.id=s.credit_grant_id
 	           WHERE s.merchant_id=$1 AND s.source='order_line' AND s.source_id=ledger_transfers.invoice_line_id::text AND s.book='units'
 	             AND g.paid_currency=ledger_transfers.currency)))))
 	 OR (invoice_line_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.id=ledger_transfers.invoice_line_id AND l.invoice_id=ledger_transfers.invoice_id))

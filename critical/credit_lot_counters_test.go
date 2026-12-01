@@ -42,7 +42,7 @@ func lotMatchesLedger(t *testing.T, w *world, id billing.CreditGrantID) billing.
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.units, g.units_credited, g.units_debited,"+
 		" COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = g.account_id), 0)::bigint,"+
 		" COALESCE(sum(t.amount) FILTER (WHERE t.debit_account_id = g.account_id), 0)::bigint"+
-		" FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "ledger_transfers"}.Sanitize()+
+		" FROM "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "ledger_transfers"}.Sanitize()+
 		" t ON t.merchant_id = g.merchant_id AND t.credit_grant_id = g.id WHERE g.merchant_id = $1 AND g.id = $2"+
 		" GROUP BY g.units, g.units_credited, g.units_debited", w.alpha.MerchantID().UUID(), id.UUID()).
 		Scan(&units, &credited, &debited, &loggedCredited, &loggedDebited))
@@ -152,12 +152,12 @@ func lotViewEqualsLedger(t *testing.T) {
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	table := pgx.Identifier{w.schema, "credit_grants"}.Sanitize()
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_credit_grant_facts")
+	table := pgx.Identifier{w.schema, "credit_lots"}.Sanitize()
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_credit_lot_facts")
 	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET units_credited = units_credited + 1 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), pack.ID.UUID())
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_credit_grant_facts")
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_credit_lot_facts")
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
 	output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String())
@@ -209,10 +209,10 @@ func unpostedDepositNotSpendable(t *testing.T) {
 	// A lot recorded without its deposit, as an interrupted writer or an old
 	// import left it; it lapses first, so spending would draw it first.
 	unposted := uuid.New()
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+
 		" (merchant_id, id, customer_id, account_id, unit, units, funding_source, source, source_id, invoker, starts_at, expires_at)"+
 		" SELECT merchant_id, $3, customer_id, account_id, unit, 5000, 'grant', 'critical', 'unposted', invoker, $4, $5"+
-		" FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		" FROM "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 		w.alpha.MerchantID().UUID(), posted[0].ID.UUID(), unposted, w.clock.Now().Add(-time.Minute), w.clock.Now().AddDate(0, 2, 0))
 	require.NoError(t, err)
 	lot := lotMatchesLedger(t, w, billing.CreditGrantID(unposted))

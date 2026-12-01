@@ -168,7 +168,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `price_keys`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [change_log.sql](../internal/db/queries/change_log.sql) | 1 | `change_log` |
-| [credit_grants.sql](../internal/db/queries/credit_grants.sql) | 2 | `credit_grants` |
+| [credit_lots.sql](../internal/db/queries/credit_lots.sql) | 2 | `credit_lots` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_method_versions`, `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
@@ -193,7 +193,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
 | [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
-| [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_grants`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
+| [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_lots`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
 | [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
@@ -264,7 +264,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `book_identity`, `carts`, `catalog_applications`
-- `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
+- `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_lots`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`

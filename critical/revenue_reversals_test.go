@@ -813,7 +813,7 @@ func TestRevenueReversals(t *testing.T) {
 		shop := &creditShop{a: a, p: p, customer: s.alice}
 		payment := shop.cardPayment(t, 20_000_000, models.MoneyMovementRail, "unbooked-gold")
 		lot := uuid.New()
-		table := booksTable(w, "credit_grants")
+		table := booksTable(w, "credit_lots")
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
@@ -860,7 +860,7 @@ func TestRevenueReversals(t *testing.T) {
 		// never deferred: its units deposited, its cash not applied to it.
 		payment := shop.cardPayment(t, 20_000_000, models.MoneyMovementRail, "unbooked-usd")
 		lot := uuid.New()
-		table := booksTable(w, "credit_grants")
+		table := booksTable(w, "credit_lots")
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()

@@ -105,7 +105,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- AddCreditLotUnits moves a units-book leg on its lot's balance account into
 -- the lot's counters; a leg naming the lot on another account moves none.
 -- name: AddCreditLotUnits :exec
-UPDATE billing.credit_grants
+UPDATE billing.credit_lots
 SET units_credited = units_credited + CASE WHEN account_id = sqlc.arg(credit_account_id)::uuid THEN sqlc.arg(amount)::bigint ELSE 0 END,
     units_debited = units_debited + CASE WHEN account_id = sqlc.arg(debit_account_id)::uuid THEN sqlc.arg(amount)::bigint ELSE 0 END
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(credit_grant_id)::uuid
@@ -115,7 +115,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(credit_grant_i
 -- deferred_revenue_credit, in its paid currency (its unit for a lot given at
 -- face), into the lot's money counters.
 -- name: AddCreditLotDeferred :exec
-UPDATE billing.credit_grants g
+UPDATE billing.credit_lots g
 SET deferred_credited = g.deferred_credited + CASE WHEN a.id = sqlc.arg(credit_account_id)::uuid THEN sqlc.arg(amount)::bigint ELSE 0 END,
     deferred_debited = g.deferred_debited + CASE WHEN a.id = sqlc.arg(debit_account_id)::uuid THEN sqlc.arg(amount)::bigint ELSE 0 END
 FROM billing.ledger_accounts a

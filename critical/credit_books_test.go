@@ -122,7 +122,7 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 // lotMoney is a lot's money deferred and released.
 func lotMoney(t *testing.T, w *world, lot billing.CreditGrantID) (deferred, released int64) {
 	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
 		w.alpha.MerchantID().UUID(), lot.UUID()).Scan(&deferred, &released))
 	return deferred, released
 }

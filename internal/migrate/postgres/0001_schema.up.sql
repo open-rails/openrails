@@ -614,7 +614,7 @@ BEGIN
             RAISE EXCEPTION 'unfinished billing restore receipts cannot commit' USING ERRCODE='23514';
         END IF;
         PERFORM billing.check_billing_restore_ledger(NEW.merchant_id);
-        PERFORM billing.check_billing_restore_credit_grants(NEW.merchant_id);
+        PERFORM billing.check_billing_restore_credit_lots(NEW.merchant_id);
     END IF;
     RETURN NULL;
 END;
@@ -2672,7 +2672,7 @@ CREATE INDEX invoice_lines_price_id_idx ON billing.invoice_lines (merchant_id, p
 CREATE INDEX invoice_lines_subscription_id_idx ON billing.invoice_lines (merchant_id, subscription_id)
     WHERE subscription_id IS NOT NULL;
 
-CREATE TABLE billing.credit_grants (
+CREATE TABLE billing.credit_lots (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
@@ -2698,52 +2698,52 @@ CREATE TABLE billing.credit_grants (
     deferred_credited bigint NOT NULL DEFAULT 0,
     deferred_debited bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT credit_grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT credit_grants_account_id_fkey FOREIGN KEY (merchant_id, customer_id, unit, account_id) REFERENCES billing.ledger_accounts (merchant_id, customer_id, currency, id),
-    CONSTRAINT credit_grants_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT credit_grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CONSTRAINT credit_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
-    CONSTRAINT credit_grants_paid_check CHECK ((paid_amount IS NULL) = (paid_currency IS NULL)),
-    CONSTRAINT credit_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount IS NOT NULL) OR funding_source = 'import'),
-    CONSTRAINT credit_grants_units_posted_check CHECK (units_debited <= units_credited),
-    CONSTRAINT credit_grants_valid_window_check CHECK (expires_at IS NULL OR starts_at < expires_at),
-    CONSTRAINT credit_grants_deferred_check CHECK (deferred_debited >= 0 AND deferred_debited <= deferred_credited),
-    CONSTRAINT credit_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
+    CONSTRAINT credit_lots_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT credit_lots_account_id_fkey FOREIGN KEY (merchant_id, customer_id, unit, account_id) REFERENCES billing.ledger_accounts (merchant_id, customer_id, currency, id),
+    CONSTRAINT credit_lots_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT credit_lots_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
+    CONSTRAINT credit_lots_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
+    CONSTRAINT credit_lots_paid_check CHECK ((paid_amount IS NULL) = (paid_currency IS NULL)),
+    CONSTRAINT credit_lots_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount IS NOT NULL) OR funding_source = 'import'),
+    CONSTRAINT credit_lots_units_posted_check CHECK (units_debited <= units_credited),
+    CONSTRAINT credit_lots_valid_window_check CHECK (expires_at IS NULL OR starts_at < expires_at),
+    CONSTRAINT credit_lots_deferred_check CHECK (deferred_debited >= 0 AND deferred_debited <= deferred_credited),
+    CONSTRAINT credit_lots_paid_currency_registry_check CHECK (paid_currency IS NULL
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.credit_grants IS 'Credit lots: prepaid money or units added to a customer''s balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.credit_grants.account_id IS 'The customer''s balance account the lot''s units sit in; only legs on it move the lot''s counters.';
-COMMENT ON COLUMN billing.credit_grants.unit IS 'What the lot counts: a registry currency, or a merchant-defined unit.';
-COMMENT ON COLUMN billing.credit_grants.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
-COMMENT ON COLUMN billing.credit_grants.paid_amount IS 'What was paid for the lot, in paid_currency (a registry currency); NULL for a gift. A pack of a merchant''s unit is paid in any currency: its rate is paid_amount over units, bonus units included.';
-COMMENT ON COLUMN billing.credit_grants.source IS 'The label the funding named, part of its once-only key.';
-COMMENT ON COLUMN billing.credit_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the lot. Unique per customer.';
-COMMENT ON COLUMN billing.credit_grants.invoker IS 'Who funded the lot: the customer, or the staff or host that granted it.';
-COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses and restores. Kept by books.Write.';
-COMMENT ON COLUMN billing.credit_grants.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.';
-COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.';
-COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
+COMMENT ON TABLE billing.credit_lots IS 'Credit lots: prepaid money or units added to a customer''s balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.credit_lots.account_id IS 'The customer''s balance account the lot''s units sit in; only legs on it move the lot''s counters.';
+COMMENT ON COLUMN billing.credit_lots.unit IS 'What the lot counts: a registry currency, or a merchant-defined unit.';
+COMMENT ON COLUMN billing.credit_lots.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
+COMMENT ON COLUMN billing.credit_lots.paid_amount IS 'What was paid for the lot, in paid_currency (a registry currency); NULL for a gift. A pack of a merchant''s unit is paid in any currency: its rate is paid_amount over units, bonus units included.';
+COMMENT ON COLUMN billing.credit_lots.source IS 'The label the funding named, part of its once-only key.';
+COMMENT ON COLUMN billing.credit_lots.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the lot. Unique per customer.';
+COMMENT ON COLUMN billing.credit_lots.invoker IS 'Who funded the lot: the customer, or the staff or host that granted it.';
+COMMENT ON COLUMN billing.credit_lots.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses and restores. Kept by books.Write.';
+COMMENT ON COLUMN billing.credit_lots.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.';
+COMMENT ON COLUMN billing.credit_lots.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.';
+COMMENT ON COLUMN billing.credit_lots.deferred_debited IS 'Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
 
-CREATE INDEX credit_grants_expiry_due_idx ON billing.credit_grants (expires_at, merchant_id, id)
+CREATE INDEX credit_lots_expiry_due_idx ON billing.credit_lots (expires_at, merchant_id, id)
     WHERE expires_at IS NOT NULL AND units_credited > units_debited;
-CREATE UNIQUE INDEX credit_grants_customer_id_source_id_key ON billing.credit_grants (merchant_id, customer_id, source_id)
+CREATE UNIQUE INDEX credit_lots_customer_id_source_id_key ON billing.credit_lots (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
-COMMENT ON INDEX billing.credit_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
-CREATE UNIQUE INDEX credit_grants_payment_id_key ON billing.credit_grants (merchant_id, payment_id)
+COMMENT ON INDEX billing.credit_lots_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
+CREATE UNIQUE INDEX credit_lots_payment_id_key ON billing.credit_lots (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
-CREATE INDEX credit_grants_customer_id_created_at_idx ON billing.credit_grants (merchant_id, customer_id, created_at, id);
-CREATE INDEX credit_grants_created_at_idx ON billing.credit_grants (merchant_id, created_at);
-CREATE INDEX credit_grants_product_id_idx ON billing.credit_grants (merchant_id, product_id)
+CREATE INDEX credit_lots_customer_id_created_at_idx ON billing.credit_lots (merchant_id, customer_id, created_at, id);
+CREATE INDEX credit_lots_created_at_idx ON billing.credit_lots (merchant_id, created_at);
+CREATE INDEX credit_lots_product_id_idx ON billing.credit_lots (merchant_id, product_id)
     WHERE product_id IS NOT NULL;
-CREATE INDEX credit_grants_live_idx ON billing.credit_grants (merchant_id, customer_id, unit, expires_at)
+CREATE INDEX credit_lots_live_idx ON billing.credit_lots (merchant_id, customer_id, unit, expires_at)
     WHERE units_credited > units_debited;
-COMMENT ON INDEX billing.credit_grants_live_idx IS 'Lots with units left for spending and expiry.';
-CREATE INDEX credit_grants_unposted_idx ON billing.credit_grants (merchant_id, created_at, id)
+COMMENT ON INDEX billing.credit_lots_live_idx IS 'Lots with units left for spending and expiry.';
+CREATE INDEX credit_lots_unposted_idx ON billing.credit_lots (merchant_id, created_at, id)
     WHERE units_credited = 0;
 
 -- A lot's facts never change: books.Write moves its counters, which only
 -- grow, with the transfers that name it.
-CREATE FUNCTION billing.guard_credit_grant_facts() RETURNS trigger
+CREATE FUNCTION billing.guard_credit_lot_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF TG_OP = 'DELETE'
@@ -2757,22 +2757,22 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER guard_credit_grant_facts BEFORE DELETE OR UPDATE ON billing.credit_grants
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_credit_grant_facts();
-CREATE TRIGGER immutable_credit_grants_truncate BEFORE TRUNCATE ON billing.credit_grants
+CREATE TRIGGER guard_credit_lot_facts BEFORE DELETE OR UPDATE ON billing.credit_lots
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_credit_lot_facts();
+CREATE TRIGGER immutable_credit_lots_truncate BEFORE TRUNCATE ON billing.credit_lots
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 ALTER TABLE billing.ledger_transfers ADD CONSTRAINT ledger_transfers_credit_grant_id_fkey
-    FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants (merchant_id, id);
+    FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_lots (merchant_id, id);
 
 -- A restore brings lots as they were: their counters must match their ledger legs.
-CREATE FUNCTION billing.check_billing_restore_credit_grants(p_merchant uuid) RETURNS void
+CREATE FUNCTION billing.check_billing_restore_credit_lots(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF p_merchant IS DISTINCT FROM billing.current_merchant_id() THEN
         RAISE EXCEPTION 'billing restore merchant mismatch' USING ERRCODE = '42501';
     END IF;
-    IF EXISTS (SELECT 1 FROM billing.credit_grants g
+    IF EXISTS (SELECT 1 FROM billing.credit_lots g
         CROSS JOIN LATERAL (SELECT COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = g.account_id), 0) AS credited,
                                    COALESCE(sum(t.amount) FILTER (WHERE t.debit_account_id = g.account_id), 0) AS debited
             FROM billing.ledger_transfers t WHERE t.merchant_id = g.merchant_id AND t.credit_grant_id = g.id) l
@@ -2789,7 +2789,7 @@ BEGIN
     END IF;
 END;
 $$;
-REVOKE ALL ON FUNCTION billing.check_billing_restore_credit_grants(p_merchant uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION billing.check_billing_restore_credit_lots(p_merchant uuid) FROM PUBLIC;
 
 CREATE TABLE billing.revenue_schedules (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

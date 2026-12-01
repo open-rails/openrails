@@ -251,7 +251,7 @@ func latestTime(a, b *time.Time) *time.Time {
 }
 
 // creditLotFinding is a credit lot's derive finding, kind credit.
-func creditLotFinding(kind string, shape Shape, lot gen.BillingCreditGrant, cause string, repair func(context.Context) error) ConvergeFinding {
+func creditLotFinding(kind string, shape Shape, lot gen.BillingCreditLot, cause string, repair func(context.Context) error) ConvergeFinding {
 	evidence := map[string]any{"grant_id": lot.ID.String(), "kind": "credit", "customer_id": lot.CustomerID.String()}
 	if cause != "" {
 		evidence["cause"] = cause
@@ -264,7 +264,7 @@ func creditLotFinding(kind string, shape Shape, lot gen.BillingCreditGrant, caus
 
 // lockedMaterializeLot posts a lot's missing deposit or clawback under the
 // customer's spend lock, so it serializes with spends and other repairs.
-func (p *derivePass) lockedMaterializeLot(ctx context.Context, scope Scope, lot gen.BillingCreditGrant) error {
+func (p *derivePass) lockedMaterializeLot(ctx context.Context, scope Scope, lot gen.BillingCreditLot) error {
 	ctx = merchant.WithID(ctx, scope.Merchant)
 	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		lots := credits.New(gen.New(tx), scope.Merchant.UUID(), p.e.Now)

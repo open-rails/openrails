@@ -11,7 +11,7 @@ var ownedTables = []string{
 	"catalog_meters",
 	"catalog_product_limits",
 	"change_log",
-	"credit_grants",
+	"credit_lots",
 	"invoice_attempts",
 	"operation_log",
 	"custodians",

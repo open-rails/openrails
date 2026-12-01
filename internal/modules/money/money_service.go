@@ -531,7 +531,7 @@ func sameDepositExpiry(a, b *time.Time) bool {
 }
 
 // creditGrantTxn is the public MoneyTransaction of a deposit: its lot.
-func creditGrantTxn(lot gen.BillingCreditGrant) *models.MoneyTransaction {
+func creditGrantTxn(lot gen.BillingCreditLot) *models.MoneyTransaction {
 	return &models.MoneyTransaction{
 		ID:              lot.ID,
 		MerchantID:      lot.MerchantID,
