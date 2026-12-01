@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -269,9 +270,6 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			PSP: &receipt.psp, Amount: charged, Currency: invoice.Currency, At: facts.PaidAt}); err != nil {
 			return err
 		}
-		if err := books.Started(ctx, q, mid.UUID(), invoice.Currency, s.now()); err != nil {
-			return err
-		}
 		transfer, err := ledger.New(q, mid.UUID()).PayOwed(ctx, invoice.CustomerID, invoice.Currency, due, ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID)
 		if err != nil {
 			return err
@@ -294,6 +292,9 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			}
 		}
 		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, LedgerTransferID: transfer.ID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken)}); err != nil {
+			return err
+		}
+		if err := paymentlog.Inserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
 		if err := s.fundChange(ctx, q, mid.UUID(), change, paymentID); err != nil {

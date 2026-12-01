@@ -15,9 +15,10 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -39,44 +40,24 @@ const deriveBackfillWindow = 3 * 365 * 24 * time.Hour
 // scan is bounded by its lookback instead.
 const convergeScanCap = 5000
 
-// DERIVE runs before CON: sources must be truthful before grant effects are
-// derived, and the final consistency checks read what DERIVE left.
+// DERIVE runs before CON: sources must be truthful before access is derived,
+// and the final consistency checks read what DERIVE left.
 
-// derivePass is the DERIVE plane (source → grant → grant effect): it drives
-// derive-1/derive-2 through the grants package, the sole writer of grants and
-// grant effects, and verifies their output against the source ledger.
+// derivePass is the DERIVE plane (source → access, credit lot → deposit): it
+// grants what stored sources are owed through entitlements.Access and checks
+// access and lots against the source ledger.
 type derivePass struct{ e *ConvergeEngine }
 
 func (*derivePass) Plane() string { return "DERIVE" }
 
-// Run checks one customer, or every grant of the merchant in one set query
-// per check when the scope names none.
+// Run checks one customer, or the whole merchant in one set query per check
+// when the scope names none.
 func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, error) {
 	customer := scope.Customer
-	// derive.grant_effect.missing — every live grant has its derived effect
-	// (an access window, a credit lot's deposit). Repair = MaterializeGrant
-	// or the lot's Materialize (idempotent).
-	gl := grants.New(p.e.DB.Gen(ctx), scope.Merchant.UUID())
-	gl.SetClock(p.e.Now)
-	missing, err := gl.MissingEffects(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan missing grant effects: %w", err)
-	}
-	markTruncated(ctx, len(missing), "derive.grant_effect.missing")
-	out := make([]ConvergeFinding, 0, len(missing))
-	for i := range missing {
-		g := missing[i]
-		out = append(out, ConvergeFinding{
-			Type:       "derive.grant_effect.missing",
-			Shape:      ShapeMissing,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "grant_effect:" + g.ID.String(),
-			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String()},
-			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
-		})
-	}
+	// derive.grant_effect.missing — a credit lot without its deposit. Repair =
+	// the lot's Materialize (idempotent).
+	access := entitlements.NewAccess(p.e.DB.Gen(ctx), scope.Merchant.UUID(), p.e.Now)
+	var out []ConvergeFinding
 	lots := credits.New(p.e.DB.Gen(ctx), scope.Merchant.UUID(), p.e.Now)
 	unposted, err := lots.MissingDeposits(ctx, customer, convergeScanCap)
 	if err != nil {
@@ -89,39 +70,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			func(ctx context.Context) error { return p.lockedMaterializeLot(ctx, scope, lot) }))
 	}
 
-	// derive.grant_effect.excess — a terminated grant whose effect was never
-	// retracted (a recorded revoke/expire that didn't propagate). Repair =
-	// MaterializeGrant (access revoke) or the lot's clawback. Grant and
-	// termination are both present, so this is AUTO propagation of a recorded
-	// decision, not the confirmed-absence case.
-	unretracted, err := gl.UnretractedTerminations(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan unretracted terminations: %w", err)
-	}
-	markTruncated(ctx, len(unretracted), "derive.grant_effect.excess")
-	for i := range unretracted {
-		g := unretracted[i]
-		out = append(out, ConvergeFinding{
-			Type:       "derive.grant_effect.excess",
-			Shape:      ShapeExcess,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "grant_effect:" + g.ID.String(),
-			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
-			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
-		})
-	}
-	revoked, err := lots.UnretractedRevocations(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan revoked credit lots: %w", err)
-	}
-	markTruncated(ctx, len(revoked), "derive.grant_effect.excess")
-	for i := range revoked {
-		lot := revoked[i]
-		out = append(out, creditLotFinding("derive.grant_effect.excess", ShapeExcess, lot, "terminated_grant",
-			func(ctx context.Context) error { return p.lockedMaterializeLot(ctx, scope, lot) }))
-	}
 	// derive.credit_refunding.mismatch — a purchased lot whose refunding
 	// units disagree with its payment's pending refunds (a refund row changed
 	// without its writer). Repair = writing them again.
@@ -136,18 +84,15 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			func(ctx context.Context) error { return p.lockedSyncRefunding(ctx, scope, lot) }))
 	}
 
-	// derive.grant.excess (grant tier) — a live grant whose backing payment
-	// was refunded. Surface-only ADMIN, not gated: a refund that keeps access
-	// (goodwill) is legitimate, so an operator decides; never auto-retracted.
-	// A subscription cancel terminates the grant at write time, so it never
-	// surfaces here.
-	// derive.grant.missing (grant tier) — a completed, positive one-off
-	// payment for a product whose spec promises grants, yet no grant ("paid,
-	// got nothing"). The product's own spec is the signal, so empty-spec
+	// derive.grant.excess — a live window whose backing payment was refunded.
+	// Surface-only ADMIN, not gated: a refund that keeps access (goodwill) is
+	// legitimate, so an operator decides; never auto-retracted.
+	// derive.grant.missing — a completed, positive one-off payment for a
+	// product whose spec promises access, yet none ("paid, got nothing"). The product's own spec is the signal, so empty-spec
 	// products and fees never flag. ADMIN surface-only: re-granting re-runs
 	// derive-1, so an operator investigates. Critical: taking money without
 	// delivering access outranks giving content away.
-	ungranted, err := gl.UngrantedGrantablePayments(ctx, customer, convergeScanCap)
+	ungranted, err := access.UngrantedGrantablePayments(ctx, customer, convergeScanCap)
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan ungranted grantable payments: %w", err)
 	}
@@ -172,7 +117,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// the unambiguous window. A no-op for live subs (they carry their grant);
 	// it fires on imported ones.
 	scanSince := p.e.Now().Add(-deriveBackfillWindow)
-	ungrantedSubs, err := gl.UngrantedSubscriptions(ctx, customer, scanSince, convergeScanCap)
+	ungrantedSubs, err := access.UngrantedSubscriptions(ctx, customer, scanSince, convergeScanCap)
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan ungranted subscriptions: %w", err)
 	}
@@ -194,7 +139,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// derive.wallet.missing — a completed solana wallet payment with a stored
 	// access window and no grant. AUTO-repaired (the stored expiration is the
 	// window). A no-op for live payments; it fires on imported ones.
-	ungrantedWallet, err := gl.UngrantedWalletPayments(ctx, customer, scanSince, convergeScanCap)
+	ungrantedWallet, err := access.UngrantedWalletPayments(ctx, customer, scanSince, convergeScanCap)
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan ungranted wallet payments: %w", err)
 	}
@@ -209,13 +154,13 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			SubjectKey: "payment:" + w.ID.String(),
 			Provider:   "self",
 			Evidence:   map[string]any{"payment_id": billing.PaymentID(w.ID).String(), "customer_id": w.CustomerID.String(), "cause": "wallet_payment_without_grant"},
-			Repair:     func(ctx context.Context) error { return gl.DeriveWalletGrant(ctx, w) },
+			Repair:     func(ctx context.Context) error { return access.DeriveWalletGrant(ctx, w) },
 		})
 	}
 
-	refunded, err := gl.RefundedSourceGrants(ctx, customer, convergeScanCap)
+	refunded, err := access.RefundedSourceAccess(ctx, customer, convergeScanCap)
 	if err != nil {
-		return nil, fmt.Errorf("derive: scan grants with refunded source: %w", err)
+		return nil, fmt.Errorf("derive: scan access with refunded source: %w", err)
 	}
 	markTruncated(ctx, len(refunded), "derive.grant.excess")
 	for i := range refunded {
@@ -229,19 +174,18 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Shape:      ShapeExcess,
 			Class:      ClassAdmin,
 			Severity:   "high",
-			SubjectKey: "grant:" + g.ID.String(),
+			SubjectKey: "product_access:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
+			Evidence:   map[string]any{"access_id": g.ID.String(), "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
 			// surface-only: revoking access on a refund is an operator decision.
 		})
 	}
 
 	// derive.grant_effect.mismatch — subscription ↔ product-access drift, both
 	// directions. Grant direction: an `active` sub in a running period whose
-	// product was never projected for this period (revoked windows are recorded
-	// decisions and count as projected; no-grant subs belong to
-	// derive.subscription.missing). Repair = derive-1; grants stay the sole
-	// effect writer.
+	// product was never granted for this period (revoked windows are recorded
+	// decisions and count as granted; subs without access belong to
+	// derive.subscription.missing). Repair = grant the period.
 	q := p.e.DB.Gen(ctx)
 	now := p.e.Now()
 	unprojected, err := q.ListActiveSubsMissingAccessProjection(ctx, gen.ListActiveSubsMissingAccessProjectionParams{
@@ -272,7 +216,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// A chargeback closes access; ordinary cancellation keeps purchased grants.
+	// A chargeback closes access; ordinary cancellation keeps purchased access.
 	dead, err := q.ListDeadSubsWithLiveAccess(ctx, gen.ListDeadSubsWithLiveAccessParams{
 		MerchantID: scope.Merchant.UUID(), CustomerID: customer, Now: now, RowLimit: convergeScanCap,
 	})
@@ -307,56 +251,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// Window direction: a live window wider than its grant. The grant is the
-	// evidence, so the repair cuts the window back to it. A window outside its
-	// grant altogether has no trustworthy dates: an operator decides.
-	wide, err := q.ListAccessWindowsWiderThanGrant(ctx, gen.ListAccessWindowsWiderThanGrantParams{
-		MerchantID: scope.Merchant.UUID(), CustomerID: customer, Now: now, RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan access windows wider than their grant: %w", err)
-	}
-	markTruncated(ctx, len(wide), "derive.grant_effect.mismatch")
-	for i := range wide {
-		w := wide[i]
-		f := ConvergeFinding{
-			Type:       "derive.grant_effect.mismatch",
-			Shape:      ShapeMismatch,
-			Class:      ClassAuto,
-			Retracts:   true,
-			Severity:   "high",
-			SubjectKey: "product_access:" + w.AccessID.String(),
-			Provider:   "self",
-			Evidence: map[string]any{
-				"access_id": w.AccessID.String(), "grant_id": w.GrantID.String(), "customer_id": w.CustomerID.String(),
-				"product_id": billing.ProductID(w.ProductID).String(), "direction": "window",
-				"starts_at": w.StartsAt, "ends_at": w.EndsAt, "grant_starts_at": w.GrantStartsAt, "grant_ends_at": w.GrantEndsAt,
-			},
-			Repair: func(ctx context.Context) error { return p.lockedBoundWindow(ctx, scope, w.CustomerID, w.AccessID) },
-		}
-		if !w.Overlaps {
-			f.Class, f.Retracts, f.Repair = ClassAdmin, false, nil
-			f.RecommendedAction = fmt.Sprintf("Access window %s lies outside the dates of its grant %s. Check both, then revoke the window or leave it.", w.AccessID, w.GrantID)
-		}
-		out = append(out, f)
-	}
-
-	// derive.access.unjustified — the FREELOADER detector: a live product-access
-	// window whose source is proven absent or reversed (sub row missing;
-	// refunded one-off payment) with no live grant justifying it. Stale is not
-	// freeloading: standing windows of live/unknown/past_due subs never surface
-	// here. ADMIN surface-only (access removal is an operator decision), with
-	// the revoke/grant recommendation pair.
-	unjustified, err := q.ListUnjustifiedAccessWindows(ctx, gen.ListUnjustifiedAccessWindowsParams{
-		MerchantID: scope.Merchant.UUID(), CustomerID: customer, Now: now, RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan unjustified access windows: %w", err)
-	}
-	markTruncated(ctx, len(unjustified), reconcile.FindingAccessUnjustified)
-	for i := range unjustified {
-		out = append(out, unjustifiedAccessFinding(&unjustified[i]))
-	}
 	return out, nil
 }
 
@@ -371,90 +265,7 @@ func latestTime(a, b *time.Time) *time.Time {
 	return b
 }
 
-// unjustifiedAccessFinding renders one policy-ambiguous freeloader window as
-// an ADMIN finding recommending revoke (default) or a free product grant.
-func unjustifiedAccessFinding(o *gen.ListUnjustifiedAccessWindowsRow) ConvergeFinding {
-	product := billing.ProductID(o.ProductID)
-	alt := recommend.GrantProductRec(billing.CustomerID(o.CustomerID), product, "known-legitimate access")
-	rec := recommend.RevokeProductAccessRec(o.AccessID.String(), "", &alt)
-
-	ev := map[string]any{
-		"access_id": o.AccessID.String(), "customer_id": o.CustomerID.String(),
-		"product_id": product.String(), "source_type": o.SourceType, "source_id": catalogrules.SourceRef(o.SourceType, o.SourceID, o.PaymentID),
-		"cause":               o.Cause,
-		recommend.EvidenceKey: rec.Map(),
-	}
-	if o.PaymentID != nil {
-		ev["payment_id"] = o.PaymentID.String()
-	}
-
-	var prose string
-	switch o.Cause {
-	case "missing_subscription":
-		prose = fmt.Sprintf("Live access to product %s for customer %s references subscription %s, which does not exist — access has no justification. Revoke the window, or grant the product if it is known-legitimate.",
-			product, o.CustomerID, o.SourceID)
-	default: // refunded_payment
-		prose = fmt.Sprintf("Live access to product %s is sourced by refunded payment %s with no live grant justifying it. Revoke the window, or grant the product if it is known-legitimate.",
-			product, o.SourceID)
-	}
-
-	return ConvergeFinding{
-		Type:              reconcile.FindingAccessUnjustified,
-		Shape:             ShapeExcess,
-		Class:             ClassAdmin,
-		Severity:          "high",
-		SubjectKey:        "product_access:" + o.AccessID.String(),
-		Provider:          "self",
-		Evidence:          ev,
-		RecommendedAction: prose,
-		// surface-only (policy): never auto-revoke on a derived conclusion.
-	}
-}
-
-// lockedMaterialize runs a MaterializeGrant repair inside a merchant tx under
-// the per-customer lock, so overlapping converge runs serialize with each
-// other and with the customer's refunds. Projected windows are cheap no-ops.
-func (p *derivePass) lockedMaterialize(ctx context.Context, scope Scope, g gen.BillingGrant) error {
-	ctx = merchant.WithID(ctx, scope.Merchant)
-	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		gl := grants.New(q, scope.Merchant.UUID())
-		gl.SetClock(p.e.Now)
-		if err := gl.LockCustomer(ctx, g.CustomerID); err != nil {
-			return err
-		}
-		if g.Kind == string(grants.Access) && g.SourceType == string(grants.Subscription) {
-			closed, err := q.AccessGrantPastChargebackBoundary(ctx, gen.AccessGrantPastChargebackBoundaryParams{
-				MerchantID: scope.Merchant.UUID(), GrantID: g.ID,
-			})
-			if err != nil {
-				return err
-			}
-			if closed {
-				return nil
-			}
-		}
-		return gl.MaterializeGrant(ctx, g)
-	})
-}
-
-// lockedBoundWindow cuts a window back to its grant under the customer's lock.
-func (p *derivePass) lockedBoundWindow(ctx context.Context, scope Scope, customer, access uuid.UUID) error {
-	ctx = merchant.WithID(ctx, scope.Merchant)
-	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		if err := grants.New(q, scope.Merchant.UUID()).LockCustomer(ctx, customer); err != nil {
-			return err
-		}
-		_, err := q.BoundProductAccessToGrant(ctx, gen.BoundProductAccessToGrantParams{
-			MerchantID: scope.Merchant.UUID(), ID: access, Now: p.e.Now(),
-		})
-		return err
-	})
-}
-
-// creditLotFinding is a credit lot's derive finding: the subject and
-// evidence a grant's carries, kind credit.
+// creditLotFinding is a credit lot's derive finding, kind credit.
 func creditLotFinding(kind string, shape Shape, lot gen.BillingCreditGrant, cause string, repair func(context.Context) error) ConvergeFinding {
 	evidence := map[string]any{"grant_id": lot.ID.String(), "kind": "credit", "customer_id": lot.CustomerID.String()}
 	if cause != "" {
@@ -496,12 +307,11 @@ func (p *derivePass) lockedSyncRefunding(ctx context.Context, scope Scope, lot g
 func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, sub gen.ListUngrantedSubscriptionsRow) error {
 	ctx = merchant.WithID(ctx, scope.Merchant)
 	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		gl := grants.New(gen.New(tx), scope.Merchant.UUID())
-		gl.SetClock(p.e.Now)
-		if err := gl.LockCustomer(ctx, sub.CustomerID); err != nil {
+		access := entitlements.NewAccess(gen.New(tx), scope.Merchant.UUID(), p.e.Now)
+		if err := access.LockCustomer(ctx, sub.CustomerID); err != nil {
 			return err
 		}
-		return gl.DeriveSubscriptionGrant(ctx, sub)
+		return access.DeriveSubscriptionGrant(ctx, sub)
 	})
 }
 
@@ -565,7 +375,9 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Evidence:   map[string]any{"provider_intent_id": pi.ID.String(), "intent_type": pi.IntentType, "intent_status": pi.Status, "provider": pi.Rail},
 		})
 	}
-	if _, err := q.AutoResolveRecoveredAbandonedIntentFindings(ctx, gen.AutoResolveRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now}); err != nil {
+	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.AutoResolveRecoveredAbandonedIntentFindings(ctx, gen.AutoResolveRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now})
+	}); err != nil {
 		return nil, fmt.Errorf("health: resolve recovered abandoned-intent findings: %w", err)
 	}
 
@@ -573,7 +385,8 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// the stuck thresholds; a pending one counts from its next attempt until it
 	// is parked, so one scheduled ahead or deferred is not stuck, and from its
 	// creation once parked. Mode/kill-switch parks are informational (the
-	// intent's job runs it once the blocker lifts); anything else means
+	// intent's job runs it once the blocker lifts), except a customer's card
+	// deletion, which no job runs; anything else means
 	// provider failures, bad credentials or a lost job. Never repaired here:
 	// the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
@@ -588,8 +401,10 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	}
 	// Stuck findings close subject-first once their intent no longer meets
 	// the stuck criteria.
-	if _, err := q.AutoResolveRecoveredStuckIntentFindings(ctx, gen.AutoResolveRecoveredStuckIntentFindingsParams{
-		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
+	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.AutoResolveRecoveredStuckIntentFindings(ctx, gen.AutoResolveRecoveredStuckIntentFindingsParams{
+			MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
+		})
 	}); err != nil {
 		return nil, fmt.Errorf("health: resolve recovered stuck-intent findings: %w", err)
 	}
@@ -610,8 +425,30 @@ const (
 // deliberate park by the merchant's write posture (intents.GateExecution and
 // the wire chokes name it). Parked is not broken — each intent's job runs it
 // when the posture lifts — so the finding is informational, not the admin
-// queue.
+// queue; a card removal has no job and stays in it.
 func isPostureParkedReason(reason string) bool { return strings.Contains(reason, "write posture") }
+
+// heldCardDeletionTarget names the card and customer a card removal acts on,
+// from its payload: customer_id, or user_id on a native vault removal.
+func heldCardDeletionTarget(si *gen.BillingProviderIntent) (card, customer string) {
+	var target struct {
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+		CustomerID      uuid.UUID `json:"customer_id"`
+		UserID          string    `json:"user_id"`
+	}
+	if json.Unmarshal(si.Payload, &target) != nil {
+		return "", ""
+	}
+	if target.PaymentMethodID != uuid.Nil {
+		card = billing.PaymentMethodID(target.PaymentMethodID).String()
+	}
+	if target.CustomerID != uuid.Nil {
+		customer = billing.CustomerID(target.CustomerID).String()
+	} else if id, err := billing.ParseCustomerID(target.UserID); err == nil {
+		customer = id.String()
+	}
+	return card, customer
+}
 
 // stuckIntentFinding diagnoses one stuck rail intent. SubjectKey is the bare
 // intent id; Provider is the intent's own rail.
@@ -654,6 +491,20 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		// surface-only: check and converge never touch the intent itself.
 	}
 	if si.LastFailureReason != nil && isPostureParkedReason(*si.LastFailureReason) {
+		// A card removal runs only when a customer or staff asks for it: no
+		// job runs it when the posture lifts, so it stays with a person.
+		if intents.ManualPaymentMethodDelete(*si) {
+			card, customer := heldCardDeletionTarget(si)
+			if card != "" {
+				ev["payment_method_id"] = card
+			}
+			if customer != "" {
+				ev["customer_id"] = customer
+			}
+			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
+			f.Severity = "low" // stays in review, sends no email per held card
+			return f
+		}
 		f.Class = ClassAuto // no Repair → reconcile_required (informational)
 		f.Severity = "low"
 	}
@@ -766,7 +617,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 
 	// Customer-scoped when scope.Customer is set, merchant-wide when nil; the
 	// SQL filters, so an after-every-mutation run stays cheap. Live windows
-	// with dangling sub sources are freeloaders (derive.access.unjustified);
+	// with dangling sub sources are their own grants and stay unreported;
 	// this check keeps the non-live rest.
 	cust := scope.Customer
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
@@ -785,8 +636,8 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		return nil, fmt.Errorf("con: scan orphan payment sources: %w", err)
 	}
 	markTruncated(ctx, max(len(orphanSubs), len(orphanPays)), "consistency.reference.source_reference")
-	// Free grants have no source row to dangle: the grant ledger is their
-	// provenance.
+	// Free grants have no source row to dangle: their idempotency key is
+	// their provenance.
 
 	emit := func(accessID uuid.UUID, userID string, product uuid.UUID, sourceType, sourceID string, paymentID *uuid.UUID) {
 		out = append(out, ConvergeFinding{
@@ -813,50 +664,21 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		emit(r.AccessID, r.UserID, r.ProductID, r.SourceType, r.SourceID, r.PaymentID)
 	}
 
-	// consistency.duplicate.provider_charge — more than one captured charge
-	// for one period of one subscription (the period each charge paid for, or
-	// for older rows the subscription's cadence). Distinct consecutive periods
-	// are never duplicates. EXCESS → ADMIN, surface-only: collecting money
-	// twice is never auto-undone (a refund is an operator decision); the
-	// finding carries the payment ids and a refund recommendation. Critical:
-	// money harm. Findings the scan no longer reports close themselves.
+	// consistency.duplicate.provider_charge: a subscription bill charged past
+	// its frozen total, its period charged twice. One record per extra charge,
+	// each with its own refund (held while the merchant is read-only), never
+	// automatic.
 	dupCharges, err := q.ConDuplicateChargesSamePeriod(ctx, gen.ConDuplicateChargesSamePeriodParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate charges: %w", err)
 	}
 	markTruncated(ctx, len(dupCharges), findingDuplicateCharge)
 	for i := range dupCharges {
-		d := dupCharges[i]
-		ids := make([]string, len(d.PaymentIds))
-		for j, id := range d.PaymentIds {
-			ids[j] = billing.PaymentID(id).String()
+		extra, err := duplicateChargeFindings(&dupCharges[i])
+		if err != nil {
+			return nil, err
 		}
-		subID := billing.SubscriptionID{}
-		if d.SubscriptionID != nil {
-			subID = billing.SubscriptionID(*d.SubscriptionID)
-		}
-		productID := ""
-		if d.ProductID != nil {
-			productID = billing.ProductID(*d.ProductID).String()
-		}
-		subject := "provider_charge:" + d.UserID + ":" + subID.String() + ":" + d.PeriodKey
-		out = append(out, ConvergeFinding{
-			Type:       findingDuplicateCharge,
-			Shape:      ShapeExcess,
-			Class:      ClassAdmin,
-			Severity:   "critical",
-			SubjectKey: subject,
-			Provider:   "self",
-			Evidence: map[string]any{
-				"customer_id": d.UserID, "subscription_id": subID.String(), "invoice_id": d.PeriodKey,
-				"product_id": productID, "product_key": d.ProductKey,
-				"charge_count": d.Count, "payment_ids": ids, "total_amount": strconv.FormatInt(d.TotalAmount, 10), "currency": d.Currency,
-				"first_date": d.FirstDate, "last_date": d.LastDate,
-			},
-			RecommendedAction: fmt.Sprintf("Customer %s has net captured money exceeding the frozen total of invoice %s for subscription %s (%q; net %s; payments %s). Review the invoice and refund only the verified excess; multiple partial payments are not inherently duplicates.",
-				d.UserID, d.PeriodKey, subID.String(), d.ProductKey, moneyutil.FormatAmount(d.TotalAmount, d.Currency), strings.Join(ids, ", ")),
-			// surface-only: a refund/credit is an operator decision, never automatic.
-		})
+		out = append(out, extra...)
 	}
 
 	// consistency.duplicate.ownership — more than one live paid ownership
@@ -876,6 +698,17 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		}
 		out = append(out, f)
 	}
+
+	dupSubs, err := q.ConDuplicateSubscriptions(ctx, gen.ConDuplicateSubscriptionsParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap, At: now})
+	if err != nil {
+		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
+	}
+	markTruncated(ctx, len(dupSubs), FindingDuplicateSubscription)
+	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, dups...)
 	return out, nil
 }
 
@@ -883,7 +716,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 // query's jsonb purchases array spells it (bare ids, numeric amount,
 // ordered oldest-first); ownershipPurchase is its finding-evidence shape.
 type ownershipPurchaseRow struct {
-	GrantID     string  `json:"grant_id"`
+	AccessID    string  `json:"access_id"`
 	SourceType  string  `json:"source_type"`
 	SourceID    string  `json:"source_id"`
 	PaymentID   *string `json:"payment_id"`
@@ -893,7 +726,7 @@ type ownershipPurchaseRow struct {
 }
 
 type ownershipPurchase struct {
-	GrantID     string  `json:"grant_id"`
+	AccessID    string  `json:"access_id"`
 	SourceType  string  `json:"source_type"`
 	SourceID    string  `json:"source_id"`
 	PaymentID   *string `json:"payment_id"`
@@ -904,7 +737,7 @@ type ownershipPurchase struct {
 
 func (r ownershipPurchaseRow) evidence() ownershipPurchase {
 	var paymentID *uuid.UUID
-	p := ownershipPurchase{GrantID: r.GrantID, SourceType: r.SourceType, Amount: r.Amount, Currency: r.Currency, PurchasedAt: r.PurchasedAt}
+	p := ownershipPurchase{AccessID: r.AccessID, SourceType: r.SourceType, Amount: r.Amount, Currency: r.Currency, PurchasedAt: r.PurchasedAt}
 	if r.PaymentID != nil {
 		if u, err := uuid.Parse(*r.PaymentID); err == nil {
 			paymentID = &u
@@ -919,7 +752,7 @@ func (r ownershipPurchaseRow) evidence() ownershipPurchase {
 }
 
 func (p ownershipPurchase) describe() string {
-	s := "grant " + p.GrantID + " (purchased " + p.PurchasedAt
+	s := "access window " + p.AccessID + " (purchased " + p.PurchasedAt
 	if p.PaymentID != nil {
 		s += ", payment " + *p.PaymentID
 	}
@@ -959,10 +792,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 			refundPay = id
 		}
 	}
-	productID, subjectProduct := "", ""
-	if d.ProductID != nil {
-		productID, subjectProduct = billing.ProductID(*d.ProductID).String(), d.ProductID.String()
-	}
+	productID, subjectProduct := billing.ProductID(d.ProductID).String(), d.ProductID.String()
 	purchasesJSON, err := json.Marshal(purchases)
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: encode duplicate ownership purchases: %w", err)
@@ -1080,7 +910,7 @@ const (
 )
 
 func (*derivePass) Standing() []string {
-	return []string{"derive.grant_effect.missing", "derive.grant_effect.excess", "derive.grant.missing", "derive.grant.excess",
+	return []string{"derive.grant_effect.missing", "derive.grant.missing", "derive.grant.excess",
 		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", findingCreditRefunding, reconcile.FindingAccessUnjustified}
 }
 
@@ -1100,7 +930,7 @@ func HealthFindingTypes() []string {
 func (*notifyPass) Standing() []string { return []string{"notify.access_ended.missing"} }
 
 func (*conPass) Standing() []string {
-	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership"}
+	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
 }
 
 // heldRenewalsFinding reports engine renewals with no outcome past their

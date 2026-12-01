@@ -149,9 +149,6 @@ type LocalState struct {
 	// PriceIDs is the public ID of every price the subscriptions and prices
 	// reference.
 	PriceIDs map[uuid.UUID]billing.PriceID
-	// Attributions are the snapshot's provider transactions a declared book
-	// attributed to a subscription: transaction id to subscription.
-	Attributions map[string]uuid.UUID
 }
 
 // PGLocalStateLoader loads local state through the sqlc layer on a
@@ -264,8 +261,8 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 		p := LocalPrice{
 			ID:                    row.ID,
 			ProductID:             row.ProductID,
-			Amount:                row.Amount,
-			Currency:              row.Currency,
+			Amount:                models.DerefInt64(row.Amount),
+			Currency:              models.DerefStr(row.Currency),
 			Archived:              row.Archived,
 			ProviderAccessDefault: row.ProviderAccessDefault,
 		}

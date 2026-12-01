@@ -4,7 +4,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/http/handlers"
-	"github.com/open-rails/openrails/internal/http/router"
 )
 
 // merchantRoutes is the merchant itself: its configuration, outbound
@@ -20,7 +19,7 @@ var merchantRoutes = []Route{
 	{Method: PATCH, Path: "/v1/merchant/configuration", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantConfiguration", When: FeatureMerchantConfigManages, NoConn: true,
 		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs " +
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
-		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("card_vault_unknown", "charge_psp_incompatible", "charge_psp_unknown", "event_store_required", "invalid_param", "merchant_unit_unsupported", "platform_vault_mixed_class", "platform_vault_unavailable", "platform_vault_unreachable", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
+		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
 
 	// The operator controls: provider writes, the rebill brake and destructive
 	// arming. They live in the database, so they change wherever the
@@ -82,24 +81,21 @@ var merchantRoutes = []Route{
 			"same archive.",
 		Request: Stream{ContentType: "application/x-ndjson"}, Responses: []Reply{{200, billing.BillingArchiveImport{}}},
 		Errors: codes("billing_archive_integrity", "billing_archive_invalid_artifact", "billing_archive_merchant_mismatch", "billing_archive_not_empty", "billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state", "request_body_too_large"), Handler: h(handlers.ImportBillingArchive)},
-	// #737: the DeclaredBilling import door. A bulk book import rewrites
-	// subscriptions, payments and payment methods wholesale, so it is the
-	// merchant's configuration; the import pins its own merchant connection.
+	// The merchant's book: what its providers cannot state, posted in batches
+	// as often as the host likes; the import pins its own merchant connection.
 	{Method: POST, Path: "/v1/merchant/billing-import", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ImportBilling", NoConn: true,
-		Doc: "ImportBilling lands declared billing facts under the bound merchant. The book's cancels and the " +
-			"provider stops it owes are the caller's destructive actions, admitted together: a cancel of a " +
-			"subscription the book did not create also waits for the destructive-action switch and its PSP's " +
-			"cancellation cap, keeping access meanwhile.",
+		Doc: "ImportBilling lands a batch of the bound merchant's book: customers, their card and customer links, " +
+			"provider subscriptions and how they ended, comps and one-off sales' access. It is keyed by source ids: " +
+			"what is new is created, what the book owns is updated, and a fact a read of the provider established is " +
+			"never changed. It records no money and cancels nothing; new subscriptions are read from their provider.",
 		Request: billingimport.DeclaredBilling{}, Responses: []Reply{{200, billingimport.Result{}}}, Errors: codes("as_of_required", "invalid_param", "invalid_psp_reference", "rate_limit_exceeded", "resource_conflict"), Handler: h(handlers.ImportDeclaredBilling)},
 
 	// PSP imports: pull a PSP's subscribers read-only, link them to customers
-	// by the merchant's rules and mappings, and land the linked ones through
-	// the billing import.
+	// by the merchant's rules, and land the linked ones through the book.
 	{Method: POST, Path: "/v1/merchant/psp-imports", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSPImport",
 		Doc: "CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its customers, saved cards, live " +
-			"subscriptions and transaction history (reads only), links what it does not hold to customers by the " +
-			"import's rules, and proposes every difference in what it holds (ListProposals with Pull). One import " +
-			"per PSP pulls or applies at a time. The pull runs in the background; GetPSPImport reports it. " +
+			"subscriptions and transaction history (reads only), and links them to customers by the import's rules. " +
+			"One import per PSP pulls or applies at a time. The pull runs in the background; GetPSPImport reports it. " +
 			"ListProviderCatalog with Import then lists the plans to map.",
 		Request: billing.CreatePSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "psp_not_found", "service_unavailable"), Handler: h(handlers.CreatePSPImport)},
 	{Method: GET, Path: "/v1/merchant/psp-imports", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImports",
@@ -125,24 +121,17 @@ var merchantRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/psp-imports/{id}/link", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "LinkPSPImport",
 		Args: []any{billing.PSPImportID{}},
 		Doc: "LinkPSPImport stores manual links and price picks, then relinks the import in the background: every " +
-			"staged record not yet imported is linked again by the import's rules and the merchant's mappings, " +
-			"and the ones OpenRails holds are marked held. The import is pulling until it has; GetPSPImport " +
-			"reports it.",
+			"staged record not yet landed is linked again by the import's rules. The import is pulling until it has; " +
+			"GetPSPImport reports it.",
 		Request: billing.LinkPSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.LinkPSPImport)},
 	{Method: POST, Path: "/v1/merchant/psp-imports/{id}/apply", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ApplyPSPImport", Person: true,
 		Args: []any{billing.PSPImportID{}},
-		Doc: "ApplyPSPImport lands the import's linked records as customers, payment methods, subscriptions and " +
-			"payments, then approves its corrections (the proposals that keep or extend access) in the caller's " +
-			"name. Only a person signed in, or the in-process host, applies; one holding merchant:customer:manage " +
-			"too approves the corrections that move a subscription's price or terms, and without it an import " +
-			"with one open is refused. It runs in the background. A " +
-			"subscription lands on the provider price mapping its plan; one whose plan is unmapped stays blocked " +
-			"until it is mapped (CreateProviderPrice), linked and applied again.",
-		Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("finding_not_actionable", "invalid_param", "person_required", "psp_import_in_progress", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApplyPSPImport(e.staffCan)) }},
-	{Method: POST, Path: "/v1/merchant/psp-import-mappings", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetPSPImportMappings",
-		Doc: "SetPSPImportMappings maps the merchant's own identifiers (a legacy user or order id) to customers, " +
-			"for import rules to read.",
-		Request: billing.SetPSPImportMappingsParams{}, Responses: []Reply{{200, billing.PSPImportMappingsResult{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.SetPSPImportMappings)},
+		Doc: "ApplyPSPImport lands the import's linked records through the merchant's book: customers, their cards " +
+			"and customer objects, and subscriptions, ended ones as the provider ended them; their history is read " +
+			"from the provider afterwards. Only a person signed in, or the in-process host, applies. It runs in the " +
+			"background. A subscription lands on the provider price mapping its plan; one whose plan is unmapped " +
+			"stays blocked until it is mapped (CreateProviderPrice), linked and applied again.",
+		Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "person_required", "psp_import_in_progress", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ApplyPSPImport)},
 	// What each PSP's own catalog says, as last observed: the import's plans
 	// to map, and which provider price maps each.
 	{Method: GET, Path: "/v1/merchant/provider-catalog", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListProviderCatalog",

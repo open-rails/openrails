@@ -24,11 +24,11 @@ func TestCalendarSubscription(t *testing.T) {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "calendar", DisplayName: "Monthly membership", Entitlements: []string{"calendar:paid"}})
 		require.NoError(t, err)
 		for _, invalid := range []billing.CreatePriceParams{
-			{ProductID: product.ID, Key: "ambiguous", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), BillingIntervalMonths: ptr(1)},
-			{ProductID: product.ID, Key: "zero", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalMonths: ptr(0)},
-			{ProductID: product.ID, Key: "overflow", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalMonths: ptr(1201)},
-			{ProductID: product.ID, Key: "trial", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalMonths: ptr(1), TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)},
-			{ProductID: product.ID, Key: "solana", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalMonths: ptr(1), SellVia: []catalog.SellVia{catalog.SellViaSolana}},
+			{ProductID: product.ID, Key: "ambiguous", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), BillingIntervalMonths: ptr(1)}},
+			{ProductID: product.ID, Key: "zero", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(0)}},
+			{ProductID: product.ID, Key: "overflow", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1201)}},
+			{ProductID: product.ID, Key: "trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1), TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)}},
+			{ProductID: product.ID, Key: "solana", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1), SellVia: []catalog.SellVia{catalog.SellViaSolana}}},
 		} {
 			_, err := a.alpha.CreatePrice(t.Context(), invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)
@@ -39,11 +39,19 @@ products:
   calendar-doc:
     display_name: Calendar catalog
     prices:
-      monthly: {amount: 20 USD, billing_interval: 1 month}
-      fixed: {amount: 20 USD, billing_interval: 30 days}
+      monthly:
+        kind: fixed
+        fixed:
+          amount: 20 USD
+          billing_interval: 1 month
+      fixed:
+        kind: fixed
+        fixed:
+          amount: 20 USD
+          billing_interval: 30 days
 `))
 		require.NoError(t, err)
-		_, err = a.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		_, err = a.alpha.ApplyCatalog(t.Context(), document)
 		require.NoError(t, err)
 		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"calendar-doc"}})
 		require.NoError(t, err)
@@ -60,7 +68,7 @@ products:
 			}
 		}
 
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.Nil(t, price.BillingIntervalHours)
 		require.Equal(t, 1, *price.BillingIntervalMonths)
@@ -90,7 +98,7 @@ products:
 		require.Equal(t, ptr(1), terms.BillingIntervalMonths)
 		require.Equal(t, sub.CurrentPeriodEndsAt, terms.NextChargeAt)
 
-		fixed, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "fixed", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720)})
+		fixed, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "fixed", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
 		require.NoError(t, err)
 		preview, err := a.alpha.PreviewPriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: price.ID, ToPriceID: fixed.ID})
 		require.NoError(t, err)
@@ -105,7 +113,7 @@ products:
 		require.Len(t, provider.effects(t), 1, "cancel and resume retain the paid calendar period")
 
 		// Replacing the catalog price cannot rewrite this customer's paid agreement.
-		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalMonths: ptr(2)})
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(2)}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)

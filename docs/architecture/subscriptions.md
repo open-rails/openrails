@@ -24,10 +24,13 @@ effects, no clock, database or provider. Callers lock the row
 `ApplyEffects` (grant, end access, dunning, provider cancel, notify) and persist
 in one transaction. Only a payment extends the period; only a decline or a
 proven NMI skip opens dunning; a clock alone reaches only `unverified`. Creation
-sets the first state directly (`createMembershipCore`); a trigger logs each
-status change to `subscription_status_transitions`.
+sets the first state directly (`createMembershipCore`). Every write of a
+subscription goes through `subscriptionlog.Write`, which records what it changed
+in the same transaction: status, paid-period, card and retry changes in
+`subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, released
+ownership claims, the stored-card check and a landed park.
 
-**Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live membership per tier group. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
+**Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and checkout's membership slot refuses one beside any live subscription of the product; a provider-owned subscription (a book's, an adoption's) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
 
 **Engine renewal.** The hourly billing pass's `openrails.dunning` scan
 (`ListDueDunningMerchants`, then `ListDueDunningSubscriptions` in each
@@ -87,7 +90,7 @@ under either policy. Payment supersedes that grace; a decline follows
   `PUT /{id}/payment-method`, `POST` on `/{id}/cancel`, `/{id}/resume`,
   `/{id}/change`, `/{id}/confirm`, `/{id}/change/preview`, `/{id}/retry-now`.
 - Events ([events](../client.md#events)): `premium_started`, `premium_renewed`, `premium_ended`, `subscription_canceled`, `subscription_changed`, `payment_method_failed`, `payment_method_update_required`.
-- Config: `dunning_policy`; the customer-action cap and the destructive limits are fixed; the merchant's controls (`openrails merchant rebills hold|release`, [merchant controls](../standalone.md#merchant-controls)).
+- Config: `dunning_policy`; the destructive-action breaker's quotas are fixed; the merchant's controls (`openrails merchant rebills hold|release`, [merchant controls](../standalone.md#merchant-controls)).
 
 ## Guarantees
 
@@ -103,7 +106,7 @@ Checks:
 
 ### 2. Agreement with providers
 
-Webhooks only wake a converge that reads the provider. A decline for a paid or canceled period is ignored, a payment on a row canceled by decision goes to refund review (`lifecycle.ErrTerminal`), one on a lapsed (`expired`) row, or on a member's cancel (`user`) of a schedule the provider charges (Stripe, CCBill), restores it, and missing facts lead only to `unverified`. An end the provider confirmed is stored as `provider` and one whose first payment never completed as `abandoned`, so read back they stay decided: neither a payment nor a resume reopens them. A CCBill cancellation, from its webhook or a DataLink row, is its member's (`user`) only when CCBill dates it before the paid time ran out (CCBill records a failed rebill's cancel when the paid time runs out, and documents no member reason), a failed payment (`expired`) only when CCBill states a failed rebill (`failedRB`, or a Failed Rebill reason), and otherwise, an expiration or a status read's end too, of `unknown` reason, never voluntary by default; a status read's 1 is its member's, as CCBill documents it. A pull dates the cancel by CCBill's cancel date. Its reactivation or next renewal restores a lapse or an `unknown` end, never a member's cancel. An immediate end reported later on an already canceled row ends its access then, and keeps the kind it was canceled with. A charge on a row ended by decision is raised as `pull.charge.after_cancellation` for refund review. A Stripe price move settles from Stripe's record (`ProviderMovedPrice`).
+Webhooks only wake a converge that reads the provider. A decline for a paid or canceled period is ignored, a payment on a row canceled by decision goes to refund review (`lifecycle.ErrTerminal`), one on a lapsed (`expired`) row, or on a member's cancel (`user`) of a schedule the provider charges (Stripe, CCBill), restores it, and missing facts lead only to `unverified`. A subscription no source dated takes its first period from its provider's read (`PeriodStated`, [batched reads](payment-providers.md#batched-reads)). An end the provider confirmed is stored as `provider` and one whose first payment never completed as `abandoned`, so read back they stay decided: neither a payment nor a resume reopens them. A CCBill cancellation, from its webhook or a DataLink row, is its member's (`user`) only when CCBill dates it before the paid time ran out (CCBill records a failed rebill's cancel when the paid time runs out, and documents no member reason), a failed payment (`expired`) only when CCBill states a failed rebill (`failedRB`, or a Failed Rebill reason), and otherwise, an expiration or a status read's end too, of `unknown` reason, never voluntary by default; a status read's 1 is its member's, as CCBill documents it. A pull dates the cancel by CCBill's cancel date. Its reactivation or next renewal restores a lapse or an `unknown` end, never a member's cancel. An immediate end reported later on an already canceled row ends its access then, and keeps the kind it was canceled with. A charge on a row ended by decision is raised as `pull.charge.after_cancellation` for refund review. A Stripe price move settles from Stripe's record (`ProviderMovedPrice`).
 
 Checks:
 - `lifecycle.Apply` gives no effects for a stale `RenewalPaid` or for
@@ -143,7 +146,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-State: `subscriptions`, `subscription_verifications`. Permanent: `subscription_cancellations`, `scheduled_changes`, `mandates`, `provider_schedules`. Rows (25 months): `subscription_status_transitions`, `subscription_billing_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
+State: `subscriptions`, `subscription_verifications`. Permanent: `subscription_cancellations`, `scheduled_changes`, `mandates`, `provider_schedules`. Rows (25 months): `subscription_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
 
 Checks:
 - Table comments carry the `Retention:` rule in `internal/retention/tables.go`.
@@ -160,21 +163,22 @@ Checks:
 ### 8. Abuse protection
 
 `/v1/me/subscriptions` writes share the `subscribe` bucket (20 per minute, 64
-KiB, captcha when configured; [limits](../standalone.md#abuse-limits)). Customer cancels spend
-the merchant-wide budget (`destructive.NewCustomerActionLimiter`). `retry-now` passes
+KiB, captcha when configured; [limits](../standalone.md#abuse-limits)). A customer's cancel is
+admitted against the destructive-action breaker in its own transaction and counted by its status
+transition ([quotas](../standalone.md#destructive-action-breaker)). `retry-now` passes
 the card-testing ledger; `AdminOperationOffChannel` caps staff changes.
 
 Checks:
 - `ClassifyBucket` maps POST/PUT/DELETE `/v1/me/subscriptions*` there.
-- `CancelSubscriptionForCustomer` calls `Reserve` before any change.
+- `CancelCustomerSubscription` calls `Admissions.AdmitTx` before any change, under the breaker's lock.
 
 ### 9. Destructive-action safeguards
 
-Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by `lifecycle_rev`). A staff cancel needing a provider stop while destructive actions are disarmed is refused `provider_cancel_held`; an account deletion cancels locally and waits. A customer's own cancel is never held: its NMI delete or CCBill cancel runs disarmed, and the customer card-removal budget never refuses it. `ExpireAwaitingMethod` holds under `mode=limited` or a closed gate.
+Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by `lifecycle_rev`). A staff cancel needing a provider stop while destructive actions are disarmed is refused `provider_cancel_held`; an account deletion cancels locally and waits. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop is held. `ExpireAwaitingMethod` holds under `mode=limited` or a closed gate.
 
 Checks:
 - `RequireProviderCancelArmed` (staff only) refuses a disarmed provider stop with `provider_cancel_held`, except an account deletion.
-- The runner's kill switch passes `isAcceptedCustomerCancel` intents, as the volume breaker does.
+- The runner's kill switch passes `isAcceptedCustomerCancel` intents; the breaker holds them while tripped but counts them only at the cancel.
 - OR-J17-S03: a held provider delete survives process death; OR-J34-S06: a held
   webhook cancel keeps access.
 - OR-J17-S13: a customer's own NMI and CCBill cancels stop the provider while disarmed; OR-J17-S14: a staff cancel is still held; OR-J17-S15: six customers' cancels within an hour all stop the provider without card-removal reservations or a wave finding.

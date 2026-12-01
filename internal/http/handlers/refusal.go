@@ -25,17 +25,10 @@ func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 	r.InternalError(internalMessage, err)
 }
 
-// setRetryAfter names when a refused destructive command may be tried again:
-// a customer action limit's rolling window, or a hold's next look.
+// setRetryAfter names when a destructive action the breaker refused may be
+// tried again.
 func setRetryAfter(r *httprequest.Request, err error) {
-	var limited *destructive.CustomerActionRateError
-	var budget *destructive.BudgetError
-	switch {
-	case errors.As(err, &limited):
-		r.SetHeader("Retry-After", strconv.FormatInt(limited.RetryAfterSeconds, 10))
-	case errors.As(err, &budget):
-		r.SetHeader("Retry-After", strconv.FormatInt(budget.RetryAfterSeconds, 10))
-	case errors.Is(err, destructive.ErrHeld):
+	if errors.Is(err, destructive.ErrHeld) {
 		r.SetHeader("Retry-After", strconv.FormatInt(int64(destructive.HeldRetryAfter/time.Second), 10))
 	}
 }
@@ -43,17 +36,8 @@ func setRetryAfter(r *httprequest.Request, err error) {
 // refusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func refusalOf(err error) *api.APIError {
-	var limited *destructive.CustomerActionRateError
-	if errors.As(err, &limited) {
-		return api.Coded(billing.CodeRateLimitExceeded, limited.Error()).WithMetadata(map[string]any{"retry_after_seconds": limited.RetryAfterSeconds})
-	}
-
-	var budget *destructive.BudgetError
-	if errors.As(err, &budget) {
-		return api.Coded(billing.CodeRateLimitExceeded, budget.Error()).WithMetadata(map[string]any{"retry_after_seconds": budget.RetryAfterSeconds})
-	}
 	if errors.Is(err, destructive.ErrHeld) {
-		return api.Coded(billing.CodeRateLimitExceeded, "destructive actions are held until an authorized operator clears the incident")
+		return api.Coded(billing.CodeRateLimitExceeded, destructive.ErrHeld.Error()).WithMetadata(map[string]any{"retry_after_seconds": int64(destructive.HeldRetryAfter / time.Second)})
 	}
 	if errors.Is(err, destructive.ErrConflict) {
 		return api.Coded(billing.CodeIdempotencyKeyReused, "the operation identity already names another destructive action")

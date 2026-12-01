@@ -129,7 +129,7 @@ func TestEveryMeasureCompiles(t *testing.T) {
 				}
 				continue
 			}
-			stmts, err := compile(plan, uuid.New(), nil)
+			stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
 			if err != nil {
 				t.Errorf("%s by %v: %v", m.Name, q.By, err)
 				continue

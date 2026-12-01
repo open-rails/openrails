@@ -137,3 +137,14 @@ func QueueResponse(ctx context.Context, d *db.DB, merchant uuid.UUID, subject Su
 	}
 	return fmt.Errorf("queue dispute response: jobs already running for %s %s", subject, id)
 }
+
+// WakeChannel is notified, with the schema, when what a waiting response
+// waits for changes: the merchant's writes or destructive arming, a hold
+// cleared, the book armed.
+const WakeChannel = "openrails_dispute_responses"
+
+// Wake tells the dispute-response service, at q's commit, to queue the
+// responses still waiting.
+func Wake(ctx context.Context, q *gen.Queries) error {
+	return q.Notify(ctx, gen.NotifyParams{Channel: WakeChannel, Payload: db.SchemaOf(q)})
+}

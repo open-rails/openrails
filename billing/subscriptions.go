@@ -20,6 +20,38 @@ const (
 	SubscriptionUnverified SubscriptionStatus = "unverified"
 )
 
+// SubscriptionState is a subscription's status as a merchant reads it: its
+// stored status, a canceled one split by whether its paid access still runs.
+type SubscriptionState string
+
+const (
+	// SubscriptionStateActive renews (status active).
+	SubscriptionStateActive SubscriptionState = "active"
+	// SubscriptionStateOverdue: a renewal declined and its retries run
+	// (past_due).
+	SubscriptionStateOverdue SubscriptionState = "overdue"
+	// SubscriptionStateNeedsPaymentMethod: retries wait for a new card
+	// (awaiting_method).
+	SubscriptionStateNeedsPaymentMethod SubscriptionState = "needs_payment_method"
+	// SubscriptionStateEnding: canceled, its paid access running to the
+	// period's end (CancelScheduled).
+	SubscriptionStateEnding SubscriptionState = "ending"
+	// SubscriptionStateEnded: canceled, its access over or its end unknown;
+	// CancelType says why.
+	SubscriptionStateEnded SubscriptionState = "ended"
+	// SubscriptionStateUnconfirmed: its provider has not confirmed it yet
+	// (unverified); its access is kept.
+	SubscriptionStateUnconfirmed SubscriptionState = "unconfirmed"
+	// SubscriptionStatePending waits for its first payment (pending).
+	SubscriptionStatePending SubscriptionState = "pending"
+)
+
+// SubscriptionStates is every SubscriptionState.
+func SubscriptionStates() []SubscriptionState {
+	return []SubscriptionState{SubscriptionStateActive, SubscriptionStateOverdue, SubscriptionStateNeedsPaymentMethod,
+		SubscriptionStateEnding, SubscriptionStateEnded, SubscriptionStateUnconfirmed, SubscriptionStatePending}
+}
+
 // SubscriptionSort orders a subscription list. Each order has one direction;
 // ordered by a time a subscription may lack, the list holds only those with it.
 type SubscriptionSort string
@@ -31,11 +63,14 @@ const (
 	SubscriptionSortCurrentPeriodEndsAt SubscriptionSort = "current_period_ends_at"
 	// SubscriptionSortCanceledAt is the latest cancellation first.
 	SubscriptionSortCanceledAt SubscriptionSort = "canceled_at"
+	// SubscriptionSortStartedAt is the latest start first; a start no source
+	// recorded sorts at its earliest evidence.
+	SubscriptionSortStartedAt SubscriptionSort = "started_at"
 )
 
 // SubscriptionSorts is every SubscriptionSort.
 func SubscriptionSorts() []SubscriptionSort {
-	return []SubscriptionSort{SubscriptionSortCreatedAt, SubscriptionSortCurrentPeriodEndsAt, SubscriptionSortCanceledAt}
+	return []SubscriptionSort{SubscriptionSortCreatedAt, SubscriptionSortCurrentPeriodEndsAt, SubscriptionSortCanceledAt, SubscriptionSortStartedAt}
 }
 
 // SubscriptionListParams filters one page of the merchant's subscriptions,
@@ -47,6 +82,9 @@ type SubscriptionListParams struct {
 	IDs        []SubscriptionID   `form:"ids,comma"`
 	CustomerID CustomerID         `form:"customer_id"`
 	Status     SubscriptionStatus `form:"status"`
+	// State keeps the subscriptions in that state as of now.
+	State     SubscriptionState `form:"state"`
+	ProductID ProductID         `form:"product_id"`
 	// Dunning keeps the subscriptions in dunning: past_due or
 	// awaiting_method, each with its Dunning.
 	Dunning bool             `form:"dunning"`
@@ -55,8 +93,12 @@ type SubscriptionListParams struct {
 	Sort    SubscriptionSort `form:"sort"`
 	// CreatedAfter through ExpiresBefore bound the instants they name; zero
 	// bounds nothing.
-	CreatedAfter   time.Time `form:"created_after"`
-	CreatedBefore  time.Time `form:"created_before"`
+	CreatedAfter  time.Time `form:"created_after"`
+	CreatedBefore time.Time `form:"created_before"`
+	// StartedAfter and StartedBefore keep the subscriptions whose recorded
+	// start lies between them; one no source recorded a start for is left out.
+	StartedAfter   time.Time `form:"started_after"`
+	StartedBefore  time.Time `form:"started_before"`
 	CanceledAfter  time.Time `form:"canceled_after"`
 	CanceledBefore time.Time `form:"canceled_before"`
 	ExpiresBefore  time.Time `form:"expires_before"`
@@ -105,6 +147,11 @@ type Subscription struct {
 	Rail               Rail               `json:"rail"`
 	RailSubscriptionID *string            `json:"rail_subscription_id"`
 	Status             SubscriptionStatus `json:"status"`
+	// State is its status as a merchant reads it, as of the read.
+	State SubscriptionState `json:"state"`
+	// Terms are what it bills each cycle; null while neither its provider nor
+	// its price states them.
+	Terms *SubscriptionTerms `json:"terms"`
 	// UnverifiedReason is why an unverified subscription is; null otherwise.
 	UnverifiedReason *UnverifiedReason `json:"unverified_reason"`
 	// ScheduledChange is the change waiting for the next renewal, or null.
@@ -119,7 +166,7 @@ type Subscription struct {
 	CurrentPeriodStartsAt *time.Time      `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`
 	CanceledAt            *time.Time      `json:"canceled_at"`
-	CancelType            *string         `json:"cancel_type"`
+	CancelType            *CancelType     `json:"cancel_type"`
 	CancelFeedback        *string         `json:"cancel_feedback"`
 	Resumable             bool            `json:"resumable"`
 	CancelScheduled       bool            `json:"cancel_scheduled"`
@@ -144,6 +191,30 @@ type Subscription struct {
 	CreatedAt  time.Time   `json:"created_at"`
 	UpdatedAt  time.Time   `json:"updated_at"`
 }
+
+// SubscriptionTerms are what a subscription bills each cycle for all its
+// seats: the terms its provider states (a read of the provider records them),
+// else its price's. Exactly one interval is set. MonthlyAmount is Amount over
+// a month, as MRR counts it: per calendar month, a week 52/12 to a month,
+// other hours 730.485 to a month.
+type SubscriptionTerms struct {
+	Amount         int64                   `json:"amount,string"`
+	Currency       catalog.Currency        `json:"currency"`
+	IntervalMonths *int                    `json:"interval_months"`
+	IntervalHours  *int                    `json:"interval_hours"`
+	MonthlyAmount  int64                   `json:"monthly_amount,string"`
+	Source         SubscriptionTermsSource `json:"source"`
+}
+
+// SubscriptionTermsSource is where a subscription's terms come from.
+type SubscriptionTermsSource string
+
+const (
+	// SubscriptionTermsProvider: what its provider states it charges.
+	SubscriptionTermsProvider SubscriptionTermsSource = "provider"
+	// SubscriptionTermsPrice: its price's amount for its seats and cycle.
+	SubscriptionTermsPrice SubscriptionTermsSource = "price"
+)
 
 // SubscriptionMRR is a subscription's monthly recurring revenue: its price's
 // list amount normalised to a month, times its seats, in the price's
@@ -191,10 +262,6 @@ const (
 	MRRRiskNeedsPaymentMethod MRRRiskReason = "needs_payment_method"
 	// MRRRiskUnverified is a subscription whose provider state is unknown.
 	MRRRiskUnverified MRRRiskReason = "unverified"
-	// MRRRiskRenewalDeclined is a renewal a host's legacy records report
-	// declined, nothing approving it since, until a provider read settles it
-	// (evidence host_reported). Display only.
-	MRRRiskRenewalDeclined MRRRiskReason = "renewal_declined"
 	// MRRRiskCardExpiring is a card OpenRails charges that expires before the
 	// renewal it pays for.
 	MRRRiskCardExpiring MRRRiskReason = "card_expiring"
@@ -206,7 +273,7 @@ const (
 // MRRRiskReasons is every MRRRiskReason, in the order a subscription lists
 // them.
 func MRRRiskReasons() []MRRRiskReason {
-	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskRenewalDeclined, MRRRiskCardExpiring, MRRRiskDelinquent}
+	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskCardExpiring, MRRRiskDelinquent}
 }
 
 // MRRRisk is a subscription's MRR at risk: its reasons now, and the case
@@ -242,6 +309,13 @@ type SubscriptionDunning struct {
 	FinalRetryAt      *time.Time     `json:"final_retry_at"`
 	WaitingForNewCard bool           `json:"waiting_for_new_card"`
 	LastFailureReason *DeclineReason `json:"last_failure_reason"`
+	// Amount and Currency are the renewal being collected, at its price for
+	// its seats; both null when the price is unknown.
+	Amount   *int64            `json:"amount,string"`
+	Currency *catalog.Currency `json:"currency"`
+	// Resumed marks a renewal missed while OpenRails was not collecting: its
+	// attempts draw on the merchant's resumed_attempts_per_day.
+	Resumed bool `json:"resumed"`
 }
 
 // SubscriptionAccess is how a customer currently holds premium access: Kind
@@ -256,9 +330,8 @@ type SubscriptionAccess struct {
 	SourceID       string         `json:"source_id,omitempty"`
 	SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
 	Rail           Rail           `json:"rail,omitempty"`
-	// StartsAt is null when no source recorded when the access began.
-	StartsAt *time.Time `json:"starts_at"`
-	EndsAt   *time.Time `json:"ends_at,omitempty"`
+	StartsAt       time.Time      `json:"starts_at"`
+	EndsAt         *time.Time     `json:"ends_at,omitempty"`
 }
 
 // ProductSummary names the product a subscription or payment is for. It is
@@ -287,6 +360,11 @@ type CancelSubscriptionParams struct {
 	// account deletion is canceled locally and its provider schedule delete
 	// waits for the operator's arming.
 	AccountDeletion bool `json:"account_deletion,omitempty"`
+	// StopDunning ends a subscription in dunning (past_due or
+	// awaiting_method) now, as a payment that failed (expired): access ends,
+	// and its provider schedule's stop waits while destructive provider
+	// actions are disarmed. Anything else is refused subscription_not_active.
+	StopDunning bool `json:"stop_dunning,omitempty"`
 }
 
 // SetSubscriptionPaymentMethodParams gives a subscription its own card, another
@@ -309,3 +387,31 @@ const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 const CodePaymentMethodPSPMismatch ErrorCode = "payment_method_psp_mismatch"
 
 var ErrPaymentMethodPSPMismatch error = newCodedError(CodePaymentMethodPSPMismatch, ErrConflict)
+
+// DunningPlan is the resumed dunning backlog as the merchant's daily budget
+// will take it, for an operator to audit before collection runs: the resumed
+// cases waiting for a first attempt in budget order, then the overdue NMI
+// renewals no provider read has settled.
+type DunningPlan struct {
+	// AttemptsPerDay is the merchant's resumed_attempts_per_day.
+	AttemptsPerDay int               `json:"attempts_per_day"`
+	Cases          []DunningPlanCase `json:"cases"`
+	// Truncated means more cases wait than the plan lists.
+	Truncated bool `json:"truncated"`
+}
+
+// DunningPlanCase is one subscription of the backlog. Day is the budget day of
+// its first attempt, 0 the first day collection runs, null when none is
+// planned (it ends unpaid, or the budget is 0). AwaitingRead marks an overdue
+// renewal no provider read has settled: the read resumes, renews or ends it.
+// EndsUnpaid marks one last paid more than six months before, which its read
+// ends without a charge. LastPaidAt is when its last paid period began.
+type DunningPlanCase struct {
+	SubscriptionID SubscriptionID     `json:"subscription_id"`
+	CustomerID     CustomerID         `json:"customer_id"`
+	Status         SubscriptionStatus `json:"status"`
+	LastPaidAt     *time.Time         `json:"last_paid_at"`
+	Day            *int               `json:"day"`
+	AwaitingRead   bool               `json:"awaiting_read"`
+	EndsUnpaid     bool               `json:"ends_unpaid"`
+}

@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const deletePricePSPBindings = `-- name: DeletePricePSPBindings :exec
+const deletePricePSPBindings = `-- name: DeletePricePSPBindings :execrows
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid
 `
@@ -21,12 +21,15 @@ type DeletePricePSPBindingsParams struct {
 	PriceID    uuid.UUID
 }
 
-func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSPBindingsParams) error {
-	_, err := q.db.Exec(ctx, deletePricePSPBindings, arg.MerchantID, arg.PriceID)
-	return err
+func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSPBindingsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePricePSPBindings, arg.MerchantID, arg.PriceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const insertPricePSPBinding = `-- name: InsertPricePSPBinding :exec
+const insertPricePSPBinding = `-- name: InsertPricePSPBinding :execrows
 INSERT INTO billing.price_psp_bindings
 (merchant_id, price_id, psp_id, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration)
 SELECT $1::uuid, $2::uuid, $3::uuid,
@@ -47,8 +50,8 @@ type InsertPricePSPBindingParams struct {
 	Configuration            []byte
 }
 
-func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPBindingParams) error {
-	_, err := q.db.Exec(ctx, insertPricePSPBinding,
+func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPBindingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPricePSPBinding,
 		arg.MerchantID,
 		arg.PriceID,
 		arg.PspID,
@@ -59,7 +62,10 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 		arg.FlexID,
 		arg.Configuration,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listPricePSPBindings = `-- name: ListPricePSPBindings :many
@@ -195,7 +201,7 @@ func (q *Queries) ListProviderObjectHolders(ctx context.Context, arg ListProvide
 }
 
 const lockPriceForBindingUpdate = `-- name: LockPriceForBindingUpdate :one
-SELECT id FROM billing.prices
+SELECT id, product_id, key FROM billing.prices
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -205,11 +211,17 @@ type LockPriceForBindingUpdateParams struct {
 	PriceID    uuid.UUID
 }
 
-func (q *Queries) LockPriceForBindingUpdate(ctx context.Context, arg LockPriceForBindingUpdateParams) (uuid.UUID, error) {
+type LockPriceForBindingUpdateRow struct {
+	ID        uuid.UUID
+	ProductID uuid.UUID
+	Key       string
+}
+
+func (q *Queries) LockPriceForBindingUpdate(ctx context.Context, arg LockPriceForBindingUpdateParams) (LockPriceForBindingUpdateRow, error) {
 	row := q.db.QueryRow(ctx, lockPriceForBindingUpdate, arg.MerchantID, arg.PriceID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i LockPriceForBindingUpdateRow
+	err := row.Scan(&i.ID, &i.ProductID, &i.Key)
+	return i, err
 }
 
 const resolvePriceBindingPSP = `-- name: ResolvePriceBindingPSP :many

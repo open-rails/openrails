@@ -125,7 +125,7 @@ skipped. A later producer of the same intent may queue it again.
 				return fmt.Errorf("invalid --format %q", format)
 			}
 			return withIntentsListDB(c, merchantSlug, func(ctx context.Context, database *db.DB) error {
-				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil)), billing.LogSourceCLI)
+				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations())), billing.LogSourceCLI)
 				out, err := intents.NewStore(database).Cancel(ctx, intents.CancelRequest{Filter: filter, By: by, Reason: reason, DryRun: dryRun})
 				if err != nil {
 					return err
@@ -220,12 +220,18 @@ proration; stripe_tier_change: update, schedule or phases). --actor and
 An NMI refund accepts --not-executed when NMI's transaction report shows no
 refund of the original sale since the refund was requested that OpenRails has
 not recorded, with --actor and --reason attesting release. A refund NMI refused
-outright is released automatically.`,
+outright is released automatically.
+
+An NMI card removal NMI cannot confirm (the customer's removal reference,
+pin_<id>, is its --intent) accepts --receipt naming the card's NMI vault id,
+with --actor and --reason attesting that the PSP's current key is the card's
+NMI account. The current key must read the vault as no longer holding the
+card; nothing is sent to NMI.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			id, err := uuid.Parse(strings.TrimSpace(intentID))
+			id, err := uuid.Parse(strings.TrimPrefix(strings.TrimSpace(intentID), "pin_"))
 			if err != nil {
-				return fmt.Errorf("--intent must be a UUID: %w", err)
+				return fmt.Errorf("--intent must be an operation id: %w", err)
 			}
 			resolution := intents.Resolution{Step: step, ProviderReference: reference, NotExecuted: notExecuted, Actor: actor, Reason: reason}
 			cfg := hostconfig.Engine(c.Context())
@@ -235,7 +241,7 @@ outright is released automatically.`,
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().StringVar(&intentID, "intent", "", "Unknown operation id (required)")
 	cmd.Flags().StringVar(&step, "step", "", "Provider step of a multi-step operation (nmi_upgrade: successor or proration; stripe_tier_change: update, schedule or phases)")
-	cmd.Flags().StringVar(&reference, "receipt", "", "Exact provider object id: transaction, subscription, schedule or refund id")
+	cmd.Flags().StringVar(&reference, "receipt", "", "Exact provider object id: transaction, subscription, schedule, refund or (card removal) vault id")
 	cmd.Flags().BoolVar(&notExecuted, "not-executed", false, "Record non-execution or attest release of an empty NMI sale order or a refund with no unrecorded NMI refunds")
 	cmd.Flags().StringVar(&actor, "actor", cliActor(), "Operator recorded with the resolution")
 	cmd.Flags().StringVar(&reason, "reason", "", "Evidence source, e.g. provider ticket or dashboard record (required)")

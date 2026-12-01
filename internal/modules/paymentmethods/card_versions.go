@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Method statuses. A method is chargeable only while active; the others are
@@ -307,6 +307,11 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	if n != 1 {
 		return out, ErrPaymentMethodNotFound
 	}
+	if next.Status != "active" {
+		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, ev.MerchantID, m.ID); err != nil {
+			return out, err
+		}
+	}
 	next.UpdatedAt = at
 	out.Method = next
 	return out, nil
@@ -319,16 +324,18 @@ func RecordVersion(ctx context.Context, q *gen.Queries, m gen.BillingPaymentMeth
 	if models.DerefStr(brand) == "" {
 		brand = nil
 	}
-	_, err := q.InsertPaymentMethodVersion(ctx, gen.InsertPaymentMethodVersionParams{
-		HistoryAttribution: history.Bind(ctx, m.MerchantID, uuid.Nil, "card_version", 0, string(change)),
-		MerchantID:         m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: m.ID,
+	ids, err := q.InsertPaymentMethodVersion(ctx, gen.InsertPaymentMethodVersionParams{
+		MerchantID: m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: m.ID,
 		Source: string(source), Kind: string(change), EventRef: strings.TrimSpace(eventRef),
 		PspID: m.PspID, CustodianID: m.CustodianID, RailCustomerRef: m.RailCustomerRef, RailMethodRef: m.RailMethodRef,
 		CardBrand: brand, CardLast4: m.CardLast4, CardExpMonth: m.CardExpMonth, CardExpYear: m.CardExpYear, Fingerprint: m.Fingerprint,
 		NetworkTokenID: m.NetworkTokenID, NetworkTokenStatus: m.NetworkTokenStatus, NetworkTokenPar: m.NetworkTokenPar,
 		EffectiveAt: at.UTC(),
 	})
-	return err
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	return subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, ids[0], string(change), string(source), subscriptionlog.By(ctx, string(change)))
 }
 
 // observe merges what a holder reports into the method and names the change.

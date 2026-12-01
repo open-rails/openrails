@@ -13,7 +13,7 @@ import (
 // at all (its meter reads u's event type and its filter admits u), the
 // meter's quantity, and the matrix cell u falls in ("" without a matrix). A
 // matrix with no cell for u's value refuses u.
-func Measure(m Meter, card catalog.RateCard, u Usage) (int64, string, bool, error) {
+func Measure(m Meter, card catalog.MeteredPrice, u Usage) (int64, string, bool, error) {
 	if m.EventType != u.EventType || !admits(m, card.Filter, u) {
 		return 0, "", false, nil
 	}
@@ -22,8 +22,8 @@ func Measure(m Meter, card catalog.RateCard, u Usage) (int64, string, bool, erro
 		return 0, "", false, err
 	}
 	cell := ""
-	if card.Price.PerUnit != nil && card.Price.PerUnit.Matrix != nil {
-		matrix := card.Price.PerUnit.Matrix
+	if card.Pricing.PerUnit != nil && card.Pricing.PerUnit.Matrix != nil {
+		matrix := card.Pricing.PerUnit.Matrix
 		value, param := eventValue(u, property(m, matrix.Dimension))
 		if _, ok := matrix.Cells[value]; !ok {
 			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: param,

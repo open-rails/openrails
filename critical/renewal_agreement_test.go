@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -107,7 +106,7 @@ func TestRenewalAgreements(t *testing.T) {
 		w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		team, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}})
+		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		invoice := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(1)}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -165,33 +164,25 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 			database, err := producerDB(a.pool, a.schema)
 			require.NoError(t, err)
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-			q := database.Gen(ctx)
-			unretracted, err := q.ListUnretractedTerminations(ctx, gen.ListUnretractedTerminationsParams{MerchantID: a.alpha.MerchantID().UUID(), RowLimit: 100})
-			require.NoError(t, err)
-			require.Empty(t, unretracted, "ended paid windows need no retraction")
-			grants, err := q.ListGrantsByCustomer(ctx, gen.ListGrantsByCustomerParams{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: sub.CustomerID.UUID()})
+			rows, err := a.pool.Query(ctx, "SELECT granted_ends_at, revoked_at, deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
+				" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String())
 			require.NoError(t, err)
 			ended, revoked := 0, 0
-			for _, g := range grants {
-				if g.SourceType != "subscription" || g.SourceID == nil || *g.SourceID != sub.ID.UUID().String() {
-					continue
-				}
-				require.NotNil(t, g.EndsAt)
-				terminated, err := q.IsGrantTerminated(ctx, gen.IsGrantTerminatedParams{MerchantID: a.alpha.MerchantID().UUID(), GrantID: g.ID})
-				require.NoError(t, err)
-				window, err := q.GetProductAccessByGrant(ctx, gen.GetProductAccessByGrantParams{MerchantID: a.alpha.MerchantID().UUID(), GrantID: g.ID})
-				require.NoError(t, err)
-				if !g.EndsAt.After(a.clock.Now()) {
+			for rows.Next() {
+				var granted, revokedAt, deletedAt *time.Time
+				require.NoError(t, rows.Scan(&granted, &revokedAt, &deletedAt))
+				require.NotNil(t, granted)
+				require.Nil(t, deletedAt, "every paid period keeps its window")
+				if !granted.After(a.clock.Now()) {
 					ended++
-					require.False(t, terminated)
-					require.Nil(t, window.RevokedAt)
+					require.Nil(t, revokedAt, "an ended paid period stays unrevoked")
 				} else {
 					revoked++
-					require.True(t, terminated)
-					require.NotNil(t, window.RevokedAt)
-					require.True(t, a.clock.Now().Equal(*window.RevokedAt))
+					require.NotNil(t, revokedAt)
+					require.True(t, a.clock.Now().Equal(*revokedAt))
 				}
 			}
+			require.NoError(t, rows.Err())
 			require.Equal(t, 2, ended)
 			require.Equal(t, 1, revoked)
 			access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -199,7 +190,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 			require.False(t, access.Entitlements["membership:paid"])
 			_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
 			require.NoError(t, err)
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.excess"})
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
 			require.NoError(t, err)
 			require.Empty(t, findings.Items)
 		})

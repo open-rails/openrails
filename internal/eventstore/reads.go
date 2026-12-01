@@ -83,7 +83,7 @@ func (s *Store) LimitUsage(ctx context.Context, customers []billing.CustomerID, 
 	}
 	slices.Sort(who)
 	who = slices.Compact(who)
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id IN (%s) AND (window_ends_at IS NULL OR window_ends_at > %s)
 GROUP BY customer_id, limit_key, window_starts_at`, mid, strings.Join(who, ", "), timeLiteral(since))
 	return s.limitRows(ctx, sql)
@@ -96,7 +96,7 @@ func (s *Store) LimitUnits(ctx context.Context, customer billing.CustomerID, key
 	if err != nil {
 		return nil, err
 	}
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id = %s AND limit_key = %s AND window_starts_at BETWEEN %s AND %s
 GROUP BY customer_id, limit_key, window_starts_at`, mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(key), timeLiteral(from), timeLiteral(to))
 	return s.limitRows(ctx, sql)
@@ -207,7 +207,7 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	}
 	sql := `SELECT customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, sum(requests), sum(quantity), sum(stated),
        sum(amount), sum(discount), sum(failed_requests), sum(failed_amount), sum(forgiven)
-FROM {database}.usage_history WHERE ` + f.where(mid, "bucket_at") + `
+FROM {database}.usage_history FINAL WHERE ` + f.where(mid, "bucket_at") + `
 GROUP BY customer_id, b, currency, event_type, meter, cell`
 	var out []UsageBucket
 	err = s.query(ctx, "read usage history", sql, func(rows interface{ Scan(...any) error }) error {

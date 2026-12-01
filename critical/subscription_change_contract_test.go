@@ -27,7 +27,7 @@ func upgradePrice(t *testing.T, a *authorityWorld, sub *billing.Subscription) *b
 	require.NoError(t, err)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "higher-membership", DisplayName: "Higher membership", TierGroup: ptr("membership-level"), TierRank: 2, Entitlements: []string{"membership:higher"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	return price
 }
@@ -70,22 +70,7 @@ func stripeSeatMembership(t *testing.T) *stripeSeats {
 	stripeCustomer := s.stripe.AddCustomer(a.alice.Email, "Seat member", nil)
 	remote := s.stripe.AddSubscription(stripeCustomer, "pm_seats", "price_gold", 6000, s.start, s.end)
 	s.stripe.SetQuantity(remote, 3)
-	// The book recorded the member's card and the charge that paid the period.
-	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats"}
-	book := billing.DeclaredBilling{AsOf: s.start, DefaultPSP: billing.PSPRef{Key: "seats"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats", CreatedAt: s.start,
-			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: s.start, PaidThrough: &s.end, PaymentMethod: &card}},
-		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, s.stripe, remote)}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	s.sub, err = a.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
-	require.NoError(t, err)
+	s.sub = importStripeMember(t, a, "seats", s.gold.ID, customer, stripeCustomer, "pm_seats", remote)
 	require.Equal(t, billing.SubscriptionActive, s.sub.Status)
 	return s
 }
@@ -246,7 +231,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		seats, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}})
+		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		invoice := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -308,7 +293,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		higher, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-higher", DisplayName: "Higher NMI membership", TierGroup: ptr("nmi-level"), TierRank: 2, Entitlements: []string{"nmi:higher"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.Advance(6 * 24 * time.Hour)
@@ -332,12 +317,12 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			switch window.SourceType {
 			case billing.ProductAccessSourceSubscription:
 				paid++
-				require.Equal(t, upgradedAt, *window.StartsAt)
+				require.Equal(t, upgradedAt, window.StartsAt)
 				require.NotNil(t, window.EndsAt)
 				require.Equal(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
 			case billing.ProductAccessSourceGrace:
 				grace++
-				require.Equal(t, due, *window.StartsAt, "renewal grace continues from the paid boundary")
+				require.Equal(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
 			}
 		}
 		require.Equal(t, 1, paid)

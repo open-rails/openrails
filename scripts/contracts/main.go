@@ -207,12 +207,15 @@ func schema(ctx context.Context, root *os.Root, dsn string, write bool) error {
 	return nil
 }
 
-var schemaTable = regexp.MustCompile(`(?m)^table billing\.(\w+)`)
+var (
+	schemaTable  = regexp.MustCompile(`(?m)^table billing\.(\w+)`)
+	schemaColumn = regexp.MustCompile(`^  column ("(?:[^"]|"")+"|\S+) (.+)$`)
+)
 
 // inventory requires the merchant archive's table inventory to name exactly
-// the schema list's tables: the archive judges only its inventory, so a table
-// a migration adds without an inventory decision would otherwise be left out
-// of the export.
+// the schema list's tables, and its column decisions to match their columns:
+// the archive judges only its inventory, so a table or column a schema change
+// adds without a decision would otherwise refuse every export and restore.
 func inventory(schema []byte) error {
 	var tables []string
 	for _, m := range schemaTable.FindAllSubmatch(schema, -1) {
@@ -228,6 +231,45 @@ func inventory(schema []byte) error {
 		if !slices.Contains(tables, name) {
 			return fmt.Errorf("the merchant archive inventory names %s, which %s does not list", name, schemasnapshot.File)
 		}
+		if !slices.Contains(merchantarchive.ColumnTables(), name) {
+			return fmt.Errorf("the merchant archive has no column decisions for billing.%s", name)
+		}
+	}
+	columns := schemaColumns(schema)
+	for _, table := range merchantarchive.ColumnTables() {
+		if err := merchantarchive.CheckColumns(table, columns[table]); err != nil {
+			return fmt.Errorf("%s: billing.%s: %w (decide it in internal/merchantarchive)", schemasnapshot.File, table, errors.Unwrap(err))
+		}
 	}
 	return nil
+}
+
+// schemaColumns reads each billing table's columns from the schema list.
+func schemaColumns(schema []byte) map[string][]merchantarchive.SchemaColumn {
+	out := map[string][]merchantarchive.SchemaColumn{}
+	table := ""
+	for line := range strings.SplitSeq(string(schema), "\n") {
+		if m := schemaTable.FindStringSubmatch(line); m != nil {
+			table = m[1]
+			continue
+		}
+		m := schemaColumn.FindStringSubmatch(line)
+		if !strings.HasPrefix(line, "  ") {
+			table = ""
+		}
+		if table == "" || m == nil {
+			continue
+		}
+		name, rest := m[1], m[2]
+		if strings.HasPrefix(name, `"`) {
+			name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
+		}
+		typ := rest
+		for _, marker := range []string{" COLLATE ", " NOT NULL", " GENERATED ", " DEFAULT "} {
+			typ, _, _ = strings.Cut(typ, marker)
+		}
+		required := strings.Contains(rest, " NOT NULL") && !strings.Contains(rest, " DEFAULT ") && !strings.Contains(rest, " GENERATED ")
+		out[table] = append(out[table], merchantarchive.SchemaColumn{Name: name, Type: typ, Required: required})
+	}
+	return out
 }

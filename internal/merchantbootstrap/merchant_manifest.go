@@ -240,7 +240,7 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 			mt.Messages = nil
 		}
 	}
-	if err := validateMerchantDocument(cfg, mt); err != nil {
+	if err := validateMerchantDocument(mt); err != nil {
 		refused[merchantdocs.MerchantDoc] = err.Error()
 		for key := range mt.PSPs {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
@@ -253,6 +253,9 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 	}
 	for key, account := range mt.PSPs {
 		normalized, err := validatePSPDeclaration(key, account)
+		if err == nil {
+			err = validatePSPCustody(cfg, mt, key)
+		}
 		if err != nil {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = err.Error()
 			delete(mt.PSPs, key)
@@ -299,16 +302,22 @@ func ValidateMerchantDeclaration(cfg *billing.Config, mt billing.MerchantDocumen
 
 // validateMerchantDocument checks the merchant document a declaration names
 // before it is served.
-func validateMerchantDocument(cfg *billing.Config, mt billing.MerchantDocument) error {
+func validateMerchantDocument(mt billing.MerchantDocument) error {
 	if _, err := merchantconfig.Normalize(mt.DisplayName, mt.MerchantSettings); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	declared := merchantdocs.Declared(billing.MerchantID{}, mt, time.Time{})
+	return nil
+}
+
+// validatePSPCustody refuses a declared PSP storing its cards in a hosted
+// vault the deployment does not have or cannot reach its rail from.
+func validatePSPCustody(cfg *billing.Config, mt billing.MerchantDocument, key string) error {
 	var vault *billing.CardVaultConfig
 	if cfg != nil && cfg.CardVault != (billing.CardVaultConfig{}) {
 		vault = &cfg.CardVault
 	}
-	return merchants.CardVaultRefusal(vault, mt.MerchantSettings, declared.PSPs)
+	declared := merchantdocs.Declared(billing.MerchantID{}, billing.MerchantDocument{PSPs: billing.PSPs{key: mt.PSPs[key]}}, time.Time{})
+	return merchants.PlatformCustodyRefusal(vault, declared.PSPs)
 }
 
 // validatePSPDeclaration checks one declared PSP and returns it in its

@@ -3,6 +3,7 @@ package subscriptions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -29,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Sentinel errors for subscription operations. The typed ones carry the
@@ -51,8 +54,11 @@ type CustomerSubscriptionService struct {
 	EntitlementService  *entitlements.EntitlementService
 	// NMIResolver arms store-scoped NMI clients per merchant.
 	NMIResolver railresolve.NMIClientResolver
-	clock       clockwork.Clock
-	postures    controls.View
+	// Breaker admits a customer's own cancel against the destructive-action
+	// quotas. nil refuses every cancel.
+	Breaker  *destructive.Admissions
+	clock    clockwork.Clock
+	postures controls.View
 
 	// providerCancel queues the durable provider cancel of a membership the
 	// member ends (injected post-construction, after the intent ledger).
@@ -212,6 +218,9 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subscriptionsOf(responses)); err != nil {
 			return err
 		}
+		if err := LoadProviderTerms(ctx, s.SubscriptionService.Database(), subscriptionsOf(responses), at); err != nil {
+			return err
+		}
 	}
 	ids := make([]uuid.UUID, 0, 2*len(responses))
 	for _, resp := range responses {
@@ -283,7 +292,21 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	// OpenRails collects these renewals itself: the local cancel stops them.
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana {
 		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionService.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.NotificationService, s.PaymentService, s.Clock())
-		return lifecycle.CancelMembership(ctx, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, CancelFeedback: &feedback, RefuseOwnedRenewal: true, Requested: true})
+		var held *destructive.HeldError
+		err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.admitCancel(ctx, tx, subscription); err != nil {
+				if errors.As(err, &held) {
+					return nil
+				}
+				return err
+			}
+			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, CancelFeedback: &feedback, RefuseOwnedRenewal: true, Requested: true})
+			return err
+		})
+		if held != nil {
+			return held
+		}
+		return err
 	}
 
 	now := s.now()
@@ -350,7 +373,14 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 
 	// Persist the cancellation; any durable remote intent (deferred NMI delete,
 	// CCBill remote cancel) is enqueued IN THE SAME TRANSACTION.
+	var held *destructive.HeldError
 	if err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.admitCancel(ctx, tx, subscription); err != nil {
+			if errors.As(err, &held) {
+				return nil
+			}
+			return err
+		}
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		// Decide on the locked row, never on the snapshot read above.
 		locked, err := NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subscription.ID)
@@ -372,7 +402,9 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return fmt.Errorf("failed to update subscription status: %w", err)
 		}
 		if endsNow {
-			if _, err := txdb.Gen(ctx).MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID})
+			}); err != nil {
 				return fmt.Errorf("record the Stripe end of subscription %s: %w", locked.ID, err)
 			}
 			locked.ProviderEndedAt = &now
@@ -398,8 +430,26 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		return err
 	}
-
+	if held != nil {
+		return held
+	}
 	return nil
+}
+
+// admitCancel admits the customer's own cancel against the destructive-action
+// breaker in tx before anything is written; the status transition the cancel
+// writes in tx is what counts it. A refusal is a *destructive.HeldError whose
+// trip tx must commit.
+func (s *CustomerSubscriptionService) admitCancel(ctx context.Context, tx pgx.Tx, sub *models.Subscription) error {
+	if s.Breaker == nil {
+		return errors.New("destructive-action breaker is not configured")
+	}
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Breaker.AdmitTx(ctx, tx, destructive.Spend{MerchantID: sub.MerchantID, Class: destructive.Actions, Units: 1, Actor: actor,
+		Kind: string(destructive.CancelSubscription), Target: sub.ID.String()})
 }
 
 // applySubscriptionAccess projects live access windows, never billing status
@@ -427,11 +477,7 @@ func applySubscriptionAccess(responses []*CustomerSubscriptionResponse, active [
 
 func windowAccess(window *models.ProductAccess) *billing.SubscriptionAccess {
 	grant := &billing.SubscriptionAccess{Kind: "product", ProductID: billing.ProductID(window.ProductID), SourceType: string(window.SourceType),
-		SourceID: catalogrules.SourceRef(string(window.SourceType), window.SourceID, window.PaymentID), EndsAt: window.EndsAt}
-	if !window.StartUnknown {
-		at := window.StartsAt
-		grant.StartsAt = &at
-	}
+		SourceID: catalogrules.SourceRef(string(window.SourceType), window.SourceID, window.PaymentID), StartsAt: window.StartsAt, EndsAt: window.EndsAt}
 	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
 		if id, err := uuid.Parse(window.SourceID); err == nil {
 			grant.SubscriptionID = billing.SubscriptionID(id)

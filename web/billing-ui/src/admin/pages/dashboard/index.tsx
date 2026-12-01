@@ -2,15 +2,21 @@ import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 // The merchant's dashboard: a per-merchant widget grid over the metrics API
 // on react-grid-layout v2 — drag, resize, add, edit, remove; the layout
-// persists via PUT (debounced). With no saved row it is the health overview
-// built for the merchant's profile. The page's range, currency and
-// comparison apply to every widget.
+// persists via PUT (debounced) once its viewer changes it, never on the
+// grid's own compaction. With no saved row it is the health overview
+// built for the merchant's profile. The page's range, currency,
+// comparison and products apply to every widget.
 import type { AdminAccess } from "#orck/client/generated/wire"
 import { useAccess, useDashboardLayout } from "#orck/admin/lib/capabilities"
 import * as React from "react"
 import { Link, Navigate } from "#orck/admin/router"
 import { GridLayout, type Layout } from "react-grid-layout"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 
 import "react-grid-layout/css/styles.css"
 
@@ -28,6 +34,7 @@ import type { Compare, MetricsPage, Widget } from "#orck/admin/lib/api/metrics"
 
 import { metricsRange, resolvedDates } from "./range"
 import { FreshnessNote } from "./freshness-note"
+import { ProductPicker } from "./product-picker"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
@@ -175,12 +182,18 @@ function firstArea(access: AdminAccess): string {
 // its widgets once they are on it: its range's dates, the currencies with
 // activity there (cash, MRR, usage, credits sold, or credit held in a
 // merchant's own unit), the most cash first, the one shown (the one picked
-// if it has activity, else the first) and each PSP's known-through. The
-// note beside the range and the PSP pickers take them from it, so they say
-// what the figures shown knew, and nothing polls them.
+// if it has activity, else the first), the products it offers and each
+// PSP's known-through. The note beside the range and the PSP pickers take
+// them from it, so they say what the figures shown knew, and nothing polls
+// them. The products are the merchant's whatever the range: a new range
+// keeps them while it settles.
 function usePage(page: MetricsPage, enabled: boolean) {
   const { adminQueries } = useAdminServices()
-  const { data } = useQuery(adminQueries.metricsPage(page, enabled))
+  const { data: last, isPlaceholderData } = useQuery({
+    ...adminQueries.metricsPage(page, enabled),
+    placeholderData: keepPreviousData,
+  })
+  const data = isPlaceholderData ? undefined : last
   const dates = React.useMemo(
     () => (data ? resolvedDates(data) : undefined),
     [data]
@@ -189,6 +202,7 @@ function usePage(page: MetricsPage, enabled: boolean) {
     currencies: (data?.currencies ?? []) as string[],
     currency: data?.currency ?? undefined,
     freshness: data?.freshness,
+    products: last?.products,
     dates,
   }
 }
@@ -247,20 +261,25 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  // The page its widgets read on: their range and the currency picked.
+  // The page its widgets read on: their range, the currency and the
+  // products picked.
   const page = React.useMemo<MetricsPage>(
-    () => ({ range: metricsRange(view.range), currency: view.currency ?? "" }),
-    [view.range, view.currency]
+    () => ({
+      range: metricsRange(view.range),
+      currency: view.currency ?? "",
+      products: view.products,
+    }),
+    [view.range, view.currency, view.products]
   )
   // Read with the widgets: they are on the page once it is measured and
   // the schema says what they take.
-  const { currencies, currency, freshness, dates } = usePage(
+  const { currencies, currency, freshness, products, dates } = usePage(
     page,
     !!widgets && mounted && registry.loaded
   )
   const shown = React.useMemo(
-    () => ({ ...view, currency, dates }),
-    [view, currency, dates]
+    () => ({ ...view, currency, dates, offered: products }),
+    [view, currency, dates, products]
   )
   const psps = React.useMemo<PSPChoice[]>(
     () => (freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key })),
@@ -294,6 +313,26 @@ function MetricsDashboard() {
     },
     [persist]
   )
+
+  // A drag or a resize that moved its widget is the viewer's change; the
+  // grid's own compaction of a board on first view is not, so a board nobody
+  // changed is never saved and keeps following the overview's defaults.
+  const onMoved = (
+    layout: Layout,
+    before: Layout[number] | null,
+    after: Layout[number] | null
+  ) => {
+    if (
+      !before ||
+      !after ||
+      (before.x === after.x &&
+        before.y === after.y &&
+        before.w === after.w &&
+        before.h === after.h)
+    )
+      return
+    onLayoutChange(layout)
+  }
 
   const onLayoutChange = (layout: Layout) => {
     if (!widgets || !editable) return
@@ -389,6 +428,7 @@ function MetricsDashboard() {
           </SelectContent>
         </Select>
         {freshness ? <FreshnessNote freshness={freshness} /> : null}
+        <ProductPicker products={products} />
         <RangePicker dates={dates} />
         {editable && widgets ? (
           <Button
@@ -531,7 +571,8 @@ function MetricsDashboard() {
               margin: [12, 12],
             }}
             dragConfig={{ handle: ".widget-drag-handle" }}
-            onLayoutChange={onLayoutChange}
+            onDragStop={onMoved}
+            onResizeStop={onMoved}
           >
             {widgets.map((w) => (
               <div key={w.id}>{tile(w)}</div>

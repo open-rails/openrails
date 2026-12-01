@@ -499,7 +499,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}))
 		require.Len(t, p.effects(t), 1)
 	})
-	t.Run("OR-J14-S16/a-vanished-vault-raises-one-finding-and-keeps-retrying", func(t *testing.T) {
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -557,7 +557,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Len(t, fixed.Items, 1)
 		require.Equal(t, findingID, fixed.Items[0].ID)
 	})
-	t.Run("OR-J14-S17/an-unconfirmed-vault-read-raises-no-finding", func(t *testing.T) {
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			status int

@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// Accepted periods, payments and original grants are history. The current
+// Accepted periods, payments and grants as granted are history. The current
 // catalog, cancellation state and retained method are deliberately not authority
 // for rewriting that history during an offline move.
 func validateSubscriptionCollectionReferences(ctx context.Context, tx pgx.Tx, mid billing.MerchantID) error {
@@ -36,12 +36,12 @@ func validateSubscriptionCollectionReferences(ctx context.Context, tx pgx.Tx, mi
 		id := rows[len(rows)-1].ID
 		after = &id
 	}
-	invalid, err := q.CountUnpaidEngineRenewalGrants(ctx, mid.UUID())
+	invalid, err := q.CountUnpaidEngineRenewalAccess(ctx, mid.UUID())
 	if err != nil {
 		return err
 	}
 	if invalid != 0 {
-		return &Error{Code: "unsupported_state", Table: "grants", Count: invalid, Err: errors.New("engine renewal grants lack a paid accepted period")}
+		return &Error{Code: "unsupported_state", Table: "product_access", Count: invalid, Err: errors.New("engine renewal access lacks a paid accepted period")}
 	}
 	return nil
 }
@@ -97,7 +97,7 @@ func validateSubscriptionCollectionReference(ctx context.Context, q *gen.Queries
 	if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptRenewal || payment.TokenType == nil || *payment.TokenType != payments.DefaultTokenType(op.Rail, p.Instrument.Custodian) {
 		return errors.New("engine payment lacks its recurring custody stamp")
 	}
-	history, err := q.ListRenewalGrantsForArchive(ctx, gen.ListRenewalGrantsForArchiveParams{MerchantID: op.MerchantID, SubscriptionID: t.SubscriptionID, PeriodStart: t.PeriodStart, RowLimit: 2})
+	history, err := q.ListRenewalAccessForArchive(ctx, gen.ListRenewalAccessForArchiveParams{MerchantID: op.MerchantID, SubscriptionID: t.SubscriptionID, PeriodStart: t.PeriodStart, RowLimit: 2})
 	if err != nil {
 		return err
 	}

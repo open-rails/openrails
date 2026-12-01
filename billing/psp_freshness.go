@@ -12,7 +12,7 @@ import (
 type PSPFreshness struct {
 	// KnownThrough is the instant through which the record is complete: now
 	// while the PSP is current, else its latest evidence (a read, a webhook
-	// or an import); null when there is none, even for a PSP holding data.
+	// or a pull); null when there is none, even for a PSP holding data.
 	KnownThrough *time.Time `json:"known_through"`
 	// Source is the evidence KnownThrough comes from.
 	Source PSPKnownThroughSource `json:"source"`
@@ -66,13 +66,7 @@ const (
 	KnownThroughRead PSPKnownThroughSource = "read"
 	// KnownThroughWebhook: its last verified webhook.
 	KnownThroughWebhook PSPKnownThroughSource = "webhook"
-	// KnownThroughImport: the evidence instant of what an import brought.
-	KnownThroughImport PSPKnownThroughSource = "import"
-	// KnownThroughImportRecords: the latest instant the records an import
-	// brought carry, the import having recorded no evidence instant; the
-	// record is complete through at least it.
-	KnownThroughImportRecords PSPKnownThroughSource = "import_records"
-	// KnownThroughNone: nothing was ever read or imported of it.
+	// KnownThroughNone: nothing was ever read of it.
 	KnownThroughNone PSPKnownThroughSource = "none"
 )
 
@@ -80,8 +74,6 @@ const (
 type PSPStaleCause string
 
 const (
-	// PSPImported: an import brought its data and it was never connected.
-	PSPImported PSPStaleCause = "imported"
 	// PSPNotConfigured: it has no credentials to read with.
 	PSPNotConfigured PSPStaleCause = "not_configured"
 	// PSPCredentialsRefused: the provider refuses its credentials.
@@ -95,8 +87,8 @@ const (
 	PSPWebhooksSilent PSPStaleCause = "webhooks_silent"
 )
 
-// PSPStaleSeverity is how much a PSP's cause matters: info while an import is
-// onboarded or a read gap is inside its rail's renewal deadline, warning past
+// PSPStaleSeverity is how much a PSP's cause matters: info while a read gap is
+// inside its rail's renewal deadline, warning past
 // it with live subscriptions, critical when the provider refuses the
 // credentials.
 type PSPStaleSeverity string

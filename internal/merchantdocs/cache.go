@@ -239,6 +239,30 @@ func (c *Cache) Serves(id billing.MerchantID) bool {
 	return e.loaded
 }
 
+// Settled waits until the load of the merchant running now, if any, has
+// stored what it read: a hook's follow-up that must see the set it was
+// given served waits on it.
+func (c *Cache) Settled(ctx context.Context, id billing.MerchantID) error {
+	c.mu.Lock()
+	e, ok := c.entries[id]
+	c.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	e.mu.RLock()
+	l := e.loading
+	e.mu.RUnlock()
+	if l == nil {
+		return nil
+	}
+	select {
+	case <-l.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Forget drops the merchant: it was deleted.
 func (c *Cache) Forget(id billing.MerchantID) {
 	c.mu.Lock()

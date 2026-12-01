@@ -4,19 +4,6 @@ sql:
     queries: "internal/db/queries"
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
-      - "internal/migrate/postgres/0002_access_report.up.sql"
-      - "internal/migrate/postgres/0003_grant_start_unknown.up.sql"
-      - "internal/migrate/postgres/0004_import_evidence.up.sql"
-      - "internal/migrate/postgres/0005_member_facts.up.sql"
-      - "internal/migrate/postgres/0006_ccbill_history.up.sql"
-      - "internal/migrate/postgres/0007_reported_attempts.up.sql"
-      - "internal/migrate/postgres/0008_unknown_is_null.up.sql"
-      - "internal/migrate/postgres/0009_reported_cycle_terms.up.sql"
-      - "internal/migrate/postgres/0010_overview_range_tiles.up.sql"
-      - "internal/migrate/postgres/0012_customer_signed_in.up.sql"
-      - "internal/migrate/postgres/0013_restate_passed_end.up.sql"
-      - "internal/migrate/postgres/0014_renewal_declined_risk.up.sql"
-      - "internal/migrate/postgres/0015_import_invents_nothing.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

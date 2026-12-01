@@ -33,5 +33,5 @@ func OverwriteHeld(ctx context.Context, database *db.DB, cfg *billing.Config, me
 // while another pull holds it. The pull runs under its Context, which ends if
 // the lease is lost; leases is the pool that renews it.
 func LockMerchantPull(ctx context.Context, leases *db.DB, merchantID uuid.UUID) (*db.RunLease, error) {
-	return leases.TryMerchantLease(ctx, merchantID, db.LeasePull, db.RunLeaseTTL)
+	return leases.TryPullLease(ctx, merchantID, db.RunLeaseTTL)
 }

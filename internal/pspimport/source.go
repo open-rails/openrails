@@ -68,7 +68,7 @@ type subscriptionData struct {
 	NextBillingAt  *time.Time `json:"next_billing_at,omitempty"`
 	// Ended is a subscription the provider no longer bills. EndedAt is when
 	// its paid service ended; CanceledAt when someone canceled it, as the
-	// provider states it; EndKind why it ended (a billing.EndReason), ""
+	// provider states it; EndKind why it ended (user_canceled, chargeback or payment_failed), ""
 	// when the provider states no reason.
 	Ended      bool       `json:"ended,omitempty"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
@@ -113,8 +113,6 @@ type transactionData struct {
 	// Recurring is a charge a provider's schedule made (NMI's source
 	// recurring).
 	Recurring bool `json:"recurring,omitempty"`
-	// StripeInvoice is the complete invoice a Stripe charge paid.
-	StripeInvoice *billing.DeclaredStripeInvoice `json:"stripe_invoice,omitempty"`
 	// Remote is the transaction as a pull reads it.
 	Remote *reconcile.RemoteTransaction `json:"remote,omitempty"`
 }

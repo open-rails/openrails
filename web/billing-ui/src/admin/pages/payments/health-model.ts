@@ -67,45 +67,11 @@ const compared = (
   compare: "previous_period",
 })
 
-const CYCLE_MEASURES = [
-  "first_try_rebill_approval_rate",
-  "dunning_recovery_rate",
-  "rebill_rate",
-]
-const cycleTiles = (scope: Scope) => compared(CYCLE_MEASURES, scope)
-
+// TILES are the page's own figures. The overview's Payment health section
+// carries the headline ones (authorization, first-try and eventual renewal
+// payment, failed first payments, checkouts, card testing, dunning recovery)
+// and opens this page; none shows on both.
 export const TILES: Tile[] = [
-  {
-    id: "new-card-authorization",
-    title: "New-card authorization rate",
-    measure: "authorization_rate",
-    better: "higher",
-    query: (scope) => compared(["authorization_rate"], scope, NEW_CARD),
-    list: "attempts",
-    listFilters: { ...NEW_CARD, outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "purchase-failure",
-    title: "Failed new-card purchases",
-    measure: "purchases",
-    better: "lower",
-    query: (scope) =>
-      compared(["purchases"], scope, {
-        card_entry: ["new"],
-        outcome: ["failed"],
-      }),
-    list: "attempts",
-    listFilters: { card_entry: ["new"], outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "first-try-rebill",
-    title: "First-try rebill approval",
-    measure: "first_try_rebill_approval_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED },
-  },
   {
     id: "missed",
     title: "Missed rebills",
@@ -115,24 +81,6 @@ export const TILES: Tile[] = [
       compared(["rebills"], scope, { first_outcome: ["missed"] }),
     list: "cycles",
     listFilters: { first_outcome: ["missed"] },
-  },
-  {
-    id: "recovery",
-    title: "Dunning recovery rate",
-    measure: "dunning_recovery_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
-  },
-  {
-    id: "collection",
-    title: "Rebill rate",
-    measure: "rebill_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { outcome: ["collected", "lost"] },
   },
 ]
 
@@ -467,14 +415,27 @@ export function listURL(
   pspId?: string
 ): string {
   const p = new URLSearchParams()
-  for (const [key, values] of Object.entries(filters))
+  for (const [key, values] of Object.entries(
+    list === "cycles" ? renewalAttempts(filters) : filters
+  ))
     if (values.length) p.set(key, values.join(","))
   if (scope.owner && !p.has("owner")) p.set("owner", scope.owner)
   const psp = pspId ?? scope.psp?.id
   if (psp) p.set("psp_id", psp)
   if (range) {
-    p.set(list === "attempts" ? "since" : "due_since", range.from)
-    p.set(list === "attempts" ? "until" : "due_until", range.to)
+    p.set("since", range.from)
+    p.set("until", range.to)
   }
-  return `/payments/${list}?${p.toString()}`
+  return `/payments?${p.toString()}`
+}
+
+// renewalAttempts are the Payments list's filters for a renewal figure: its
+// renewals' charges, failed at the first try, or the retries that collected
+// them. A renewal nothing attempted has no charge to list.
+function renewalAttempts(filters: Filters): Filters {
+  const failedFirst = filters.first_outcome?.some((o) => o !== "missed")
+  if (failedFirst && filters.outcome?.includes("collected"))
+    return { kind: ["dunning_retry", "customer_retry"], outcome: ["approved"] }
+  if (failedFirst) return { kind: ["rebill"], outcome: FAILED_OUTCOMES }
+  return { kind: ["rebill"] }
 }

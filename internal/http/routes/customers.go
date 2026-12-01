@@ -25,4 +25,10 @@ var customersRoutes = []Route{
 			"recent sign-in is asked for.",
 		Request: billing.UpdateCustomerParams{}, Responses: []Reply{{200, billing.CustomerSettingsResult{}}},
 		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "invalid_param", billing.CodeLimitNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
+	{Method: GET, Path: "/v1/admin/shared-cards", Group: Admin, Auth: AuthMerchant, Name: "ListSharedCards", Level: LevelRead,
+		Doc: "ListSharedCards lists the cards two or more customers hold, each with a live subscription, newest shared " +
+			"subscription first: one card by its fingerprint, else by its brand, last four and expiry. It is a view of " +
+			"accounts that may be one person's, not a finding: nothing is raised.",
+		Query: billing.SharedCardListParams{}, Responses: []Reply{{200, billing.ListPage[billing.SharedCard]{}}},
+		Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListSharedCards)},
 }

@@ -86,7 +86,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		product := products.Items[0]
-		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", UnitAmount: 99_000_000, Currency: "USD"})
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 99_000_000}})
 		require.NoError(t, err)
 		_, err = a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
@@ -100,7 +100,6 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		psp := m.PSPs["stripe"]
 		psp.Archived = true
 		m.PSPs["stripe"] = psp
-		m.CardVault = ""
 		setCfgMerchant(&a.cfg, "alpha", m)
 		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)

@@ -1,18 +1,19 @@
--- Rating at intake: the rate cards an event type is priced by, and the
+-- Rating at intake: the metered prices an event type uses, and the
 -- period anchor.
 
--- Every meter of an event type that has a rate card, with the card.
+-- Every meter of an event type that has a metered price, with its terms.
 -- name: ListUsageRatingCards :many
 SELECT cm.key AS meter_key,
        COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
        cm.group_by,
-       rc.filter,
-       rc.allowance,
-       rc.price
+       price.public_id AS price_id,
+       price.currency,
+       price.metered_terms
 FROM billing.catalog_meters cm
-JOIN billing.catalog_rate_cards rc
-  ON rc.merchant_id = cm.merchant_id AND rc.meter_key = cm.key
+JOIN billing.prices price
+  ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
+ AND price.kind = 'metered' AND NOT price.archived
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = sqlc.arg(event_type)::text
 ORDER BY cm.key;

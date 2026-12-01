@@ -174,7 +174,7 @@ func selection(mid uuid.UUID, f billing.PendingActionFilter, c controls.Controls
 		if c.DestructiveArmed {
 			return params, false, nil
 		}
-		params.IntentTypes = intents.DestructiveIntentTypes()
+		params.IntentTypes = intents.ArmedIntentTypes()
 	default:
 		return params, false, apperr.Invalidf("unknown blocker %q", f.Blocker).WithParam("blocker")
 	}

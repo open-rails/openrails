@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -20,7 +21,7 @@ var ErrProductInUse = apperr.New(http.StatusConflict, billing.CodeProductInUse, 
 
 // DeleteProduct deletes a product nothing ever referred to, with its prices.
 // A product a purchase, subscription, grant, access, purchase, migration,
-// provider write, PSP link or rate card refers to is refused (ErrProductInUse):
+// provider write or PSP link refers to is refused (ErrProductInUse):
 // archive it instead.
 // A stale params.ExpectedRevision is refused with revision_mismatch.
 func (s *Service) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) error {
@@ -96,31 +97,24 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 			return err
 		}
 	}
-	if err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID}); err != nil {
+	prices, err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID})
+	if err != nil {
+		return err
+	}
+	if err := deletedPrices(ctx, q, mid.UUID(), prices); err != nil {
 		return err
 	}
 	if _, err := q.DeleteProduct(ctx, gen.DeleteProductParams{MerchantID: mid.UUID(), ID: productID}); err != nil {
 		return err
 	}
-	return nil
+	return catalogrev.Authored(ctx, q, mid.UUID())
 }
 
-// deletePriceKey deletes every version of a price key nothing ever referred
-// to and reports true, or reports false when a record refers to one of them.
-// Within a catalog mutation.
-func (s *Service) deletePriceKey(ctx context.Context, productID uuid.UUID, key string) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
+// deletedPrices advances the keys of the price versions a delete wrote.
+func deletedPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.DeleteProductPricesRow) error {
+	keys := make([]catalogrev.PriceKey, len(rows))
+	for i, row := range rows {
+		keys[i] = catalogrev.PriceKey{ProductID: row.ProductID, Key: row.Key}
 	}
-	q := s.catalogDatabase().Gen(ctx)
-	ids, err := q.ListPriceKeyIDs(ctx, gen.ListPriceKeyIDsParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
-	if err != nil || len(ids) == 0 {
-		return false, err
-	}
-	referenced, err := q.PricesHoldReferences(ctx, gen.PricesHoldReferencesParams{MerchantID: mid.UUID(), PriceIds: ids})
-	if err != nil || referenced {
-		return false, err
-	}
-	return true, q.DeletePriceKey(ctx, gen.DeletePriceKeyParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
+	return catalogrev.StepPriceKeys(ctx, q, merchantID, keys)
 }
