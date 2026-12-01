@@ -1893,6 +1893,11 @@
       "name": "Parked subscriptions list newest first by PSP, reason and release, paged, for merchant configuration readers only"
     },
     {
+      "id": "OR-J15-S120",
+      "journey": "J15",
+      "name": "An unmapped plan's parked subscriptions list by its PSP and plan (price_ref), the list behind its issue; a plan without its PSP is refused"
+    },
+    {
       "id": "OR-J15-S17",
       "journey": "J15",
       "name": "With no import yet, an unlinked Stripe subscription parks with its high finding, and linking its customer lands it at once and resolves the finding"

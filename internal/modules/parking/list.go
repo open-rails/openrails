@@ -40,6 +40,12 @@ func List(ctx context.Context, d *db.DB, psps *merchants.Service, p billing.Park
 		}
 		params.PspID = &scope.ID
 	}
+	if ref := strings.TrimSpace(p.PriceRef); ref != "" {
+		if params.PspID == nil {
+			return out, apperr.Invalidf("price_ref names a PSP's plan: name the psp too").WithParam("price_ref")
+		}
+		params.PriceRef = &ref
+	}
 	switch p.Reason {
 	case "":
 	case billing.ParkPriceUnmapped, billing.ParkCustomerUnlinked, billing.ParkProductHeld:

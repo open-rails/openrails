@@ -1092,6 +1092,9 @@
     "OR-J15-S16": [
       "TestProviderTrailing/OR-J15-S16/list-parked-subscriptions"
     ],
+    "OR-J15-S120": [
+      "TestProviderTrailing/OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan"
+    ],
     "OR-J15-S17": [
       "TestProviderTrailing/OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding"
     ],

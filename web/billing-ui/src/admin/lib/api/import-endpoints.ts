@@ -35,9 +35,12 @@ export interface ProviderCatalogFilters {
   import?: string
 }
 
+// price_ref, with psp, is one provider plan: an unmapped plan's issue lists
+// the subscriptions it parks.
 export interface ParkedFilters {
   psp?: string
   reason?: ParkedSubscription["reason"]
+  price_ref?: string
   released?: boolean
 }
 
