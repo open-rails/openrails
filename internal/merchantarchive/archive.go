@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -246,26 +247,17 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if usage.takes(p) {
 				return usage.add(ctx, p, values)
 			}
-			args := make([]any, len(values), len(values)+1)
+			names, derived, err := derive(p, values, productKeys)
+			if err != nil {
+				return err
+			}
+			args := make([]any, len(values), len(values)+len(derived))
 			for i, v := range values {
 				if v != nil {
 					args[i] = *v
 				}
 			}
-			query := insertQuery(p)
-			switch p.Name {
-			case "products":
-				productKeys[deref(p.Value(values, "id"))] = deref(p.Value(values, "key"))
-			case "prices":
-				// A price's public id is derived from its keys and revision.
-				productKey, ok := productKeys[deref(p.Value(values, "product_id"))]
-				revision, err := strconv.ParseInt(deref(p.Value(values, "revision")), 10, 64)
-				if !ok || err != nil {
-					return &Error{Code: "integrity", Table: p.Name, Count: 1, Err: errors.New("restored price has no restored product or revision")}
-				}
-				query, args = insertQuery(p, "public_id"), append(args, catalogrev.PriceID(productKey, deref(p.Value(values, "key")), revision))
-			}
-			_, err := tx.Exec(ctx, query, args...)
+			_, err = tx.Exec(ctx, insertQuery(p, names...), append(args, derived...)...)
 			return err
 		})
 		if err != nil {
@@ -411,6 +403,30 @@ func insertQuery(p contract.Profile, derived ...string) string {
 		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
+}
+
+// derive is the omitted columns a restored row needs, as their writers set
+// them; productKeys collects the restored products' keys, read before prices.
+func derive(p contract.Profile, values []*string, productKeys map[string]string) ([]string, []any, error) {
+	switch p.Name {
+	case "products":
+		productKeys[deref(p.Value(values, "id"))] = deref(p.Value(values, "key"))
+	case "prices":
+		productKey, ok := productKeys[deref(p.Value(values, "product_id"))]
+		revision, err := strconv.ParseInt(deref(p.Value(values, "revision")), 10, 64)
+		if !ok || err != nil {
+			return nil, nil, &Error{Code: "integrity", Table: p.Name, Count: 1, Err: errors.New("restored price has no restored product or revision")}
+		}
+		return []string{"public_id"}, []any{catalogrev.PriceID(productKey, deref(p.Value(values, "key")), revision)}, nil
+	case "subscriptions":
+		// An unverified row awaits its provider until the destination reads it.
+		var reason any
+		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
+			reason = string(billing.UnverifiedAwaitingProvider)
+		}
+		return []string{"unverified_reason"}, []any{reason}, nil
+	}
+	return nil, nil, nil
 }
 
 func deref(s *string) string {
