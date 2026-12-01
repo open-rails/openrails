@@ -65,7 +65,7 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// Usage allowance and window for one product, measured by a meter or rated currency. Retention: state.
+// Usage allowance and window for one product, measured by a meter or rated currency.
 type BillingCatalogProductLimit struct {
 	MerchantID    uuid.UUID
 	Key           string
@@ -2268,7 +2268,7 @@ type BillingUsageCardPrint struct {
 	CreatedAt  time.Time
 }
 
-// Accepted lease usage awaiting ClickHouse. Retention: state, deleted on acknowledgment. The lease may be pruned before delivery.
+// Accepted lease usage awaiting ClickHouse. The row is deleted on acknowledgment. The lease may be pruned before delivery.
 type BillingUsageDelivery struct {
 	MerchantID  uuid.UUID
 	ID          uuid.UUID
