@@ -19,15 +19,22 @@ WITH pending AS (
        AND r.pending_end IS NOT NULL
        AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
     RETURNING r.pending_end AS e
+), book AS (
+    SELECT NULLIF(NULLIF(p.e->>'cancel_type', ''), 'unknown') AS cancel_type, NULLIF(p.e->>'cancel_feedback', '') AS cancel_feedback,
+        (p.e->>'canceled_at')::timestamptz AS canceled_at,
+        s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown') AS unstated
+    FROM pending p
+    JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = $2::uuid
 )
 UPDATE billing.subscriptions s
-SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
-    cancel_feedback = COALESCE(NULLIF(p.e->>'cancel_feedback', ''), s.cancel_feedback),
-    canceled_at = CASE WHEN (p.e->>'canceled_at')::timestamptz <= COALESCE(s.ended_at, (p.e->>'canceled_at')::timestamptz)
-        THEN (p.e->>'canceled_at')::timestamptz ELSE s.canceled_at END,
+SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_type) ELSE s.cancel_type END,
+    cancel_feedback = CASE WHEN b.unstated THEN COALESCE(b.cancel_feedback, s.cancel_feedback) ELSE COALESCE(s.cancel_feedback, b.cancel_feedback) END,
+    canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
+        THEN b.canceled_at ELSE s.canceled_at END,
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
-FROM pending p
+FROM book b
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
+  AND s.cancel_type IS DISTINCT FROM 'chargeback'
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
@@ -37,7 +44,12 @@ type ApplyPendingImportEndParams struct {
 }
 
 // A read ended a subscription a book had ended while its provider held it
-// live: the book's reason, feedback and decision date apply now.
+// live, and no other cancel has decided it since (subscriptionlog drops the
+// pending end then). Where the end states no reason (provider, unknown) the
+// book's reason, feedback and decision date apply; where it states one, it
+// keeps it and the book fills only the feedback and date it lacks. A
+// chargeback keeps all its own. Either way the ended row's pending end is
+// spent.
 func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImportEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, applyPendingImportEnd, arg.MerchantID, arg.ID)
 	if err != nil {
@@ -205,27 +217,27 @@ func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImporte
 	return err
 }
 
-const endUnverifiedSubscriptions = `-- name: EndUnverifiedSubscriptions :many
+const endUnreadSubscriptions = `-- name: EndUnreadSubscriptions :many
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
     cancel_feedback = e.cancel_feedback, unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = $1::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset($3::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 WHERE s.merchant_id = $2::uuid AND s.id = e.id AND s.status = 'unverified'
-  AND s.deleted_at IS NULL
+  AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
-type EndUnverifiedSubscriptionsParams struct {
+type EndUnreadSubscriptionsParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	Rows       []byte
 }
 
-// An end a book records on unverified subscriptions, read or not:
-// they end as their source ended them.
-func (q *Queries) EndUnverifiedSubscriptions(ctx context.Context, arg EndUnverifiedSubscriptionsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, endUnverifiedSubscriptions, arg.Now, arg.MerchantID, arg.Rows)
+// An end a book records on subscriptions no read of their provider has
+// settled: they end as their source ended them.
+func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubscriptionsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, endUnreadSubscriptions, arg.Now, arg.MerchantID, arg.Rows)
 	if err != nil {
 		return nil, err
 	}
@@ -296,6 +308,8 @@ WITH book AS (
 ), ended AS (
     SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
         CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
+                AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
+                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
             THEN e.ended_at ELSE s.ended_at END AS ended_at
     FROM billing.subscriptions s JOIN book e ON e.id = s.id
     WHERE s.merchant_id = $1::uuid AND s.status = 'canceled' AND s.deleted_at IS NULL
@@ -325,8 +339,8 @@ type FillImportedCancelsParams struct {
 
 // What a book owns of ended subscriptions: why they ended, the customer's
 // feedback and when the cancel was decided, as the book records them; and,
-// on a row no read of its provider has settled, when it ended. A decision
-// never lands after the end.
+// on a row no read of its provider has settled or dated paid through (an
+// access change), when it ended. A decision never lands after the end.
 func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCancelsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, fillImportedCancels, arg.MerchantID, arg.Rows)
 	if err != nil {

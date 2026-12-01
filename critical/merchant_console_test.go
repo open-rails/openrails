@@ -578,7 +578,7 @@ products:
 		require.Len(t, records, 2, "the second and the third each duplicate the first")
 		armDestructive(t, w.a, true)
 		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
-		dismissed := "duplicate:" + thirdSub.UUID().String() + ":" + w.keptSub.UUID().String()
+		dismissed := duplicatePair(thirdSub, w.keptSub)
 
 		// Approving cancels and refunds: it also needs customer support's manage.
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},

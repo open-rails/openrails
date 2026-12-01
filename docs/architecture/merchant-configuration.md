@@ -160,8 +160,8 @@ Checks:
   but no document declares.
 - `routeSignedWebhook` dispatches nothing unless exactly one candidate verifies; a
   refusal only counts in webhook health (`WebhookHealth.Rejected`).
-- OR-J06-S02 and OR-J06-S08: wrong-environment, unarmed or stale-posture credentials
-  make no write.
+- OR-J06-S02 and OR-J06-S08: wrong-environment or unarmed credentials make no
+  write.
 
 ### 3. Exact money
 Money settings are `int64` micros, decimal strings on the wire

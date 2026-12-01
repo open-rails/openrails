@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -91,6 +92,10 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	if subject == "" {
 		subject = scopeSubject(cause, o.PspID)
 	}
+	if err := q.LockObservationFindings(ctx, gen.LockObservationFindingsParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
+		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
+		return gen.BillingReconciliationFinding{}, fmt.Errorf("lock %s findings: %w", o.FindingType, err)
+	}
 	// A record a person dismissed stays closed: seen again, it raises nothing.
 	if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
 		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
@@ -126,7 +131,7 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	if err != nil {
 		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
 	}
-	// The upsert above holds the finding's row lock, so a recount is exact.
+	// Every writer locks findings before records, so this recount is exact.
 	if err := q.RecountFindingSubjects(ctx, gen.RecountFindingSubjectsParams{MerchantID: row.MerchantID, FindingIds: []uuid.UUID{row.ID}}); err != nil {
 		return row, fmt.Errorf("count %s subjects: %w", o.FindingType, err)
 	}
@@ -259,23 +264,21 @@ func scopeSubject(cause string, psp *uuid.UUID) string {
 
 // Clear clears an affected record of a type wherever an open finding holds
 // it; a finding whose last record cleared closes (auto_vanished).
-func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (n int64, err error) {
-	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
-		rows, err := q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
-		if err != nil {
-			return err
-		}
-		n = int64(len(rows))
-		return SubjectsCleared(ctx, q, merchantID, rows)
+func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (int64, error) {
+	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
 	})
-	return n, err
 }
 
 // ClearByPerson is Clear for a record a person resolved: a finding whose last
 // record it was closes as theirs (admin_fixed, with their notes).
 func ClearByPerson(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject, actor, notes string) (n int64, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
-		rows, err := q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+		rows, err := q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+		if err != nil {
+			return err
+		}
+		rows, err = clearSubjects(ctx, q, merchantID, rows)
 		if err != nil {
 			return err
 		}
@@ -301,6 +304,9 @@ func ClearByPerson(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 // it was closes as theirs. It answers whether the record was open.
 func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUID, subject, actor, notes string) (dismissed bool, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: []uuid.UUID{findingID}}); err != nil {
+			return fmt.Errorf("lock dismissed finding: %w", err)
+		}
 		rows, err := q.DismissFindingSubject(ctx, gen.DismissFindingSubjectParams{MerchantID: merchantID, FindingID: findingID, SubjectKey: subject, DismissedBy: actor})
 		if err != nil {
 			return err
@@ -323,15 +329,19 @@ func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUI
 // ClearMany is Clear for many records of one type.
 func ClearMany(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, subjects []string) (int64, error) {
 	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
-		return q.ClearFindingSubjects(ctx, gen.ClearFindingSubjectsParams{MerchantID: merchantID, FindingType: findingType, SubjectKeys: subjects})
+		return q.ListFindingSubjectsToClear(ctx, gen.ListFindingSubjectsToClearParams{MerchantID: merchantID, FindingType: findingType, SubjectKeys: subjects})
 	})
 }
 
-// ClearWith runs clear, a statement clearing records (RETURNING them), and
-// settles what it cleared in the same transaction.
-func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, clear func(q *gen.Queries) ([]gen.BillingFindingSubject, error)) (n int64, err error) {
+// ClearWith selects records, locks their findings in id order, then clears
+// and settles the records still open, all in the same transaction.
+func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, selectRecords func(q *gen.Queries) ([]gen.BillingFindingSubject, error)) (n int64, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
-		rows, err := clear(q)
+		rows, err := selectRecords(q)
+		if err != nil {
+			return err
+		}
+		rows, err = clearSubjects(ctx, q, merchantID, rows)
 		if err != nil {
 			return err
 		}
@@ -339,6 +349,26 @@ func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, clear 
 		return SubjectsCleared(ctx, q, merchantID, rows)
 	})
 	return n, err
+}
+
+func clearSubjects(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) ([]gen.BillingFindingSubject, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(rows))
+	keys := make([]string, len(rows))
+	seen := make([]time.Time, len(rows))
+	for i, row := range rows {
+		ids[i], keys[i], seen[i] = row.FindingID, row.SubjectKey, row.LastSeenAt
+	}
+	if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: sortedUnique(ids)}); err != nil {
+		return nil, fmt.Errorf("lock cleared findings: %w", err)
+	}
+	cleared, err := q.ClearSelectedFindingSubjects(ctx, gen.ClearSelectedFindingSubjectsParams{MerchantID: merchantID, FindingIds: ids, SubjectKeys: keys, LastSeenAts: seen})
+	if err != nil {
+		return nil, fmt.Errorf("clear selected finding subjects: %w", err)
+	}
+	return cleared, nil
 }
 
 // CloseWith runs close, a statement closing findings (RETURNING their ids),

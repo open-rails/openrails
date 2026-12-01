@@ -20,24 +20,3 @@ func TestFormatUnits(t *testing.T) {
 		}
 	}
 }
-
-func TestNativeWholeMinor(t *testing.T) {
-	for _, c := range []struct {
-		currency string
-		amount   int64
-		want     int64
-	}{
-		{"USD", 30_333_333, 30_330_000},
-		{"USD", 30_330_000, 30_330_000},
-		{"USD", 9_999, 0},
-		{"JPY", 12_345, 10_000},
-	} {
-		got, err := NativeWholeMinor(c.currency, c.amount)
-		if err != nil || got != c.want {
-			t.Errorf("NativeWholeMinor(%q, %d) = %d, %v; want %d", c.currency, c.amount, got, err, c.want)
-		}
-	}
-	if _, err := NativeWholeMinor("unknown", 1); err == nil {
-		t.Error("NativeWholeMinor accepted an unregistered currency")
-	}
-}

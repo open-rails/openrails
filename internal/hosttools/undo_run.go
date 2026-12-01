@@ -198,13 +198,13 @@ func printUndoResult(w io.Writer, res reconcile.UndoResult) {
 		fmt.Fprintf(w, "  unfired provider writes superseded: %d\n", res.IntentsSuperseded)
 	}
 	if res.EnforcementDisarmed {
-		fmt.Fprintln(w, "  destructive actions disarmed: the next pull for this merchant runs ADVISORY until an operator re-arms it (`openrails merchant destructive arm`)")
+		fmt.Fprintln(w, "  destructive actions disarmed: the next pull for this merchant runs ADVISORY until an operator re-arms it (`openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`)")
 	}
 	if res.Plan.Kind == reconcile.DestructiveRunKindApproval {
 		if res.Recomputed {
 			fmt.Fprintln(w, "  converged over the restored rows")
 		} else {
-			fmt.Fprintln(w, "  WARNING: Converge did not run over the restored rows; run `openrails converge`")
+			fmt.Fprintln(w, "  WARNING: Converge did not run over the restored rows; run `openrails provider-refresh --merchant <name>`")
 		}
 	}
 	for _, d := range res.IntentsIrreversible {

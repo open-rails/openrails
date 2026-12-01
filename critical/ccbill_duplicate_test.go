@@ -61,7 +61,8 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		records, err := a.alpha.ListFindingSubjects(t.Context(), found.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 1)
-		require.Equal(t, "duplicate:"+dup.ID.UUID().String()+":"+kept.ID.UUID().String(), records.Items[0].SubjectKey, "the sale's subscription is the later one")
+		require.Equal(t, duplicatePair(dup.ID, kept.ID), records.Items[0].SubjectKey)
+		require.Equal(t, dup.ID.String(), records.Items[0].Evidence["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"], "the sale's subscription is the later one")
 
 		armDestructive(t, a, true)
 		res, err := a.alphaRemote.ResolveFinding(t.Context(), found.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records.Items[0].SubjectKey, Notes: "bought twice"})

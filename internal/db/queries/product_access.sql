@@ -8,13 +8,13 @@
 -- one. Grace has no key: each is a new grant.
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, quantity, actor, grant_reason, note, deleted_at
+    starts_at, ends_at, granted_ends_at, quantity, actor, grant_reason, note, deleted_at, provisional
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
     sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
     sqlc.narg(quantity)::int, sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(note)::text,
-    sqlc.narg(deleted_at)::timestamptz
+    sqlc.narg(deleted_at)::timestamptz, sqlc.arg(provisional)::boolean
 )
 ON CONFLICT DO NOTHING
 RETURNING *;
@@ -88,6 +88,35 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(as_of)::timestamptz)
 RETURNING pa.id;
+
+-- name: ListBookAccessHolders :many
+-- Which of the subscriptions hold live access a book supplied that no read
+-- has settled.
+SELECT DISTINCT pa.source_id::uuid AS subscription_id FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_type = 'grace'
+  AND pa.source_id = ANY(sqlc.arg(sources)::text[]) AND pa.provisional
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL;
+
+-- name: ListBookAccess :many
+-- A subscription's live windows a book supplied that no read has settled,
+-- locked.
+SELECT * FROM billing.product_access
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source_type = 'grace'
+  AND source_id = sqlc.arg(source_id)::text AND provisional
+  AND revoked_at IS NULL AND deleted_at IS NULL
+ORDER BY id
+FOR UPDATE;
+
+-- name: SettleBookAccess :execrows
+-- A read settled a window a book supplied: it ends at ends_at, or was
+-- removed at deleted_at before it started.
+UPDATE billing.product_access SET
+    ends_at = sqlc.narg(ends_at)::timestamptz,
+    deleted_at = sqlc.narg(deleted_at)::timestamptz,
+    provisional = false,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND provisional
+  AND revoked_at IS NULL AND deleted_at IS NULL;
 
 -- name: GetProductAccessByID :one
 SELECT * FROM billing.product_access

@@ -376,17 +376,6 @@ func (b *changeBuilder) revokeAccess(f *Finding, s *LocalSubscription) *Change {
 	return c
 }
 
-// refundAfterCancel proposes the full refund of a charge that landed after
-// its subscription was canceled.
-func (b *changeBuilder) refundAfterCancel(f *Finding, s *LocalSubscription, p *BackfillPaymentAction) *Change {
-	c := b.change(f, billing.ChangeRefundChargeAfterCancel, transactionSubject(p.TransactionID), s.CustomerID)
-	b.subscriptionFrom(c, s)
-	c.Effects.MovesMoney = true
-	c.To["refund"] = map[string]any{"transaction_id": p.TransactionID, "amount": microsString(p.AmountCents, p.AmountMicros), "currency": p.Currency}
-	c.Apply.RefundCharge = &RefundChargeAction{SubscriptionID: s.ID, Rail: p.Rail, TransactionID: p.TransactionID}
-	return c
-}
-
 // cancelSchedule proposes the provider cancel of an ended subscription's
 // schedule.
 func (b *changeBuilder) cancelSchedule(f *Finding, s *LocalSubscription) *Change {

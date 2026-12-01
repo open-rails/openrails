@@ -15,12 +15,8 @@ import (
 // findingAlert is the alert of row's episode, naming the first of the records
 // its cause affects.
 func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest findingDigest) Alert {
-	severity := SeverityWarning
-	if row.Severity == findings.SeverityCritical || row.Severity == findings.SeverityHigh {
-		severity = SeverityCritical
-	}
 	return Alert{
-		Severity:      severity,
+		Severity:      Severity(row.Severity),
 		Title:         findingTitle(row, digest),
 		Summary:       findingSummary(row, digest),
 		DashboardLink: s.findingLink(row.ID),

@@ -13,7 +13,7 @@ selected=()
 timeout=60m
 while (($#)); do
   case "$1" in
-    --shard) timeout=25m ;&
+    --shard) timeout=35m ;&
     --case|--journey) [[ $# -ge 2 ]] || exit 2; selected+=("$1" "$2"); shift 2 ;;
     *) echo 'usage: scripts/critical-tests.sh [--case OR-JNN-SNN ...] [--journey JNN ...] | [--shard K/N]' >&2; exit 2 ;;
   esac

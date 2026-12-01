@@ -314,32 +314,6 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 	return result.RowsAffected(), nil
 }
 
-const fillPaymentCard = `-- name: FillPaymentCard :exec
-UPDATE billing.payments
-SET card_brand = $1::text,
-    card_last4 = $2::text
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND card_last4 IS NULL
-  AND deleted_at IS NULL
-`
-
-type FillPaymentCardParams struct {
-	CardBrand  *string
-	CardLast4  *string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) FillPaymentCard(ctx context.Context, arg FillPaymentCardParams) error {
-	_, err := q.db.Exec(ctx, fillPaymentCard,
-		arg.CardBrand,
-		arg.CardLast4,
-		arg.MerchantID,
-		arg.ID,
-	)
-	return err
-}
-
 const getLatestChargeBySubscriptionID = `-- name: GetLatestChargeBySubscriptionID :one
 SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.subscription_id = $1

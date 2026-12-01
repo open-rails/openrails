@@ -95,12 +95,9 @@ JOIN billing.ledger_accounts c ON c.merchant_id = t.merchant_id AND c.id = t.cre
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = sqlc.arg(customer_id)::uuid AND t.currency = sqlc.arg(currency)::text
   AND t.book = 'general' AND t.operation = 'purchased_credit_refund' AND t.source_id = sqlc.arg(reversal_id)::text;
 
--- name: ResolveVanishedBooksFindings :many
--- A posting finding's record the audit no longer reports clears; the finding
--- closes with its last.
-UPDATE billing.finding_subjects
-SET cleared_at = now(), updated_at = now()
+-- name: ListVanishedBooksFindings :many
+-- Select open posting records the audit no longer reports.
+SELECT * FROM billing.finding_subjects
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND cleared_at IS NULL
-  AND NOT (subject_key = ANY(sqlc.arg(reported)::text[]))
-RETURNING *;
+  AND NOT (subject_key = ANY(sqlc.arg(reported)::text[]));
