@@ -3681,6 +3681,9 @@
     "OR-J12-S81": [
       "TestPaymentMethodContracts/OR-J12-S81/a-parked-card-is-not-offered-as-a-default"
     ],
+    "OR-J12-S82": [
+      "TestMerchantCardRemoval/OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it"
+    ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
     ],

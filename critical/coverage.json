@@ -5718,6 +5718,11 @@
       "name": "A parked card keeps its agreements but is not offered as a default, and making it one is refused"
     },
     {
+      "id": "OR-J12-S82",
+      "journey": "J12",
+      "name": "A card removal NMI cannot confirm is a stuck finding whose record names the operator command that finishes it"
+    },
+    {
       "id": "OR-J07-S18",
       "journey": "J07",
       "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"

@@ -427,16 +427,18 @@ const (
 // queue; a card removal has no job and stays in it.
 func isPostureParkedReason(reason string) bool { return strings.Contains(reason, "write posture") }
 
-// heldCardDeletionTarget names the card and customer a card removal acts on,
-// from its payload: customer_id, or user_id on a native vault removal.
-func heldCardDeletionTarget(si *gen.BillingProviderIntent) (card, customer string) {
+// cardDeletionTarget names the card and customer a card removal acts on,
+// from its payload: customer_id, or user_id on a native vault removal; and
+// vault, the NMI vault of a native one.
+func cardDeletionTarget(si *gen.BillingProviderIntent) (card, customer, vault string) {
 	var target struct {
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
 		CustomerID      uuid.UUID `json:"customer_id"`
 		UserID          string    `json:"user_id"`
+		RailCustomerRef string    `json:"rail_customer_ref"`
 	}
 	if json.Unmarshal(si.Payload, &target) != nil {
-		return "", ""
+		return "", "", ""
 	}
 	if target.PaymentMethodID != uuid.Nil {
 		card = billing.PaymentMethodID(target.PaymentMethodID).String()
@@ -446,7 +448,7 @@ func heldCardDeletionTarget(si *gen.BillingProviderIntent) (card, customer strin
 	} else if id, err := billing.ParseCustomerID(target.UserID); err == nil {
 		customer = id.String()
 	}
-	return card, customer
+	return card, customer, target.RailCustomerRef
 }
 
 // stuckIntentFinding diagnoses one stuck rail intent. SubjectKey is the bare
@@ -489,17 +491,27 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		Evidence:   ev,
 		// surface-only: check and converge never touch the intent itself.
 	}
+	target := func() (card, customer, vault string) {
+		card, customer, vault = cardDeletionTarget(si)
+		if card != "" {
+			ev["payment_method_id"] = card
+		}
+		if customer != "" {
+			ev["customer_id"] = customer
+		}
+		return card, customer, vault
+	}
+	if intents.RemovalNeedsSupport(*si) {
+		card, customer, vault := target()
+		ref := billing.ProviderIntentID(si.ID)
+		f.RecommendedAction = fmt.Sprintf("NMI cannot confirm card removal %s (payment method %s, customer %s) under the key that saw the card, and no retry will. Once NMI shows, under the PSP's current key, that vault %s no longer holds the card, finish it: openrails intents resolve --merchant id:%s --intent %s --receipt %s --reason <evidence>", ref, card, customer, vault, si.MerchantID, ref, vault)
+		return f
+	}
 	if si.LastFailureReason != nil && isPostureParkedReason(*si.LastFailureReason) {
 		// A card removal runs only when a customer or staff asks for it: no
 		// job runs it when the posture lifts, so it stays with a person.
 		if intents.ManualPaymentMethodDelete(*si) {
-			card, customer := heldCardDeletionTarget(si)
-			if card != "" {
-				ev["payment_method_id"] = card
-			}
-			if customer != "" {
-				ev["customer_id"] = customer
-			}
+			card, customer, _ := target()
 			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
 			f.Severity = "low" // stays in review, sends no email per held card
 			return f
