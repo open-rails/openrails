@@ -97,8 +97,8 @@ type ListCustomerPolicyInputsRow struct {
 	FirstPaidAt   *time.Time
 }
 
-// What binds each named customer's billing policy in its currency: the batch
-// form of GetCustomerPolicyInputs.
+// What binds each named customer's billing policy in its currency, settings
+// or not.
 func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomerPolicyInputsParams) ([]ListCustomerPolicyInputsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerPolicyInputs, arg.CustomerIds, arg.Currencies, arg.MerchantID)
 	if err != nil {
