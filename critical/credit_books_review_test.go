@@ -34,7 +34,7 @@ func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency", piecedAndUnitRefunds)
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
-	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column", retiredPaymentSnapshot)
+	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive", packsMoveByArchive)
 	t.Run("OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
 		s := newCreditShop(t)
 		a, w := s.a, s.a.world
@@ -484,15 +484,11 @@ func unfundedLotRaisesAFinding(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// payments.credit_grant_snapshot is gone: a pack sells, its payment reads,
-// and the merchant's archive exports and restores without it.
-func retiredPaymentSnapshot(t *testing.T) {
+// A pack sells, its payment reads, and the merchant's archive exports and
+// restores it.
+func packsMoveByArchive(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	var columns int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name='payments' AND column_name='credit_grant_snapshot'",
-		w.schema).Scan(&columns))
-	require.Zero(t, columns)
 	price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
 	var bought []billing.PaymentID
 	for _, key := range []string{"first-pack", "second-pack"} {

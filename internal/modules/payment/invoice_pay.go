@@ -261,12 +261,10 @@ func (s *InvoiceAttemptService) CustomerInvoiceOptions(ctx context.Context, cust
 	if err != nil {
 		return nil, err
 	}
+	reuse := []string{string(charge.AgreementCardOnFile)}
 	for _, agreement := range agreements {
-		if agreement.Kind != string(charge.AgreementCardOnFile) || agreement.Status != mandates.StatusActive || agreement.InitialTransactionID == nil || *agreement.InitialTransactionID == "" {
-			continue
-		}
 		for i := range options {
-			if options[i].Rail == string(models.RailNMI) && options[i].PSPID == agreement.PspID {
+			if options[i].Rail == string(models.RailNMI) && mandates.Cites(agreement, options[i].PSPID, reuse) {
 				options[i].SavedPaymentMethodIDs = append(options[i].SavedPaymentMethodIDs, *agreement.PaymentMethodID)
 			}
 		}
@@ -633,17 +631,17 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 				agreement = charge.AgreementRecurring
 			}
 			if models.BasisTheoryCustody(row.Custodian) && collected == "" {
-				consent, err := q.GetCitableMandateForShare(ctx, gen.GetCitableMandateForShareParams{MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, PaymentMethodID: methodID, PspID: chosen.PSPID, Kinds: []string{string(charge.AgreementCardOnFile)}})
-				if errors.Is(err, pgx.ErrNoRows) {
-					return invoices.ErrOptionMissing
-				}
+				consent, err := mandates.CitableOf(ctx, q, mid.UUID(), invoice.CustomerID, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
 				if err != nil {
 					return err
 				}
+				if consent == nil {
+					return invoices.ErrOptionMissing
+				}
 				if invoice.HasRecurring() {
-					payload.ReuseConsent = mandates.Lineage(consent)
+					payload.ReuseConsent = consent
 				} else {
-					instrument.Mandate = mandates.Lineage(consent)
+					instrument.Mandate = consent
 				}
 			} else if !(invoice.HasRecurring() && row.Rail == string(models.RailStripe)) {
 				if instrument.Mandate, err = mandates.Citable(ctx, q, mid.UUID(), invoice.CustomerID, methodID, chosen.PSPID, row.Rail, agreement); err != nil {

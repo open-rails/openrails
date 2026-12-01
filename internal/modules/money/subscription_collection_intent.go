@@ -101,7 +101,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
 			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
 			if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
-				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String(),
+				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, PspID: &p.Instrument.PSPID, SubjectKey: in.ID.String(),
 				Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 			}); err != nil {
 				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)

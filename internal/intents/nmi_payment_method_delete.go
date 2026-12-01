@@ -646,16 +646,29 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMe
 		out.Terminal = true
 	default:
 		if row.IntentType == TypeNMIPaymentMethodDelete {
-			out.Processing = &paymentmethods.PaymentMethodDeleteProcessingError{Reference: row.ID}
-			if row.Status != StatusInFlight {
-				switch out.Reason {
-				case nmiDeleteOriginalVaultMissing, nmiDeleteCredentialUnproven, nmiDeleteCredentialRejected:
-					out.Processing.NeedsSupport = true
-				}
-			}
+			out.Processing = &paymentmethods.PaymentMethodDeleteProcessingError{Reference: row.ID, NeedsSupport: RemovalNeedsSupport(row)}
 		}
 	}
 	return out
+}
+
+// RemovalNeedsSupport reports whether an NMI card removal waits for an
+// operator: NMI cannot confirm it under the key that saw the card and no
+// retry will, so only a receipt naming the card's vault finishes it.
+func RemovalNeedsSupport(row gen.BillingProviderIntent) bool {
+	if row.IntentType != TypeNMIPaymentMethodDelete || row.LastFailureReason == nil {
+		return false
+	}
+	switch row.Status {
+	case StatusPending, StatusFailedRetryable, StatusUnknownNeedsVerify:
+	default:
+		return false
+	}
+	switch *row.LastFailureReason {
+	case nmiDeleteOriginalVaultMissing, nmiDeleteCredentialUnproven, nmiDeleteCredentialRejected:
+		return true
+	}
+	return false
 }
 
 func (t *PaymentMethodDeleteThrough) admitStaffDeletion(ctx context.Context, pm *models.PaymentMethod) (context.Context, error) {

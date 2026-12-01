@@ -345,8 +345,8 @@ export const paymentMethodSchema = z.object({
   billing_details: billingDetailsSchema.nullish(),
   /** Kept for one-click buys; a card stored only for a subscription is not. */
   reusable: z.boolean().nullish(),
-  /** Carries an agreement a new default can cite; absent from older servers. */
-  default_eligible: z.boolean().nullish(),
+  /** Making the card a default would be accepted. */
+  default_eligible: z.boolean(),
   health: z
     .object({
       /** `valid | expiring_soon | expired` */

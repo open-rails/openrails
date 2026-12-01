@@ -3260,7 +3260,7 @@
     {
       "id": "OR-J22-S59",
       "journey": "J22",
-      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
+      "name": "A credit pack sells, its payment reads, and the merchant archive exports and restores it"
     },
     {
       "id": "OR-J39-S01",
@@ -5711,6 +5711,16 @@
       "id": "OR-J12-S80",
       "journey": "J12",
       "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
+      "id": "OR-J12-S81",
+      "journey": "J12",
+      "name": "A parked card keeps its agreements but is not offered as a default, and making it one is refused"
+    },
+    {
+      "id": "OR-J12-S82",
+      "journey": "J12",
+      "name": "A card removal NMI cannot confirm is a stuck finding whose record names the operator command that finishes it"
     },
     {
       "id": "OR-J07-S18",

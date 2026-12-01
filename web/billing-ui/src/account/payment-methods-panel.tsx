@@ -43,8 +43,7 @@ export interface PaymentMethodsPanelProps {
   /**
    * Offers to make a card the default for this currency: it pays the
    * currency's usage invoices and every subscription in it without its own card.
-   * Not offered for a card whose `default_eligible` is false; a server that
-   * does not send it decides when asked.
+   * Offered only for a card whose `default_eligible` is true.
    */
   defaultCurrency?: string
   /** Billing country to preselect when adding a card. */
@@ -219,7 +218,7 @@ export function PaymentMethodsPanel({
               <div className="ml-auto flex items-center gap-1">
                 {currency &&
                 !defaults.includes(currency) &&
-                method.default_eligible !== false ? (
+                method.default_eligible ? (
                   <Button
                     variant="ghost"
                     size="sm"

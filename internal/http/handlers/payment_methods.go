@@ -657,6 +657,7 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 		return nil, err
 	}
 	now := time.Now().UTC()
+	custody := charge.CustodyOf(r.State.DB)
 	for _, pm := range methods {
 		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
@@ -664,19 +665,18 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 		}
 		view := PaymentMethodToAPI(pm, latest, defaults[pm.ID], now)
 		view.Mandates = []billing.Mandate{}
-		for _, m := range agreements[pm.ID] {
+		for _, row := range agreements[pm.ID] {
+			m := mandates.View(row)
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
 		}
-		if pm.Custodian == models.CustodianPSP {
-			view.DefaultEligible = pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
-		} else {
-			method, err := r.State.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pm.ID})
-			if err == nil {
-				psp, err := charge.RoutePSP(ctx, charge.CustodyOf(r.State.DB), method)
-				view.DefaultEligible = err == nil && mandates.DefaultCitable(string(pm.Rail), psp, agreements[pm.ID])
-			}
+		_, _, err := subscriptions.DefaultCandidate(ctx, custody, mid.UUID(), pm, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
+			return mandates.Cite(agreements[pm.ID], psp, kinds), nil
+		})
+		if err != nil && !errors.Is(err, subscriptions.ErrDefaultPaymentMethodInvalid) {
+			return nil, err
 		}
+		view.DefaultEligible = err == nil
 		out = append(out, view)
 	}
 	return out, nil

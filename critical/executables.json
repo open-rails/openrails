@@ -1571,7 +1571,7 @@
       "TestCreditLotCounters/OR-J22-S13/lapsed-lots-expire-only-what-they-hold"
     ],
     "OR-J22-S59": [
-      "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column"
+      "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive"
     ],
     "OR-J40-S04": [
       "TestCreditLotCounters/OR-J40-S04/unposted-deposit-is-not-spendable"
@@ -3677,6 +3677,12 @@
     ],
     "OR-J12-S80": [
       "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
+    ],
+    "OR-J12-S81": [
+      "TestPaymentMethodContracts/OR-J12-S81/a-parked-card-is-not-offered-as-a-default"
+    ],
+    "OR-J12-S82": [
+      "TestMerchantCardRemoval/OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it"
     ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"

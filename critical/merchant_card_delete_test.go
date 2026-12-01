@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
@@ -189,7 +191,13 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 
-		for _, preflightReply := range []string{"route not found", `{"error_code":"E_NOT_FOUND"}`, ""} {
+		for _, tc := range []struct{ preflightReply, deleteReply string }{
+			{preflightReply: "route not found"},
+			{preflightReply: `{"error_code":"E_NOT_FOUND"}`},
+			{},                               // the DELETE's answer is lost
+			{deleteReply: "route not found"}, // a bare 404, not NMI's own, answers the DELETE
+		} {
+			preflightReply := tc.preflightReply
 			failReadBeforeDelete := preflightReply != ""
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
 				PSPID:          psps.Items[0].ID,
@@ -210,6 +218,9 @@ func TestMerchantCardRemoval(t *testing.T) {
 					if !failReadBeforeDelete {
 						response := next()
 						_ = response.Body.Close()
+						if tc.deleteReply != "" {
+							return answer(r, http.StatusNotFound, tc.deleteReply), nil
+						}
 						return nil, io.ErrUnexpectedEOF
 					}
 				}
@@ -538,6 +549,48 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.EqualValues(t, 1, deletes.Load(), "neither verification nor resolution sends another delete")
 			journal.core.ClearIntercepts()
 		})
+	})
+	t.Run("OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		vaults := journal.core.Vaults()
+		require.Len(t, vaults, 1)
+		vault := vaults[0].ID
+		// The card is gone at NMI before any delete: no retry can confirm it.
+		journal.core.RemoveVault(vault)
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
+
+		// The removal's age is the database's: a day past it, it is stuck.
+		a.clock.Advance(time.Since(a.clock.Now()) + 25*time.Hour)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, "requires_review", string(page.Items[0].Status))
+		records, err := a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		i := slices.IndexFunc(records.Items, func(r billing.FindingSubject) bool { return r.SubjectKey == removal.Reference.UUID().String() })
+		require.GreaterOrEqual(t, i, 0, "the removal is a record of the stuck finding")
+		action, _ := records.Items[i].Evidence["recommended_action"].(string)
+		require.Contains(t, action, "openrails intents resolve --merchant id:"+a.alpha.MerchantID().String()+" --intent "+removal.Reference.String()+" --receipt "+vault,
+			"the record names the operator command that finishes the removal")
+		local, _ := records.Items[i].Evidence["local"].(map[string]any)
+		require.Equal(t, method.ID.String(), local["payment_method_id"], "and the card")
 	})
 	t.Run("OR-J12-S72/a-card-with-history-is-never-hard-deleted", func(t *testing.T) {
 		a, journal := newNMIWorld(t)

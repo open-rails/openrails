@@ -75,7 +75,7 @@ The browser never reads the catalog: your server reads the products it sells
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
   `reusable: true`, the customer's own opt-in.
-- Saved payment methods report `reusable` for one-click buys and `default_eligible` when an agreement permits making the card a default.
+- Saved payment methods report `reusable` for one-click buys and `default_eligible` when making the card a default would be accepted.
 - `fallbacks` keeps a PSP back until the PSPs it stands in for fail
   (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
   "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
