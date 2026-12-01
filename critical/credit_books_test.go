@@ -62,7 +62,7 @@ func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days i
 	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
-	created, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: price, Currency: "USD"})
+	created, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
 	require.NoError(t, err)
 	return created.ID
 }

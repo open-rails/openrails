@@ -131,7 +131,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 
 ## Catalog
 
-The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A document skips an object whose field an edit set differently; an edit may send `expected_revision` and is refused with `revision_mismatch` if the object moved on.
+The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A catalog document reports a conflict when its intended change has a stale object revision. Direct edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|

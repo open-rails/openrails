@@ -45,16 +45,14 @@ func storeCount(t *testing.T, w *world, query string) uint64 {
 }
 
 // pricedMeter is the compute meter priced by price.
-func pricedMeter(t *testing.T, client *openrails.Client, price catalog.RatePrice) billing.SetMeterParams {
+func pricedMeter(t *testing.T, client *openrails.Client, pricing catalog.RatePrice) {
 	t.Helper()
 	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
-	price.Currency = "USD"
-	params := billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: price})}
-	_, err = client.SetMeter(t.Context(), "compute", params)
+	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum},
+		billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: "USD",
+			Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: pricing}}})
 	require.NoError(t, err)
-	return params
 }
 
 func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
@@ -372,8 +370,8 @@ func TestUsageStore(t *testing.T) {
 			customer, _ := fundedCustomer(t, w)
 			lease := newLease()
 			settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "old-card", 2))...)
-			params.RateCard.Value.Price.PerUnit.UnitAmount = 300
-			_, err := w.alpha.SetMeter(t.Context(), "compute", params)
+			params.Metered.Pricing.PerUnit.UnitAmount = 300
+			_, err := w.alpha.CreatePrice(t.Context(), params)
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, lease, numbered(2, usageInput(customer, "new-card", 1))...)
 			fleet := startFleet(t, w)
@@ -577,6 +575,15 @@ products:
 		require.NoError(t, err)
 		client, err := declaredMerchant(degraded, "alpha")
 		require.NoError(t, err)
+		// Applying an unrelated document without ClickHouse must preserve the
+		// dormant meter and its terms for the next store attachment.
+		applied, err := client.ApplyCatalog(ctx, &catalog.Application{
+			SchemaVersion: catalog.ApplicationSchemaVersion,
+			Products:      map[string]catalog.ApplyProduct{"standalone": {DisplayName: catalog.Value("Standalone product")}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, applied.Conflicts)
+		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = client.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)
@@ -667,12 +674,20 @@ products:
 
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
 		source := newWorld(t, meteredPolicy)
-		usageMeter(t, source.alpha, 100)
+		product, _ := usageMeter(t, source.alpha, 100)
+		fixed, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
+			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})
+		require.NoError(t, err)
+		meter, err := source.alpha.GetMeter(t.Context(), "compute")
+		require.NoError(t, err)
+		require.NotNil(t, meter.PriceID)
+		initial, err := source.alpha.GetPrice(t.Context(), *meter.PriceID)
+		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
 		lease := newLease()
 		usage := numbered(1, usageInput(customer, "archived", 3))
 		failAfterCommit(t, lease)
-		_, err := source.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Close: true, Usage: usage})
+		_, err = source.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Close: true, Usage: usage})
 		require.Error(t, err)
 		var partial bytes.Buffer
 		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
@@ -687,6 +702,10 @@ products:
 		require.Len(t, committed, 1)
 		settleUsage(t, source.alpha, lease, usage...)
 		balance(t, source.alpha, customer, 700, 300, 1000)
+		archived, err := source.alpha.UpdatePrice(t.Context(), initial.ID, billing.UpdatePriceParams{
+			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
+		require.NoError(t, err)
+		require.Greater(t, archived.Revision, initial.Revision)
 		archive := archiveBytes(t, source.alpha)
 
 		_, refused := archiveTarget(t, source, withoutEventStore)
@@ -727,6 +746,20 @@ products:
 		require.EqualValues(t, 1, storeCount(t, target, otherMerchantUsage), "cleanup preserves another merchant's usage")
 
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		restored, err := client.GetPrice(t.Context(), archived.ID)
+		require.NoError(t, err)
+		require.Equal(t, archived.Revision, restored.Revision)
+		require.True(t, restored.Archived)
+		require.Equal(t, archived.Metered, restored.Metered)
+		restoredFixed, err := client.GetPrice(t.Context(), fixed.ID)
+		require.NoError(t, err)
+		require.Equal(t, fixed.FixedPriceTerms, restoredFixed.FixedPriceTerms)
+		_, err = client.UpdatePrice(t.Context(), archived.ID, billing.UpdatePriceParams{
+			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
+		require.ErrorIs(t, err, billing.ErrConflict)
+		_, err = client.UpdatePrice(t.Context(), archived.ID, billing.UpdatePriceParams{
+			Archived: catalog.Value(false), ExpectedRevision: &restored.Revision})
 		require.NoError(t, err)
 		balance(t, client, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, target, events))

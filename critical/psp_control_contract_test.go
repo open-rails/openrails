@@ -341,7 +341,7 @@ func TestPSPControls(t *testing.T) {
 				}
 				product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "limited-membership", DisplayName: "Limited membership"})
 				require.NoError(t, err)
-				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 				require.NoError(t, err)
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")

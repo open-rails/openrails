@@ -94,10 +94,10 @@ func lotViewEqualsLedger(t *testing.T) {
 	// Spend: the soonest-expiring lot pays.
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "compute", billing.SetMeterParams{
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: compute.ID, Price: catalog.RatePrice{Model: catalog.ModelDynamic, Currency: "USD"}}),
-	})
+	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+	)
 	require.NoError(t, err)
 	spend(t, a.alpha, m.customer, "spend", 2_000_000)
 	// A deposit posts nothing: the usage stays pending.
@@ -290,9 +290,9 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	a, p, customer := usageBillingWorld(t, false)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
 	require.NoError(t, err)
-	_, err = a.alpha.SetMeter(t.Context(), "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD",
-			PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}})})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
+		PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}}}, Currency: "USD"},
+	)
 	require.NoError(t, err)
 	input := usageInput(customer, "fractional-work", 3)
 	input.EventType = "fraction"

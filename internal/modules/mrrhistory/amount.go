@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // MaxMRR holds one level: 10^15 native units (a billion dollars a month), so
@@ -57,7 +58,7 @@ func seated(perSeat int64, seats int64) int64 {
 // (its provider's stated cycle when it mirrors one), times the seats.
 func PriceMRR(p *gen.BillingPrice, seats *int32) int64 {
 	months, hours := PriceCycle(p)
-	return seated(Monthly(p.Amount, months, hours), seatsOf(seats))
+	return seated(Monthly(models.DerefInt64(p.Amount), months, hours), seatsOf(seats))
 }
 
 // UnitMRR is what one seat of p adds to MRR.
@@ -96,7 +97,7 @@ func TermsCurrency(s *gen.BillingSubscription, p *gen.BillingPrice) string {
 	if s.ProviderCurrency != nil {
 		return *s.ProviderCurrency
 	}
-	return p.Currency
+	return models.DerefStr(p.Currency)
 }
 
 // Cadence is a cycle as one comparable value: calendar months ("3M"), the
@@ -123,8 +124,8 @@ func TermsDiffer(s *gen.BillingSubscription, p *gen.BillingPrice) bool {
 		return false
 	}
 	seats := seatsOf(s.Quantity)
-	want := new(big.Int).Mul(big.NewInt(p.Amount), big.NewInt(seats))
-	return s.ProviderCurrency == nil || *s.ProviderCurrency != p.Currency || !want.IsInt64() || *s.ProviderAmount != want.Int64() ||
+	want := new(big.Int).Mul(big.NewInt(models.DerefInt64(p.Amount)), big.NewInt(seats))
+	return s.ProviderCurrency == nil || *s.ProviderCurrency != models.DerefStr(p.Currency) || !want.IsInt64() || *s.ProviderAmount != want.Int64() ||
 		Cadence(s.ProviderIntervalMonths, s.ProviderIntervalHours) != PriceCadence(p)
 }
 

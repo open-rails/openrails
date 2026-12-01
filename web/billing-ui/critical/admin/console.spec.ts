@@ -1612,6 +1612,8 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await page.getByRole("tab", { name: "YAML" }).click()
   const yaml = page.getByTestId("catalog-yaml")
   await expect(yaml).toContainText("schema_version: 1")
+  await expect(yaml).toContainText("expected_revision:")
+  await expect(yaml).toContainText("expected_catalog_revision:")
   await expect(yaml).toContainText("display_name: Gold")
   await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
   await expect(yaml).toContainText('unit_amount: "20000000"')

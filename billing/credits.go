@@ -430,7 +430,7 @@ type MerchantSettings struct {
 	DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
-	// credit lots, prices, credit grants and rate cards may count them; the
+	// credit lots, prices and credit grants may count them; the
 	// money settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
 }

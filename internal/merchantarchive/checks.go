@@ -59,7 +59,6 @@ var excludedTables = map[string]string{
 	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"price_keys":                    "derived: a restore rebuilds it from the restored prices and their links",
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",

@@ -1376,7 +1376,7 @@ func TestPSPImport(t *testing.T) {
 		apply := func(planTerms string) *billing.CatalogApplicationReceipt {
 			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  gold:\n    display_name: Gold\n    entitlements: [member:gold]\n    provider_prices:\n" + planTerms))
 			require.NoError(t, err)
-			receipt, err := iw.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+			receipt, err := iw.alphaRemote.ApplyCatalog(t.Context(), document)
 			require.NoError(t, err)
 			return receipt
 		}

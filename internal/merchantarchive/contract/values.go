@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,22 @@ import (
 func ValidateValues(p Profile, values []*string) error {
 	if len(values) != len(p.Columns) {
 		return fmt.Errorf("invalid row width for %s", p.Name)
+	}
+	if p.Name == "prices" {
+		raw, key, revision := value(p, values, "public_id"), value(p, values, "key"), value(p, values, "revision")
+		if raw == nil || key == nil || revision == nil {
+			return fmt.Errorf("price lacks its canonical identity")
+		}
+		id, err := billing.ParsePriceID(*raw)
+		if err != nil || id.IsZero() {
+			return fmt.Errorf("invalid canonical price identity")
+		}
+		productKey, _ := url.PathUnescape(strings.SplitN(id.String(), ":", 2)[0])
+		n, err := strconv.ParseInt(*revision, 10, 64)
+		expected, idErr := billing.NewPriceID(productKey, *key, n+1)
+		if err != nil || idErr != nil || expected != id {
+			return fmt.Errorf("price identifier disagrees with its key or version")
+		}
 	}
 	if p.Name == "provider_bills" || p.Name == "provider_schedules" {
 		if err := validateProviderBillValues(p, values); err != nil {

@@ -48,12 +48,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default for the currency. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card for the currency. |
-| `default_rate_card_not_found` | 404 | `invalid_request_error` | The meter has no default rate card. |
 | `destructive_actions_held` | 409 | `invalid_request_error` | The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |
-| `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off. |
+| `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off. |
 | `expected_count_mismatch` | 409 | `invalid_request_error` | A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again. |
 | `finding_action_failed` | 502 | `api_error` | Running the finding's recommendation failed; the finding stays open with the error in its notes. |
 | `finding_not_actionable` | 422 | `invalid_request_error` | The finding carries no recommendation to approve; ignore it or fix it out of band. |
@@ -93,7 +92,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `message_send_failed` | 502 | `api_error` | The email sender did not accept the message. |
 | `message_template_invalid` | 400 | `invalid_request_error` | The message template does not render against its event type's sample data; the message says why. |
 | `meter_in_use` | 409 | `invalid_request_error` | The meter is referenced and cannot change this way. |
-| `meter_rate_card_conflict` | 409 | `invalid_request_error` | The meter and its rate card disagree. |
+| `meter_price_conflict` | 409 | `invalid_request_error` | The meter and its metered price disagree. |
 | `method_not_allowed` | 405 | `invalid_request_error` | The path exists but not for this method; Allow lists its methods. |
 | `metrics_query_invalid` | 400 | `invalid_request_error` | The metrics query is invalid; metadata.errors lists why. |
 | `pay_url_attempts_exhausted` | 409 | `invalid_request_error` | The pay URL took its most card attempts; the merchant creates a new invoice. |
@@ -153,7 +152,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `psp_probe_limited` | 429 | `rate_limit_error` | The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again. |
 | `purchase_review_resolved` | 409 | `invalid_request_error` | The purchase review was already resolved. |
 | `quantity_not_allowed` | 422 | `invalid_request_error` | A quantity was sent for a price that is not sold per seat. |
-| `rate_card_product_not_found` | 404 | `invalid_request_error` | The rate card names a product that does not exist. |
 | `rate_limit_exceeded` | 429 | `rate_limit_error` | Too many requests; Retry-After says when to try again. |
 | `rebill_terms_committed` | 409 | `invalid_request_error` | An accepted recurring payment owns the pending price terms. |
 | `refund_failed` | 502 | `api_error` | The provider refused the refund. |
@@ -199,8 +197,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start. |
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
 | `usage_meter_not_found` | 404 | `invalid_request_error` | The usage meter does not exist. |
-| `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field. |
+| `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field. |
 | `usage_out_of_order` | 409 | `invalid_request_error` | A usage item skips a number the lease has not settled; send the items in order. |
-| `usage_rate_card_invalid` | 400 | `invalid_request_error` | The usage rate card is invalid. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

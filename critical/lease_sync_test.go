@@ -157,9 +157,9 @@ func TestLeaseSyncs(t *testing.T) {
 		fund(t, w.alpha, customer, "funded", 1_000_000)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 		require.NoError(t, err)
-		_, err = w.alpha.SetMeter(t.Context(), "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelPerUnit, Currency: "USD",
-				PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}})})
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
+			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
+		)
 		require.NoError(t, err)
 		items := make([]billing.LeaseUsage, 1000)
 		for i := range items {
@@ -176,12 +176,15 @@ func TestLeaseSyncs(t *testing.T) {
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
 		ten := int64(10)
-		_, err = w.alpha.SetMeter(t.Context(), "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelTiered, Currency: "USD",
-				Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}})})
-		require.NoError(t, err)
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
+
 		// Two items of 8 units in two pricing periods (30-day tiles from the
 		// epoch): each is priced in its own period's first tier.
+		catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
+			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}}}, Currency: "USD"},
+		)
+		require.NoError(t, err)
+
 		periods := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, periods, "periods", 1000)
 		now := w.clock.Now().UTC()

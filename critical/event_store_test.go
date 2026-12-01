@@ -34,7 +34,15 @@ products:
   basic:
     display_name: Basic
     limits: {daily: "100"}
-    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]
+    prices:
+      tokens:
+        kind: metered
+        metered:
+          meter: tokens
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '1'
 `
 
 // requireNoStore is event_store_required, a definite 409, never unreachable.
@@ -80,18 +88,18 @@ func noStoreRefusals(t *testing.T) {
 	document, err := catalog.ParseApplicationYAML([]byte(usageCatalog))
 	require.NoError(t, err)
 	for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
-		_, err := client.ApplyCatalog(ctx, document, billing.ApplyCatalogParams{})
+		_, err := client.ApplyCatalog(ctx, document)
 		failure := requireNoStore(t, err)
 		require.NotNil(t, failure.Param)
 		require.Equal(t, "meters.tokens", *failure.Param)
-		require.Equal(t, []any{"meters.tokens", "limits.daily", "products.basic.limits", "products.basic.rate_cards"}, failure.Metadata["paths"])
+		require.Equal(t, []any{"meters.tokens", "limits.daily", "products.basic.limits", "products.basic.prices.tokens"}, failure.Metadata["paths"])
 	}
 	meters, err := a.alpha.ListMeters(ctx, billing.PageRequest{})
 	require.NoError(t, err)
 	require.Empty(t, meters.Items, "a refused document applies nothing")
-	plain, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  basic:\n    display_name: Basic\n    prices:\n      monthly: {amount: 5 USD, billing_interval: 1 month}\n"))
+	plain, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  basic:\n    display_name: Basic\n    prices:\n      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(ctx, plain, billing.ApplyCatalogParams{})
+	_, err = a.alpha.ApplyCatalog(ctx, plain)
 	require.NoError(t, err, "products and prices need no event store")
 
 	// Every event-store route answers 409 once its caller is authenticated,
@@ -169,7 +177,7 @@ func noStorePurchases(t *testing.T) {
 	pack, err := a.alpha.CreateProduct(ctx, billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(ctx, billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", UnitAmount: 10_000_000, Currency: "USD"})
+	price, err := a.alpha.CreatePrice(ctx, billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}

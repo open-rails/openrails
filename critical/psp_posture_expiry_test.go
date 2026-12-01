@@ -51,7 +51,7 @@ func TestPSPPostureExpiry(t *testing.T) {
 			// own price, so each is its own invoice and reaches the write gate.
 			prices := make([]billing.PriceID, 4)
 			for i := range prices {
-				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "posture-download-" + string(rune('a'+i)), UnitAmount: 9_990_000, Currency: "USD"})
+				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "posture-download-" + string(rune('a'+i)), Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 				require.NoError(t, err)
 				prices[i] = price.ID
 			}

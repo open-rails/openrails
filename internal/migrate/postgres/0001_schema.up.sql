@@ -973,7 +973,7 @@ CREATE TABLE billing.products (
 COMMENT ON TABLE billing.products IS 'Catalog products; retire with archived, never delete. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.products.tier_group IS 'Products in one group are mutually exclusive: moving between them is an upgrade or downgrade.';
 COMMENT ON COLUMN billing.products.tier_rank IS 'Higher is more premium; orders upgrades and downgrades within tier_group.';
-COMMENT ON COLUMN billing.products.revision IS 'Advances on every change to the product, its keys or its rate cards, not its prices.';
+COMMENT ON COLUMN billing.products.revision IS 'Advances when the product or its entitlement keys change.';
 COMMENT ON COLUMN billing.products.credit_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
 COMMENT ON COLUMN billing.products.ownership IS 'How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.';
 COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revives a deleted product.';
@@ -1039,11 +1039,33 @@ CREATE TRIGGER immutable_product_entitlement_history BEFORE DELETE OR UPDATE ON 
 CREATE TRIGGER immutable_product_entitlement_history_truncate BEFORE TRUNCATE ON billing.product_entitlements
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
+CREATE TABLE billing.catalog_meters (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    key text NOT NULL CHECK (btrim(key) <> ''),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    event_type text,
+    value_property text,
+    aggregation text CHECK (aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest')),
+    unit text,
+    group_by jsonb NOT NULL,
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    PRIMARY KEY (merchant_id, key)
+);
+COMMENT ON TABLE billing.catalog_meters IS 'Billing meter registry. Meters are billed-later usage streams, distinct from usage limits.';
+COMMENT ON COLUMN billing.catalog_meters.event_type IS 'The usage event type; defaults to key.';
+COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate.';
+COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name to event property, for matrix pricing.';
+COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter definition.';
+
+CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));
+
 CREATE TABLE billing.prices (
     id uuid NOT NULL DEFAULT uuidv7(),
     product_id uuid NOT NULL,
-    amount bigint NOT NULL CHECK (amount >= 0),
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    kind text NOT NULL CHECK (kind IN ('fixed', 'metered')),
+    amount bigint CHECK (amount >= 0),
+    currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     archived boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -1064,12 +1086,22 @@ CREATE TABLE billing.prices (
     billing_interval_months integer,
     provider_access_default boolean NOT NULL DEFAULT false,
     sell_via text[],
+    meter_key text,
+    metered_terms jsonb,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT prices_id_product_id_key UNIQUE (merchant_id, id, product_id),
-    CONSTRAINT prices_product_amount_window_key UNIQUE NULLS NOT DISTINCT (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, billing_interval_months, provider_access_default, quantity),
     CONSTRAINT prices_product_key_revision_key UNIQUE (merchant_id, product_id, key, revision),
     CONSTRAINT prices_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT prices_provider_psp_fkey FOREIGN KEY (merchant_id, provider_psp_id) REFERENCES billing.psps (merchant_id, id),
+    CONSTRAINT prices_meter_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
+    CONSTRAINT prices_kind_terms_check CHECK (
+        (kind = 'fixed' AND amount IS NOT NULL AND currency IS NOT NULL AND meter_key IS NULL AND metered_terms IS NULL)
+        OR (kind = 'metered' AND amount IS NULL AND meter_key IS NOT NULL AND metered_terms IS NOT NULL
+            AND jsonb_typeof(metered_terms) = 'object'
+            AND access_duration_hours IS NULL AND billing_interval_hours IS NULL AND billing_interval_months IS NULL
+            AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL AND customer_amount IS NULL AND quantity IS NULL
+            AND NOT provider_owned AND NOT provider_access_default AND sell_via IS NULL)
+    ),
     CONSTRAINT prices_customer_amount_terms_check CHECK (customer_amount IS NULL OR (
         jsonb_typeof(customer_amount) = 'object' AND amount = 0
         AND billing_interval_hours IS NULL AND access_duration_hours IS NULL AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL
@@ -1100,7 +1132,7 @@ CREATE TABLE billing.prices (
         OR (NOT provider_owned AND cardinality(sell_via) > 0 AND sell_via <@ ARRAY['card', 'solana'])
     )
 );
-COMMENT ON TABLE billing.prices IS 'Immutable financial price versions; retire with archived, never delete. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.prices IS 'Immutable fixed and metered price versions; retire with archived, never delete. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.prices.access_duration_hours IS 'Access each purchase grants; NULL: no expiry, whatever the billing cadence.';
 COMMENT ON COLUMN billing.prices.trial_unit_amount IS 'The trial price; 0 is a free trial.';
 COMMENT ON COLUMN billing.prices.key IS 'Product-local handle of the price''s version chain; one live version per key.';
@@ -1114,6 +1146,14 @@ COMMENT ON COLUMN billing.prices.provider_snapshot IS 'The provider object and c
 COMMENT ON COLUMN billing.prices.provider_access_default IS 'Access ends at the verified provider service-period end, not after access_duration_hours.';
 COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; NULL: every method the merchant has. Not a term.';
 
+COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.';
+COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
+
+CREATE UNIQUE INDEX prices_product_amount_window_key ON billing.prices
+    (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT
+    WHERE kind = 'fixed';
+CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key)
+    WHERE kind = 'metered' AND NOT archived;
 CREATE INDEX prices_archived_created_at_id_idx ON billing.prices (merchant_id, archived, created_at DESC, id DESC);
 CREATE INDEX prices_created_at_id_idx ON billing.prices (merchant_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX prices_key_key ON billing.prices (merchant_id, product_id, key) WHERE NOT archived;
@@ -1205,51 +1245,6 @@ CREATE INDEX price_migrations_from_price_id_idx ON billing.price_migrations (mer
     WHERE from_price_id IS NOT NULL;
 CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merchant_id, to_price_id);
 
-CREATE TABLE billing.catalog_meters (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    key text NOT NULL CHECK (btrim(key) <> ''),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    event_type text,
-    value_property text,
-    aggregation text CHECK (aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest')),
-    unit text,
-    group_by jsonb NOT NULL,
-    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
-    PRIMARY KEY (merchant_id, key)
-);
-COMMENT ON TABLE billing.catalog_meters IS 'Billing meter registry. Meters are billed-later usage streams, distinct from usage limits.';
-COMMENT ON COLUMN billing.catalog_meters.event_type IS 'The usage event type; defaults to key.';
-COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate.';
-COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name to event property, for matrix pricing.';
-COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter or its rate card.';
-
-CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));
-
-CREATE TABLE billing.catalog_rate_cards (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    product_id uuid NOT NULL,
-    ordinal integer NOT NULL CHECK (ordinal >= 1),
-    meter_key text,
-    payment_term text CHECK (payment_term IN ('in_advance', 'in_arrears')),
-    filter jsonb NOT NULL,
-    allowance jsonb,
-    price jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT catalog_rate_cards_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
-    CONSTRAINT catalog_rate_cards_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT catalog_rate_cards_payment_term_metered_check CHECK ((meter_key IS NULL) = (payment_term IS NOT NULL))
-);
-COMMENT ON TABLE billing.catalog_rate_cards IS 'Rate cards: product usage and flat prices expressed as charge-model JSON. The only metered-pricing engine.';
-COMMENT ON COLUMN billing.catalog_rate_cards.payment_term IS 'When a flat fee is collected; NULL on a metered card.';
-
-CREATE UNIQUE INDEX catalog_rate_cards_meter_key_key ON billing.catalog_rate_cards (merchant_id, meter_key)
-    WHERE meter_key IS NOT NULL;
-CREATE UNIQUE INDEX catalog_rate_cards_product_id_ordinal_key ON billing.catalog_rate_cards (merchant_id, product_id, ordinal);
-
 CREATE TABLE billing.catalog_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
@@ -1311,28 +1306,6 @@ END $$;
 
 CREATE TRIGGER immutable_catalog_application_receipt BEFORE DELETE OR UPDATE ON billing.catalog_applications
     FOR EACH ROW EXECUTE FUNCTION billing.guard_catalog_application_receipt();
-
-CREATE TABLE billing.catalog_field_owners (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    object text NOT NULL CHECK (object IN ('product', 'price', 'meter', 'limit')),
-    key text NOT NULL CHECK (key <> '' AND octet_length(key) <= 255),
-    price_key text NOT NULL,
-    field text NOT NULL,
-    manager text NOT NULL CHECK (manager IN ('apply', 'edit')),
-    actor text NOT NULL CHECK (actor <> '' AND octet_length(actor) <= 255),
-    set_at timestamptz NOT NULL,
-    PRIMARY KEY (merchant_id, object, key, price_key, field, manager),
-    CONSTRAINT catalog_field_owners_field_check CHECK (
-        (object = 'product' AND field IN ('display_name', 'description', 'tier_group', 'tier_rank', 'archived', 'ownership', 'entitlements', 'required_entitlements', 'credit_grant', 'rate_cards', 'limits'))
-        OR (object = 'price' AND field IN ('currency', 'unit_amount', 'access_duration_hours', 'billing_interval_hours', 'billing_interval_months', 'provider_access_default', 'trial_unit_amount', 'trial_duration_hours', 'customer_amount', 'quantity', 'archived', 'sell_via', 'provider'))
-        OR (object = 'meter' AND field IN ('event_type', 'value_property', 'aggregation', 'unit', 'group_by'))
-        OR (object = 'limit' AND field IN ('unit', 'reset', 'overrun', 'counts'))
-    ),
-    CONSTRAINT catalog_field_owners_price_key_check CHECK ((object = 'price') = (price_key <> '') AND octet_length(price_key) <= 255)
-);
-COMMENT ON TABLE billing.catalog_field_owners IS 'Which manager (a document or an edit) last set each catalog field.';
-COMMENT ON COLUMN billing.catalog_field_owners.key IS 'The product, meter or limit key; a price''s product key.';
-COMMENT ON COLUMN billing.catalog_field_owners.actor IS 'apply: the document''s application id; edit: the signed-in user, or api.';
 
 -- ---------------------------------------------------------------------------
 -- Payment methods
@@ -4088,7 +4061,7 @@ CREATE TABLE billing.usage_card_prints (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, print)
 );
-COMMENT ON TABLE billing.usage_card_prints IS 'A rate card''s terms as usage was priced under them, by print. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.usage_card_prints IS 'The immutable Price terms accepted for usage, by print. Retention: permanent, never pruned.';
 
 -- The posting queue. Its NOT NULL constraints keep the names of the table's
 -- first spelling.

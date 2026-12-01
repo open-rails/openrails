@@ -47,20 +47,6 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
-// Which manager (a document or an edit) last set each catalog field.
-type BillingCatalogFieldOwner struct {
-	MerchantID uuid.UUID
-	Object     string
-	// The product, meter or limit key; a price's product key.
-	Key      string
-	PriceKey string
-	Field    string
-	Manager  string
-	// apply: the document's application id; edit: the signed-in user, or api.
-	Actor string
-	SetAt time.Time
-}
-
 // Usage limits the merchant declares: what a limit counts, when it resets and how it admits.
 type BillingCatalogLimit struct {
 	MerchantID uuid.UUID
@@ -93,7 +79,7 @@ type BillingCatalogMeter struct {
 	Unit          *string
 	// Dimension name to event property, for matrix pricing.
 	GroupBy []byte
-	// Advances on every change to the meter or its rate card.
+	// Advances on every change to the meter definition.
 	Revision int64
 }
 
@@ -105,22 +91,6 @@ type BillingCatalogProductLimit struct {
 	Capacity   int64
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
-}
-
-// Rate cards: product usage and flat prices expressed as charge-model JSON. The only metered-pricing engine.
-type BillingCatalogRateCard struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	Ordinal    int32
-	MeterKey   *string
-	// When a flat fee is collected; NULL on a metered card.
-	PaymentTerm *string
-	Filter      []byte
-	Allowance   []byte
-	Price       []byte
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
 }
 
 // Configuration history: each change to a catalog object or configuration document, by whom and how. Retention: permanent, never pruned.
@@ -1500,12 +1470,14 @@ type BillingPeriodicLease struct {
 	ClaimedAt time.Time
 }
 
-// Immutable financial price versions; retire with archived, never delete. Retention: permanent, never pruned.
+// Immutable fixed and metered price versions; retire with archived, never delete. Retention: permanent, never pruned.
 type BillingPrice struct {
-	ID         uuid.UUID
-	ProductID  uuid.UUID
-	Amount     int64
-	Currency   string
+	ID        uuid.UUID
+	ProductID uuid.UUID
+	Kind      string
+	Amount    *int64
+	// Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.
+	Currency   *string
 	Archived   bool
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -1537,7 +1509,10 @@ type BillingPrice struct {
 	// Access ends at the verified provider service-period end, not after access_duration_hours.
 	ProviderAccessDefault bool
 	// Methods our price sells through; NULL: every method the merchant has. Not a term.
-	SellVia []string
+	SellVia  []string
+	MeterKey *string
+	// Metered pricing, allowance and filter, as accepted in this price version.
+	MeteredTerms []byte
 }
 
 // One row per price key of a product: its revision advances on every change to any of its versions or their PSP links. Written by the writers of prices and price_psp_bindings (catalogrev.StepPriceKeys) and rebuilt by a restore.
@@ -1597,7 +1572,7 @@ type BillingProduct struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	MerchantID uuid.UUID
-	// Advances on every change to the product, its keys or its rate cards, not its prices.
+	// Advances when the product or its entitlement keys change.
 	Revision int64
 	// The credit a purchase grants; accepted purchases freeze its amount and expiry.
 	CreditGrant []byte
@@ -2315,7 +2290,7 @@ type BillingSubscriptionVerification struct {
 	LastError      *string
 }
 
-// A rate card's terms as usage was priced under them, by print. Retention: permanent, never pruned.
+// The immutable Price terms accepted for usage, by print. Retention: permanent, never pruned.
 type BillingUsageCardPrint struct {
 	MerchantID uuid.UUID
 	Print      string

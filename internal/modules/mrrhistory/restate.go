@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // Restate writes the named subscriptions' MRR history again from the facts
@@ -329,7 +330,7 @@ func spanLines(sp *span, paid []bill, prices map[uuid.UUID]*gen.BillingPrice) []
 		}
 		last := i == len(segs)-1
 		termed := g.billed == nil && s.ProviderAmount != nil && g.price == *s.PriceID
-		st := step{currency: pr.Currency, product: pr.ProductID, price: g.price, billed: g.price, quantity: g.quantity, at: g.at}
+		st := step{currency: models.DerefStr(pr.Currency), product: pr.ProductID, price: g.price, billed: g.price, quantity: g.quantity, at: g.at}
 		switch {
 		case last && sp.cut.mrr > 0:
 			st.currency, st.product, st.price, st.mrr = sp.cut.currency, sp.cut.product, sp.cut.price, sp.cut.mrr

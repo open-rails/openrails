@@ -16,10 +16,22 @@ products:
   starter: {display_name: Starter, limits: {hourly: "1000", monthly: "100000"}}
   usage:
     display_name: Usage
-    rate_cards: [{meter: work, price: {model: per_unit, currency: USD, per_unit: {unit_amount: "100"}}}]
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '100'
   credits-10:
     display_name: $10 of usage
     credit_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
     prices:
-      purchase: {amount: 10 USD}
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 10 USD
 # guide:end

@@ -34,6 +34,8 @@ func usageNotPriced(param, format string, args ...any) error {
 // ratingCard is a meter and the rate card that prices it, as an admission
 // pins it.
 type ratingCard struct {
+	Currency    catalog.Currency    `json:"currency,omitempty"`
+	PriceID     billing.PriceID     `json:"price_id,omitzero"`
 	MeterKey    string              `json:"meter_key"`
 	EventType   string              `json:"event_type,omitempty"`
 	ValueKey    string              `json:"value_property"`
@@ -70,26 +72,28 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 	}
 	cards := make([]ratingCard, 0, len(rows))
 	for _, r := range rows {
-		card := ratingCard{MeterKey: r.MeterKey, EventType: eventType, ValueKey: propertyKey(r.ValueProperty), Aggregation: catalog.Aggregation(r.Aggregation)}
+		card := ratingCard{PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueKey: propertyKey(r.ValueProperty), Aggregation: catalog.Aggregation(r.Aggregation)}
 		if err := json.Unmarshal(r.GroupBy, &card.GroupBy); err != nil {
 			return nil, fmt.Errorf("decode meter %q group_by: %w", r.MeterKey, err)
 		}
-		if err := json.Unmarshal(r.Filter, &card.Filter); err != nil {
-			return nil, fmt.Errorf("decode meter %q filter: %w", r.MeterKey, err)
+		var terms catalog.MeteredTerms
+		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
+			return nil, fmt.Errorf("meter %q price: %w", r.MeterKey, err)
 		}
-		if err := decodeRateCard(r.Price, r.Allowance, &card.Price, &card.Allowance); err != nil {
-			return nil, fmt.Errorf("meter %q rate card: %w", r.MeterKey, err)
+		card.Filter, card.Allowance, card.Price = terms.Filter, terms.Allowance, terms.Pricing
+		if r.Currency != nil {
+			card.Currency = catalog.Currency(*r.Currency)
 		}
 		cards = append(cards, card)
 	}
 	priced := cards[:0:0]
 	for _, card := range cards {
-		if c := strings.ToUpper(strings.TrimSpace(string(card.Price.Currency))); c == currency || c == "" && !IsMerchantUnit(currency) {
+		if c := strings.ToUpper(strings.TrimSpace(string(card.Currency))); c == currency || c == "" && !IsMerchantUnit(currency) {
 			priced = append(priced, card)
 		}
 	}
 	if len(cards) > 0 && len(priced) == 0 {
-		return nil, usageNotPriced("currency", "no rate card prices %s usage of event type %q", currency, eventType)
+		return nil, usageNotPriced("currency", "no metered price prices %s usage of event type %q", currency, eventType)
 	}
 	return priced, nil
 }

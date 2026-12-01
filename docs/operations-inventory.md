@@ -92,7 +92,7 @@ The PostgreSQL examples use the default `billing` and `billing_river` schemas. A
 | Surface | What OpenRails changes locally | Sources |
 | --- | --- | --- |
 | Merchants and customers | Creates and binds merchants, changes display names and slugs, records aliases, retires or restores merchants, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Provisions and revokes service tokens. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) · [Provisioning tokens](../internal/db/queries/provisioning_tokens.sql) |
-| Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records price keys, PSP bindings, entitlement definitions, meters, rate cards, catalog versions and field ownership, import receipts, and scheduled price moves. Creates carts, checkout links and invoice ownership claims. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Ownership](../internal/db/queries/catalog_ownership.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
+| Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records price keys, PSP bindings, entitlement definitions, meters, rate cards, catalog revisions, import receipts, and scheduled price moves. Creates carts, checkout links and invoice ownership claims. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Catalog state](../internal/db/queries/catalog_state.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
 | Subscriptions and renewals | Creates or imports subscriptions, records their collector and accepted terms, updates cycle boundaries and stored instruments, schedules or resolves price changes, defers retries, parks unresolved subscriptions as `unverified`, and applies verified renewals, cancellations and resumptions. Tracks status transitions, billing changes, provider cycle receipts, scheduled changes and verification attempts. Triggers record each subscription's MRR, the movements its changes make, scheduled churn and contraction, its at-risk cases and episodes, and their 15-minute rollups; the billing pass dates a period-end cancellation's churn at its end and re-evaluates the risk a card or delinquency change queued. | [Dunning](client.md) · [Provider-managed invoices](client.md) · [Subscriptions](../internal/db/queries/subscriptions.sql) · [MRR](../internal/db/queries/mrr.sql) · [Subscription history](../internal/db/queries/subscription_history.sql) · [Provider schedules and receipts](../internal/db/queries/provider_schedules.sql) · [Rebill cycles](../internal/db/queries/rebill_cycles.sql) |
 | Access and entitlements | Appends grants and derives customer access windows. Materializes new or future access, bounds imported access, ends or revokes existing windows and removes invalid future windows. Purchases, verified renewals, refunds, operator grants, cancellations and reconciliation can all affect access. Effective access comes from the entitlement timeline at a specific time. | [Access model](client.md) · [Grants](../internal/db/queries/grants.sql) · [Access changes](../internal/db/queries/product_access.sql) · [Refund access](../internal/db/queries/refund_access.sql) |
 | Invoices, attempts and payments | Opens checkout, renewal and usage invoices, creates lines and attempts, and records accepted, declined, pending, expired, voided, uncollectible and completed outcomes. Records provider receipts and observational bills, links payments to the relevant invoice or subscription, reserves refundable amounts, records confirmed refunds and applies the selected access effect. | [Invoices](../internal/db/queries/invoices.sql) · [Invoice attempts](../internal/db/queries/invoice_attempts.sql) · [Payment attempts](../internal/db/queries/payment_attempts.sql) · [Payments and refunds](../internal/db/queries/payments.sql) · [Provider bills](../internal/db/queries/provider_bills.sql) · [Usage invoices](../internal/db/queries/usage_invoices.sql) |
@@ -165,7 +165,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 2 | `catalog_meters`, `catalog_rate_cards` |
-| [catalog_ownership.sql](../internal/db/queries/catalog_ownership.sql) | 4 | `catalog_field_owners`, `catalog_meters` |
+| [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `price_keys`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [change_log.sql](../internal/db/queries/change_log.sql) | 1 | `change_log` |
 | [credit_grants.sql](../internal/db/queries/credit_grants.sql) | 2 | `credit_grants` |
@@ -184,7 +184,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 4 | `eventlog_events`, `eventlog_streams` |
-| [event_store.sql](../internal/db/queries/event_store.sql) | 10 | `catalog_field_owners`, `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `customer_limit_overrides`, `event_store`, `limit_adjustments`, `limit_windows` |
+| [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `event_store` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `finding_subjects`, `reconciliation_findings` |
 | [grants.sql](../internal/db/queries/grants.sql) | 2 | `grants` |
 | [host_lifecycle_events.sql](../internal/db/queries/host_lifecycle_events.sql) | 2 | `host_outbox` |
@@ -208,7 +208,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 5 | `maintenance_runs`, `merchant_slug_aliases`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
-| [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `catalog_rate_cards` |
+| [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
 | [notification_events.sql](../internal/db/queries/notification_events.sql) | 3 | `notification_events` |
@@ -267,8 +267,8 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `book_identity`, `carts`, `catalog_applications`, `catalog_field_owners`
-- `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grants`
+- `book_identity`, `carts`, `catalog_applications`
+- `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_invoice_profiles`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `event_store`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`
