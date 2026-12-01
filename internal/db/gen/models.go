@@ -58,7 +58,7 @@ type BillingBookIdentity struct {
 	SchemaOid        pgtype.Uint32
 	ArmedBy          string
 	ArmedAt          time.Time
-	// The book's logical identity, written into every provider object OpenRails creates; kept by arm_book and by a dump and restore of the database.
+	// The book's logical identity, written into every provider object OpenRails creates; kept by ArmBook and by a dump and restore of the database.
 	BookID uuid.UUID
 	// When the book began tagging provider objects with book_id; an untagged object created before it predates the tag.
 	TaggingStartedAt time.Time

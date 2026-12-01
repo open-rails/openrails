@@ -65,21 +65,6 @@ SELECT div(p_rate_per_hour::numeric * greatest(floor(extract(epoch FROM p_at - p
 $$;
 COMMENT ON FUNCTION billing.running_charge_total(p_rate_per_hour bigint, p_started_at timestamptz, p_at timestamptz) IS 'What a running charge has charged by p_at: its rate times the whole seconds since p_started_at (never negative), over 3600, rounded half up.';
 
--- Reporting helpers.
-CREATE FUNCTION billing.billing_cycle_label(p_hours integer) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE
-    WHEN p_hours IS NULL THEN 'one_time'
-    WHEN p_hours < 24 THEN 'hourly'
-    WHEN p_hours < 48 THEN 'daily'
-    WHEN p_hours < 336 THEN 'weekly'
-    WHEN p_hours < 1440 THEN 'monthly'
-    WHEN p_hours < 3600 THEN 'quarterly'
-    WHEN p_hours < 6480 THEN 'semiannual'
-    ELSE 'annual'
-END
-$$;
-COMMENT ON FUNCTION billing.billing_cycle_label(p_hours integer) IS 'Analytics cadence bucket for a price access window.';
 
 -- A cycle as one comparable value: calendar months, the named hour cadences
 -- as their months (as billing.price_mrr counts them), else hours.
@@ -432,36 +417,14 @@ CREATE TABLE billing.book_identity (
     PRIMARY KEY (singleton)
 );
 COMMENT ON TABLE billing.book_identity IS 'Global by design, one row: the PostgreSQL cluster (system identifier), database and schema this billing book was armed in. Every provider write reads it; anywhere else the book is a copy and is readonly until `openrails book arm`. A promoted physical replica keeps all three; a physical clone does too, so rotate PSP credentials before running one.';
-COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s logical identity, written into every provider object OpenRails creates; kept by arm_book and by a dump and restore of the database.';
+COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s logical identity, written into every provider object OpenRails creates; kept by ArmBook and by a dump and restore of the database.';
 COMMENT ON COLUMN billing.book_identity.tagging_started_at IS 'When the book began tagging provider objects with book_id; an untagged object created before it predates the tag.';
 
-CREATE FUNCTION billing.arm_book(p_armed_by text, p_armed_at timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
-    SELECT true, s.system_identifier::text, d.oid, c.relnamespace, p_armed_by, p_armed_at
-    FROM pg_control_system() s, pg_database d, pg_class c
-    WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass
-    ON CONFLICT (singleton) DO UPDATE SET
-        system_identifier = EXCLUDED.system_identifier,
-        database_oid = EXCLUDED.database_oid,
-        schema_oid = EXCLUDED.schema_oid,
-        armed_by = EXCLUDED.armed_by,
-        armed_at = EXCLUDED.armed_at;
-END;
-$$;
-
-CREATE FUNCTION billing.book_armed() RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    RETURN EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
-        WHERE b.singleton AND b.system_identifier = s.system_identifier::text
-          AND d.datname = current_database() AND b.database_oid = d.oid
-          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass));
-END;
-$$;
-
-SELECT billing.arm_book('migration', now());
+-- The database it is created in holds the book.
+INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
+SELECT true, s.system_identifier::text, d.oid, c.relnamespace, 'migration', now()
+FROM pg_control_system() s, pg_database d, pg_class c
+WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass;
 
 CREATE TABLE billing.periodic_leases (
     kind text NOT NULL CHECK (kind <> ''),
@@ -4647,17 +4610,6 @@ CREATE INDEX solana_pay_references_next_poll_at_idx ON billing.solana_pay_refere
 CREATE INDEX solana_pay_references_watch_ends_at_idx ON billing.solana_pay_references (watch_ends_at)
     WHERE status <> 'pending';
 
-CREATE FUNCTION billing.solana_pay_references_wake() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    PERFORM pg_notify('openrails_solana_pay:' || TG_TABLE_SCHEMA, '');
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER solana_pay_references_wake AFTER INSERT OR UPDATE OF next_poll_at, status, watch_ends_at ON billing.solana_pay_references
-    FOR EACH ROW EXECUTE FUNCTION billing.solana_pay_references_wake();
-
 CREATE TABLE billing.solana_pay_receipts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     reference text NOT NULL,
@@ -5392,25 +5344,6 @@ $$;
 CREATE TRIGGER fraud_reports_network_activity AFTER INSERT OR DELETE OR UPDATE OF network, amount, currency, reported_at ON billing.fraud_reports
     FOR EACH ROW EXECUTE FUNCTION billing.fraud_report_network_activity();
 
--- What a dispute response waits for changing wakes the waiting responses:
--- the destructive switch, a merchant's policy or write posture, the book
--- armed, a hold cleared. The payload is the schema.
-CREATE FUNCTION billing.wake_dispute_responses() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM pg_notify('openrails_dispute_responses', TG_TABLE_SCHEMA);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER book_identity_wake_dispute_responses AFTER INSERT OR UPDATE ON billing.book_identity
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
-CREATE TRIGGER destructive_holds_wake_dispute_responses AFTER UPDATE OF cleared_at ON billing.destructive_holds
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
--- What a dispute response waits for changing wakes the waiting responses.
-CREATE TRIGGER merchant_controls_wake_dispute_responses AFTER INSERT OR UPDATE OF writes, destructive_armed ON billing.merchant_controls
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
-
 -- Stripe charges, refunds and disputes whose processor fees the general ledger
 -- has yet to read. The payment or dispute that records one queues it in its
 -- own transaction; the billing pass reads its balance transactions from
@@ -5452,48 +5385,6 @@ COMMENT ON TABLE billing.stripe_payout_reads IS 'A Stripe payout the general led
 COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'When it is read next: a payout not yet paid at its arrival date and each hour after; a failed read waits longer each time, and after eight failures waits (infinity) until its books.payout.unread finding is fixed. A notice reads it at once.';
 
 CREATE INDEX stripe_payout_reads_due_at_idx ON billing.stripe_payout_reads (due_at, merchant_id, psp_id, payout_id);
-
--- A Stripe payment that moved money and a Stripe refund (a re_ or pyr_
--- object) queue their fee read. A chargeback's own payment rows, and a
--- dispute's prevention refund (booked under the dispute's id), read through
--- their dispute. Each notice of a Stripe dispute queues its read unless one
--- waits; one that changes its status reads it at once and afresh.
-CREATE FUNCTION billing.queue_stripe_fee_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE fresh boolean;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NULL; END IF;
-    IF TG_TABLE_NAME = 'payments' THEN
-        IF NEW.rail IS DISTINCT FROM 'stripe' OR NEW.psp_id IS NULL OR NEW.money_movement <> 'rail' OR NEW.status <> 'succeeded'
-           OR NEW.amount = 0 OR NEW.deleted_at IS NOT NULL OR NEW.transaction_id = ''
-           OR coalesce(NEW.reversal_kind IN ('chargeback', 'dispute_reversal'), false)
-           OR NEW.reversal_kind = 'refund' AND NEW.transaction_id !~ '^(re|pyr)_'
-           OR TG_OP = 'UPDATE' AND OLD.status = 'succeeded' AND OLD.money_movement = 'rail' THEN
-            RETURN NULL;
-        END IF;
-        INSERT INTO billing.stripe_fee_reads (merchant_id, psp_id, ref, kind, due_at)
-        VALUES (NEW.merchant_id, NEW.psp_id, NEW.transaction_id, CASE WHEN NEW.reversal_kind = 'refund' THEN 'refund' ELSE 'payment' END, now())
-        ON CONFLICT DO NOTHING;
-    ELSIF NEW.rail = 'stripe' AND NEW.provider_ref <> '' THEN
-        fresh := TG_OP = 'INSERT';
-        IF NOT fresh THEN
-            fresh := OLD.status IS DISTINCT FROM NEW.status;
-        END IF;
-        INSERT INTO billing.stripe_fee_reads AS r (merchant_id, psp_id, ref, kind, due_at)
-        VALUES (NEW.merchant_id, NEW.psp_id, NEW.provider_ref, 'dispute', now())
-        ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET kind = 'dispute',
-            due_at = CASE WHEN fresh THEN now() ELSE r.due_at END,
-            attempts = CASE WHEN fresh THEN 0 ELSE r.attempts END,
-            last_error = CASE WHEN fresh THEN NULL ELSE r.last_error END;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER payments_queue_stripe_fee_read AFTER INSERT OR UPDATE OF status, money_movement ON billing.payments
-    FOR EACH ROW EXECUTE FUNCTION billing.queue_stripe_fee_read();
-CREATE TRIGGER disputes_queue_stripe_fee_read AFTER INSERT OR UPDATE OF status ON billing.disputes
-    FOR EACH ROW EXECUTE FUNCTION billing.queue_stripe_fee_read();
 
 -- ---------------------------------------------------------------------------
 -- Imports and history

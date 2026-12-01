@@ -47,3 +47,20 @@ LIMIT 1;
 UPDATE billing.stripe_fee_reads r SET due_at = now(), attempts = 0, last_error = NULL
 FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(refs)::text[]) AS k (psp_id, ref)
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = k.psp_id AND r.ref = k.ref AND r.due_at = 'infinity';
+
+-- name: QueueStripeFeeRead :exec
+-- A Stripe charge or refund that settled through the rail is read for its
+-- fees now, once.
+INSERT INTO billing.stripe_fee_reads (merchant_id, psp_id, ref, kind, due_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(ref)::text, sqlc.arg(kind)::text, now())
+ON CONFLICT DO NOTHING;
+
+-- name: QueueStripeDisputeFeeRead :exec
+-- A Stripe dispute is read for its fees when recorded and again, failures
+-- forgotten, whenever its status changes (fresh).
+INSERT INTO billing.stripe_fee_reads AS r (merchant_id, psp_id, ref, kind, due_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(ref)::text, 'dispute', now())
+ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET kind = 'dispute',
+    due_at = CASE WHEN sqlc.arg(fresh)::boolean THEN now() ELSE r.due_at END,
+    attempts = CASE WHEN sqlc.arg(fresh)::boolean THEN 0 ELSE r.attempts END,
+    last_error = CASE WHEN sqlc.arg(fresh)::boolean THEN NULL ELSE r.last_error END;
