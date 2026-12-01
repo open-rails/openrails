@@ -458,7 +458,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // Ended, it takes neither a plan nor a card.
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Canceled"
+    "Ended · canceled by you"
   )
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
@@ -1381,4 +1381,50 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
   })
   await expect(access.getByText("Subscription", { exact: true })).toBeVisible()
   await expect(access).not.toContainText("subscription")
+})
+
+test("console-subscriptions-name-product-amount-and-state", async ({
+  page,
+}) => {
+  const fx = await fixture<{ unpriced: string; quit: string; quitId: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // Each row: who, the product it grants, what it bills a month, its state.
+  await open(page, "/subscriptions")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Customer",
+    "Product",
+    "Amount",
+    "Status",
+    "Started",
+    "Period ends",
+    "Billed by",
+  ])
+  await expect(row(fx.unpriced)).toContainText("NMI membership")
+  await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
+  await expect(row(fx.unpriced)).toContainText("Unconfirmed")
+  // Its price bills $10 a week: $43.33 a month, as MRR counts it.
+  await expect(row(fx.quit)).toContainText("$43.33 USD / month")
+  await expect(row(fx.quit)).toContainText("Ended · canceled by member")
+  // The states filter the list, kept in the URL.
+  await page.getByRole("tab", { name: "Ended", exact: true }).click()
+  await expect(page).toHaveURL(/state=ended/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.quit)).toBeVisible()
+  // A subscription's page: why it ended, who ended it, what it billed, and
+  // its renewals and history.
+  await open(page, `/subscriptions/${fx.quitId}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "NMI membership"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Ended · canceled by member"
+  )
+  await expect(page.locator("[data-terms]")).toContainText(
+    "$10.00 USD every week"
+  )
+  await expect(page.getByText("By the member")).toBeVisible()
+  for (const section of ["renewals", "history"])
+    await expect(page.locator(`[data-section="${section}"]`)).toBeVisible()
 })

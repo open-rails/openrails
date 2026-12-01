@@ -631,6 +631,85 @@ func TestMerchantConsole(t *testing.T) {
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
+	t.Run("OR-J38-S55/console-subscriptions-name-product-amount-and-state", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		start := c.now.Add(-20 * claimDay)
+		// A member whose source kept the product, not the price, and one who
+		// canceled herself.
+		unpriced := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(unpriced.vault)
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
+			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
+			"customers": []any{map[string]any{"customer": unpriced.customer}},
+			"payment_methods": []any{map[string]any{"customer": unpriced.customer, "rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID,
+				"created_at": start}},
+			"subscriptions": []any{map[string]any{"source_id": "unpriced", "customer": unpriced.customer, "product": price.ProductID, "rail": "nmi",
+				"rail_subscription_id": unpriced.schedule, "started_at": start, "paid_through": c.now.Add(claimDay),
+				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID}}},
+		}))
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		quit := c.schedule(t, start.Add(-30*claimDay), start)
+		c.land(t, string(billing.EndUserCanceled), quit)
+		tag := uuid.NewString()[:8]
+		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), unpriced.customer, "unpriced-"+tag, "")
+		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), quit.customer, "quit-"+tag, "")
+
+		// The API names each one's product, state and terms.
+		listed := func(query string) []map[string]any {
+			t.Helper()
+			status, raw := c.a.request(t, http.MethodGet, "/v1/admin/subscriptions?"+query, c.a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var page struct {
+				Data []map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &page))
+			return page.Data
+		}
+		one := func(query string) map[string]any {
+			t.Helper()
+			rows := listed(query)
+			require.Len(t, rows, 1, query)
+			return rows[0]
+		}
+		held := one("customer_id=" + unpriced.customer.String())
+		product, _ := held["product"].(map[string]any)
+		require.NotNil(t, product, "the product it grants, though its price is unknown")
+		require.Equal(t, "NMI membership", product["display_name"])
+		require.Equal(t, "unconfirmed", held["state"])
+		require.Contains(t, held, "terms")
+		require.Nil(t, held["terms"], "no terms until its provider is read")
+		ended := one("customer_id=" + quit.customer.String())
+		require.Equal(t, "ended", ended["state"])
+		require.Equal(t, "user", ended["cancel_type"])
+		require.Equal(t, ended["id"], one("state=ended")["id"])
+		require.Equal(t, held["id"], one("state=unconfirmed&product_id=" + price.ProductID.String())["id"])
+		require.Empty(t, listed("state=ending"))
+		require.Len(t, listed("sort=started_at"), 2)
+
+		staff := consoleStaff(t, c.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, c.a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"unpriced": "unpriced-" + tag, "quit": "quit-" + tag, "quitId": ended["id"]}, nil,
+			"console-subscriptions-name-product-amount-and-state")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+
+		// Read from NMI: what the schedule bills, a week, over a month.
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.import_recovery")
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", uuid.MustParse(strings.TrimPrefix(held["id"].(string), "sub_"))) == 1
+		}, 20*time.Second, 20*time.Millisecond)
+		terms, _ := one("customer_id=" + unpriced.customer.String())["terms"].(map[string]any)
+		require.NotNil(t, terms)
+		require.Equal(t, "10000000", terms["amount"])
+		require.Equal(t, "USD", terms["currency"])
+		require.EqualValues(t, 168, terms["interval_hours"])
+		require.Equal(t, "43333333", terms["monthly_amount"], "a week is 52/12 to a month")
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)

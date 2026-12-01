@@ -4348,6 +4348,11 @@
       "name": "The customers list names who, what they paid and since when, keeps its page in the URL, lists members apart and finds a customer by its id's start or email"
     },
     {
+      "id": "OR-J38-S55",
+      "journey": "J38",
+      "name": "Subscriptions name the product they grant without a price, what they bill a month, and a derived state that filters the list; a subscription's page says why it ended and shows its renewals and history"
+    },
+    {
       "id": "OR-J07-S16",
       "journey": "J07",
       "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"
