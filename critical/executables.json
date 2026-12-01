@@ -2806,6 +2806,9 @@
     "OR-J38-S55": [
       "TestMerchantConsole/OR-J38-S55/console-subscriptions-name-product-amount-and-state"
     ],
+    "OR-J38-S56": [
+      "TestMerchantConsole/OR-J38-S56/console-payments-list-every-charge"
+    ],
     "OR-J07-S16": [
       "TestCustomerDirectory/OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest"
     ],

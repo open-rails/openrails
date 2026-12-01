@@ -4353,6 +4353,11 @@
       "name": "Subscriptions name the product they grant without a price, what they bill a month, and a derived state that filters the list; a subscription's page says why it ended and shows its renewals and history"
     },
     {
+      "id": "OR-J38-S56",
+      "journey": "J38",
+      "name": "Payments is one list of every charge, succeeded or failed, naming its customer and what it bought, filtered by outcome in the URL and found by transaction id; a charge's page is titled by its amount"
+    },
+    {
       "id": "OR-J07-S16",
       "journey": "J07",
       "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"

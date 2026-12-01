@@ -710,6 +710,47 @@ func TestMerchantConsole(t *testing.T) {
 		require.Equal(t, "43333333", terms["monthly_amount"], "a week is 52/12 to a month")
 	})
 
+	t.Run("OR-J38-S56/console-payments-list-every-charge", func(t *testing.T) {
+		a, provider, sub := purchasedMembershipWith(t, 24)
+		require.NotNil(t, sub.PriceID)
+		// Bob's card is declined buying the same membership.
+		declined := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
+		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{Token: declined}}
+		_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
+		attempts := func(query string) []map[string]any {
+			t.Helper()
+			status, raw := a.request(t, http.MethodGet, "/v1/admin/payment-attempts?"+query, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var page struct {
+				Data []map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &page))
+			return page.Data
+		}
+		charges := attempts("kind=initial")
+		require.Len(t, charges, 2, "the approved purchase and the declined one")
+		var paid map[string]any
+		for _, c := range charges {
+			contact, _ := c["customer_contact"].(map[string]any)
+			require.NotNil(t, contact, "each names its customer")
+			if c["outcome"] == "approved" {
+				paid = c
+			}
+		}
+		require.NotNil(t, paid)
+		found := attempts("transaction_id=" + paid["transaction_id"].(string))
+		require.Len(t, found, 1, "a transaction id finds its charge")
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		bob, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(a.bob.ID)))
+		require.NoError(t, err)
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"paid": deref(alice.Contact.Username), "declined": deref(bob.Contact.Username), "payment": paid["payment_id"]}, nil,
+			"console-payments-list-every-charge")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)

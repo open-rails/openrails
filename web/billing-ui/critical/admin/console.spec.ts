@@ -1428,3 +1428,42 @@ test("console-subscriptions-name-product-amount-and-state", async ({
   for (const section of ["renewals", "history"])
     await expect(page.locator(`[data-section="${section}"]`)).toBeVisible()
 })
+
+test("console-payments-list-every-charge", async ({ page }) => {
+  const fx = await fixture<{ paid: string; declined: string; payment: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // One list of every charge: what, for whom, and how it ended.
+  await open(page, "/payments")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Amount",
+    "Status",
+    "Description",
+    "Customer",
+    "Kind",
+    "Card",
+    "Date",
+  ])
+  await expect(row(fx.paid)).toContainText("Succeeded")
+  await expect(row(fx.paid)).toContainText("Membership")
+  await expect(row(fx.declined)).toContainText("Failed")
+  await expect(row(fx.declined)).toContainText("Insufficient funds")
+  await expect(row(fx.declined)).toContainText("Signup")
+  // Failed keeps the failures, in the URL.
+  await page.getByRole("tab", { name: "Failed", exact: true }).click()
+  await expect(page).toHaveURL(/tab=failed/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.declined)).toBeVisible()
+  // Attempts and Renewals are no lists of their own.
+  for (const gone of ["Attempts", "Renewals"])
+    await expect(page.getByRole("link", { name: gone, exact: true })).toHaveCount(0)
+  // A charge's page is titled by its amount.
+  await open(page, `/payments/${fx.payment}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "$10.00 USD"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Succeeded"
+  )
+})
