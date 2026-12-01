@@ -170,7 +170,7 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
-		n := newNMIEnds(t)
+		n := newResumedEnds(t)
 		start := n.a.clock.Now() // UTC midnight
 		_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
 		require.NoError(t, err)
