@@ -1268,10 +1268,15 @@ WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2
   AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
   AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
   AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($15::timestamptz IS NULL OR (sub.created_at, sub.id) < ($15::timestamptz, $16::uuid))
+  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
+  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR (sub.created_at, sub.id) < ($20::timestamptz, $21::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $17::int
+LIMIT $22::int
 `
 
 type ListAtRiskSubscriptionsPageParams struct {
@@ -1289,6 +1294,11 @@ type ListAtRiskSubscriptionsPageParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -1312,6 +1322,11 @@ func (q *Queries) ListAtRiskSubscriptionsPage(ctx context.Context, arg ListAtRis
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -1406,11 +1421,16 @@ WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2
   AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
   AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
   AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
+  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
   AND sub.canceled_at IS NOT NULL
-  AND ($15::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($15::timestamptz, $16::uuid))
+  AND ($20::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($20::timestamptz, $21::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $17::int
+LIMIT $22::int
 `
 
 type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
@@ -1428,6 +1448,11 @@ type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -1450,6 +1475,11 @@ func (q *Queries) ListAtRiskSubscriptionsPageByCanceledAt(ctx context.Context, a
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -1544,11 +1574,16 @@ WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2
   AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
   AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
   AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
+  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($15::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($15::timestamptz, $16::uuid))
+  AND ($20::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($20::timestamptz, $21::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $17::int
+LIMIT $22::int
 `
 
 type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
@@ -1566,6 +1601,11 @@ type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -1588,6 +1628,163 @@ func (q *Queries) ListAtRiskSubscriptionsPageByPeriodEnd(ctx context.Context, ar
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.FactsAuthority,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAtRiskSubscriptionsPageByStart = `-- name: ListAtRiskSubscriptionsPageByStart :many
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at, sub.provider_amount, sub.provider_currency, sub.provider_interval_months, sub.provider_interval_hours FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2::timestamptz) n
+                 WHERE $3::text IS NULL OR $3::text = ANY(n.reasons))
+  AND ($4::timestamptz IS NULL OR sub.id IN (
+      SELECT m.subscription_id FROM billing.subscription_mrr m
+      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      UNION ALL
+      SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+      WHERE x.effective_at <= $4::timestamptz))
+  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
+  AND ($6::text IS NULL OR sub.status::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
+  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < ($20::timestamptz, $21::uuid))
+  AND sub.deleted_at IS NULL
+ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+LIMIT $22::int
+`
+
+type ListAtRiskSubscriptionsPageByStartParams struct {
+	MerchantID            uuid.UUID
+	At                    time.Time
+	RiskReason            *string
+	ScheduledChangeBefore *time.Time
+	CustomerID            *uuid.UUID
+	Status                *string
+	PriceID               *uuid.UUID
+	Rail                  *string
+	CreatedAfter          *time.Time
+	CreatedBefore         *time.Time
+	CanceledAfter         *time.Time
+	CanceledBefore        *time.Time
+	ExpiresBefore         *time.Time
+	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
+	AfterAt               *time.Time
+	AfterID               *uuid.UUID
+	RowLimit              int32
+}
+
+// The latest start first: a start no source recorded sorts at its earliest
+// evidence (first_seen_at), else when OpenRails recorded it.
+func (q *Queries) ListAtRiskSubscriptionsPageByStart(ctx context.Context, arg ListAtRiskSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByStart,
+		arg.MerchantID,
+		arg.At,
+		arg.RiskReason,
+		arg.ScheduledChangeBefore,
+		arg.CustomerID,
+		arg.Status,
+		arg.PriceID,
+		arg.Rail,
+		arg.CreatedAfter,
+		arg.CreatedBefore,
+		arg.CanceledAfter,
+		arg.CanceledBefore,
+		arg.ExpiresBefore,
+		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -2087,10 +2284,15 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
   AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
   AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
   AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($14::timestamptz IS NULL OR (sub.created_at, sub.id) < ($14::timestamptz, $15::uuid))
+  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
+  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.current_period_ends_at > $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR (sub.created_at, sub.id) < ($19::timestamptz, $20::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $16::int
+LIMIT $21::int
 `
 
 type ListScheduledSubscriptionsPageParams struct {
@@ -2107,6 +2309,11 @@ type ListScheduledSubscriptionsPageParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -2131,6 +2338,11 @@ func (q *Queries) ListScheduledSubscriptionsPage(ctx context.Context, arg ListSc
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -2222,11 +2434,16 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
   AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
   AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
   AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
+  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.current_period_ends_at > $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $18::timestamptz)
   AND sub.canceled_at IS NOT NULL
-  AND ($14::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($14::timestamptz, $15::uuid))
+  AND ($19::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($19::timestamptz, $20::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $16::int
+LIMIT $21::int
 `
 
 type ListScheduledSubscriptionsPageByCanceledAtParams struct {
@@ -2243,6 +2460,11 @@ type ListScheduledSubscriptionsPageByCanceledAtParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -2264,6 +2486,11 @@ func (q *Queries) ListScheduledSubscriptionsPageByCanceledAt(ctx context.Context
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -2355,11 +2582,16 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
   AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
   AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
   AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
+  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.current_period_ends_at > $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $18::timestamptz)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($14::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($14::timestamptz, $15::uuid))
+  AND ($19::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($19::timestamptz, $20::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $16::int
+LIMIT $21::int
 `
 
 type ListScheduledSubscriptionsPageByPeriodEndParams struct {
@@ -2376,6 +2608,11 @@ type ListScheduledSubscriptionsPageByPeriodEndParams struct {
 	CanceledBefore        *time.Time
 	ExpiresBefore         *time.Time
 	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
 	AfterAt               *time.Time
 	AfterID               *uuid.UUID
 	RowLimit              int32
@@ -2397,6 +2634,158 @@ func (q *Queries) ListScheduledSubscriptionsPageByPeriodEnd(ctx context.Context,
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.FactsAuthority,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScheduledSubscriptionsPageByStart = `-- name: ListScheduledSubscriptionsPageByStart :many
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at, sub.provider_amount, sub.provider_currency, sub.provider_interval_months, sub.provider_interval_hours FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
+                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+                   AND m.ends_at > $2::timestamptz AND m.ends_at <= $3::timestamptz
+                 UNION ALL
+                 SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+                 WHERE x.effective_at <= $3::timestamptz)
+  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
+  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
+  AND ($7::text IS NULL OR sub.rail = $7::text)
+  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
+  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
+  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR sub.current_period_ends_at > $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < ($19::timestamptz, $20::uuid))
+  AND sub.deleted_at IS NULL
+ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+LIMIT $21::int
+`
+
+type ListScheduledSubscriptionsPageByStartParams struct {
+	MerchantID            uuid.UUID
+	At                    time.Time
+	ScheduledChangeBefore time.Time
+	CustomerID            *uuid.UUID
+	Status                *string
+	PriceID               *uuid.UUID
+	Rail                  *string
+	CreatedAfter          *time.Time
+	CreatedBefore         *time.Time
+	CanceledAfter         *time.Time
+	CanceledBefore        *time.Time
+	ExpiresBefore         *time.Time
+	Dunning               bool
+	ProductID             *uuid.UUID
+	StartedAfter          *time.Time
+	StartedBefore         *time.Time
+	EndsAfter             *time.Time
+	EndedBy               *time.Time
+	AfterAt               *time.Time
+	AfterID               *uuid.UUID
+	RowLimit              int32
+}
+
+// The latest start first: a start no source recorded sorts at its earliest
+// evidence (first_seen_at), else when OpenRails recorded it.
+func (q *Queries) ListScheduledSubscriptionsPageByStart(ctx context.Context, arg ListScheduledSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listScheduledSubscriptionsPageByStart,
+		arg.MerchantID,
+		arg.At,
+		arg.ScheduledChangeBefore,
+		arg.CustomerID,
+		arg.Status,
+		arg.PriceID,
+		arg.Rail,
+		arg.CreatedAfter,
+		arg.CreatedBefore,
+		arg.CanceledAfter,
+		arg.CanceledBefore,
+		arg.ExpiresBefore,
+		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -2852,10 +3241,15 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($9::timestamptz IS NULL OR sub.canceled_at <= $9::timestamptz)
   AND ($10::timestamptz IS NULL OR sub.current_period_ends_at <= $10::timestamptz)
   AND (NOT $11::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($12::timestamptz IS NULL OR (sub.created_at, sub.id) < ($12::timestamptz, $13::uuid))
+  AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
+  AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR (sub.created_at, sub.id) < ($17::timestamptz, $18::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $14::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageParams struct {
@@ -2870,6 +3264,11 @@ type ListSubscriptionsPageParams struct {
 	CanceledBefore *time.Time
 	ExpiresBefore  *time.Time
 	Dunning        bool
+	ProductID      *uuid.UUID
+	StartedAfter   *time.Time
+	StartedBefore  *time.Time
+	EndsAfter      *time.Time
+	EndedBy        *time.Time
 	AfterAt        *time.Time
 	AfterID        *uuid.UUID
 	RowLimit       int32
@@ -2890,6 +3289,11 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -2975,11 +3379,16 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($9::timestamptz IS NULL OR sub.canceled_at <= $9::timestamptz)
   AND ($10::timestamptz IS NULL OR sub.current_period_ends_at <= $10::timestamptz)
   AND (NOT $11::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
+  AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
   AND sub.canceled_at IS NOT NULL
-  AND ($12::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($12::timestamptz, $13::uuid))
+  AND ($17::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($17::timestamptz, $18::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $14::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageByCanceledAtParams struct {
@@ -2994,6 +3403,11 @@ type ListSubscriptionsPageByCanceledAtParams struct {
 	CanceledBefore *time.Time
 	ExpiresBefore  *time.Time
 	Dunning        bool
+	ProductID      *uuid.UUID
+	StartedAfter   *time.Time
+	StartedBefore  *time.Time
+	EndsAfter      *time.Time
+	EndedBy        *time.Time
 	AfterAt        *time.Time
 	AfterID        *uuid.UUID
 	RowLimit       int32
@@ -3013,6 +3427,11 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -3098,11 +3517,16 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($9::timestamptz IS NULL OR sub.canceled_at <= $9::timestamptz)
   AND ($10::timestamptz IS NULL OR sub.current_period_ends_at <= $10::timestamptz)
   AND (NOT $11::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
+  AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($12::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($12::timestamptz, $13::uuid))
+  AND ($17::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($17::timestamptz, $18::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $14::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageByPeriodEndParams struct {
@@ -3117,6 +3541,11 @@ type ListSubscriptionsPageByPeriodEndParams struct {
 	CanceledBefore *time.Time
 	ExpiresBefore  *time.Time
 	Dunning        bool
+	ProductID      *uuid.UUID
+	StartedAfter   *time.Time
+	StartedBefore  *time.Time
+	EndsAfter      *time.Time
+	EndedBy        *time.Time
 	AfterAt        *time.Time
 	AfterID        *uuid.UUID
 	RowLimit       int32
@@ -3136,6 +3565,148 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
 		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.FactsAuthority,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubscriptionsPageByStart = `-- name: ListSubscriptionsPageByStart :many
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours FROM billing.subscriptions sub
+WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
+  AND ($3::text IS NULL OR sub.status::text = $3::text)
+  AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.rail = $5::text)
+  AND ($6::timestamptz IS NULL OR sub.created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR sub.created_at <= $7::timestamptz)
+  AND ($8::timestamptz IS NULL OR sub.canceled_at >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR sub.canceled_at <= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.current_period_ends_at <= $10::timestamptz)
+  AND (NOT $11::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
+  AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
+  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
+  AND ($17::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < ($17::timestamptz, $18::uuid))
+  AND sub.deleted_at IS NULL
+ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+LIMIT $19::int
+`
+
+type ListSubscriptionsPageByStartParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     *uuid.UUID
+	Status         *string
+	PriceID        *uuid.UUID
+	Rail           *string
+	CreatedAfter   *time.Time
+	CreatedBefore  *time.Time
+	CanceledAfter  *time.Time
+	CanceledBefore *time.Time
+	ExpiresBefore  *time.Time
+	Dunning        bool
+	ProductID      *uuid.UUID
+	StartedAfter   *time.Time
+	StartedBefore  *time.Time
+	EndsAfter      *time.Time
+	EndedBy        *time.Time
+	AfterAt        *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
+}
+
+// The latest start first: a start no source recorded sorts at its earliest
+// evidence (first_seen_at), else when OpenRails recorded it.
+func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionsPageByStart,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Status,
+		arg.PriceID,
+		arg.Rail,
+		arg.CreatedAfter,
+		arg.CreatedBefore,
+		arg.CanceledAfter,
+		arg.CanceledBefore,
+		arg.ExpiresBefore,
+		arg.Dunning,
+		arg.ProductID,
+		arg.StartedAfter,
+		arg.StartedBefore,
+		arg.EndsAfter,
+		arg.EndedBy,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.RowLimit,

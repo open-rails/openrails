@@ -1,13 +1,15 @@
 // Package identity is who a merchant's customers are: their contacts, read
-// from the host's directory in process (Deps.UserInfo), else from the copy
-// OpenRails keeps (Kept): what the merchant's directory pushed over SCIM, and
-// what the access tokens of the customers it admits claimed (Kept.Record).
-// Which one is decided at construction.
+// live from the host's directory (Deps.UserInfo) and, for every customer it
+// does not name, from the copy OpenRails keeps for the merchant (Kept): what
+// its book declared, and where no live directory exists, what its directory
+// pushed over SCIM and what the access tokens of the customers it admits
+// claimed (Kept.Record).
 package identity
 
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -436,6 +438,134 @@ func liveContact(u userinfo.User) (Contact, bool) {
 		return Contact{}, false
 	}
 	return Contact{CustomerID: id, Email: strings.TrimSpace(u.Email), Name: strings.TrimSpace(u.Name), Username: strings.TrimSpace(u.Username)}, true
+}
+
+// Layered is a live directory with the merchant's kept copy behind it. A
+// customer a live source names is read from that source alone; the copy names
+// only the rest. The copy holds only what was declared or recorded for this
+// merchant's own customers, so it never names a person for a merchant the
+// live sources would not.
+type Layered struct {
+	Live Live
+	Kept Directory
+}
+
+func (d Layered) Contacts(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]Contact, error) {
+	out, err := d.Live.Contacts(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	var rest []uuid.UUID
+	for _, id := range ids {
+		if _, named := out[id]; !named {
+			rest = append(rest, id)
+		}
+	}
+	if len(rest) == 0 {
+		return out, nil
+	}
+	kept, err := d.Kept.Contacts(ctx, mid, rest)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, kept)
+	return out, nil
+}
+
+// unnamed is the kept contacts no live source names.
+func (d Layered) unnamed(ctx context.Context, mid billing.MerchantID, kept []Contact) ([]Contact, error) {
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(kept))
+	for i, c := range kept {
+		ids[i] = c.CustomerID
+	}
+	live, err := d.Live.Contacts(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []Contact
+	for _, c := range kept {
+		if _, named := live[c.CustomerID]; !named {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// joined is live, then the kept contacts no live source names and live
+// lacks.
+func (d Layered) joined(ctx context.Context, mid billing.MerchantID, live, kept []Contact) ([]Contact, error) {
+	kept, err := d.unnamed(ctx, mid, kept)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]bool, len(live))
+	for _, c := range live {
+		seen[c.CustomerID] = true
+	}
+	out := live
+	for _, c := range kept {
+		if !seen[c.CustomerID] {
+			seen[c.CustomerID] = true
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (d Layered) Search(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	live, err := d.Live.Search(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := d.Kept.Search(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.joined(ctx, mid, live, kept)
+	if err != nil {
+		return nil, err
+	}
+	return out[:min(len(out), limit)], nil
+}
+
+// SearchCustomers ranks both answers together: an exact username or email
+// first, then the newest customers. A live search too broad to answer is
+// refused, whatever the copy holds.
+func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	live, err := d.Live.SearchCustomers(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := d.Kept.SearchCustomers(ctx, mid, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	found, err := d.joined(ctx, mid, live, kept)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(found))
+	for i, c := range found {
+		ids[i] = c.CustomerID
+	}
+	rows, err := d.Live.rowsOf(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	created := make(map[uuid.UUID]time.Time, len(rows))
+	for id, row := range rows {
+		created[id] = row.createdAt
+	}
+	return ranked(found, created, strings.TrimSpace(query), limit), nil
 }
 
 // Kept reads billing.customer_contacts.

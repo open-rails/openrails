@@ -375,7 +375,7 @@ function LinkDialog({
     enabled: adminRead && valid,
   }).data?.data[0]
   const found = useQuery({
-    ...adminQueries.customers(search.trim(), 10, ""),
+    ...adminQueries.customers({ search: search.trim() }, 10, ""),
     enabled: adminRead && search.trim().length > 2,
   }).data?.data
   return (

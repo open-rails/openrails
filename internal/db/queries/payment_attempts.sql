@@ -71,6 +71,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR a.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR a.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(cycle_id)::uuid IS NULL OR a.cycle_id = sqlc.narg(cycle_id)::uuid)
+  AND (sqlc.narg(transaction_ids)::text[] IS NULL OR a.transaction_id = ANY(sqlc.narg(transaction_ids)::text[]))
   AND (sqlc.narg(since)::timestamptz IS NULL OR a.attempted_at >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR a.attempted_at < sqlc.narg(until)::timestamptz)
   AND (sqlc.narg(after_at)::timestamptz IS NULL

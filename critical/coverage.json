@@ -4378,6 +4378,46 @@
       "name": "On a standalone server, an account names a merchant's customer only once that customer signed in there itself"
     },
     {
+      "id": "OR-J38-S53",
+      "journey": "J38",
+      "name": "The console names each customer by username, else email, in every list, and shows its id only on its own page"
+    },
+    {
+      "id": "OR-J38-S54",
+      "journey": "J38",
+      "name": "The customers list names who, what they paid and since when, keeps its page in the URL, lists members apart and finds a customer by its id's start or email"
+    },
+    {
+      "id": "OR-J38-S55",
+      "journey": "J38",
+      "name": "Subscriptions name the product they grant without a price, what they bill a month, and a derived state that filters the list; a subscription's page says why it ended and shows its renewals and history"
+    },
+    {
+      "id": "OR-J38-S56",
+      "journey": "J38",
+      "name": "Payments is one list of every charge, succeeded or failed, naming its customer and what it bought, filtered by outcome in the URL and found by transaction id; a charge's page is titled by its amount"
+    },
+    {
+      "id": "OR-J38-S57",
+      "journey": "J38",
+      "name": "Invoices name what each bills in words and find a customer by name, not a typed id"
+    },
+    {
+      "id": "OR-J38-S58",
+      "journey": "J38",
+      "name": "A customer's page shows its spending limits per currency where the merchant sells credit or usage, and staff set its credit limit there; a subscriptions-only merchant's shows none"
+    },
+    {
+      "id": "OR-J07-S16",
+      "journey": "J07",
+      "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"
+    },
+    {
+      "id": "OR-J07-S17",
+      "journey": "J07",
+      "name": "On a standalone server, the kept copy names only the merchant's own declared customer, and the account once it signed in there wins"
+    },
+    {
       "id": "OR-J38-S82",
       "journey": "J38",
       "name": "A CCBill postback names its customer by a username more than one search's worth of the host's users contain, not leaving it unattributable"

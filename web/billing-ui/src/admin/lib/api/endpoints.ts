@@ -40,6 +40,7 @@ import type {
   Renewal,
   RefundPaymentParams,
   SubscriptionChangeOption,
+  SubscriptionHistory,
   UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
@@ -70,20 +71,34 @@ export interface ProductGrant {
   note?: string
 }
 
+// --- Customers ---
+
+// CustomerFilter is a customers list's: search finds by username, email,
+// name or id; members keeps the customers holding access now.
+export interface CustomerFilter {
+  search?: string
+  members?: boolean
+}
+
 // --- Subscriptions ---
 
 export interface SubscriptionFilters {
   status?: string
+  // state is a subscription's state as a merchant reads it (Subscription.state).
+  state?: string
   // dunning "true" keeps the subscriptions past_due or awaiting_method.
   dunning?: string
   rail?: string
   customer_id?: string
   price_id?: string
+  product_id?: string
   // UTC dates (YYYY-MM-DD).
   expires_before?: string
   canceled_after?: string
-  // created_at (newest first), current_period_ends_at (soonest first) or
-  // canceled_at (latest first).
+  started_after?: string
+  started_before?: string
+  // created_at (newest first), started_at (latest start first),
+  // current_period_ends_at (soonest first) or canceled_at (latest first).
   sort?: string
   // at_risk "true" keeps the subscriptions whose MRR is at risk.
   at_risk?: string
@@ -93,6 +108,8 @@ export interface SubscriptionFilters {
 
 // Payments are listed newest first.
 export interface PaymentFilters {
+  // ids is a comma-separated list of payment ids.
+  ids?: string
   customer_id?: string
   subscription_id?: string
   invoice_id?: string
@@ -128,6 +145,7 @@ export const ATTEMPT_FILTERS = [
   "invoice_id",
   "subscription_id",
   "cycle_id",
+  "transaction_id",
   "since",
   "until",
 ] as const
@@ -209,14 +227,21 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Customers ---
 
+  // listCustomers is a page of customers: those a search finds, members
+  // keeping those holding access now.
   const listCustomers = (
-    search: string,
+    filter: CustomerFilter,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
     api<ListPage<Customer>>("/admin/customers", {
-      query: { search, limit, cursor },
+      query: {
+        search: filter.search,
+        members: filter.members || undefined,
+        limit,
+        cursor,
+      },
       signal,
     })
 
@@ -417,6 +442,18 @@ export function createEndpoints(client: AdminClient) {
 
   const getRenewal = (id: string, signal?: AbortSignal) =>
     api<Renewal>(`/admin/renewals/${id}`, { signal })
+
+  // getSubscriptionHistory is a page of what was recorded of a subscription,
+  // newest first: its transitions, attempts, changes and operations.
+  const getSubscriptionHistory = (
+    id: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<SubscriptionHistory>(
+      `/admin/subscriptions/${encodeURIComponent(id)}/history`,
+      { query: { ...page }, signal }
+    )
 
   // archived: false lists live products, true archived ones, undefined both.
   // Each product carries its current prices.
@@ -829,6 +866,7 @@ export function createEndpoints(client: AdminClient) {
     getPrice,
     updatePrice,
     getPriceHistory,
+    getSubscriptionHistory,
     previewPriceMigration,
     createPriceMigration,
     listPriceMigrations,

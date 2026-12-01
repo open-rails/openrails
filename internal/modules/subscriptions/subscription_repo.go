@@ -43,6 +43,13 @@ type SubscriptionFilters struct {
 	At time.Time
 	// Dunning keeps the subscriptions past_due or awaiting_method.
 	Dunning bool
+	// ProductID, when set, keeps that product's subscriptions.
+	ProductID *uuid.UUID
+	// StartedAfter and StartedBefore bound a recorded start.
+	StartedAfter, StartedBefore *time.Time
+	// EndsAfter keeps those whose period ends after it; EndedBy those whose
+	// period ended by it or has no end.
+	EndsAfter, EndedBy *time.Time
 	// Sort picks ListPage's order; Count ignores it.
 	Sort billing.SubscriptionSort
 }
@@ -709,6 +716,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
 			AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
 		})
 	} else if f.ScheduledChangeBefore != nil {
@@ -716,6 +724,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), At: f.At, ScheduledChangeBefore: *f.ScheduledChangeBefore, CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
 			AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
 		})
 	} else {
@@ -725,6 +734,15 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
+			})
+		case billing.SubscriptionSortStartedAt:
+			rows, err = q.ListSubscriptionsPageByStart(ctx, gen.ListSubscriptionsPageByStartParams{
+				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
+				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
 				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
 			})
 		case billing.SubscriptionSortCanceledAt:
@@ -732,6 +750,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
 				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
 			})
 		default:
@@ -739,6 +758,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
 				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
 			})
 		}
@@ -757,6 +777,8 @@ func (r *SubscriptionRepo) listScheduledPage(ctx context.Context, q *gen.Queries
 		return q.ListScheduledSubscriptionsPageByPeriodEnd(ctx, gen.ListScheduledSubscriptionsPageByPeriodEndParams(p))
 	case billing.SubscriptionSortCanceledAt:
 		return q.ListScheduledSubscriptionsPageByCanceledAt(ctx, gen.ListScheduledSubscriptionsPageByCanceledAtParams(p))
+	case billing.SubscriptionSortStartedAt:
+		return q.ListScheduledSubscriptionsPageByStart(ctx, gen.ListScheduledSubscriptionsPageByStartParams(p))
 	default:
 		return q.ListScheduledSubscriptionsPage(ctx, p)
 	}
@@ -770,6 +792,8 @@ func (r *SubscriptionRepo) listAtRiskPage(ctx context.Context, q *gen.Queries, f
 		return q.ListAtRiskSubscriptionsPageByPeriodEnd(ctx, gen.ListAtRiskSubscriptionsPageByPeriodEndParams(p))
 	case billing.SubscriptionSortCanceledAt:
 		return q.ListAtRiskSubscriptionsPageByCanceledAt(ctx, gen.ListAtRiskSubscriptionsPageByCanceledAtParams(p))
+	case billing.SubscriptionSortStartedAt:
+		return q.ListAtRiskSubscriptionsPageByStart(ctx, gen.ListAtRiskSubscriptionsPageByStartParams(p))
 	default:
 		return q.ListAtRiskSubscriptionsPage(ctx, p)
 	}

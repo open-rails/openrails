@@ -38,6 +38,9 @@ type standaloneWorld struct {
 	AliceID, BobID, AliceToken, BobToken string
 	Merchants                            map[string]standaloneMerchant
 	alpha, beta                          *openrails.Client
+	// pool reaches the server's database, its billing tables in schema.
+	pool   *pgxpool.Pool
+	schema string
 }
 
 func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standaloneWorld {
@@ -105,7 +108,7 @@ func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standa
 			t.Logf("owned standalone server: %s", output)
 		}
 	})
-	out := &standaloneWorld{}
+	out := &standaloneWorld{pool: pool, schema: schema}
 	deadline := time.NewTimer(45 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)

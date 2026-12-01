@@ -458,7 +458,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // Ended, it takes neither a plan nor a card.
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Canceled"
+    "Ended · canceled by you"
   )
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
@@ -1297,4 +1297,210 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
     .toBeGreaterThan(50)
   await expect.poll(async () => Math.round((await box()).y)).toBe(0)
   expect(Math.round((await box()).height)).toBe(400)
+})
+
+test("console-names-customers-by-username-then-email", async ({ page }) => {
+  const fx = await fixture<{
+    named: string[]
+    ids: string[]
+    subscriber: string
+  }>(page)
+  // No list shows a customer's id, whole or begun.
+  const noIds = async () => {
+    const rows = page.locator("tbody").first()
+    await expect(rows.locator("tr").first()).toBeVisible()
+    for (const id of fx.ids) await expect(rows).not.toContainText(id.slice(0, 8))
+  }
+  // The customers list names each by username, else email: the directory's
+  // and the merchant's own copy alike.
+  await open(page, "/customers")
+  for (const name of fx.named)
+    await expect(page.locator("tbody tr", { hasText: name })).toHaveCount(1)
+  await noIds()
+  // Every other list names the subscriber the same way.
+  for (const path of ["/subscriptions", "/invoices"]) {
+    await open(page, path)
+    await expect(
+      page.locator("tbody tr", { hasText: fx.subscriber })
+    ).toHaveCount(1)
+    await noIds()
+  }
+  // A customer's own page is titled by its name and shows its id apart.
+  await open(page, `/customers/${fx.ids[1]}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    fx.named[1]
+  )
+  await expect(page.getByText(fx.ids[1]).first()).toBeVisible()
+})
+
+test("console-customers-are-a-customer-book", async ({ page }) => {
+  const fx = await fixture<{
+    member: string
+    memberId: string
+    spent: string
+    carol: { id: string; username: string; email: string }
+  }>(page)
+  const rows = page.locator("tbody tr")
+  // Who, what they paid, since when: no balance, no id.
+  await open(page, "/customers?limit=25")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Username",
+    "Email",
+    "Total spent",
+    "Created",
+  ])
+  await expect(rows.filter({ hasText: fx.member })).toContainText(fx.spent)
+  // The page is kept in the URL: a customer's page and Back return to it.
+  await page.getByRole("button", { name: "Next page" }).click()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  await expect(page).toHaveURL(/cursor=/)
+  await rows.first().click()
+  await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/)
+  await page.goBack()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  // Members are the customers holding access now.
+  await page.getByRole("tab", { name: "Members" }).click()
+  await expect(page).toHaveURL(/members=true/)
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText(fx.member)
+  // A search finds a customer by its id's start or its email.
+  await page.getByRole("tab", { name: "All customers" }).click()
+  for (const term of [fx.carol.id.slice(0, 8), fx.carol.email]) {
+    await page.getByRole("textbox", { name: "Search customers" }).fill(term)
+    await page.keyboard.press("Enter")
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(fx.carol.username)
+  }
+  // A customer's page: what it paid, where its access comes from, in words.
+  await open(page, `/customers/${fx.memberId}`)
+  await expect(page.locator('[data-tile="total-spent"]')).toContainText(
+    fx.spent
+  )
+  await expect(page.getByText(/last seen/i)).toHaveCount(0)
+  const access = page.locator('[data-slot="card"]', {
+    has: page.getByText("Product access", { exact: true }),
+  })
+  await expect(access.getByText("Subscription", { exact: true })).toBeVisible()
+  await expect(access).not.toContainText("subscription")
+  // A merchant selling subscriptions alone sets no spending limits.
+  await expect(page.locator('[data-section="spending-limits"]')).toHaveCount(0)
+})
+
+test("console-subscriptions-name-product-amount-and-state", async ({
+  page,
+}) => {
+  const fx = await fixture<{ unpriced: string; quit: string; quitId: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // Each row: who, the product it grants, what it bills a month, its state.
+  await open(page, "/subscriptions")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Customer",
+    "Product",
+    "Amount",
+    "Status",
+    "Started",
+    "Period ends",
+    "Billed by",
+  ])
+  await expect(row(fx.unpriced)).toContainText("NMI membership")
+  await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
+  await expect(row(fx.unpriced)).toContainText("Unconfirmed")
+  // Its price bills $10 a week: $43.33 a month, as MRR counts it.
+  await expect(row(fx.quit)).toContainText("$43.33 USD / month")
+  await expect(row(fx.quit)).toContainText("Ended · canceled by member")
+  // The states filter the list, kept in the URL.
+  await page.getByRole("tab", { name: "Ended", exact: true }).click()
+  await expect(page).toHaveURL(/state=ended/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.quit)).toBeVisible()
+  // A subscription's page: why it ended, who ended it, what it billed, and
+  // its renewals and history.
+  await open(page, `/subscriptions/${fx.quitId}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "NMI membership"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Ended · canceled by member"
+  )
+  await expect(page.locator("[data-terms]")).toContainText(
+    "$10.00 USD every week"
+  )
+  await expect(page.getByText("By the member")).toBeVisible()
+  for (const section of ["renewals", "history"])
+    await expect(page.locator(`[data-section="${section}"]`)).toBeVisible()
+})
+
+test("console-payments-list-every-charge", async ({ page }) => {
+  const fx = await fixture<{ paid: string; declined: string; payment: string }>(
+    page
+  )
+  const row = (who: string) => page.locator("tbody tr", { hasText: who })
+  // One list of every charge: what, for whom, and how it ended.
+  await open(page, "/payments")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Amount",
+    "Status",
+    "Description",
+    "Customer",
+    "Kind",
+    "Card",
+    "Date",
+  ])
+  await expect(row(fx.paid)).toContainText("Succeeded")
+  await expect(row(fx.paid)).toContainText("Membership")
+  await expect(row(fx.declined)).toContainText("Failed")
+  await expect(row(fx.declined)).toContainText("Insufficient funds")
+  await expect(row(fx.declined)).toContainText("Signup")
+  // Failed keeps the failures, in the URL.
+  await page.getByRole("tab", { name: "Failed", exact: true }).click()
+  await expect(page).toHaveURL(/tab=failed/)
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.declined)).toBeVisible()
+  // Attempts and Renewals are no lists of their own.
+  for (const gone of ["Attempts", "Renewals"])
+    await expect(page.getByRole("link", { name: gone, exact: true })).toHaveCount(0)
+  // A charge's page is titled by its amount.
+  await open(page, `/payments/${fx.payment}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "$10.00 USD"
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Succeeded"
+  )
+})
+
+test("console-invoices-name-their-origin-and-find-a-customer", async ({
+  page,
+}) => {
+  const fx = await fixture<{ buyer: string; customer: string }>(page)
+  await open(page, "/invoices")
+  // What each bills, in words.
+  const row = page.locator("tbody tr", { hasText: fx.buyer })
+  await expect(row).toContainText("Purchase")
+  await expect(row).toContainText("Complete")
+  // A customer is found by name, never typed in as an id.
+  await expect(page.getByLabel("Customer ID")).toHaveCount(0)
+  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.buyer)
+  await page.getByRole("button", { name: "Search", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`customer_id=${fx.customer}`))
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row).toBeVisible()
+})
+
+test("console-customer-page-shows-spending-limits-where-credit-is-sold", async ({
+  page,
+}) => {
+  const fx = await fixture<{ customer: string }>(page)
+  await open(page, `/customers/${fx.customer}`)
+  const panel = page.locator('[data-section="spending-limits"]')
+  await expect(panel).toBeVisible()
+  // Per currency: no limit yet, her trust level and what she paid.
+  const usd = panel.locator('tr[data-currency="USD"]')
+  await expect(usd).toContainText("None")
+  await expect(usd).toContainText("$20.00")
+  await panel.getByLabel("New credit limit").fill("25")
+  await panel.getByRole("button", { name: "Set credit limit" }).click()
+  await expect(usd).toContainText("$25.00")
 })

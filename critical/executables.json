@@ -2825,6 +2825,30 @@
     "OR-J07-S15": [
       "TestCustomerDirectory/OR-J07-S15/a-servers-account-names-a-merchants-customer-only-once-it-signed-in-there"
     ],
+    "OR-J38-S53": [
+      "TestMerchantConsole/OR-J38-S53/console-names-customers-by-username-then-email"
+    ],
+    "OR-J38-S54": [
+      "TestMerchantConsole/OR-J38-S54/console-customers-are-a-customer-book"
+    ],
+    "OR-J38-S55": [
+      "TestMerchantConsole/OR-J38-S55/console-subscriptions-name-product-amount-and-state"
+    ],
+    "OR-J38-S56": [
+      "TestMerchantConsole/OR-J38-S56/console-payments-list-every-charge"
+    ],
+    "OR-J38-S57": [
+      "TestMerchantConsole/OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer"
+    ],
+    "OR-J38-S58": [
+      "TestMerchantConsole/OR-J38-S58/console-customer-page-shows-spending-limits-where-credit-is-sold"
+    ],
+    "OR-J07-S16": [
+      "TestCustomerDirectory/OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest"
+    ],
+    "OR-J07-S17": [
+      "TestCustomerDirectory/OR-J07-S17/a-servers-copy-names-only-the-merchants-own-declared-customer"
+    ],
     "OR-J38-S82": [
       "TestCCBillIdentity/OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain"
     ],
