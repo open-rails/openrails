@@ -191,7 +191,13 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 
-		for _, preflightReply := range []string{"route not found", `{"error_code":"E_NOT_FOUND"}`, ""} {
+		for _, tc := range []struct{ preflightReply, deleteReply string }{
+			{preflightReply: "route not found"},
+			{preflightReply: `{"error_code":"E_NOT_FOUND"}`},
+			{},                               // the DELETE's answer is lost
+			{deleteReply: "route not found"}, // a bare 404, not NMI's own, answers the DELETE
+		} {
+			preflightReply := tc.preflightReply
 			failReadBeforeDelete := preflightReply != ""
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
 				PSPID:          psps.Items[0].ID,
@@ -212,6 +218,9 @@ func TestMerchantCardRemoval(t *testing.T) {
 					if !failReadBeforeDelete {
 						response := next()
 						_ = response.Body.Close()
+						if tc.deleteReply != "" {
+							return answer(r, http.StatusNotFound, tc.deleteReply), nil
+						}
 						return nil, io.ErrUnexpectedEOF
 					}
 				}
