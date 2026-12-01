@@ -3471,6 +3471,9 @@
     ],
     "OR-J15-S27": [
       "TestDuplicateSubscriptionMatches/OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate"
+    ],
+    "OR-J15-S121": [
+      "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"
     ]
   }
 }

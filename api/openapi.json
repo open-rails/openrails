@@ -5923,6 +5923,100 @@
         ]
       }
     },
+    "/v1/admin/shared-cards": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListSharedCards",
+        "description": "ListSharedCards lists the cards two or more customers hold, each with a live subscription, newest shared subscription first: one card by its fingerprint, else by its brand, last four and expiry. It is a view of accounts that may be one person's, not a finding: nothing is raised.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SharedCard"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/admin/credit-grants": {
       "post": {
         "tags": [
@@ -29421,6 +29515,131 @@
             ]
           }
         }
+      },
+      "SharedCard": {
+        "type": "object",
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/CardDetails"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "card_details",
+              "fingerprint"
+            ]
+          },
+          "customer_count": {
+            "type": "integer"
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedCardCustomer"
+            }
+          }
+        },
+        "required": [
+          "card",
+          "match",
+          "customer_count",
+          "customers"
+        ]
+      },
+      "SharedCardCustomer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "contact": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedCardSubscription"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "contact",
+          "subscriptions"
+        ]
+      },
+      "SharedCardSubscription": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "awaiting_method",
+              "canceled",
+              "past_due",
+              "pending",
+              "unverified"
+            ]
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "product_id",
+          "product_name",
+          "amount",
+          "currency",
+          "started_at"
+        ]
       },
       "SnoozeFindingsParams": {
         "type": "object",

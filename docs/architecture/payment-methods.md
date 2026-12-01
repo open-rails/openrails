@@ -16,6 +16,7 @@ agreement, and keeps each card true to its vault.
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable when `active` with no `park_reason` (`paymentmethods.Chargeable`).
 - **Card version** (`payment_method_versions`): an append-only change to a card: `saved`, `updated`, `brand_changed`, `closed` or `contact_cardholder`.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection in one currency) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
+- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` (`ListSharedCards`) lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
 
 ## How it works
