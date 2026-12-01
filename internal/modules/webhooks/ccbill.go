@@ -1317,6 +1317,9 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			if paymentErr != nil && !db.IsNotFound(paymentErr) {
 				return fmt.Errorf("lookup latest payment for CCBill chargeback: %w", paymentErr)
 			}
+			if originalPayment != nil && (originalPayment.Currency != currency || int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))) > originalPayment.Amount) {
+				originalPayment = nil
+			}
 		}
 		if originalPayment != nil {
 			reversalID := "chargeback:" + strings.TrimSpace(chargebackTransactionID)
@@ -1337,13 +1340,13 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 					ledgerErr = fmt.Errorf("record CCBill chargeback reversal: %w", refundErr)
 					s.Log.ErrorContext(ctx, "Failed to record CCBill chargeback reversal; continuing entitlement revocation", logx.Err(ledgerErr), "chargeback_transaction_id", reversalID, "original_payment_id", originalPayment.ID)
 				}
-				if err := s.recordCCBillChargeback(ctx, txdb, data, originalPayment, reversal, amount, currency); err != nil {
+				if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, reversal, amount, currency); err != nil {
 					return err
 				}
 			}
 		} else {
 			// Counted although no charge it names is known.
-			if err := s.recordCCBillChargeback(ctx, txdb, data, nil, nil, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
+			if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, nil, nil, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
 				return err
 			}
 			ledgerErr = fmt.Errorf("resolve original payment for CCBill chargeback ledger reversal")
@@ -1381,6 +1384,20 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 					"chargeback_reason":       chargebackReason,
 				},
 			}
+			if originalPayment == nil {
+				psp, err := db.RequirePSPID(ctx)
+				if err != nil {
+					return err
+				}
+				ref := strings.TrimSpace(chargebackTransactionID)
+				if ref == "" {
+					ref = strings.TrimSpace(pSubscriptionID)
+				}
+				chargebackRepairAlert.Operation = "chargeback_unmatched"
+				chargebackRepairAlert.IdempotencyKey = "ccbill:chargeback_unmatched:chargeback:" + ref + ":" + psp.String()
+				chargebackRepairAlert.TransactionID = "chargeback:" + ref
+				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so OpenRails books nothing for it and will not book it later; the subscription was canceled and its access ended; review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge).", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
+			}
 		}
 
 		s.Log.WarnContext(ctx, "User account involved in chargeback - consider fraud review", "user_id", sub.CustomerID.String(), "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency), "dispute_id", "unknown")
@@ -1401,7 +1418,8 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 
 // recordCCBillChargeback records the chargeback with its reason and card
 // network. CCBill reports no outcome.
-func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data CCBillChargebackEvent, original, reversal *models.Payment, amount int64, currency string) error {
+// customer is the subscription's, recorded on a case no charge holds.
+func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data CCBillChargebackEvent, customer uuid.UUID, original, reversal *models.Payment, amount int64, currency string) error {
 	psp, err := db.RequirePSPID(ctx)
 	if err != nil {
 		return fmt.Errorf("record CCBill chargeback: %w", err)
@@ -1418,7 +1436,7 @@ func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db
 	if strings.TrimSpace(data.CardType) != "" {
 		network = disputerules.Network(data.CardType)
 	}
-	rec, err := service.Record(ctx, d, disputes.Report{PSPID: psp, Rail: models.RailCCBill, ProviderRef: ref, Payment: original,
+	rec, err := service.Record(ctx, d, disputes.Report{PSPID: psp, Rail: models.RailCCBill, ProviderRef: ref, Payment: original, Customer: &customer,
 		Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported, Network: network,
 		ProviderReason: data.Reason, Amount: amount, Currency: currency})
 	if err != nil {

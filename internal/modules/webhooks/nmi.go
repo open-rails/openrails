@@ -600,7 +600,8 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		Last4:      last4,
 		FromAt:     targetTs.Add(-7 * 24 * time.Hour),
 		ToAt:       targetTs.Add(7 * 24 * time.Hour),
-		TargetAt:   targetTs,
+		DayStart:   targetTs,
+		DayEnd:     targetTs.Add(24 * time.Hour),
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -608,32 +609,33 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		}
 		return nil, meta, err
 	}
-	matches := make([]nmiChargebackMatch, 0, len(rows))
-	for _, r := range rows {
-		m := nmiChargebackMatch{
-			PaymentID:            r.PaymentID,
-			PaymentTransactionID: r.PaymentTransactionID,
-			RailSubscriptionID:   r.RailSubscriptionID,
-			UserID:               r.UserID,
-			Amount:               r.Amount,
-			Currency:             r.Currency,
-			PurchasedAt:          r.PurchasedAt,
-			CardLast4:            r.CardLast4,
-		}
-		if r.SubscriptionID != nil {
-			m.SubscriptionID = *r.SubscriptionID
-		}
-		matches = append(matches, m)
-	}
-	if len(matches) == 0 {
+	if len(rows) == 0 {
 		return nil, meta, nil
 	}
-	if len(matches) > 1 {
+	r := rows[0]
+	// One customer's charge only: their unreversed charge nearest the day
+	// unless another ties with it, or their one candidate when none is left
+	// to reverse.
+	otherCustomer := r.CustomerCandidates != r.Candidates
+	tied := r.Unreversed && len(rows) > 1 && rows[1].Unreversed && rows[1].DayDistance == r.DayDistance
+	if otherCustomer || tied || (!r.Unreversed && r.Candidates != 1) {
 		meta["reconciliation_status"] = "ambiguous"
-		meta["candidate_count"] = len(matches)
+		meta["candidate_count"] = r.Candidates
 		return nil, meta, nil
 	}
-	match := &matches[0]
+	match := &nmiChargebackMatch{
+		PaymentID:            r.PaymentID,
+		PaymentTransactionID: r.PaymentTransactionID,
+		RailSubscriptionID:   r.RailSubscriptionID,
+		UserID:               r.UserID,
+		Amount:               r.Amount,
+		Currency:             r.Currency,
+		PurchasedAt:          r.PurchasedAt,
+		CardLast4:            r.CardLast4,
+	}
+	if r.SubscriptionID != nil {
+		match.SubscriptionID = *r.SubscriptionID
+	}
 
 	meta["reconciliation_status"] = "matched"
 	meta["matched_payment_id"] = match.PaymentID.String()
@@ -822,13 +824,33 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 		} else {
 			// The match is exact: the chargeback is the charge's amount in its currency.
 			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Amount, payments.ReversalChargeback); refundErr != nil {
-				effects.reconcileErrors++
-				cbMetadata["chargeback_payment_status"] = "failed"
-				cbMetadata["chargeback_payment_error"] = refundErr.Error()
-				entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
-				if effects.ledgerErr == nil {
-					effects.ledgerErr = entryLedgerErr
-					s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+				var refunded int64
+				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
+					mid, err := merchant.Require(ctx)
+					if err != nil {
+						return err
+					}
+					rows, err := s.DB.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &match.PaymentID})
+					if err != nil {
+						return fmt.Errorf("read refunds of NMI charged-back payment: %w", err)
+					}
+					for _, row := range rows {
+						if row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
+							refunded -= row.Amount
+						}
+					}
+				}
+				if refunded >= match.Amount {
+					cbMetadata["chargeback_payment_status"] = "already_refunded"
+				} else {
+					effects.reconcileErrors++
+					cbMetadata["chargeback_payment_status"] = "failed"
+					cbMetadata["chargeback_payment_error"] = refundErr.Error()
+					entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
+					if effects.ledgerErr == nil {
+						effects.ledgerErr = entryLedgerErr
+						s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+					}
 				}
 			} else {
 				cbMetadata["chargeback_payment_status"] = "recorded"

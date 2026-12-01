@@ -2061,9 +2061,9 @@
       "TestDisputes/OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding"
     ],
     "OR-J46-S18": [
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it",
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/already-refunded",
-      "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/not-refunded"
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding",
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/already-refunded",
+      "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/not-refunded"
     ],
     "OR-J46-S19": [
       "TestDisputes/OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final"
@@ -2079,6 +2079,20 @@
     ],
     "OR-J46-S13": [
       "TestDisputes/OR-J46-S13/the-rollup-equals-its-records-after-a-restore"
+    ],
+    "OR-J46-S22": [
+      "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
+    ],
+    "OR-J46-S23": [
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/exceeds"
+    ],
+    "OR-J46-S24": [
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/afternoon",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/refunded-duplicate",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/two-kept"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"

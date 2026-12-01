@@ -345,7 +345,7 @@ type BillingDispute struct {
 	// The rail's case id: a Stripe dispute, an NMI chargeback (else the charge's transaction) or a CCBill transaction (else the subscription).
 	ProviderRef string
 	CustomerID  *uuid.UUID
-	// NULL when the report matched no single charge.
+	// The disputed charge; NULL when the rail's report matched no single charge (customer_id is then the customer the report named, or NULL when it named none).
 	PaymentID *uuid.UUID
 	// prevented: resolved before filing (an RDR refund or a Compelling Evidence 3.0 block); unknown: nothing is booked. Only a chargeback counts in network ratios.
 	Kind    string
