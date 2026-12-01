@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -165,9 +165,8 @@ func (w *PGLocalWriter) GrantAccess(ctx context.Context, a GrantAccessAction) (b
 	}
 	granted := false
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		gl := grants.New(gen.New(tx), tid.UUID())
-		gl.SetClock(w.now)
-		granted, err = gl.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, grants.Subscription, a.StartsAt, a.EndsAt, nil)
+		access := entitlements.NewAccess(gen.New(tx), tid.UUID(), w.now)
+		granted, err = access.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, models.AccessSourceSubscription, a.StartsAt, a.EndsAt, nil)
 		return err
 	})
 	return granted, err
@@ -240,7 +239,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if a.StartStated {
 		stated = &a.StartedAt
 	}
-	start, accessEnd, ok := grants.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+	start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
 	if ok && (accessEnd == nil || accessEnd.After(now)) {
 		granted, err := w.GrantAccess(ctx, GrantAccessAction{
 			SubscriptionID: res.SubscriptionID,

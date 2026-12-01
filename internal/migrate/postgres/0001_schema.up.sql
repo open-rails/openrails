@@ -240,7 +240,7 @@ COMMENT ON COLUMN billing.change_log.changes IS 'The changed fields before and a
 CREATE INDEX change_log_object_idx ON billing.change_log (merchant_id, object_type, object_id, occurred_at);
 CREATE INDEX change_log_occurred_at_idx ON billing.change_log (merchant_id, occurred_at);
 
--- Append-only. A merchant purge keeps it, like the ledger and the grant log.
+-- Append-only. A merchant purge keeps it, like the ledger.
 -- It is not in the billing restore guard: a destination records its own
 -- configuration's history as soon as that configuration loads, and could
 -- never delete it, so an archive's entries join it.
@@ -661,7 +661,7 @@ CREATE TABLE billing.destructive_run_before_images (
 );
 COMMENT ON TABLE billing.destructive_run_before_images IS 'Each row a destructive run updated, as it stood before, so the run can be reversed. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.destructive_run_before_images.before IS 'to_jsonb(row) captured inside the run; the restore reads typed columns from it.';
-COMMENT ON COLUMN billing.destructive_run_before_images.restored_at IS 'When the reverse replayed the image; entitlement and access images are evidence only and never replayed.';
+COMMENT ON COLUMN billing.destructive_run_before_images.restored_at IS 'When the reverse replayed the image; an access image gives back only the end of a window the run bounded.';
 COMMENT ON COLUMN billing.destructive_run_before_images.after_lifecycle_rev IS 'The subscription''s lifecycle_rev after the run''s write; the reverse restores the row only while it still matches, never when NULL.';
 
 CREATE UNIQUE INDEX destructive_run_before_images_identity_key ON billing.destructive_run_before_images (merchant_id, destructive_run_id, table_name, row_id);
@@ -2635,85 +2635,17 @@ ALTER TABLE billing.invoices ADD CONSTRAINT invoices_attempt_id_fkey
 ALTER TABLE billing.invoice_attempts ADD CONSTRAINT invoice_attempts_invoice_terms_check
     CHECK (invoice_id IS NOT NULL AND amount IS NOT NULL AND currency IS NOT NULL) NOT VALID;
 
-CREATE TABLE billing.grants (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    product_id uuid NOT NULL,
-    source_type text NOT NULL,
-    source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
-    payment_id uuid,
-    event text NOT NULL CHECK (event IN ('grant', 'revoke', 'expire', 'supersede')),
-    supersedes_id uuid,
-    starts_at timestamptz NOT NULL,
-    ends_at timestamptz,
-    reason text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    actor text CHECK (actor IS NULL OR octet_length(actor) BETWEEN 1 AND 255),
-    grant_reason text,
-    quantity integer CHECK (quantity IS NULL OR quantity >= 1),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT grants_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
-    CONSTRAINT grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT grants_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT grants_customer_id_supersedes_id_fkey FOREIGN KEY (merchant_id, customer_id, supersedes_id) REFERENCES billing.grants (merchant_id, customer_id, id),
-    CONSTRAINT grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CONSTRAINT grants_access_grant_reason_check CHECK (
-        NOT (source_type = 'grant' AND event = 'grant')
-        OR (grant_reason IS NOT NULL AND actor IS NOT NULL)
-    ),
-    CONSTRAINT grants_grant_reason_check CHECK (
-        grant_reason IS NULL
-        OR (grant_reason IN ('comp', 'staff', 'import', 'migration') AND source_type = 'grant')
-    ),
-    CHECK (source_type IN ('purchase', 'subscription', 'admin', 'grace', 'grant')),
-    CONSTRAINT grants_event_supersedes_check CHECK ((event = 'grant') = (supersedes_id IS NULL)),
-    CONSTRAINT grants_termination_no_window_check CHECK (event = 'grant' OR ends_at IS NULL),
-    CONSTRAINT grants_valid_window_check CHECK (ends_at IS NULL OR starts_at < ends_at)
-);
-COMMENT ON TABLE billing.grants IS 'Append-only grant ledger. Immutable events (grant/revoke/expire/supersede); the live product access windows and ownership are DERIVED projections folded from this log. Credit lots are credit_grants. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.grants.event IS 'Grant roots a grant; revoke/expire/supersede are new rows referencing it via supersedes_id. The grant row is never updated.';
-COMMENT ON COLUMN billing.grants.actor IS 'Who granted a free product: the operator or credential. Required on grant-sourced access grants.';
-COMMENT ON COLUMN billing.grants.grant_reason IS 'Why a free product was granted: comp, staff, import or migration. Required on grant-sourced access grants; reason stays a free-text note.';
-COMMENT ON COLUMN billing.grants.quantity IS 'Seats an access grant gives: its per-seat subscription''s quantity; NULL otherwise.';
-COMMENT ON COLUMN billing.grants.starts_at IS 'A grant''s start, when it is recorded where no source states one; a revoke, expire or supersede event''s valid-time instant.';
-COMMENT ON CONSTRAINT grants_termination_no_window_check ON billing.grants IS 'Only grant events carry an access window; revoke/expire/supersede are window-less point events (valid-time instant on starts_at, transaction time on created_at).';
-
-CREATE UNIQUE INDEX grants_access_idempotency_key ON billing.grants (merchant_id, source_id)
-    WHERE event = 'grant' AND source_type = 'grant' AND grant_reason <> 'migration';
-COMMENT ON INDEX billing.grants_access_idempotency_key IS 'A free product grant permanently owns its source id.';
-CREATE UNIQUE INDEX grants_access_once_key ON billing.grants (merchant_id, customer_id, product_id, source_type, source_id, starts_at)
-    WHERE event = 'grant' AND source_type <> 'grace';
-CREATE UNIQUE INDEX grants_access_purchase_key ON billing.grants (merchant_id, payment_id, product_id)
-    WHERE event = 'grant' AND source_type = 'purchase';
-
-CREATE INDEX grants_customer_id_idx ON billing.grants (merchant_id, customer_id)
-    WHERE event = 'grant';
-
-CREATE INDEX grants_payment_id_idx ON billing.grants (merchant_id, payment_id) WHERE payment_id IS NOT NULL;
-CREATE INDEX grants_product_id_idx ON billing.grants (merchant_id, product_id);
-
-CREATE INDEX grants_source_type_source_id_idx ON billing.grants (merchant_id, source_type, source_id)
-    WHERE source_id IS NOT NULL;
-CREATE UNIQUE INDEX grants_supersedes_id_key ON billing.grants (merchant_id, supersedes_id)
-    WHERE supersedes_id IS NOT NULL;
-
-CREATE TRIGGER immutable_grants BEFORE DELETE OR UPDATE ON billing.grants
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_grants_truncate BEFORE TRUNCATE ON billing.grants
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
 CREATE TABLE billing.product_access (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
     product_id uuid NOT NULL,
-    grant_id uuid NOT NULL,
     source_type text NOT NULL CHECK (source_type IN ('purchase', 'subscription', 'grace', 'grant')),
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
     payment_id uuid,
     starts_at timestamptz NOT NULL,
     ends_at timestamptz,
+    granted_ends_at timestamptz,
     revoked_at timestamptz,
     revoke_reason text,
     deleted_at timestamptz,
@@ -2722,19 +2654,29 @@ CREATE TABLE billing.product_access (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     quantity integer CHECK (quantity >= 1),
+    actor text CHECK (octet_length(actor) BETWEEN 1 AND 255),
+    grant_reason text CHECK (grant_reason IN ('comp', 'staff', 'import', 'migration')),
+    note text CHECK (note <> ''),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT product_access_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT product_access_destructive_run_id_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
-    CONSTRAINT product_access_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, grant_id) REFERENCES billing.grants (merchant_id, customer_id, id),
     CONSTRAINT product_access_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT product_access_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
     CONSTRAINT product_access_valid_time_window_check CHECK (ends_at IS NULL OR starts_at < ends_at),
-    CONSTRAINT product_access_revoke_fields_together_check CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL))
+    CONSTRAINT product_access_granted_window_check CHECK (granted_ends_at IS NULL OR (starts_at < granted_ends_at AND ends_at IS NOT NULL AND ends_at <= granted_ends_at)),
+    CONSTRAINT product_access_revoke_fields_together_check CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL)),
+    CONSTRAINT product_access_grant_attribution_check CHECK ((source_type = 'grant') = (grant_reason IS NOT NULL) AND (grant_reason IS NULL OR actor IS NOT NULL))
 );
-COMMENT ON TABLE billing.product_access IS 'Product access windows projected from access grants; rebuildable from the grant ledger.';
+COMMENT ON TABLE billing.product_access IS 'Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.';
 COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
+COMMENT ON COLUMN billing.product_access.starts_at IS 'The grant''s start, when it is recorded where no source states one.';
+COMMENT ON COLUMN billing.product_access.ends_at IS 'Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.';
+COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave, never changed; replay and accepted-period matching read it. NULL: indefinite.';
 COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started; it never granted access.';
-COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives, from its grant; NULL unless per seat.';
+COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives: its per-seat subscription''s quantity; NULL otherwise.';
+COMMENT ON COLUMN billing.product_access.actor IS 'Who granted a free product: the operator or credential.';
+COMMENT ON COLUMN billing.product_access.grant_reason IS 'Why a free product was granted: comp, staff, import or migration; set exactly on free grants.';
+COMMENT ON COLUMN billing.product_access.note IS 'A free grant''s free-text note.';
 
 CREATE INDEX product_access_closed_at_idx ON billing.product_access (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone)))
     WHERE (ends_at IS NOT NULL OR revoked_at IS NOT NULL) AND deleted_at IS NULL;
@@ -2743,8 +2685,12 @@ CREATE INDEX product_access_customer_idx ON billing.product_access (merchant_id,
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX product_access_destructive_run_id_idx ON billing.product_access (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE UNIQUE INDEX product_access_grant_key ON billing.product_access (merchant_id, grant_id)
-    WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX product_access_idempotency_key ON billing.product_access (merchant_id, source_id)
+    WHERE source_type = 'grant' AND grant_reason <> 'migration';
+COMMENT ON INDEX billing.product_access_idempotency_key IS 'A free product grant permanently owns its source id.';
+CREATE UNIQUE INDEX product_access_once_key ON billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at)
+    WHERE source_type <> 'grace';
+COMMENT ON INDEX billing.product_access_once_key IS 'A source grants a product once per start, removed windows included: a replay never grants it again.';
 -- The members read finds open-ended windows (grants, renewal grace held
 -- indefinitely) without scanning every window.
 CREATE INDEX product_access_open_idx ON billing.product_access (merchant_id, starts_at)
@@ -2753,6 +2699,9 @@ CREATE INDEX product_access_payment_idx ON billing.product_access (merchant_id, 
     WHERE payment_id IS NOT NULL;
 CREATE INDEX product_access_product_idx ON billing.product_access (merchant_id, product_id, customer_id) INCLUDE (starts_at, ends_at)
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX product_access_product_id_idx ON billing.product_access (merchant_id, product_id);
+CREATE UNIQUE INDEX product_access_purchase_key ON billing.product_access (merchant_id, payment_id, product_id)
+    WHERE source_type = 'purchase';
 CREATE INDEX product_access_source_idx ON billing.product_access (merchant_id, source_type, source_id);
 
 CREATE TABLE billing.invoice_lines (
@@ -3832,7 +3781,7 @@ CREATE TABLE billing.import_records (
     CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR (kind = 'subscription' AND object_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.import_records IS 'One source id of an import and what it landed as.';
-COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: a subscription, payment method, grant or customer.';
+COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: a subscription, payment method, access window or customer.';
 COMMENT ON COLUMN billing.import_records.facts IS 'A roster record''s identity facts (email, username, order id, vault ids), read by its rules.';
 COMMENT ON COLUMN billing.import_records.manual_customer_id IS 'The customer the merchant linked a roster record to by hand; it wins over every rule.';
 COMMENT ON COLUMN billing.import_records.pending_end IS 'A book''s end reason and feedback, held while a provider read keeps the subscription live; applied when a read ends it.';

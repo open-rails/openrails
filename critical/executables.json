@@ -715,14 +715,8 @@
     "OR-J27-S06": [
       "TestSubscriptionAccessBoundary/OR-J27-S06/closure-is-atomic-and-source-scoped"
     ],
-    "OR-J27-S07": [
-      "TestSubscriptionAccessRepairRecheck/OR-J27-S07/repair-rechecks-chargeback-after-detection"
-    ],
     "OR-J27-S08": [
       "TestSubscriptionAccessRepairPreservesSources/OR-J27-S08/ordinary-and-uncertain-sources-keep-their-grants"
-    ],
-    "OR-J27-S09": [
-      "TestSubscriptionAccessRepairTerminated/OR-J27-S09/an-ended-window-still-applies-its-recorded-revocation"
     ],
     "OR-J27-S15": [
       "TestRequestIdempotency/OR-J27-S15/a-grant-needs-its-key-and-replays-under-it"
@@ -1452,9 +1446,6 @@
     ],
     "OR-J27-S16": [
       "TestEntitlementReadPlans/OR-J27-S16/exact-checks-and-prefix-pages-stay-on-their-indexes"
-    ],
-    "OR-J27-S17": [
-      "TestPublicEntitlements/OR-J27-S17/a-window-wider-than-its-grant-is-cut-back-to-the-grant"
     ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"

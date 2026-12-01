@@ -132,7 +132,7 @@ func (q *Queries) GetInvoiceNonCashSettlement(ctx context.Context, arg GetInvoic
 }
 
 const getPurchaseAccessByPayment = `-- name: GetPurchaseAccessByPayment :one
-SELECT id, merchant_id, customer_id, product_id, grant_id, source_type, source_id, payment_id, starts_at, ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND product_id = $3::uuid AND source_type = 'purchase' AND deleted_at IS NULL
 ORDER BY starts_at, id
@@ -154,12 +154,12 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 		&i.MerchantID,
 		&i.CustomerID,
 		&i.ProductID,
-		&i.GrantID,
 		&i.SourceType,
 		&i.SourceID,
 		&i.PaymentID,
 		&i.StartsAt,
 		&i.EndsAt,
+		&i.GrantedEndsAt,
 		&i.RevokedAt,
 		&i.RevokeReason,
 		&i.DeletedAt,
@@ -168,6 +168,9 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Quantity,
+		&i.Actor,
+		&i.GrantReason,
+		&i.Note,
 	)
 	return i, err
 }

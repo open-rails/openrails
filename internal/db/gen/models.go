@@ -361,7 +361,7 @@ type BillingDestructiveRunBeforeImage struct {
 	// to_jsonb(row) captured inside the run; the restore reads typed columns from it.
 	Before     []byte
 	CapturedAt time.Time
-	// When the reverse replayed the image; entitlement and access images are evidence only and never replayed.
+	// When the reverse replayed the image; an access image gives back only the end of a window the run bounded.
 	RestoredAt          *time.Time
 	DestructiveRunClass string
 	// The subscription's lifecycle_rev after the run's write; the reverse restores the row only while it still matches, never when NULL.
@@ -502,31 +502,6 @@ type BillingFraudReport struct {
 	UpdatedAt   time.Time
 }
 
-// Append-only grant ledger. Immutable events (grant/revoke/expire/supersede); the live product access windows and ownership are DERIVED projections folded from this log. Credit lots are credit_grants. Retention: permanent, never pruned.
-type BillingGrant struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ProductID  uuid.UUID
-	SourceType string
-	SourceID   string
-	PaymentID  *uuid.UUID
-	// Grant roots a grant; revoke/expire/supersede are new rows referencing it via supersedes_id. The grant row is never updated.
-	Event        string
-	SupersedesID *uuid.UUID
-	// A grant's start, when it is recorded where no source states one; a revoke, expire or supersede event's valid-time instant.
-	StartsAt  time.Time
-	EndsAt    *time.Time
-	Reason    *string
-	CreatedAt time.Time
-	// Who granted a free product: the operator or credential. Required on grant-sourced access grants.
-	Actor *string
-	// Why a free product was granted: comp, staff, import or migration. Required on grant-sourced access grants; reason stays a free-text note.
-	GrantReason *string
-	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
-	Quantity *int32
-}
-
 // Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
 type BillingHostOutbox struct {
 	ID          uuid.UUID
@@ -595,7 +570,7 @@ type BillingImportRecord struct {
 	PspID       *uuid.UUID
 	ProviderRef *string
 	CustomerID  *uuid.UUID
-	// What the record landed as: a subscription, payment method, grant or customer.
+	// What the record landed as: a subscription, payment method, access window or customer.
 	ObjectID        *uuid.UUID
 	State           string
 	Reason          *string
@@ -1574,29 +1549,38 @@ type BillingProduct struct {
 	RequiredEntitlements []string
 }
 
-// Product access windows projected from access grants; rebuildable from the grant ledger.
+// Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
 type BillingProductAccess struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductID  uuid.UUID
-	GrantID    uuid.UUID
 	SourceType string
 	// The payment of a purchase, the subscription of a period or grace, or a free grant's idempotency key.
-	SourceID     string
-	PaymentID    *uuid.UUID
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	RevokedAt    *time.Time
-	RevokeReason *string
+	SourceID  string
+	PaymentID *uuid.UUID
+	// The grant's start, when it is recorded where no source states one.
+	StartsAt time.Time
+	// Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.
+	EndsAt *time.Time
+	// The end the grant gave, never changed; replay and accepted-period matching read it. NULL: indefinite.
+	GrantedEndsAt *time.Time
+	RevokedAt     *time.Time
+	RevokeReason  *string
 	// A window removed before it started; it never granted access.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
-	// Seats the window gives, from its grant; NULL unless per seat.
+	// Seats the window gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
+	// Who granted a free product: the operator or credential.
+	Actor *string
+	// Why a free product was granted: comp, staff, import or migration; set exactly on free grants.
+	GrantReason *string
+	// A free grant's free-text note.
+	Note *string
 }
 
 // The entitlement keys each product grants, each for [added_at, removed_at). Retention: permanent, never pruned.

@@ -7,8 +7,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// AccessSourceType is where a product access window came from; the grant
-// ledger's vocabulary.
+// AccessSourceType is where a product access window came from.
 type AccessSourceType string
 
 const (
@@ -18,6 +17,16 @@ const (
 	// AccessSourceGrant is a free product grant: a comp, staff access, an
 	// import or a migration.
 	AccessSourceGrant AccessSourceType = "grant"
+)
+
+// GrantReason says why a product was granted free.
+type GrantReason string
+
+const (
+	GrantReasonComp      GrantReason = "comp"
+	GrantReasonStaff     GrantReason = "staff"
+	GrantReasonImport    GrantReason = "import"
+	GrantReasonMigration GrantReason = "migration"
 )
 
 // AccessRevokeReason says why a product access window was revoked.
@@ -34,23 +43,24 @@ const (
 )
 
 // ProductAccess is one window [StartsAt, EndsAt) in which a customer holds a
-// product, and so the product's keys. It projects one access grant.
+// product, and so the product's keys. It is one access grant.
 type ProductAccess struct {
-	ID           uuid.UUID
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	ProductID    uuid.UUID
-	GrantID      uuid.UUID
-	SourceType   AccessSourceType
-	SourceID     string
-	PaymentID    *uuid.UUID
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	RevokedAt    *time.Time
-	RevokeReason *AccessRevokeReason
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	DeletedAt    *time.Time
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	SourceType AccessSourceType
+	SourceID   string
+	PaymentID  *uuid.UUID
+	StartsAt   time.Time
+	EndsAt     *time.Time
+	// GrantedEndsAt is the end the grant gave; EndsAt narrows it.
+	GrantedEndsAt *time.Time
+	RevokedAt     *time.Time
+	RevokeReason  *AccessRevokeReason
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	DeletedAt     *time.Time
 	// Quantity is the seats the window gives; nil unless per seat.
 	Quantity *int
 }
@@ -62,9 +72,9 @@ func (a *ProductAccess) IsActiveAt(t time.Time) bool {
 
 func ProductAccessFromGen(r gen.BillingProductAccess) *ProductAccess {
 	a := &ProductAccess{
-		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
+		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID,
 		SourceType: AccessSourceType(r.SourceType), SourceID: r.SourceID, PaymentID: r.PaymentID,
-		StartsAt: r.StartsAt, EndsAt: r.EndsAt, RevokedAt: r.RevokedAt,
+		StartsAt: r.StartsAt, EndsAt: r.EndsAt, GrantedEndsAt: r.GrantedEndsAt, RevokedAt: r.RevokedAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt, Quantity: DerefIntPtr(r.Quantity),
 	}
 	if r.RevokeReason != nil {

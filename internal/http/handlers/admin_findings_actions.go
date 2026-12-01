@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -209,11 +208,7 @@ func executeRevokeProductAccess(r *httprequest.Request, params map[string]any, r
 		result["revoke"] = "noop_already_revoked"
 		return nil
 	}
-	var actor string
-	if admin, ok := r.Staff(); ok {
-		actor = admin.Subject
-	}
-	if _, err := svc.RevokeProductAccessAsOf(ctx, accessID, models.AccessRevokeAdmin, asOf, actor); err != nil {
+	if _, err := svc.RevokeProductAccessAsOf(ctx, accessID, models.AccessRevokeAdmin, asOf); err != nil {
 		return fmt.Errorf("revoke product access %s: %w", accessID, err)
 	}
 	result["revoke"] = "revoked"
@@ -241,7 +236,7 @@ func executeGrantProduct(r *httprequest.Request, finding reconcile.FindingRecord
 	if !ok {
 		return errors.New("missing admin identity")
 	}
-	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: grants.ReasonStaff, Actor: admin.Subject, IdempotencyKey: "finding:" + finding.ID.String()}
+	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: "finding:" + finding.ID.String()}
 	if reason := paramString(params, "reason"); reason != "" {
 		grant.Note = &reason
 		result["reason"] = reason

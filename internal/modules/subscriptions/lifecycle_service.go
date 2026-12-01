@@ -250,7 +250,7 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 						return nil, nil, err
 					}
 				}
-				rows, err := txDB.Gen(ctx).ListInitialMembershipGrants(ctx, gen.ListInitialMembershipGrantsParams{MerchantID: mid.UUID(), SubscriptionID: terms.SubscriptionID, Before: terms.PeriodEnd, RowLimit: InitialMembershipGrantLimit})
+				rows, err := txDB.Gen(ctx).ListInitialMembershipAccess(ctx, gen.ListInitialMembershipAccessParams{MerchantID: mid.UUID(), SubscriptionID: terms.SubscriptionID, Before: terms.PeriodEnd, RowLimit: InitialMembershipGrantLimit})
 				if err != nil {
 					return nil, nil, err
 				}

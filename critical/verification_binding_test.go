@@ -317,7 +317,7 @@ func TestVerificationBinding(t *testing.T) {
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		armDestructive(t, a, true)
-		customer, key := unretractedGrant(t, a)
+		customer, key := chargebackLiveAccess(t, a, sub)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -355,29 +355,41 @@ func TestVerificationBinding(t *testing.T) {
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.excess"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1, "the pull's convergence saw the drift")
 		require.Equal(t, billing.FindingStatus("reconcile_required"), findings.Items[0].Status)
 	})
 }
 
-// unretractedGrant is drift for convergence to retract: a free grant revoked
-// in the ledger whose access window was left live.
-func unretractedGrant(t *testing.T, a *authorityWorld) (billing.CustomerID, string) {
+// chargebackLiveAccess is drift for convergence to retract: another
+// customer's membership on sub's terms, canceled by a chargeback, whose window
+// was left live.
+func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscription) (billing.CustomerID, string) {
 	t.Helper()
-	const key = "comp:reader"
+	const key = "nmi:member"
 	customer := billing.CustomerID(uuid.New())
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp-reader", DisplayName: "Comp reader", Entitlements: []string{key}})
+	now := a.clock.Now().UTC().Truncate(time.Microsecond)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	granted, err := a.alpha.CreateProductAccess(t.Context(), "comp-reader", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 365), Reason: billing.GrantReasonComp}})
-	require.NoError(t, err)
-	require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "critical drift"}))
-	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET revoked_at=NULL, revoke_reason=NULL WHERE id=$1", uuid.UUID(granted[0].ID))
-	require.NoError(t, err)
-	// Drift no writer made: the revoke's own convergence is not left queued.
-	_, err = a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+" WHERE kind='openrails.customer_converge'")
-	require.NoError(t, err)
+	// Drift no writer makes: rows written as found.
+	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
+			return err
+		}
+		var id, product uuid.UUID
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
+			" SELECT merchant_id, $3, product_id, price_id, 'canceled', rail, collection_policy, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
+			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id, product_id",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id, &product); err != nil {
+			return err
+		}
+		end := now.Add(30 * 24 * time.Hour)
+		_, err := tx.Exec(ctx, "INSERT INTO billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)"+
+			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
+		return err
+	}))
 	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements[key])

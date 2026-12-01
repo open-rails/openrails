@@ -33,7 +33,6 @@ var ownedTables = []string{
 	"destructive_run_before_images",
 	"disputes",
 	"fraud_reports",
-	"grants",
 	"host_outbox",
 	"idempotency_keys",
 	"lease_in_flight",

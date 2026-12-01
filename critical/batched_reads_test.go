@@ -382,15 +382,13 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
 
 		// Its window has no stated start: it starts when OpenRails recorded it,
-		// and that is its grant's start, never null.
-		var started, granted, held time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, g.starts_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
-			pgx.Identifier{c.a.schema, "grants"}.Sanitize()+" g ON g.merchant_id = s.merchant_id AND g.source_type = 'subscription' AND g.source_id = s.id::text AND g.event = 'grant' JOIN "+
-			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = g.merchant_id AND pa.grant_id = g.id WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
-			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted, &held), "its grant states a start")
+		// never null.
+		var started, granted time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
+			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = s.merchant_id AND pa.source_type = 'subscription' AND pa.source_id = s.id::text WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted), "its grant states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		require.False(t, granted.Before(c.now), "recorded when it landed, not dated by NMI: %s", granted)
-		require.True(t, held.Equal(granted), "the window starts where its grant does")
 		windows, err := c.a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
 		require.NoError(t, err)
 		paid := 0
