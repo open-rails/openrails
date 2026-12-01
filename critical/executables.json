@@ -3315,7 +3315,7 @@
       "TestCustomerMessages/OR-J39-S45/a-disabled-purchase-receipt-keeps-the-fact-without-a-message"
     ],
     "OR-J39-S46": [
-      "TestCustomerMessages/OR-J39-S46/a-data-refusal-keeps-the-message-queued-with-a-sender-finding"
+      "TestCustomerMessages/OR-J39-S46/a-data-refusal-raises-a-sender-finding-without-the-reply-text"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

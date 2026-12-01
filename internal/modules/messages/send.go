@@ -178,6 +178,9 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 	})
 	now := s.Clock.Now().UTC()
 	refusal, step, reply := refusalOf(sendErr)
+	// A refusal at DATA may be about this message (its size or content), so
+	// it uses its attempts like any retry rather than waiting forever.
+	waits := refusal == outage || refusal == senderRefused && step != "DATA"
 	var settleErr error
 	switch {
 	case sendErr == nil:
@@ -188,7 +191,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		return nil
 	case refusal == recipientRefused:
 		return s.settle(ctx, m, settled{status: statusFailed, attempts: attempts, code: errRefused})
-	case refusal == senderRefused || refusal == outage:
+	case waits:
 		settleErr = s.settle(ctx, m, settled{status: statusQueued, attempts: attempts, code: errSendFailed})
 	case last:
 		settleErr = s.settle(ctx, m, settled{status: statusFailed, attempts: attempts, code: errSendFailed})
@@ -204,7 +207,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 			From: profile.FromEmail, Attempts: attempts, MessageID: m.ID, EventType: m.Category,
 		}))
 	}
-	if refusal == senderRefused || refusal == outage {
+	if waits {
 		return errors.Join(river.JobSnooze(outageRetry), settleErr)
 	}
 	if settleErr != nil {
@@ -344,7 +347,12 @@ func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from,
 	var code int
 	var text string
 	if reply != nil {
-		code, text = reply.Code, reply.Msg
+		code = reply.Code
+	}
+	// A reply to DATA can quote the recipient's address; the finding keeps
+	// only its code.
+	if reply != nil && step != "DATA" {
+		text = reply.Msg
 	}
 	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, alerting.MessageSenderRefusal{
 		From: from, Step: step, Code: code, Reply: text, MessageID: m.ID, EventType: m.Category,

@@ -5150,7 +5150,7 @@
     {
       "id": "OR-J39-S46",
       "journey": "J39",
-      "name": "A DATA 5xx keeps a purchase message queued even on the last attempt and raises one sender-refused finding with the DATA step"
+      "name": "A DATA 5xx raises a sender-refused finding with the DATA step and no reply text, and the message uses an attempt"
     },
     {
       "id": "OR-J37-S76",
