@@ -16,13 +16,13 @@ import (
 // book: its directory identity and state of its own deployment. Every other
 // owned table with merchant_id must be empty for a restore to begin.
 var freshTables = map[string]string{
-	"merchant_slug_aliases":             "former names are directory identity",
-	"provisioning_tokens":               "the destination mints its own credentials",
-	"eventlog_streams":                  "created when the merchant is registered",
-	"merchant_controls":                 "checked apart: armed or surveyed is not empty",
-	"change_log":                        "the destination's own control changes",
-	"notification_channel_state":        "the destination's restore guard",
-	"notification_issue_revisions":      "account-notification ordering, transferred explicitly",
+	"merchant_slug_aliases":        "former names are directory identity",
+	"provisioning_tokens":          "the destination mints its own credentials",
+	"eventlog_streams":             "created when the merchant is registered",
+	"merchant_controls":            "checked apart: armed or surveyed is not empty",
+	"change_log":                   "the destination's own control changes",
+	"notification_channel_state":   "the destination's restore guard",
+	"notification_issue_revisions": "account-notification ordering, transferred explicitly",
 }
 
 // beginRestore starts this transaction's restore of id under its merchant row
