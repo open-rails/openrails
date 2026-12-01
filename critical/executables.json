@@ -1447,6 +1447,9 @@
     "OR-J27-S16": [
       "TestEntitlementReadPlans/OR-J27-S16/exact-checks-and-prefix-pages-stay-on-their-indexes"
     ],
+    "OR-J27-S19": [
+      "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
+    ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
     ],
@@ -1576,6 +1579,18 @@
     ],
     "OR-J29-S37": [
       "TestDueWork/OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck"
+    ],
+    "OR-J29-S75": [
+      "TestDueWork/OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S76": [
+      "TestDueWork/OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S77": [
+      "TestDueWork/OR-J29-S77/a-subscription-end-with-a-missing-notice-is-found-and-told-once"
+    ],
+    "OR-J29-S78": [
+      "TestDueWork/OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale"
     ],
     "OR-J31-S10": [
       "TestBillingArchive/OR-J31-S10/a-restored-solana-pull-runs-at-its-due-time"
@@ -2580,6 +2595,9 @@
     "OR-J41-S38": [
       "TestRevenueReversals/OR-J41-S38/an-unbooked-money-lots-refund-withdraws-its-units-and-books-its-cash-against-the-payment"
     ],
+    "OR-J41-S39": [
+      "TestRevenueReversals/OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster"
+    ],
     "OR-J04-S80": [
       "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
     ],
@@ -3073,6 +3091,12 @@
     "OR-J14-S16": [
       "TestProcessRecovery/OR-J14-S16/three-processes-settle-one-nmi-renewal"
     ],
+    "OR-J14-S17": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying"
+    ],
+    "OR-J14-S18": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
@@ -3544,6 +3568,24 @@
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
+    ],
+    "OR-J12-S75": [
+      "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"
+    ],
+    "OR-J12-S76": [
+      "TestMerchantCardRemoval/OR-J12-S76/a-removal-openrails-cannot-carry-out-is-refused-up-front"
+    ],
+    "OR-J12-S77": [
+      "TestPaymentMethodContracts/OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines"
+    ],
+    "OR-J12-S78": [
+      "TestPaymentMethodContracts/OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal"
+    ],
+    "OR-J12-S79": [
+      "TestNMIRecovery/OR-J12-S79/a-default-change-nmi-never-received-is-retried-not-pinned"
+    ],
+    "OR-J12-S80": [
+      "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
     ]
   }
 }

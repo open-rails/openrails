@@ -369,6 +369,7 @@ func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation 
 		Provider: string(models.RailCCBill), Operation: operation, TransactionID: sale.TransactionID,
 		CustomerID: attempt.CustomerID.String(), IdempotencyKey: operation + ":" + sale.TransactionID,
 		OriginalPaymentID: &paymentID, Err: errors.New("cancel the CCBill subscription and refund its sale"),
+		Action:   fmt.Sprintf("CCBill sale %s paid invoice %s after another payment settled it or after it closed: OpenRails recorded the sale and holds it for refund. Refund transaction %s and cancel subscription %s in CCBill's admin; CCBill keeps billing the subscription until you cancel it there.", sale.TransactionID, billing.InvoiceID(invoiceID), sale.TransactionID, sale.SubscriptionID),
 		Metadata: map[string]any{"rail_subscription_id": sale.SubscriptionID, "invoice_id": billing.InvoiceID(invoiceID).String(), "invoice_attempt_id": billing.InvoiceAttemptID(attempt.ID).String()},
 	})
 }

@@ -97,11 +97,11 @@ func TestCardGuard(t *testing.T) {
 			return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
 		}
 		const pan = "4111 1111 1111 1111"
-		holding := func(field string) *billing.BillingDetails {
+		holding := func(field, value string) *billing.BillingDetails {
 			details, address := &billing.BillingDetails{}, &billing.BillingAddress{}
 			*map[string]**string{"name": &details.Name, "email": &details.Email, "phone": &details.Phone,
 				"address.line1": &address.Line1, "address.line2": &address.Line2, "address.city": &address.City,
-				"address.state": &address.State, "address.postal_code": &address.PostalCode, "address.country": &address.Country}[field] = ptr(pan)
+				"address.state": &address.State, "address.postal_code": &address.PostalCode, "address.country": &address.Country}[field] = ptr(value)
 			if *address != (billing.BillingAddress{}) {
 				details.Address = address
 			}
@@ -121,14 +121,26 @@ func TestCardGuard(t *testing.T) {
 			require.Equal(t, billing.CodeInvalidParam, answer.Error.Code, param)
 			require.Equal(t, ptr(param), answer.Error.Param)
 			require.NotContains(t, string(raw), "4111", "the refusal never echoes the number")
+			require.NotContains(t, string(raw), "378282246310005", "the refusal never echoes the number")
 		}
 		calls := len(journal.core.Calls())
 		// A token save carries no card, and an invoice payment names a token:
 		// neither exempts any billing detail.
 		for _, field := range []string{"name", "email", "phone", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
-			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field)}, "billing_details."+field)
-			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
+			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, pan)}, "billing_details."+field)
+			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
+		}
+		for _, field := range []string{"name", "email", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
+			const plusPAN = "+378282246310005"
+			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
+			refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{Token: token, BillingDetails: holding(field, plusPAN)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-invoice-" + field})
+		}
+		for _, table := range []string{"provider_intents", "idempotency_keys"} {
+			var count int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&count))
+			require.Zero(t, count, table)
 		}
 		refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: "4111111111111111"}, "token")
 		refused("/v1/me/invoices", invoice(billing.InvoicePaymentParams{ReturnURL: alphaSite + "/return?card=4111111111111111"}, nil), "payment.return_url", map[string]string{"Idempotency-Key": "firewall-return-url"})
@@ -196,6 +208,9 @@ func TestCardGuard(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, "legitimate billing details are saved: %s", raw)
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
+			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+378282246310005"), Address: legit.Address}})
+		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved: %s", raw)
 		refused(http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), billing.UpdatePaymentMethodParams{BillingDetails: &billing.BillingDetails{Phone: ptr("4111 1111 1111 1111")}}, "billing_details.phone")
 		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{BillingDetails: legit})
 		passed(status, raw)

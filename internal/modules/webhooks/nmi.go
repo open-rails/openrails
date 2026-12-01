@@ -1145,6 +1145,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 	if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
+		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, run `openrails provider-refresh --merchant NAME`: it records the refund from NMI's own transaction records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),
 		TransactionID: txnID,
 		Err:           err,
 		Metadata: map[string]any{

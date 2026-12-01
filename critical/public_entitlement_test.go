@@ -171,6 +171,36 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		datedRevoke()
 	})
+	t.Run("OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke", func(t *testing.T) {
+		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
+		product, price := publicSale(t, a, "comp-and-pass", 9_990_000, ptr(24))
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		granted, err := a.alphaRemote.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, granted, 1)
+		a.clock.Advance(time.Hour)
+		purchasedAt := a.clock.Now()
+		publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-during-comp")
+		windows, err := a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
+		require.NoError(t, err)
+		require.Len(t, windows.Items, 2)
+		var pass billing.ProductAccessGrant
+		for _, window := range windows.Items {
+			if window.SourceType == billing.ProductAccessSourcePurchase {
+				pass = window
+			}
+		}
+		require.NotNil(t, pass.EndsAt)
+		require.Equal(t, purchasedAt, pass.StartsAt)
+		require.Equal(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		publicAccess(t, a, a.clock.Now(), true)
+		windows, err = a.alphaRemote.ListProductAccess(t.Context(), billing.ProductAccessListParams{IDs: []billing.ProductAccessID{pass.ID}})
+		require.NoError(t, err)
+		require.Len(t, windows.Items, 1)
+		require.Equal(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
+		require.Zero(t, accessEndedNotices(t, a.world, customer))
+	})
 	t.Run("OR-J27-S03/exact-window-boundaries-and-historical-tenure", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
 		grant := publicGrant(t, a, "six-hour-window", 6)

@@ -16,7 +16,8 @@ var (
 // PANField is the JSON path of the first field of v, a decoded request, that
 // holds a card number; "" when none does. Every field is read but a Card, the
 // one place a card number belongs; a json.RawMessage is read as the JSON it
-// holds. The path never contains the number.
+// holds. Only a typed string or *string field named phone on the wire admits
+// E.164 numbers. The path never contains the number.
 func PANField(v any) string {
 	return panField(reflect.ValueOf(v), "")
 }
@@ -46,6 +47,18 @@ func panField(v reflect.Value, path string) string {
 			at := join(path, name, f.Name)
 			if f.Anonymous && name == "" {
 				at = path // its fields are the struct's own on the wire
+			}
+			value := v.Field(i)
+			if name == "phone" {
+				if value.Kind() == reflect.Pointer && !value.IsNil() {
+					value = value.Elem()
+				}
+				if value.Kind() == reflect.String {
+					if ContainsPhonePAN(value.String()) {
+						return at
+					}
+					continue
+				}
 			}
 			if found := panField(v.Field(i), at); found != "" {
 				return found
