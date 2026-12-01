@@ -171,11 +171,11 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		}
 		before := canceled != nil && !result.Payment.PurchasedAt.After(*canceled)
 		// An engine charge after cancellation is refunded as
-		// life.charge_after_cancel; this names the provider's.
+		// its collection records it; this names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
 			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
 			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
-			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancellation", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancel", Severity: findings.SeverityCritical, Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 				return result, err
 			}
 		}

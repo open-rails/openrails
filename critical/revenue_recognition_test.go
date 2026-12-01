@@ -818,7 +818,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Nil(t, sched.Next)
 		require.Equal(t, []glRow{{Type: "revenue_recognized", Operation: "termination", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + now.Format(time.RFC3339Nano) + "#0",
 			Debit: "deferred_revenue", Amount: 10_000_000, At: now, InvoiceLine: &sched.InvoiceLine, Schedule: &sched.ID}}, recognitions(t, w, sched.ID))
-		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancellation"})
+		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1, "and the charge is a person's to refund")
 	})

@@ -1,13 +1,15 @@
 // Package alertjob is the operator alert job and the sweep that claims a
 // finding's episode and queues its alert. Raisers never notify: a finding's
 // alert is due when its episode opens (the store schedules it), and the sweep
-// sends it once after the digest window. alerting delivers the job.
+// sends it after the digest window, batching per-record findings by type
+// and PSP. Severity rises alert again. alerting delivers the job.
 package alertjob
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,13 +78,14 @@ type PSPAlert struct {
 	Unconfirmed  int64      `json:"unconfirmed,omitempty"`
 }
 
-// FindingAlert is one episode of a finding, at the severity it alerted at,
-// to the channel its type names (findings.Alert).
+// FindingAlert names the lowest-id sender and the other senders in Batch,
+// at their gravest severity, to the channel their type names (findings.Alert).
 type FindingAlert struct {
-	ID       uuid.UUID `json:"id"`
-	Episode  int32     `json:"episode"`
-	Severity string    `json:"severity"`
-	Channel  string    `json:"channel"`
+	ID       uuid.UUID   `json:"id"`
+	Episode  int32       `json:"episode"`
+	Severity string      `json:"severity"`
+	Channel  string      `json:"channel"`
+	Batch    []uuid.UUID `json:"batch,omitempty"`
 }
 
 func (DeliveryArgs) Kind() string { return DeliveryKind }
@@ -90,7 +93,8 @@ func (DeliveryArgs) Kind() string { return DeliveryKind }
 // InsertOpts retries each delivery on its own. Arguments deduplicate, completed
 // jobs included, so a delivered alert is never sent again.
 func (DeliveryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 100, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+	// 54 retries: 1⁴+…+7⁴ seconds + 47 hours is about two days.
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 55, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
 }
@@ -115,37 +119,63 @@ func (a DeliveryArgs) Valid() bool {
 	}
 }
 
-// SettleDue decides one finding's alert pending for window at now
-// (findings.DecideAlert) in one transaction: it claims the episode and queues its alert, settles it
-// silently, or reschedules it. A finding settled meanwhile, or held by
-// another sweep, is left.
+// SettleDue decides a due finding's alert in one transaction. Per-record
+// findings settle every pending member of their group and queue one alert
+// for those that send. A due finding settled meanwhile, or held by another
+// sweep, is left.
 func SettleDue(ctx context.Context, database *db.DB, merchantID, findingID uuid.UUID, window time.Duration, now time.Time) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
-		f, err := q.LockDueFindingAlert(ctx, gen.LockDueFindingAlertParams{MerchantID: merchantID, ID: findingID, WindowSeconds: window.Seconds()})
+		f, err := q.GetDueFindingAlert(ctx, gen.GetDueFindingAlertParams{MerchantID: merchantID, ID: findingID, WindowSeconds: window.Seconds()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		grouped := false
+		var pending []gen.BillingReconciliationFinding
 		if spec, ok := findings.Lookup(f.FindingType); ok && spec.Cause == findings.CauseSubject {
-			if grouped, err = q.FindingGroupAlerted(ctx, gen.FindingGroupAlertedParams{MerchantID: merchantID, FindingType: f.FindingType, PspID: f.PspID, ID: f.ID}); err != nil {
+			pending, err = q.LockPendingFindingAlertGroup(ctx, gen.LockPendingFindingAlertGroupParams{MerchantID: merchantID, FindingType: f.FindingType, PspID: f.PspID})
+			if err != nil {
 				return err
 			}
+			if !slices.ContainsFunc(pending, func(row gen.BillingReconciliationFinding) bool { return row.ID == findingID }) {
+				return nil
+			}
+		} else {
+			f, err = q.LockDueFindingAlert(ctx, gen.LockDueFindingAlertParams{MerchantID: merchantID, ID: findingID, WindowSeconds: window.Seconds()})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			pending = []gen.BillingReconciliationFinding{f}
 		}
-		d := findings.DecideAlert(f, grouped, now)
-		if err := q.SettleFindingAlert(ctx, gen.SettleFindingAlertParams{PendingAt: d.PendingAt, Claim: d.Claim, Sent: d.Send, Now: now,
-			CarryAck: d.CarryAck, MerchantID: merchantID, ID: findingID}); err != nil {
-			return err
+		var alert *FindingAlert
+		for _, row := range pending {
+			d := findings.DecideAlert(row, now)
+			if err := q.SettleFindingAlert(ctx, gen.SettleFindingAlertParams{PendingAt: d.PendingAt, Claim: d.Claim, Sent: d.Send, Now: now,
+				CarryAck: d.CarryAck, MerchantID: merchantID, ID: row.ID}); err != nil {
+				return err
+			}
+			if !d.Send {
+				continue
+			}
+			if alert == nil {
+				alert = &FindingAlert{ID: row.ID, Episode: row.Episode, Severity: row.Severity, Channel: string(d.Channel)}
+			} else {
+				alert.Batch = append(alert.Batch, row.ID)
+				if findings.SeverityRank(row.Severity) < findings.SeverityRank(alert.Severity) {
+					alert.Severity = row.Severity
+				}
+			}
 		}
-		if !d.Send {
+		if alert == nil {
 			return nil
 		}
-		_, err = database.InsertRiverJobTx(ctx, tx, DeliveryArgs{MerchantID: merchantID,
-			Finding: &FindingAlert{ID: findingID, Episode: f.Episode, Severity: f.Severity, Channel: string(d.Channel)}}, nil)
+		_, err = database.InsertRiverJobTx(ctx, tx, DeliveryArgs{MerchantID: merchantID, Finding: alert}, nil)
 		return err
 	})
 	if err != nil {

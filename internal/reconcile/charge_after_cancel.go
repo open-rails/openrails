@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -62,13 +63,18 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	} else if err != nil {
 		return err
 	}
+	// Pending refunds already reserve what remains of the charge.
+	refunded, err := payments.NewPaymentService(database).GetRefundTotalByPaymentID(ctx, payment.ID)
+	if err != nil || refunded >= payment.Amount {
+		return err
+	}
 	cancelType := ""
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
 	remote := map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 		"paid_at": payment.PurchasedAt.UTC().Format(time.RFC3339)}
-	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: transactionID,
+	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
 		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, Source: billing.ProposalSourceVerification, RemoteEvidence: remote,
 		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; approving queues its full refund",
 			billing.SubscriptionID(sub.ID), cancelType)}
@@ -86,7 +92,7 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	}
 	action := f.RecommendedAction
 	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
+		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), Severity: findings.SeverityCritical, RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
 }

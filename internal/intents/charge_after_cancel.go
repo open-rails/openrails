@@ -25,9 +25,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// ChargeAfterCancelFindingType is the standing finding a charge collected on
+// ChargeAfterCancelFindingType is the proposal a charge collected on
 // an already canceled subscription raises. Nothing resolves it automatically.
-const ChargeAfterCancelFindingType = "life.charge_after_cancel"
+const ChargeAfterCancelFindingType = "pull.charge.after_cancel"
 
 const chargeAfterCancelRefundKey = "charge_after_cancel"
 
@@ -48,7 +48,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: payment.ID.String()}); err != nil || recorded {
+	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: "payment:" + payment.ID.String()}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
@@ -67,7 +67,9 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 		evidence["subscription_id"] = payment.SubscriptionID.String()
 	}
 	action := "A charge landed on a subscription that was already canceled; its full refund is queued. Confirm the refund completes."
+	severity := ""
 	if refund == "" {
+		severity = findings.SeverityCritical
 		action = "A charge landed on a subscription that was already canceled and was not refunded automatically (its rail cannot, or it is too old); refund it at the provider."
 	} else {
 		evidence["refund_intent_idempotency_key"] = refund
@@ -76,9 +78,10 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
+	source := string(billing.ProposalSourceVerification)
 	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: payment.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		MerchantID: mid.UUID(), PspID: payment.PspID, FindingType: ChargeAfterCancelFindingType, SubjectKey: "payment:" + payment.ID.String(), Severity: severity,
+		Status: "requires_review", Source: &source, RecommendedAction: &action, Evidence: raw,
 	})
 	return err
 }

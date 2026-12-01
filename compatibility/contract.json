@@ -1874,7 +1874,7 @@
     "internal/modules/alerting/alertjob": [
       "type ChannelRef struct {\n\tType      ChannelType `json:\"type\"`\n\tWebhookID *uuid.UUID  `json:\"webhook_id,omitempty\"`\n}",
       "type DeliveryArgs struct {\n\tMerchantID uuid.UUID     `json:\"merchant_id\"`\n\tHold       *HoldAlert    `json:\"hold,omitempty\"`\n\tFinding    *FindingAlert `json:\"finding,omitempty\"`\n\tPSP        *PSPAlert     `json:\"psp,omitempty\"`\n\tChannel    *ChannelRef   `json:\"channel,omitempty\"`\n}",
-      "type FindingAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tEpisode  int32     `json:\"episode\"`\n\tSeverity string    `json:\"severity\"`\n\tChannel  string    `json:\"channel\"`\n}",
+      "type FindingAlert struct {\n\tID       uuid.UUID   `json:\"id\"`\n\tEpisode  int32       `json:\"episode\"`\n\tSeverity string      `json:\"severity\"`\n\tChannel  string      `json:\"channel\"`\n\tBatch    []uuid.UUID `json:\"batch,omitempty\"`\n}",
       "type HoldAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tScope    string    `json:\"scope\"`\n\tOpenedAt time.Time `json:\"opened_at\"`\n}",
       "type PSPAlert struct {\n\tID           uuid.UUID  `json:\"id\"`\n\tKey          string     `json:\"key\"`\n\tRail         string     `json:\"rail\"`\n\tCause        string     `json:\"cause\"`\n\tSeverity     string     `json:\"severity\"`\n\tStaleSince   time.Time  `json:\"stale_since\"`\n\tKnownThrough *time.Time `json:\"known_through,omitempty\"`\n\tRecovered    bool       `json:\"recovered,omitempty\"`\n\tRenewed      int64      `json:\"renewed,omitempty\"`\n\tFailed       int64      `json:\"failed,omitempty\"`\n\tCanceled     int64      `json:\"canceled,omitempty\"`\n\tUnconfirmed  int64      `json:\"unconfirmed,omitempty\"`\n}"
     ],
@@ -3864,6 +3864,7 @@
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
+      "slices": "slices",
       "time": "time",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"

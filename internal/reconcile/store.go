@@ -459,7 +459,8 @@ func (s *PGStore) ClearFindingSubject(ctx context.Context, f FindingRecord, subj
 }
 
 // DismissFindingSubject closes one open record of f as the person's; its
-// subject seen again raises nothing. It answers whether the record was open.
+// subject seen again raises again unless f is a proposal.
+// It answers whether the record was open.
 func (s *PGStore) DismissFindingSubject(ctx context.Context, f FindingRecord, subject, actor, notes string) (bool, error) {
 	return findings.Dismiss(ctx, s.DB.Gen(ctx), f.MerchantID, f.ID, subject, actor, notes)
 }

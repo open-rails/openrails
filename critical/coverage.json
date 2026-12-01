@@ -1733,6 +1733,46 @@
       "name": "An ended subscription raises nothing and leaves its cause's finding"
     },
     {
+      "id": "OR-J06-S121",
+      "journey": "J06",
+      "name": "Clearing a record while it is raised again, and moving records between two causes in opposite directions, never deadlock: every path locks the finding first"
+    },
+    {
+      "id": "OR-J06-S122",
+      "journey": "J06",
+      "name": "A per-record finding alerts on its first sighting however many of its kind are open, again when its severity rises, and records first seen in one digest window alert once together"
+    },
+    {
+      "id": "OR-J06-S123",
+      "journey": "J06",
+      "name": "An alert states its finding's own severity: a high finding is emailed as high, not critical"
+    },
+    {
+      "id": "OR-J06-S124",
+      "journey": "J06",
+      "name": "Dismissing an issue's record closes only that occurrence: the record seen again raises again; a dismissed proposal stays dismissed while its evidence is unchanged"
+    },
+    {
+      "id": "OR-J06-S125",
+      "journey": "J06",
+      "name": "An alert whose email has no sender is canceled, not retried for days, and raises a finding that alerts cannot be delivered; a delivery outage retries at most an hour apart"
+    },
+    {
+      "id": "OR-J06-S126",
+      "journey": "J06",
+      "name": "A charge after cancellation is one proposal keyed by its payment, whichever path finds it: high when its refund is queued, critical when none is"
+    },
+    {
+      "id": "OR-J06-S127",
+      "journey": "J06",
+      "name": "A provider charge after cancellation that is not recorded yet alerts through its critical record-charge proposal; approving it records the charge and raises its refund proposal keyed by the payment"
+    },
+    {
+      "id": "OR-J06-S128",
+      "journey": "J06",
+      "name": "A PSP disarmed as a duplicate gateway account and re-armed once it no longer duplicates another clears its duplicate finding"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"
@@ -5515,7 +5555,7 @@
     {
       "id": "OR-J15-S25",
       "journey": "J15",
-      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+      "name": "Dismissing a duplicate issue record closes it as the person's, and the pair seen again raises a new episode"
     },
     {
       "id": "OR-J15-S26",

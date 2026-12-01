@@ -12,55 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearLandedParkSubjects = `-- name: ClearLandedParkSubjects :many
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
-FROM billing.reconciliation_findings f
-WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-  AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
-  AND f.merchant_id = s.merchant_id AND f.id = s.finding_id AND f.psp_id = $3::uuid
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
-`
-
-type ClearLandedParkSubjectsParams struct {
-	MerchantID       uuid.UUID
-	SubscriptionRefs []string
-	PspID            uuid.UUID
-}
-
-// A landed subscription's records leave its park's findings on its PSP.
-func (q *Queries) ClearLandedParkSubjects(ctx context.Context, arg ClearLandedParkSubjectsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, clearLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const forgetSubscriptionUnverified = `-- name: ForgetSubscriptionUnverified :exec
 DELETE FROM billing.subscription_verifications
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
@@ -177,6 +128,53 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.OperationID,
 	)
 	return err
+}
+
+const listLandedParkSubjects = `-- name: ListLandedParkSubjects :many
+SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.finding_subjects s
+JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
+  AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
+  AND f.psp_id = $3::uuid
+`
+
+type ListLandedParkSubjectsParams struct {
+	MerchantID       uuid.UUID
+	SubscriptionRefs []string
+	PspID            uuid.UUID
+}
+
+// Select a landed subscription's open records on its PSP's park findings.
+func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
