@@ -657,13 +657,14 @@ function PSPRow({
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const [confirmLastOpen, setConfirmLastOpen] = React.useState(false)
   const confirm = useConfirm()
+  const [now] = React.useState(() => Date.now())
   const definition = railDefinitions.find((d) => d.rail === psp.rail)
   const credentials = Object.entries(psp.credentials ?? {}).filter(
     ([name]) => !overlapSlot(name)
   )
   const overlap =
     psp.webhook_overlap_expires_at &&
-    new Date(psp.webhook_overlap_expires_at).getTime() > Date.now()
+    new Date(psp.webhook_overlap_expires_at).getTime() > now
   const status = pspStatus(psp)
   const account = pspAccount(psp)
   // New payments on or off: off, its subscriptions still renew, and refunds

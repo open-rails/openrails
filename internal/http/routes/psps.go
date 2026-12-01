@@ -34,12 +34,12 @@ var pspsRoutes = []Route{
 			"the last hour's pace) and the daily read of its new transactions (read through, how many its latest " +
 			"read answered). Only NMI is read today; other PSPs list as not readable.",
 		Responses: []Reply{{200, billing.ListPage[billing.ProviderRead]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListProviderReads)},
-	{Method: POST, Path: "/v1/merchant/provider-reads", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ReadProvider",
-		Doc: "ReadProvider reads a PSP's provider now: the subscriptions named, or the named customers' on that PSP " +
+	{Method: POST, Path: "/v1/merchant/provider-reads", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreateProviderRead",
+		Doc: "CreateProviderRead reads a PSP's provider now: the subscriptions named, or the named customers' on that PSP " +
 			"(at most MaxBatchItems ids), or its transactions in [from, to) again (at most 92 days). Reads run in " +
 			"the background, write nothing to the provider, and record money facts; anything else they find is " +
 			"proposed. CreatePSPImport reads the whole account.",
-		Request: billing.ReadProviderParams{}, Responses: []Reply{{202, billing.ProviderReadRequest{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.ReadProvider)},
+		Request: billing.CreateProviderReadParams{}, Responses: []Reply{{202, billing.ProviderReadRequest{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.CreateProviderRead)},
 	{Method: POST, Path: "/v1/merchant/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",

@@ -229,8 +229,9 @@ FROM billing.reconciliation_findings f
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.status = 'requires_review'
   AND f.finding_type = ANY(sqlc.arg(finding_types)::text[])
   AND f.acknowledged_episode IS DISTINCT FROM f.episode
-  AND NOT (f.snoozed_until > sqlc.arg(now)::timestamptz AND f.snoozed_episode = f.episode
-           AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity));
+  AND NOT COALESCE(f.snoozed_until > sqlc.arg(now)::timestamptz AND f.snoozed_episode = f.episode
+           AND (f.snoozed_severity IS NULL
+                OR array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)), false);
 
 -- name: ListDueFindingAlerts :many
 -- CROSS-MERCHANT: findings whose alert has been pending for the digest
@@ -289,8 +290,9 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(severity)::text IS NULL OR f.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.arg(include_snoozed)::boolean
-       OR NOT (f.snoozed_until > sqlc.arg(now)::timestamptz AND f.snoozed_episode = f.episode
-               AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)))
+       OR NOT COALESCE(f.snoozed_until > sqlc.arg(now)::timestamptz AND f.snoozed_episode = f.episode
+               AND (f.snoozed_severity IS NULL
+                    OR array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)), false))
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
           > (sqlc.narg(after_rank)::int, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))

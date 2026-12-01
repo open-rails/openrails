@@ -40,12 +40,12 @@ type ProviderDailyRead struct {
 	NextAt *time.Time `json:"next_at"`
 }
 
-// ReadProviderParams asks a PSP's provider for something now, the console's
+// CreateProviderReadParams asks a PSP's provider for something now, the console's
 // Read now: its subscriptions named by id, those of the customers named, or
 // its transactions in [From, To) again. A read writes nothing to the
 // provider, and anything beyond money facts it finds is proposed, as the
 // daily read's is. The whole account is read again by CreatePSPImport.
-type ReadProviderParams struct {
+type CreateProviderReadParams struct {
 	PSP           PSPID            `json:"psp"`
 	Subscriptions []SubscriptionID `json:"subscriptions,omitempty"`
 	Customers     []CustomerID     `json:"customers,omitempty"`

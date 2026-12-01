@@ -336,6 +336,8 @@ func TestKnownThroughMetrics(t *testing.T) {
 
 	t.Run("OR-J42-S44/a-stale-psps-metrics-are-the-best-data-known-marked-never-read-as-churn", func(t *testing.T) {
 		a, _, b, _ := staleImport(t)
+		// nmi was last read at its book's as_of and cannot be read since.
+		readThrough(t, a, "nmi", b.asOf)
 		now := a.clock.Now().UTC()
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)
@@ -364,6 +366,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.False(t, f.Current)
 		require.True(t, f.HasData)
 		require.Equal(t, billing.PSPNotConfigured, f.Cause)
+		require.NotNil(t, f.KnownThrough, "known through its last read")
 		require.True(t, f.KnownThrough.Equal(b.asOf))
 		require.NotNil(t, res.KnownThrough, "incomplete from the known-through")
 		require.True(t, res.KnownThrough.Equal(b.asOf))

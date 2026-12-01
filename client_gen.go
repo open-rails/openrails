@@ -925,13 +925,13 @@ func (c *Client) ListProviderReads(ctx context.Context) (*billing.ListPage[billi
 	return &out, nil
 }
 
-// ReadProvider reads a PSP's provider now: the subscriptions named, or the
-// named customers' on that PSP (at most MaxBatchItems ids), or its
+// CreateProviderRead reads a PSP's provider now: the subscriptions named, or
+// the named customers' on that PSP (at most MaxBatchItems ids), or its
 // transactions in [from, to) again (at most 92 days). Reads run in the
 // background, write nothing to the provider, and record money facts;
 // anything else they find is proposed. CreatePSPImport reads the whole
 // account.
-func (c *Client) ReadProvider(ctx context.Context, params billing.ReadProviderParams) (*billing.ProviderReadRequest, error) {
+func (c *Client) CreateProviderRead(ctx context.Context, params billing.CreateProviderReadParams) (*billing.ProviderReadRequest, error) {
 	var out billing.ProviderReadRequest
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provider-reads", body: params}, &out); err != nil {
 		return nil, err

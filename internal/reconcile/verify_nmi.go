@@ -405,7 +405,7 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 	for page := cp.next; ; page++ {
 		// The durable checkpoint stores a one-based ordinal; NMI Query
 		// page_number is zero-based. Preserve the stored ordinal convention.
-		sales, n, err := client.SalesPage(ctx, cp.since, page-1)
+		sales, n, err := client.SalesPage(ctx, cp.since, int(page-1))
 		if err != nil {
 			return fmt.Errorf("nmi transaction page %d: %w", page, err)
 		}
@@ -527,7 +527,7 @@ func recordedCharges(ctx context.Context, database *db.DB, mid billing.MerchantI
 
 type bulkCheckpoint struct {
 	since time.Time
-	next  int
+	next  int32
 }
 
 // loadCheckpoint resumes an interrupted bulk read, or starts a new one.
@@ -536,11 +536,11 @@ func loadCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID
 	if err != nil {
 		return bulkCheckpoint{since: since, next: 1}, fmt.Errorf("verify: bulk checkpoint: %w", err)
 	}
-	return bulkCheckpoint{since: row.WindowStartsAt, next: int(row.NextPage)}, nil
+	return bulkCheckpoint{since: row.WindowStartsAt, next: row.NextPage}, nil
 }
 
-func saveCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID, next int) error {
-	return database.Gen(ctx).SetNMIBulkCheckpointPage(ctx, gen.SetNMIBulkCheckpointPageParams{MerchantID: mid.UUID(), PspID: psp, NextPage: int32(next)})
+func saveCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID, next int32) error {
+	return database.Gen(ctx).SetNMIBulkCheckpointPage(ctx, gen.SetNMIBulkCheckpointPageParams{MerchantID: mid.UUID(), PspID: psp, NextPage: next})
 }
 
 func clearCheckpoint(ctx context.Context, database *db.DB, mid billing.MerchantID, psp uuid.UUID) error {

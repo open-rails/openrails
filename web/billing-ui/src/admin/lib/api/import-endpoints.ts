@@ -13,7 +13,7 @@ import type {
   ProviderCatalogObject,
   ProviderRead,
   ProviderReadRequest,
-  ReadProviderParams,
+  CreateProviderReadParams,
 } from "#orck/client/generated/wire"
 
 export interface PSPImportFilters {
@@ -121,9 +121,9 @@ export function createImportEndpoints(client: AdminClient) {
   const listProviderReads = (signal?: AbortSignal) =>
     api<ListPage<ProviderRead>>("/merchant/provider-reads", { signal })
 
-  // readProvider is Read now: subscriptions or customers named, or a window
+  // createProviderRead is Read now: subscriptions or customers named, or a window
   // of transactions; the whole account is a new import.
-  const readProvider = (params: ReadProviderParams) =>
+  const createProviderRead = (params: CreateProviderReadParams) =>
     api<ProviderReadRequest>("/merchant/provider-reads", {
       method: "POST",
       body: params,
@@ -147,7 +147,7 @@ export function createImportEndpoints(client: AdminClient) {
     createProviderPrice,
     listParkedSubscriptions,
     listProviderReads,
-    readProvider,
+    createProviderRead,
     customersByIds,
   }
 }

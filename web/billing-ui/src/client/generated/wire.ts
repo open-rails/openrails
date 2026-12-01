@@ -588,6 +588,14 @@ export type CreateProviderPriceParams = {
   archived?: boolean
 }
 
+export type CreateProviderReadParams = {
+  psp?: string
+  subscriptions?: string[]
+  customers?: string[]
+  from?: string
+  to?: string
+}
+
 export type CreateProvisioningTokenParams = {
   name?: string
 }
@@ -2532,14 +2540,6 @@ export type RateTier = {
   up_to: number | null
   unit_amount?: string
   flat_amount?: string
-}
-
-export type ReadProviderParams = {
-  psp?: string
-  subscriptions?: string[]
-  customers?: string[]
-  from?: string
-  to?: string
 }
 
 export type RecordExternalPaymentParams = {

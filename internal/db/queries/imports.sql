@@ -114,8 +114,11 @@ WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.psp_id = sqlc.arg(psp_id
 ORDER BY n.created_at LIMIT 1;
 
 -- name: CountPSPImportRecords :many
+-- A roster's staged records: what its landing recorded of other kinds (the
+-- payment methods a customer record carried) is not one.
 SELECT kind, state, count(*)::int AS records FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
+  AND kind IN ('customer', 'subscription', 'transaction')
 GROUP BY kind, state
 ORDER BY kind, state;
 
@@ -158,6 +161,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListPSPImportRecordsPage :many
 SELECT * FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
+  AND kind IN ('customer', 'subscription', 'transaction')
   AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
   AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
   AND id > sqlc.arg(after_id)::uuid
@@ -167,6 +171,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListPSPImportRecordsByIDs :many
 SELECT * FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+  AND kind IN ('customer', 'subscription', 'transaction')
 ORDER BY id;
 
 -- name: SetPSPImportRecordLinks :exec
@@ -183,7 +188,8 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(imp
 UPDATE billing.import_records r
 SET manual_customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
 FROM unnest(sqlc.arg(ids)::uuid[], sqlc.arg(customer_ids)::uuid[]) AS l(id, customer_id)
-WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid AND r.id = l.id;
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid AND r.id = l.id
+  AND r.kind IN ('customer', 'subscription', 'transaction');
 
 -- name: SetPSPImportRecordManualPrices :execrows
 -- The prices the merchant picked by hand for subscriptions; the nil uuid clears one.
