@@ -1141,7 +1141,7 @@ func disputeBlockedCard(t *testing.T) {
 // A chargeback removes the affected pack's unused credit. Credit bought with
 // another card remains spendable even when the first pack was partly spent.
 func disputeOtherCardCredits(t *testing.T) {
-	s := newCreditShop(t)
+	s := newPostingShop(t)
 	a, w := s.a, s.a.world
 	cardA := saveMethod(t, a, s.p, a.aliceToken, "4242").ID
 	cardB := saveMethod(t, a, s.p, a.aliceToken, "1111").ID
