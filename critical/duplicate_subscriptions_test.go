@@ -256,8 +256,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.NotNil(t, records[0].ClearedAt)
 		require.Nil(t, records[0].DismissedAt)
 
+		// Each held operation sleeps until the writes change.
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
-		settle(t, w.fleet, "openrails.provider_operation")
+		settleOperations(t, w.fleet)
 		require.True(t, w.p.core.ScheduleLive(w.second), "no delete reaches NMI")
 		require.Zero(t, w.p.core.ScheduleDeletes(w.second))
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")

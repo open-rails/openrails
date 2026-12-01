@@ -115,8 +115,9 @@ func TestDuplicateCharges(t *testing.T) {
 		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found.ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: record.SubjectKey, Notes: "charged twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
 		require.Equal(t, "queued", res.Execution["refund"])
+		// The held refund sleeps until the writes change.
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
-		settle(t, w.fleet, "openrails.provider_operation")
+		settleOperations(t, w.fleet)
 		require.Equal(t, []int64{0, 0, 0}, refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), "no refund reaches NMI")
 		require.Equal(t, 1, w.count(t, "provider_intents", "intent_type = 'nmi_refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
 

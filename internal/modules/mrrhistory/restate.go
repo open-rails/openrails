@@ -166,6 +166,20 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		return err
 	}
 
+	bills := map[uuid.UUID][]bill{}
+	for _, b := range billRows {
+		p := prices[b.PriceID]
+		if p == nil {
+			continue
+		}
+		quantity := int32(1)
+		if b.Quantity != nil {
+			quantity = *b.Quantity
+		}
+		bills[b.SubscriptionID] = append(bills[b.SubscriptionID], bill{at: b.PeriodStartsAt, price: b.PriceID, quantity: quantity,
+			mrr: LineMRR(b.Amount, quantity, b.BillingIntervalMonths, b.BillingIntervalHours, p)})
+	}
+
 	// The subscriptions named: where each runs to.
 	inputs := map[uuid.UUID]bool{}
 	var spans []*span
@@ -194,21 +208,12 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		if sp.price = prices[*s.PriceID]; sp.price == nil {
 			continue
 		}
-		spans = append(spans, sp)
-	}
-
-	bills := map[uuid.UUID][]bill{}
-	for _, b := range billRows {
-		p := prices[b.PriceID]
-		if p == nil {
+		// One that ended with no bill paid added nothing: its customer's
+		// next subscription is new, not a reactivation.
+		if sp.ends != nil && !sp.ends.After(asOf) && len(bills[s.ID]) == 0 {
 			continue
 		}
-		quantity := int32(1)
-		if b.Quantity != nil {
-			quantity = *b.Quantity
-		}
-		bills[b.SubscriptionID] = append(bills[b.SubscriptionID], bill{at: b.PeriodStartsAt, price: b.PriceID, quantity: quantity,
-			mrr: LineMRR(b.Amount, quantity, b.BillingIntervalMonths, b.BillingIntervalHours, p)})
+		spans = append(spans, sp)
 	}
 
 	versions, err := loadVersions(ctx, q, merchant, ids)

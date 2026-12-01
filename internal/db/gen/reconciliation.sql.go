@@ -916,7 +916,7 @@ WHERE COALESCE(v.last_read_at, v.unverified_at) <= $1::timestamptz
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster'))
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
 ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
 LIMIT $2::int
 `
@@ -1623,7 +1623,7 @@ WHERE v.last_read_at IS NULL
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster'))
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
 ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
 LIMIT $1::int
 `
@@ -1799,7 +1799,7 @@ WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
   AND s.status = 'unverified' AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster'))
+                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
 `
 
 type ListUnverifiedSubscriptionIDsInParams struct {
@@ -1809,7 +1809,7 @@ type ListUnverifiedSubscriptionIDsInParams struct {
 
 // The named rows the Verifier reads one by one: unverified, read from a
 // provider, and with no queued read of an import or roster walk, which owns
-// the row until it is done.
+// the row until it is done or fails (a failed one waits out its backoff).
 func (q *Queries) ListUnverifiedSubscriptionIDsIn(ctx context.Context, arg ListUnverifiedSubscriptionIDsInParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listUnverifiedSubscriptionIDsIn, arg.MerchantID, arg.Ids)
 	if err != nil {

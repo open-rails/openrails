@@ -194,9 +194,15 @@ function usePage(page: MetricsPage, enabled: boolean) {
     placeholderData: keepPreviousData,
   })
   const data = isPlaceholderData ? undefined : last
+  // Keyed on the range, not the read: a read that moves only a PSP's
+  // known-through hands every widget the same dates.
+  const from = data?.range?.from
+  const to = data?.range?.to
+  const timezone = data?.timezone
   const dates = React.useMemo(
-    () => (data ? resolvedDates(data) : undefined),
-    [data]
+    () =>
+      from && to ? resolvedDates({ range: { from, to }, timezone }) : undefined,
+    [from, to, timezone]
   )
   return {
     currencies: (data?.currencies ?? []) as string[],
@@ -281,9 +287,14 @@ function MetricsDashboard() {
     () => ({ ...view, currency, dates, offered: products }),
     [view, currency, dates, products]
   )
+  // The same PSPs while they hold, though each read tells a moved
+  // freshness.
+  const pspList = JSON.stringify(
+    (freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key }))
+  )
   const psps = React.useMemo<PSPChoice[]>(
-    () => (freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key })),
-    [freshness]
+    () => JSON.parse(pspList) as PSPChoice[],
+    [pspList]
   )
 
   React.useEffect(
