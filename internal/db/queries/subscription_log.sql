@@ -35,12 +35,18 @@ UPDATE billing.subscription_cancellations SET reversed_at = sqlc.arg(reversed_at
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reversed_at IS NULL;
 
 -- name: TakePendingImportEnd :many
--- The end a book left pending on a subscription its provider is now ending,
--- spent as the end's own write takes it.
-UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscription_id)::uuid AND kind = 'subscription'
-  AND pending_end IS NOT NULL
-RETURNING pending_end;
+-- Take the book's end under lock before clearing it. Both the take and the
+-- subscription's provider-end write commit together.
+WITH prior AS (
+    SELECT merchant_id, id, pending_end FROM billing.import_records
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscription_id)::uuid AND kind = 'subscription'
+      AND pending_end IS NOT NULL
+    FOR UPDATE
+)
+UPDATE billing.import_records AS r SET pending_end = NULL, updated_at = now()
+FROM prior p
+WHERE r.merchant_id = p.merchant_id AND r.id = p.id
+RETURNING p.pending_end;
 
 -- name: DropPendingImportEnd :exec
 -- A cancel that says why supersedes the end a book left pending on the

@@ -534,10 +534,16 @@ func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg Rever
 }
 
 const takePendingImportEnd = `-- name: TakePendingImportEnd :many
-UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
-WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
-  AND pending_end IS NOT NULL
-RETURNING pending_end
+WITH prior AS (
+    SELECT merchant_id, id, pending_end FROM billing.import_records
+    WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
+      AND pending_end IS NOT NULL
+    FOR UPDATE
+)
+UPDATE billing.import_records AS r SET pending_end = NULL, updated_at = now()
+FROM prior p
+WHERE r.merchant_id = p.merchant_id AND r.id = p.id
+RETURNING p.pending_end
 `
 
 type TakePendingImportEndParams struct {
@@ -545,8 +551,8 @@ type TakePendingImportEndParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// The end a book left pending on a subscription its provider is now ending,
-// spent as the end's own write takes it.
+// Take the book's end under lock before clearing it. Both the take and the
+// subscription's provider-end write commit together.
 func (q *Queries) TakePendingImportEnd(ctx context.Context, arg TakePendingImportEndParams) ([][]byte, error) {
 	rows, err := q.db.Query(ctx, takePendingImportEnd, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
