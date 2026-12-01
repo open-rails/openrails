@@ -198,7 +198,7 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 }
 
 // MessageSenderRefusal is a mail server's refusal of the sender of a
-// customer message: its credentials (AUTH) or its from address (MAIL FROM).
+// customer message, or a missing From address.
 type MessageSenderRefusal struct {
 	// From is the merchant's from address; empty is the sender's own.
 	From      string
@@ -232,7 +232,7 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 	}
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject,
-		RecommendedAction: fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages wait and are tried again every 15 minutes until the sender is fixed. Fix the sender's credentials or let it send as this address.",
+		RecommendedAction: fmt.Sprintf("Customer messages from %s were refused at %s (%d %s), so they wait and are tried again every 15 minutes until the sender is fixed. Set a From address and check the sender's credentials, permission to send as this address and domain authentication or mail policy.",
 			sender, r.Step, r.Code, r.Reply),
 		Evidence: map[string]any{"from_email": r.From, "step": r.Step, "reply_code": r.Code, "reply": r.Reply,
 			"message_id": r.MessageID.String(), "event_type": r.EventType, "observed_at": now.UTC().Format(time.RFC3339)},

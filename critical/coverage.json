@@ -5148,6 +5148,11 @@
       "name": "A disabled purchase receipt emits its fact but sends no email and leaves no message in the log"
     },
     {
+      "id": "OR-J39-S46",
+      "journey": "J39",
+      "name": "A DATA 5xx keeps a purchase message queued even on the last attempt and raises one sender-refused finding with the DATA step"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

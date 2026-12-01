@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/textproto"
 	"slices"
 	"strings"
 	"sync"
@@ -53,6 +54,12 @@ func (m *receiptMailbox) Send(ctx context.Context, email openrails.Email) error 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+type dataRefusedMailbox struct{ alertMailbox }
+
+func (*dataRefusedMailbox) Send(context.Context, openrails.Email) error {
+	return fmt.Errorf("smtp: DATA: %w", &textproto.Error{Code: 554, Msg: "5.7.1 rejected"})
 }
 
 func TestCustomerMessages(t *testing.T) {
@@ -338,6 +345,30 @@ func TestCustomerMessages(t *testing.T) {
 		log, err := customerMessages(t, a.alpha, alice)
 		require.NoError(t, err)
 		require.Empty(t, log, "a disabled message leaves no receipt in the log")
+	})
+	t.Run("OR-J39-S46/a-data-refusal-keeps-the-message-queued-with-a-sender-finding", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = &dataRefusedMailbox{} })
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "data-refused-receipt")
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		args := billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: log[0].ID.UUID()}
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, embedded.Graph(a.engine).Runtime.Messages.Send(t.Context(), args, true), &snooze)
+		require.Equal(t, 15*time.Minute, snooze.Duration)
+		log, err = customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		require.Equal(t, billing.MessageQueued, log[0].Status)
+		require.Equal(t, 1, log[0].Attempts)
+		require.Equal(t, billing.MessageSendFailed, lastError(log[0]))
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
+		require.NoError(t, err)
+		require.Len(t, findings.Items, 1)
+		require.Equal(t, "DATA", findings.Items[0].Evidence["step"])
+		require.EqualValues(t, 554, findings.Items[0].Evidence["reply_code"])
+		require.Equal(t, "5.7.1 rejected", findings.Items[0].Evidence["reply"])
 	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)

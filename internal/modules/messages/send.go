@@ -164,6 +164,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 	case errors.As(err, &retry) && !last:
 		return err
 	case err != nil:
+		s.Log.WarnContext(ctx, "customer messages: render failed", "merchant_id", m.ScopeID, "message_id", m.ID, "event_type", m.Category, logx.Err(err))
 		return end(statusFailed, errRenderFailed)
 	}
 	claimed, err := s.claim(ctx, m, to.Address)
@@ -176,7 +177,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		Subject: content.Subject, Text: content.Text, HTML: content.HTML,
 	})
 	now := s.Clock.Now().UTC()
-	refusal, reply := refusalOf(sendErr)
+	refusal, step, reply := refusalOf(sendErr)
 	var settleErr error
 	switch {
 	case sendErr == nil:
@@ -195,7 +196,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		settleErr = s.settle(ctx, m, settled{status: statusQueued, attempts: attempts, code: errSendFailed})
 	}
 	if refusal == senderRefused {
-		settleErr = errors.Join(settleErr, s.senderRefused(ctx, m, profile.FromEmail, sendErr, reply, now))
+		settleErr = errors.Join(settleErr, s.senderRefused(ctx, m, profile.FromEmail, step, reply, now))
 	} else if attempts >= sendFailingAttempts {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 		defer cancel()
@@ -337,15 +338,16 @@ func (s *Service) senderAccepted(ctx context.Context, from string) {
 
 // senderRefused raises the merchant's finding for a mail server that refused
 // its sender; the message is retried.
-func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from string, err error, reply *textproto.Error, now time.Time) error {
+func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from, step string, reply *textproto.Error, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	step := "MAIL FROM"
-	if strings.Contains(err.Error(), "AUTH: ") {
-		step = "AUTH"
+	var code int
+	var text string
+	if reply != nil {
+		code, text = reply.Code, reply.Msg
 	}
 	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, alerting.MessageSenderRefusal{
-		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.Category,
+		From: from, Step: step, Code: code, Reply: text, MessageID: m.ID, EventType: m.Category,
 	})
 }
 
@@ -423,8 +425,7 @@ const (
 	retryable refusal = iota
 	// recipientRefused: the mail server refused the recipient for good.
 	recipientRefused
-	// senderRefused: the mail server refused the sender (AUTH or MAIL
-	// FROM); another attempt may send it once the sender is fixed.
+	// senderRefused: the sender needs fixing before another attempt can send.
 	senderRefused
 	// outage: the mail server or the way to it is down (a network error, a
 	// timeout, a 4xx before RCPT TO); the message waits without an attempt.
@@ -434,34 +435,42 @@ const (
 // refusalOf reads a sender's error. helpers/smtp names the step a reply
 // answered ("smtp: RCPT TO: 550 …") and exposes nothing else, so the step is
 // read from its text: only a 5xx to RCPT TO refuses this recipient for good.
-func refusalOf(err error) (refusal, *textproto.Error) {
+func refusalOf(err error) (refusal, string, *textproto.Error) {
 	var reply *textproto.Error
 	if errors.Is(err, context.Canceled) {
-		return retryable, nil
+		return retryable, "", nil
+	}
+	// smtpmail exposes nothing else for a missing From address.
+	if err != nil && strings.Contains(err.Error(), "no from address") {
+		return senderRefused, "From", nil
 	}
 	if !errors.As(err, &reply) {
 		var network net.Error
 		if errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded) {
-			return outage, nil
+			return outage, "", nil
 		}
-		return retryable, nil
+		return retryable, "", nil
 	}
 	if reply.Code >= 400 && reply.Code <= 499 {
 		if strings.Contains(err.Error(), "RCPT TO: ") || strings.Contains(err.Error(), "DATA: ") {
-			return retryable, reply
+			return retryable, "", reply
 		}
-		return outage, reply
+		return outage, "", reply
 	}
 	if reply.Code < 500 || reply.Code > 599 {
-		return retryable, reply
+		return retryable, "", reply
 	}
 	switch text := err.Error(); {
 	case strings.Contains(text, "RCPT TO: "):
-		return recipientRefused, reply
-	case strings.Contains(text, "MAIL FROM: "), strings.Contains(text, "AUTH: "):
-		return senderRefused, reply
+		return recipientRefused, "", reply
+	case strings.Contains(text, "MAIL FROM: "):
+		return senderRefused, "MAIL FROM", reply
+	case strings.Contains(text, "AUTH: "):
+		return senderRefused, "AUTH", reply
+	case strings.Contains(text, "DATA: "):
+		return senderRefused, "DATA", reply
 	}
-	return retryable, reply
+	return retryable, "", reply
 }
 
 func optional(id uuid.UUID) *uuid.UUID {
