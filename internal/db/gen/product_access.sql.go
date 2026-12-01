@@ -451,6 +451,67 @@ func (q *Queries) GetSubscriptionPeriodBill(ctx context.Context, arg GetSubscrip
 	return period_starts_at, err
 }
 
+const graceEndedByCommand = `-- name: GraceEndedByCommand :one
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+  AND pa.product_id = $3::uuid
+  AND pa.source_type = 'grace' AND pa.source_id = $4::text
+  AND (pa.revoked_at IS NOT NULL OR pa.deleted_at IS NOT NULL)
+  AND pa.starts_at BETWEEN $5::timestamptz - interval '1 microsecond' AND $5::timestamptz + interval '1 microsecond'
+  AND EXISTS (SELECT 1 FROM billing.destructive_actions da
+              WHERE da.merchant_id = pa.merchant_id AND da.target = pa.id::text
+                AND da.kind = 'revoke_access' AND da.state = 'succeeded')
+ORDER BY pa.starts_at, pa.id
+LIMIT 1
+`
+
+type GraceEndedByCommandParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	SourceID   string
+	FromAt     time.Time
+}
+
+// The grace window of the source for the renewal starting at from_at (to the
+// microsecond the database rounds to) that a revoke_access command (staff,
+// host or automation) revoked or removed: an end someone asked for, which no
+// lifecycle grant of that renewal undoes. Another renewal's grace is not it.
+func (q *Queries) GraceEndedByCommand(ctx context.Context, arg GraceEndedByCommandParams) (BillingProductAccess, error) {
+	row := q.db.QueryRow(ctx, graceEndedByCommand,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.SourceID,
+		arg.FromAt,
+	)
+	var i BillingProductAccess
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.CustomerID,
+		&i.ProductID,
+		&i.SourceType,
+		&i.SourceID,
+		&i.PaymentID,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.GrantedEndsAt,
+		&i.RevokedAt,
+		&i.RevokeReason,
+		&i.DeletedAt,
+		&i.DestructiveRunID,
+		&i.DestructiveRunClass,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Quantity,
+		&i.Actor,
+		&i.GrantReason,
+		&i.Note,
+	)
+	return i, err
+}
+
 const hasInitialMembershipAccess = `-- name: HasInitialMembershipAccess :one
 SELECT EXISTS(SELECT 1 FROM billing.product_access
 WHERE merchant_id=$1::uuid AND source_type='subscription'

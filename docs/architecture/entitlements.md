@@ -55,7 +55,9 @@ idempotency key. Revocation ends a started window (`revoked_at`) and removes a
 future one (`deleted_at`): `RevokeAccess`, `RevokeRefundedPaymentAccess`,
 `RevokeSourcesForSubscriptionAsOf`, `BoundSubscriptionAccess`. Ending access
 updates the window; who revoked it is its `revoke_access` or `refund`
-destructive action. Staff grants and
+destructive action. A renewal grace window a `revoke_access` command ended, revoked
+or removed before it started, stays ended for its renewal (`GraceEndedByCommand`); a
+later renewal's grace is granted as usual. Staff grants and
 revocations queue the customer's convergence in the same transaction
 (`convergejob.Queue`). A staff revoke of the customer's last live window records
 `premium_ended` in that transaction. The convergence NOTIFY pass sends notices

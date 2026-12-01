@@ -461,3 +461,20 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.a
   AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
 ORDER BY b.period_starts_at DESC
 LIMIT 1;
+
+-- name: GraceEndedByCommand :one
+-- The grace window of the source for the renewal starting at from_at (to the
+-- microsecond the database rounds to) that a revoke_access command (staff,
+-- host or automation) revoked or removed: an end someone asked for, which no
+-- lifecycle grant of that renewal undoes. Another renewal's grace is not it.
+SELECT pa.* FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid
+  AND pa.source_type = 'grace' AND pa.source_id = sqlc.arg(source_id)::text
+  AND (pa.revoked_at IS NOT NULL OR pa.deleted_at IS NOT NULL)
+  AND pa.starts_at BETWEEN sqlc.arg(from_at)::timestamptz - interval '1 microsecond' AND sqlc.arg(from_at)::timestamptz + interval '1 microsecond'
+  AND EXISTS (SELECT 1 FROM billing.destructive_actions da
+              WHERE da.merchant_id = pa.merchant_id AND da.target = pa.id::text
+                AND da.kind = 'revoke_access' AND da.state = 'succeeded')
+ORDER BY pa.starts_at, pa.id
+LIMIT 1;

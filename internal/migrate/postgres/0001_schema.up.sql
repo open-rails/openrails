@@ -716,6 +716,9 @@ CREATE INDEX destructive_actions_pending_idx ON billing.destructive_actions (mer
     WHERE state IN ('reserved', 'started', 'uncertain');
 CREATE INDEX destructive_actions_pending_target_idx ON billing.destructive_actions (merchant_id, target, actor_issuer, actor_id, request_digest)
     WHERE state IN ('reserved', 'started', 'uncertain');
+CREATE INDEX destructive_actions_revoke_access_target_idx ON billing.destructive_actions (merchant_id, target)
+    WHERE kind = 'revoke_access' AND state = 'succeeded';
+COMMENT ON INDEX billing.destructive_actions_revoke_access_target_idx IS 'Revocations that ended an access window, by the window: a lifecycle grant of grace checks it before granting the renewal''s grace again.';
 CREATE INDEX destructive_actions_recent_idx ON billing.destructive_actions (GREATEST(admitted_at, finished_at)) INCLUDE (units)
     WHERE state = 'succeeded' AND kind <> 'erase_contact';
 

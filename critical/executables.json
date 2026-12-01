@@ -1448,6 +1448,9 @@
     "OR-J27-S19": [
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ],
+    "OR-J27-S20": [
+      "TestBillingPass/OR-J27-S20/a-grace-window-staff-revoked-stays-revoked-when-its-renewal-is-declined"
+    ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
     ],

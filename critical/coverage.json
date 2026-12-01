@@ -2643,6 +2643,11 @@
       "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
     },
     {
+      "id": "OR-J27-S20",
+      "journey": "J27",
+      "name": "A renewal grace window that staff revoked stays revoked for its renewal: a declined renewal opening dunning grants no grace in its place, while a later renewal's grace is granted as usual"
+    },
+    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
