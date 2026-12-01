@@ -87,7 +87,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	if err != nil {
 		return err
 	}
-	_, err = hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: hold.MerchantID, EventType: string(eventType), SubjectType: "destructive_hold",
+	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: hold.MerchantID, EventType: string(eventType), SubjectType: "destructive_hold",
 		SubjectID: hold.ID, OccurredAt: at, Data: data, DedupeKey: string(eventType) + ":" + hold.ID.String()})
 	return err
 }

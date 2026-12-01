@@ -80,7 +80,6 @@ var Tables = map[string]Table{
 	"invoice_lines":                     {Rows, "deleted with their invoice."},
 	"carts":                             {Rows, "carts are deleted 30 days after last_changed_at."},
 	"webhook_events":                    {Rows, "completed events are deleted 90 days after completed_at."},
-	"host_outbox":                       {Rows, "rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers."},
 	"payment_attempts":                  {Rows, "rows are deleted 25 months (761 days) after attempted_at."},
 	"rebill_cycles":                     {Rows, "rows are deleted 25 months (761 days) after due_at, once their attempts are gone."},
 	"idempotency_keys":                  {Rows, "rows are deleted at expires_at."},

@@ -47,7 +47,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayme
 	if p := updated; p != nil && p.Status == "succeeded" && p.Amount > 0 && p.RefundedPaymentID == nil && p.MoneyMovement == "rail" &&
 		(old == nil || old.Status != p.Status) {
 		amount, currency := p.Amount, p.Currency
-		if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: p.MerchantID, EventType: "payment.settled", SubjectType: "payment",
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: p.MerchantID, EventType: "payment.settled", SubjectType: "payment",
 			SubjectID: p.ID, PaymentID: &p.ID, Amount: &amount, Currency: &currency, OccurredAt: p.PurchasedAt, DedupeKey: "payment:" + p.ID.String()}); err != nil {
 			return fmt.Errorf("paymentlog: payment.settled: %w", err)
 		}

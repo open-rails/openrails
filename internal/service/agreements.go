@@ -350,7 +350,7 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if err != nil {
 			return err
 		}
-		if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
 			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()}); err != nil {
 			return err
 		}

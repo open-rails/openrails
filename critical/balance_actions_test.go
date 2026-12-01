@@ -30,7 +30,7 @@ func lowNotices(t *testing.T, w *world, customer billing.CustomerID) int {
 
 func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count int) {
 	t.Helper()
-	require.Len(t, balanceOutbox(t, w, customer, "balance.low"), count)
+	require.Len(t, balanceFacts(t, w, customer, "balance.low"), count)
 	require.Equal(t, count, lowNotices(t, w, customer))
 	events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
 	require.NoError(t, err)
@@ -57,7 +57,7 @@ func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (b
 
 func requireDepletedNotice(t *testing.T, w *world, customer billing.CustomerID, reason string) {
 	t.Helper()
-	require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
+	require.Len(t, balanceFacts(t, w, customer, "balance.depleted"), 1)
 	var notices, matching, low int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND coalesce(data->>'reason', '') = $2), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
 		" WHERE customer_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID(), reason).Scan(&notices, &matching, &low))
@@ -131,12 +131,12 @@ func TestBalanceActions(t *testing.T) {
 			job := balanceDeadline(t, fleet, customer, lapse)
 			advanceTo(w, lapse.Add(time.Second))
 			spend(t, w.alpha, customer, "while-expiry-is-pending", 10)
-			for _, event := range balanceOutbox(t, w, customer, "balance.low") {
+			for _, event := range balanceFacts(t, w, customer, "balance.low") {
 				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount")
 			}
 			runBalanceDeadline(t, fleet, job)
 			checkLowActions(t, w, customer, 1)
-			out := balanceOutbox(t, w, customer, "balance.low")
+			out := balanceFacts(t, w, customer, "balance.low")
 			require.Equal(t, "290", out[0]["available_amount"])
 		})
 	})

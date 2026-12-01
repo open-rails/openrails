@@ -20,9 +20,9 @@ import (
 // "openrails <merchant>", so a LISTENing reader reads once its stream moved.
 const NotifyChannelSuffix = ".eventlog"
 
-// Event is one fact of a merchant's log. ID is unique within the merchant
-// forever: appending it again appends nothing when it records the same fact
-// and fails otherwise.
+// Event is one fact of a merchant's log. ID names it within the merchant:
+// appending an id the log retains appends nothing, so the first fact recorded
+// under an id stands.
 type Event struct {
 	MerchantID  uuid.UUID
 	ID          string
@@ -107,15 +107,11 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 		}
 	}
 	for _, e := range events {
-		row, err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
+		if err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
 			MerchantID: e.MerchantID, ID: e.ID, Source: e.Source, EventType: e.Type, Version: 1,
 			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
-		})
-		if err != nil {
+		}); err != nil {
 			return fmt.Errorf("event log: append %s: %w", e.ID, err)
-		}
-		if !row.Appended && !row.Identical {
-			return fmt.Errorf("event log: event ID %s already records a different fact", e.ID)
 		}
 	}
 	return nil

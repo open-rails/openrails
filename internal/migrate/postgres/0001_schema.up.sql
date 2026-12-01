@@ -914,7 +914,7 @@ CREATE TABLE billing.customer_delinquency (
 );
 COMMENT ON TABLE billing.customer_delinquency IS 'A customer''s arrears state per currency, derived from its overdue usage invoices.';
 COMMENT ON COLUMN billing.customer_delinquency.overdue_started_at IS 'The oldest overdue due_at; the grace window counts from it.';
-COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host_outbox row.';
+COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host fact.';
 COMMENT ON COLUMN billing.customer_delinquency.next_evaluation_at IS 'When time alone next changes the state (a usage invoice falling due or grace ending); NULL when only a change can.';
 
 CREATE INDEX customer_delinquency_customer_id_currency_idx ON billing.customer_delinquency (merchant_id, customer_id, currency)
@@ -4226,44 +4226,6 @@ CREATE TABLE billing.notification_channel_state (
     PRIMARY KEY (merchant_id)
 );
 COMMENT ON TABLE billing.notification_channel_state IS 'Whether a restore still blocks the merchant''s inbox publication.';
-
-CREATE TABLE billing.host_outbox (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    event_type text NOT NULL,
-    subject_type text NOT NULL,
-    payment_id uuid,
-    amount bigint,
-    subject_id uuid NOT NULL,
-    currency text,
-    occurred_at timestamptz NOT NULL DEFAULT now(),
-    data jsonb NOT NULL DEFAULT '{}',
-    dedupe_key text NOT NULL,
-    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT host_outbox_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT host_outbox_currency_check CHECK (
-        (currency IS NULL) = (event_type IN ('product.entitlements_changed', 'customer.network_linked', 'customer.network_unlinked', 'mandate.revoked', 'destructive.hold_opened', 'destructive.hold_cleared', 'psp.stale', 'psp.recovered'))
-        AND currency ~ '^[A-Z0-9]{3,12}$'
-    ),
-    CONSTRAINT host_outbox_payload_check CHECK (
-        (event_type = 'payment.settled' AND subject_type = 'payment' AND payment_id IS NOT NULL AND subject_id = payment_id AND amount IS NOT NULL AND amount > 0 AND data = '{}'::jsonb)
-        OR (event_type IN ('delinquency.grace', 'delinquency.entered', 'delinquency.cleared', 'balance.low', 'balance.depleted') AND subject_type = 'customer' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type = 'product.entitlements_changed' AND subject_type = 'product' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type IN ('invoice.completed', 'invoice.requires_action', 'invoice.payment_failed', 'invoice.canceled', 'invoice.expired', 'invoice.voided') AND subject_type = 'invoice' AND payment_id IS NULL AND amount IS NOT NULL AND amount >= 0 AND currency IS NOT NULL)
-        OR (event_type IN ('customer.network_linked', 'customer.network_unlinked') AND subject_type = 'customer' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type = 'mandate.revoked' AND subject_type = 'mandate' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type IN ('destructive.hold_opened', 'destructive.hold_cleared') AND subject_type = 'destructive_hold' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
-        OR (event_type IN ('psp.stale', 'psp.recovered') AND subject_type = 'psp' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
-    )
-);
-COMMENT ON TABLE billing.host_outbox IS 'Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.';
-COMMENT ON COLUMN billing.host_outbox.dedupe_key IS 'Deterministic per transition, so a re-run collapses into the first.';
-
-CREATE UNIQUE INDEX host_outbox_dedupe_key_key ON billing.host_outbox (merchant_id, dedupe_key);
-CREATE UNIQUE INDEX host_outbox_payment_id_key ON billing.host_outbox (merchant_id, payment_id)
-    WHERE payment_id IS NOT NULL;
-CREATE INDEX host_outbox_retention_idx ON billing.host_outbox (merchant_id, recorded_at, id);
 
 CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,

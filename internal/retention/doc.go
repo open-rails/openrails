@@ -18,7 +18,7 @@
 // never reached a provider 90 days, and unpaid closed invoices with none 397
 // days;
 // parked_provider_subscriptions 90 days after release; carts 30 days idle;
-// notification_events, host_outbox and the event log 90 days; webhook_events
+// notification_events and the event log 90 days; webhook_events
 // 90 days after completion; idempotency_keys and
 // solana_pay_references at expiry (after the 7-day watch);
 // customer_destructive_reservations 24 hours; limit_windows a day after

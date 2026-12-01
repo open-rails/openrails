@@ -53,34 +53,23 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND pruned_through<sqlc.arg(positi
 INSERT INTO billing.eventlog_streams (merchant_id) VALUES (sqlc.arg(merchant_id)::uuid)
 ON CONFLICT DO NOTHING;
 
--- name: AppendEventLogEvent :one
+-- name: AppendEventLogEvent :exec
 -- Numbers one fact into its merchant's stream, whose row the caller holds
 -- locked: the next position, recorded no earlier than the stream's last fact.
--- A fact already retained under its id appends nothing; identical says
--- whether it records the same fact, as an erased one does.
-WITH prior AS (
-    SELECT e.source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data, e.erased_at
-    FROM billing.eventlog_events e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = sqlc.arg(id)::text
-), bump AS (
+-- An id already retained, erased or not, appends nothing: the first fact
+-- recorded under an id stands.
+WITH bump AS (
     UPDATE billing.eventlog_streams
        SET position = position + 1, head_id = sqlc.arg(id)::text, recorded_at = greatest(recorded_at, clock_timestamp())
-     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND NOT EXISTS (SELECT 1 FROM prior)
+     WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = sqlc.arg(id)::text)
     RETURNING position, recorded_at
-), appended AS (
-    INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
-    SELECT sqlc.arg(merchant_id)::uuid, bump.position, sqlc.arg(id)::text, sqlc.arg(source)::text,
-           sqlc.arg(event_type)::text, sqlc.arg(version)::int, sqlc.arg(occurred_at)::timestamptz, bump.recorded_at,
-           sqlc.arg(subject_type)::text, sqlc.arg(subject_id)::text, sqlc.arg(data)::jsonb
-    FROM bump
-    RETURNING position
 )
-SELECT EXISTS (SELECT 1 FROM appended)::boolean AS appended,
-       EXISTS (SELECT 1 FROM prior p WHERE p.erased_at IS NOT NULL
-               OR (p.source = sqlc.arg(source)::text AND p.event_type = sqlc.arg(event_type)::text
-               AND p.version = sqlc.arg(version)::int AND p.occurred_at = sqlc.arg(occurred_at)::timestamptz
-               AND p.subject_type = sqlc.arg(subject_type)::text AND p.subject_id = sqlc.arg(subject_id)::text
-               AND p.data = sqlc.arg(data)::jsonb))::boolean AS identical;
+INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
+SELECT sqlc.arg(merchant_id)::uuid, bump.position, sqlc.arg(id)::text, sqlc.arg(source)::text,
+       sqlc.arg(event_type)::text, sqlc.arg(version)::int, sqlc.arg(occurred_at)::timestamptz, bump.recorded_at,
+       sqlc.arg(subject_type)::text, sqlc.arg(subject_id)::text, sqlc.arg(data)::jsonb
+FROM bump;
 
 -- name: EraseCustomerNotificationFacts :exec
 -- A customer's erasure clears its notification facts' subject and data; each

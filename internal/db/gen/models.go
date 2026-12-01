@@ -213,7 +213,7 @@ type BillingCustomerDelinquency struct {
 	EnteredAt        time.Time
 	OverdueAmount    int64
 	OverdueInvoices  int64
-	// Bumped on each state change; dedupes its host_outbox row.
+	// Bumped on each state change; dedupes its host fact.
 	TransitionSeq int64
 	EvaluatedAt   time.Time
 	CreatedAt     time.Time
@@ -518,23 +518,6 @@ type BillingGrant struct {
 	GrantReason *string
 	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
-}
-
-// Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
-type BillingHostOutbox struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	EventType   string
-	SubjectType string
-	PaymentID   *uuid.UUID
-	Amount      *int64
-	SubjectID   uuid.UUID
-	Currency    *string
-	OccurredAt  time.Time
-	Data        []byte
-	// Deterministic per transition, so a re-run collapses into the first.
-	DedupeKey  string
-	RecordedAt time.Time
 }
 
 // One claim per (merchant, operation, key): processing until its lease expires, then its replayable result. Retention: rows are deleted at expires_at.

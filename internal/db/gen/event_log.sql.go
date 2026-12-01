@@ -28,33 +28,24 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 	return err
 }
 
-const appendEventLogEvent = `-- name: AppendEventLogEvent :one
-WITH prior AS (
-    SELECT e.source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data, e.erased_at
-    FROM billing.eventlog_events e
-    WHERE e.merchant_id = $8::uuid AND e.id = $9::text
-), bump AS (
+const appendEventLogEvent = `-- name: AppendEventLogEvent :exec
+WITH bump AS (
     UPDATE billing.eventlog_streams
-       SET position = position + 1, head_id = $9::text, recorded_at = greatest(recorded_at, clock_timestamp())
-     WHERE merchant_id = $8::uuid AND NOT EXISTS (SELECT 1 FROM prior)
+       SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at, clock_timestamp())
+     WHERE merchant_id = $1::uuid
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid AND e.id = $2::text)
     RETURNING position, recorded_at
-), appended AS (
-    INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
-    SELECT $8::uuid, bump.position, $9::text, $1::text,
-           $2::text, $3::int, $4::timestamptz, bump.recorded_at,
-           $5::text, $6::text, $7::jsonb
-    FROM bump
-    RETURNING position
 )
-SELECT EXISTS (SELECT 1 FROM appended)::boolean AS appended,
-       EXISTS (SELECT 1 FROM prior p WHERE p.erased_at IS NOT NULL
-               OR (p.source = $1::text AND p.event_type = $2::text
-               AND p.version = $3::int AND p.occurred_at = $4::timestamptz
-               AND p.subject_type = $5::text AND p.subject_id = $6::text
-               AND p.data = $7::jsonb))::boolean AS identical
+INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
+SELECT $1::uuid, bump.position, $2::text, $3::text,
+       $4::text, $5::int, $6::timestamptz, bump.recorded_at,
+       $7::text, $8::text, $9::jsonb
+FROM bump
 `
 
 type AppendEventLogEventParams struct {
+	MerchantID  uuid.UUID
+	ID          string
 	Source      string
 	EventType   string
 	Version     int32
@@ -62,21 +53,16 @@ type AppendEventLogEventParams struct {
 	SubjectType string
 	SubjectID   string
 	Data        []byte
-	MerchantID  uuid.UUID
-	ID          string
-}
-
-type AppendEventLogEventRow struct {
-	Appended  bool
-	Identical bool
 }
 
 // Numbers one fact into its merchant's stream, whose row the caller holds
 // locked: the next position, recorded no earlier than the stream's last fact.
-// A fact already retained under its id appends nothing; identical says
-// whether it records the same fact, as an erased one does.
-func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) (AppendEventLogEventRow, error) {
-	row := q.db.QueryRow(ctx, appendEventLogEvent,
+// An id already retained, erased or not, appends nothing: the first fact
+// recorded under an id stands.
+func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) error {
+	_, err := q.db.Exec(ctx, appendEventLogEvent,
+		arg.MerchantID,
+		arg.ID,
 		arg.Source,
 		arg.EventType,
 		arg.Version,
@@ -84,12 +70,8 @@ func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEve
 		arg.SubjectType,
 		arg.SubjectID,
 		arg.Data,
-		arg.MerchantID,
-		arg.ID,
 	)
-	var i AppendEventLogEventRow
-	err := row.Scan(&i.Appended, &i.Identical)
-	return i, err
+	return err
 }
 
 const ensureEventLogStream = `-- name: EnsureEventLogStream :exec

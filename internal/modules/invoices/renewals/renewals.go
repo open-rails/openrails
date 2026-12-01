@@ -4,8 +4,10 @@ package renewals
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 )
@@ -18,10 +20,19 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 	if s.Status != "canceled" && s.DeletedAt == nil {
 		return nil
 	}
-	if _, err := hostevents.With(ctx, q, func(q *gen.Queries) ([]gen.BillingHostOutbox, error) {
-		return q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
-	}); err != nil {
+	voided, err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	if err != nil {
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
+	}
+	for _, v := range voided {
+		data, err := json.Marshal(map[string]any{"customer_id": v.CustomerID.String(), "status": "void", "payment_status": "requires_payment_method"})
+		if err != nil {
+			return err
+		}
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: s.MerchantID, EventType: string(billing.HostEventInvoiceVoided), SubjectType: "invoice",
+			SubjectID: v.ID, Amount: &v.Total, Currency: &v.Currency, OccurredAt: *v.VoidedAt, Data: data, DedupeKey: "invoice.voided:" + v.ID.String()}); err != nil {
+			return fmt.Errorf("renewals: invoice.voided %s: %w", v.ID, err)
+		}
 	}
 	return nil
 }
