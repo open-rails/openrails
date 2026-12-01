@@ -1466,7 +1466,7 @@
       "TestBillingPass/OR-J04-S44/a-credit-lot-lapses-at-00-00-utc-on-that-pass"
     ],
     "OR-J04-S45": [
-      "TestBillingPass/OR-J04-S45/a-delinquency-grace-ends-on-the-next-pass"
+      "TestBillingPass/OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass"
     ],
     "OR-J04-S46": [
       "TestBillingPass/OR-J04-S46/an-invoice-past-its-expiry-is-tidied-by-the-next-pass"
@@ -3238,6 +3238,18 @@
     ],
     "OR-J26-S66": [
       "TestNMIPacing/OR-J26-S66/a-renewal-sale-nmi-rate-limits-is-not-a-decline-and-waits-out-the-backoff"
+    ],
+    "OR-J26-S67": [
+      "TestDelinquency/OR-J26-S67/grace-at-the-due-date-and-delinquent-at-the-grace-end-are-read-at-once-and-told-once-at-their-instants"
+    ],
+    "OR-J26-S68": [
+      "TestDelinquency/OR-J26-S68/paid",
+      "TestDelinquency/OR-J26-S68/waived",
+      "TestDelinquency/OR-J26-S68/uncollectible",
+      "TestDelinquency/OR-J26-S68"
+    ],
+    "OR-J26-S69": [
+      "TestDelinquency/OR-J26-S69/a-debt-below-the-floor-stays-in-grace-and-the-invoice-that-reaches-it-makes-the-customer-delinquent-at-its-due-date"
     ],
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"

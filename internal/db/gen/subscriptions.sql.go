@@ -1377,49 +1377,51 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
                      || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
-                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $2::timestamptz)
+                 WHERE m.merchant_id = $3::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $4::timestamptz)
                    AND s.deleted_at IS NULL AND r.reasons <> '{}'
-                   AND ($3::text IS NULL OR $3::text = ANY(r.reasons)))
-  AND ($4::timestamptz IS NULL OR sub.id IN (
+                   AND ($5::text IS NULL OR $5::text = ANY(r.reasons)))
+  AND ($6::timestamptz IS NULL OR sub.id IN (
       SELECT m.subscription_id FROM billing.subscription_mrr m
-      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
-        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      WHERE m.merchant_id = $3::uuid AND m.mrr > 0
+        AND m.ends_at > $4::timestamptz AND m.ends_at <= $6::timestamptz
       UNION ALL
       SELECT c.subscription_id FROM billing.scheduled_changes c
       JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
       JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-      WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
+      WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $4::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.status::text = $6::text)
-  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
-  AND ($8::text IS NULL OR sub.rail = $8::text)
-  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
-  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
-  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
-  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
-  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
-  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
-  AND ($20::timestamptz IS NULL OR (sub.created_at, sub.id) < ($20::timestamptz, $21::uuid))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+  AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.status::text = $8::text)
+  AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
+  AND ($10::text IS NULL OR sub.rail = $10::text)
+  AND ($11::timestamptz IS NULL OR sub.created_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.created_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.canceled_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.canceled_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at <= $15::timestamptz)
+  AND (NOT $16::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($17::uuid IS NULL OR sub.product_id = $17::uuid)
+  AND ($18::timestamptz IS NULL OR sub.started_at >= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.started_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR sub.current_period_ends_at > $20::timestamptz)
+  AND ($21::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $21::timestamptz)
+  AND ($22::timestamptz IS NULL OR (sub.created_at, sub.id) < ($22::timestamptz, $23::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $22::int
+LIMIT $24::int
 `
 
 type ListAtRiskSubscriptionsPageParams struct {
+	DelinquentCustomerIds []uuid.UUID
+	DelinquentCurrencies  []string
 	MerchantID            uuid.UUID
 	At                    time.Time
 	RiskReason            *string
@@ -1445,10 +1447,12 @@ type ListAtRiskSubscriptionsPageParams struct {
 }
 
 // The subscriptions whose MRR is at risk at at (for risk_reason, when set), as
-// state says (its status reasons, an expiring card, delinquency): the same
-// filters and orders.
+// state says (its status reasons, an expiring card, delinquency: the
+// delinquency module's customers and currencies): the same filters and orders.
 func (q *Queries) ListAtRiskSubscriptionsPage(ctx context.Context, arg ListAtRiskSubscriptionsPageParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPage,
+		arg.DelinquentCustomerIds,
+		arg.DelinquentCurrencies,
 		arg.MerchantID,
 		arg.At,
 		arg.RiskReason,
@@ -1547,50 +1551,52 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
                      || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
-                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $2::timestamptz)
+                 WHERE m.merchant_id = $3::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $4::timestamptz)
                    AND s.deleted_at IS NULL AND r.reasons <> '{}'
-                   AND ($3::text IS NULL OR $3::text = ANY(r.reasons)))
-  AND ($4::timestamptz IS NULL OR sub.id IN (
+                   AND ($5::text IS NULL OR $5::text = ANY(r.reasons)))
+  AND ($6::timestamptz IS NULL OR sub.id IN (
       SELECT m.subscription_id FROM billing.subscription_mrr m
-      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
-        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      WHERE m.merchant_id = $3::uuid AND m.mrr > 0
+        AND m.ends_at > $4::timestamptz AND m.ends_at <= $6::timestamptz
       UNION ALL
       SELECT c.subscription_id FROM billing.scheduled_changes c
       JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
       JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-      WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
+      WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $4::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.status::text = $6::text)
-  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
-  AND ($8::text IS NULL OR sub.rail = $8::text)
-  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
-  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
-  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
-  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
-  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
-  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+  AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.status::text = $8::text)
+  AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
+  AND ($10::text IS NULL OR sub.rail = $10::text)
+  AND ($11::timestamptz IS NULL OR sub.created_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.created_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.canceled_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.canceled_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at <= $15::timestamptz)
+  AND (NOT $16::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($17::uuid IS NULL OR sub.product_id = $17::uuid)
+  AND ($18::timestamptz IS NULL OR sub.started_at >= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.started_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR sub.current_period_ends_at > $20::timestamptz)
+  AND ($21::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $21::timestamptz)
   AND sub.canceled_at IS NOT NULL
-  AND ($20::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($20::timestamptz, $21::uuid))
+  AND ($22::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($22::timestamptz, $23::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $22::int
+LIMIT $24::int
 `
 
 type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
+	DelinquentCustomerIds []uuid.UUID
+	DelinquentCurrencies  []string
 	MerchantID            uuid.UUID
 	At                    time.Time
 	RiskReason            *string
@@ -1618,6 +1624,8 @@ type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
 // The canceled subscriptions, the latest cancellation first.
 func (q *Queries) ListAtRiskSubscriptionsPageByCanceledAt(ctx context.Context, arg ListAtRiskSubscriptionsPageByCanceledAtParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByCanceledAt,
+		arg.DelinquentCustomerIds,
+		arg.DelinquentCurrencies,
 		arg.MerchantID,
 		arg.At,
 		arg.RiskReason,
@@ -1716,50 +1724,52 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
                      || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
-                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $2::timestamptz)
+                 WHERE m.merchant_id = $3::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $4::timestamptz)
                    AND s.deleted_at IS NULL AND r.reasons <> '{}'
-                   AND ($3::text IS NULL OR $3::text = ANY(r.reasons)))
-  AND ($4::timestamptz IS NULL OR sub.id IN (
+                   AND ($5::text IS NULL OR $5::text = ANY(r.reasons)))
+  AND ($6::timestamptz IS NULL OR sub.id IN (
       SELECT m.subscription_id FROM billing.subscription_mrr m
-      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
-        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      WHERE m.merchant_id = $3::uuid AND m.mrr > 0
+        AND m.ends_at > $4::timestamptz AND m.ends_at <= $6::timestamptz
       UNION ALL
       SELECT c.subscription_id FROM billing.scheduled_changes c
       JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
       JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-      WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
+      WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $4::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.status::text = $6::text)
-  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
-  AND ($8::text IS NULL OR sub.rail = $8::text)
-  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
-  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
-  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
-  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
-  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
-  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+  AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.status::text = $8::text)
+  AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
+  AND ($10::text IS NULL OR sub.rail = $10::text)
+  AND ($11::timestamptz IS NULL OR sub.created_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.created_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.canceled_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.canceled_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at <= $15::timestamptz)
+  AND (NOT $16::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($17::uuid IS NULL OR sub.product_id = $17::uuid)
+  AND ($18::timestamptz IS NULL OR sub.started_at >= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.started_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR sub.current_period_ends_at > $20::timestamptz)
+  AND ($21::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $21::timestamptz)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($20::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($20::timestamptz, $21::uuid))
+  AND ($22::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($22::timestamptz, $23::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $22::int
+LIMIT $24::int
 `
 
 type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
+	DelinquentCustomerIds []uuid.UUID
+	DelinquentCurrencies  []string
 	MerchantID            uuid.UUID
 	At                    time.Time
 	RiskReason            *string
@@ -1787,6 +1797,8 @@ type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
 // The subscriptions with a current period, the soonest end first.
 func (q *Queries) ListAtRiskSubscriptionsPageByPeriodEnd(ctx context.Context, arg ListAtRiskSubscriptionsPageByPeriodEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByPeriodEnd,
+		arg.DelinquentCustomerIds,
+		arg.DelinquentCurrencies,
 		arg.MerchantID,
 		arg.At,
 		arg.RiskReason,
@@ -1885,49 +1897,51 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
                      || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
-                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $2::timestamptz)
+                 WHERE m.merchant_id = $3::uuid AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > $4::timestamptz)
                    AND s.deleted_at IS NULL AND r.reasons <> '{}'
-                   AND ($3::text IS NULL OR $3::text = ANY(r.reasons)))
-  AND ($4::timestamptz IS NULL OR sub.id IN (
+                   AND ($5::text IS NULL OR $5::text = ANY(r.reasons)))
+  AND ($6::timestamptz IS NULL OR sub.id IN (
       SELECT m.subscription_id FROM billing.subscription_mrr m
-      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
-        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      WHERE m.merchant_id = $3::uuid AND m.mrr > 0
+        AND m.ends_at > $4::timestamptz AND m.ends_at <= $6::timestamptz
       UNION ALL
       SELECT c.subscription_id FROM billing.scheduled_changes c
       JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
       JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-      WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
+      WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $4::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.status::text = $6::text)
-  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
-  AND ($8::text IS NULL OR sub.rail = $8::text)
-  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
-  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
-  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($15::uuid IS NULL OR sub.product_id = $15::uuid)
-  AND ($16::timestamptz IS NULL OR sub.started_at >= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR sub.started_at <= $17::timestamptz)
-  AND ($18::timestamptz IS NULL OR sub.current_period_ends_at > $18::timestamptz)
-  AND ($19::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $19::timestamptz)
-  AND ($20::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < ($20::timestamptz, $21::uuid))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+  AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.status::text = $8::text)
+  AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
+  AND ($10::text IS NULL OR sub.rail = $10::text)
+  AND ($11::timestamptz IS NULL OR sub.created_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.created_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.canceled_at >= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR sub.canceled_at <= $14::timestamptz)
+  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at <= $15::timestamptz)
+  AND (NOT $16::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($17::uuid IS NULL OR sub.product_id = $17::uuid)
+  AND ($18::timestamptz IS NULL OR sub.started_at >= $18::timestamptz)
+  AND ($19::timestamptz IS NULL OR sub.started_at <= $19::timestamptz)
+  AND ($20::timestamptz IS NULL OR sub.current_period_ends_at > $20::timestamptz)
+  AND ($21::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $21::timestamptz)
+  AND ($22::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < ($22::timestamptz, $23::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
-LIMIT $22::int
+LIMIT $24::int
 `
 
 type ListAtRiskSubscriptionsPageByStartParams struct {
+	DelinquentCustomerIds []uuid.UUID
+	DelinquentCurrencies  []string
 	MerchantID            uuid.UUID
 	At                    time.Time
 	RiskReason            *string
@@ -1956,6 +1970,8 @@ type ListAtRiskSubscriptionsPageByStartParams struct {
 // recorded it.
 func (q *Queries) ListAtRiskSubscriptionsPageByStart(ctx context.Context, arg ListAtRiskSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByStart,
+		arg.DelinquentCustomerIds,
+		arg.DelinquentCurrencies,
 		arg.MerchantID,
 		arg.At,
 		arg.RiskReason,

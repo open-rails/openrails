@@ -874,35 +874,6 @@ CREATE INDEX customer_contacts_provisioned_idx ON billing.customer_contacts (mer
 CREATE UNIQUE INDEX customer_contacts_user_name_key ON billing.customer_contacts (merchant_id, lower(user_name))
     WHERE provisioned_at IS NOT NULL;
 
-CREATE TABLE billing.customer_delinquency (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    state text NOT NULL CHECK (state IN ('current', 'grace', 'delinquent')),
-    overdue_started_at timestamptz,
-    entered_at timestamptz NOT NULL,
-    overdue_amount bigint NOT NULL,
-    overdue_invoices bigint NOT NULL,
-    transition_seq bigint NOT NULL,
-    evaluated_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    next_evaluation_at timestamptz,
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_delinquency_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_delinquency_overdue_started_at_check CHECK ((state = 'current') = (overdue_started_at IS NULL)),
-    CONSTRAINT customer_delinquency_amount_check CHECK (overdue_amount >= 0 AND overdue_invoices >= 0)
-);
-COMMENT ON TABLE billing.customer_delinquency IS 'A customer''s arrears state per currency, derived from its overdue usage invoices.';
-COMMENT ON COLUMN billing.customer_delinquency.overdue_started_at IS 'The oldest overdue due_at; the grace window counts from it.';
-COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host fact.';
-COMMENT ON COLUMN billing.customer_delinquency.next_evaluation_at IS 'When time alone next changes the state (a usage invoice falling due or grace ending); NULL when only a change can.';
-
-CREATE INDEX customer_delinquency_customer_id_currency_idx ON billing.customer_delinquency (merchant_id, customer_id, currency)
-    WHERE state <> 'current';
-CREATE INDEX customer_delinquency_due_idx ON billing.customer_delinquency (next_evaluation_at, merchant_id, customer_id, currency)
-    WHERE next_evaluation_at IS NOT NULL;
-
 CREATE TABLE billing.psp_customers (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2392,7 +2363,7 @@ CREATE INDEX invoices_subscription_period_idx ON billing.invoices (merchant_id, 
     WHERE origin = 'subscription';
 CREATE INDEX invoices_usage_collection_due_idx ON billing.invoices (next_collection_attempt_at, merchant_id, id)
     WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically' AND next_collection_attempt_at IS NOT NULL;
-CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency)
+CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency, due_at)
     WHERE origin = 'usage' AND status IN ('open', 'processing', 'uncollectible');
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';

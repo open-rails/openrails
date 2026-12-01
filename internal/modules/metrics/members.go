@@ -59,7 +59,7 @@ const subscriptionHistory = `tr AS MATERIALIZED (
 // delinquent. Between those points the state holds, so each stretch is read
 // once and counted at the edges it covers by its start and end. By product,
 // each customer's holding of each product is a member of its own.
-func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinquentSet) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "members" {
 		return stmt{}, fmt.Errorf("metrics: members compiles members alone (registry bug)")
 	}
@@ -87,7 +87,7 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	if sc.by != "" {
 		pr, prJoin, prOn, prGroup = ", pr.product", "\n  CROSS JOIN (SELECT DISTINCT st.product FROM st) pr", " AND a.product = pr.product", ", 3"
 	}
-	sql := memberSegments(edges, asOf, sc) + `, dl AS (
+	sql := memberSegments(edges, asOf, sc, b.arg(del.customers), b.arg(del.since)) + `, dl AS (
   SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank` + sc.unit("st") + `, 1 AS d FROM st, g
   UNION ALL
   SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank` + sc.unit("st") + `, -1 FROM st, g WHERE st.q <> 'infinity'
@@ -138,7 +138,7 @@ func memberWindows(edges, asOf string, sc productScope) string {
 // member_state holds, and its rank (memberRanks' order, from 1). By product (sc), each
 // customer's holding of each product is a member of its own: its state from
 // that product's windows and subscriptions.
-func memberSegments(edges, asOf string, sc productScope) string {
+func memberSegments(edges, asOf string, sc productScope, delinquent, since string) string {
 	return memberWindows(edges, asOf, sc) + `, s AS MATERIALIZED (
   SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
@@ -160,8 +160,8 @@ func memberSegments(edges, asOf string, sc productScope) string {
     WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL` + sc.sameRaw("pa", "m") + sc.in("pa") + `) fa
   CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at FROM billing.subscriptions x
     WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL` + sc.sameRaw("x", "m") + sc.in("x") + `) fs
-  LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
-    WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
+  LEFT JOIN LATERAL (SELECT min(d.since) AS entered_at FROM unnest(` + delinquent + `::uuid[], ` + since + `::timestamptz[]) AS d (customer_id, since)
+    WHERE d.customer_id = m.customer_id) d ON true
 ), pts AS (
   SELECT DISTINCT p.customer_id` + sc.unit("p") + `, greatest(p.at, g.lo) AS at
   FROM (
@@ -203,7 +203,7 @@ func memberSegments(edges, asOf string, sc productScope) string {
 // first state, a change of state within a run a leave of one and an entry
 // into the next. The windows start a microsecond before the range, so its
 // first instant's moves are its own.
-func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinquentSet) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "net_new_members" {
 		return stmt{}, fmt.Errorf("metrics: member moves compile net_new_members alone (registry bug)")
 	}
@@ -250,7 +250,7 @@ func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 )`
 	if byState {
 		unit = "st.customer_id" + sc.unit("st")
-		sql = memberSegments(edges, asOf, sc) + `, run AS (
+		sql = memberSegments(edges, asOf, sc, b.arg(del.customers), b.arg(del.since)) + `, run AS (
   SELECT st.p, st.q, st.rank, g.lo` + sc.unit("st") + `,
          lag(st.q) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_q,
          lag(st.rank) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_rank,

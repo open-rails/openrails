@@ -309,7 +309,7 @@ func TestBillingPass(t *testing.T) {
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
 		require.Zero(t, remaining())
 	})
-	t.Run("OR-J04-S45/a-delinquency-grace-ends-on-the-next-pass", func(t *testing.T) {
+	t.Run("OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.ArrearsGraceDays = ptr(1)
@@ -326,8 +326,12 @@ func TestBillingPass(t *testing.T) {
 		require.False(t, runPass(t, fleet))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "inside its grace")
 		advanceTo(a.world, nextHour(graceEnds))
+		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent once its grace ends, read from the invoice")
+		require.Empty(t, eventsOf(t, a.alpha, "delinquency.entered"))
 		require.False(t, runPass(t, fleet))
-		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent at the pass after its grace ends")
+		entered := eventsOf(t, a.alpha, "delinquency.entered")
+		require.Len(t, entered, 1, "the pass after its grace end tells it")
+		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
 		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.LimitSets[0].Refusal, "a gate refuses a delinquent customer's requests")
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)

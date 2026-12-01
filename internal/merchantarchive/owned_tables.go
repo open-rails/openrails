@@ -18,7 +18,6 @@ var ownedTables = []string{
 	"operation_log",
 	"custodians",
 	"customer_contacts",
-	"customer_delinquency",
 	"customer_paid_totals",
 	"customer_limit_overrides",
 	"customer_low_balance_lines",

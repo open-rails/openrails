@@ -178,7 +178,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 3 | `customer_messages` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
-| [delinquency.sql](../internal/db/queries/delinquency.sql) | 4 | `customer_delinquency` |
+| [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customer_paid_totals`, `customers`, `invoices`, `merchants`, `money_settings` |
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `reconciliation_findings` |
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
@@ -266,7 +266,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 
 - `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
-- `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_limit_overrides`
+- `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_destructive_reservations`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `grants`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
