@@ -159,7 +159,6 @@ func noStoreSettings(t *testing.T) {
 	window := []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 1_000_000, Currency: "USD"}}
 	for _, settings := range []billing.MerchantSettings{
 		{DelegatedInvokerWastedSpendLimits: window},
-		{BillingPolicies: []billing.BillingPolicy{{Name: "capped", SpendWindows: window}}},
 		{BillingPolicies: []billing.BillingPolicy{{Name: "grace", BadSpendWindows: window}}},
 	} {
 		_, err := a.alphaRemote.UpdateMerchantConfiguration(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})

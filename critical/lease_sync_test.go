@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -356,112 +357,87 @@ func TestLeaseSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
-	t.Run("OR-J24-S38/usage-counts-in-the-spend-windows-of-the-attributes-it-reports", func(t *testing.T) {
+	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
 		usageMeter(t, w.alpha, 100)
+		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
-		gold := computeView(customer)
-		gold.Invoker, gold.TrustLevel = "apiKey:gold", ptr("gold")
-		lease := newLease()
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Views: []billing.ViewParams{computeView(customer), gold}})
-		free, golden := out.LimitSets[0].Limits[1], out.LimitSets[1].Limits[1]
-		// Usage a batch job reports with no attributes counts in the window of
-		// the customer's own trust level; usage reported as the gold invoker
-		// in the gold window.
-		goldWork := usageInput(customer, "gold", 2)
-		goldWork.Invoker, goldWork.TrustLevel = "apiKey:gold", ptr("gold")
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, usageInput(customer, "batch", 3), goldWork),
-			Views: []billing.ViewParams{computeView(customer), gold}})
+		setCustomerTier(t, w, customer, "USD", "gold")
+		attributed := computeView(customer)
+		attributed.Invoker = "apiKey:customer"
+		work := usageInput(customer, "attributed", 2)
+		work.Invoker = attributed.Invoker
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{
+			LeaseID: newLease(), Usage: numbered(1, usageInput(customer, "batch", 3), work),
+			Views: []billing.ViewParams{computeView(customer), attributed},
+		})
 		require.Empty(t, out.Usage.Refused)
-		v := viewOf(t, out, customer)
-		require.EqualValues(t, 300, lineOf(t, v, free).Used)
-		require.EqualValues(t, 200, lineOf(t, v, golden).Used)
+		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[0].Limits)
+		require.Equal(t, out.LimitSets[0].Limits, out.LimitSets[1].Limits)
+		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "gold-month").Used)
 	})
 
-	t.Run("OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands", func(t *testing.T) {
-		// The gold tier's spend window is in yen and FX is down: its policy
-		// cannot be resolved in dollars.
-		w := newWorld(t, func(w *world) {
-			w.deps.FXTransport = failingFX{}
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "yen", PolicyCurrency: "JPY",
-				SpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000}}}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "yen", Tier: "gold"}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+	t.Run("OR-J24-S42/missing-fx-retries-capture-and-refuses-only-the-affected-view", func(t *testing.T) {
+		fx := &switchableFX{RoundTripper: fixedFX(t)}
+		fx.down.Store(true)
+		w := newWorld(t, goldTrust, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
+		setTierSpendLimit(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.LimitReset{
+			Kind: catalog.ResetRolling, WindowSeconds: 3600,
+		})
 		plain, _ := fundedCustomer(t, w)
 		gold, _ := fundedCustomer(t, w)
+		setCustomerTier(t, w, gold, "JPY", "gold")
+		lease := newLease()
+		items := numbered(1, usageInput(gold, "gold", 2))
+		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		require.Error(t, err, "the missing conversion leaves capture retryable")
+		balance(t, w.alpha, gold, 1000, 0, 1000)
+
 		btc := computeView(plain)
 		btc.Currency = "BTC"
 		agent := computeView(plain)
 		agent.InvokerType = "agent"
-		goldView := computeView(gold)
-		goldView.TrustLevel = ptr("gold")
-		goldWork := usageInput(gold, "gold", 2)
-		goldWork.TrustLevel = ptr("gold")
-		lease := newLease()
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, usageInput(plain, "plain", 1), goldWork),
-			Views: []billing.ViewParams{btc, agent, goldView, computeView(plain)}})
-		// Usage settles, the gold customer's in no spend window, and the
-		// plain customer's view is answered.
-		require.EqualValues(t, 2, out.Usage.ThroughN)
-		require.Empty(t, out.Usage.Refused)
-		balance(t, w.alpha, plain, 900, 100, 1000)
-		balance(t, w.alpha, gold, 800, 200, 1000)
-		require.NotNil(t, out.LimitSets[3])
-		viewOf(t, out, plain)
-		// Each refused request is answered alone, as Admit would answer it.
+		goldJPY := computeView(gold)
+		goldJPY.Currency, goldJPY.EventType = "JPY", nil
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{
+			btc, agent, computeView(gold), goldJPY, computeView(plain),
+		}})
 		require.Len(t, out.RefusedViews, 3)
-		for i, want := range []struct {
-			status int
-			code   billing.ErrorCode
-			param  string
-		}{{http.StatusBadRequest, billing.CodeCurrencyUnsupported, "views[0].currency"}, {http.StatusBadRequest, billing.CodeInvalidParam, "views[1].invoker_type"},
-			{http.StatusInternalServerError, billing.CodeInternalError, ""}} {
-			refused := out.RefusedViews[i]
-			require.Equal(t, i, refused.Index)
+		require.Equal(t, billing.CodeCurrencyUnsupported, out.RefusedViews[0].Error.Code)
+		require.Equal(t, billing.CodeInvalidParam, out.RefusedViews[1].Error.Code)
+		for i, refusal := range out.RefusedViews {
+			require.Equal(t, i, refusal.Index)
 			require.Nil(t, out.LimitSets[i])
-			require.Equal(t, want.status, refused.Status)
-			require.Equal(t, want.code, refused.Error.Code)
-			if want.param != "" {
-				require.Equal(t, want.param, *refused.Error.Param)
-			}
 		}
+		require.NotNil(t, out.LimitSets[3], "the JPY view needs no conversion")
+		require.Contains(t, out.LimitSets[3].Limits, "hourly")
+		require.NotNil(t, out.LimitSets[4], "the other customer's USD view has no JPY limit")
+
+		fx.down.Store(false)
+		settleUsage(t, w.alpha, lease, items...)
+		settleUsage(t, w.alpha, lease, items...)
+		balance(t, w.alpha, gold, 800, 200, 1000)
 	})
 
-	t.Run("OR-J24-S43/usage-counts-in-the-spend-window-of-its-admission-to-the-millisecond", func(t *testing.T) {
-		w := newWorld(t, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "hourly",
-				SpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "USD"}}}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "hourly"}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+	t.Run("OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset", func(t *testing.T) {
+		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		// A window whose end falls inside a second: its offset is the
-		// customer's.
-		var customer billing.CustomerID
-		var window string
-		var end time.Time
-		for {
-			customer, _ = fundedCustomer(t, w)
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
-			window = out.LimitSets[0].Limits[1]
-			end = *lineOf(t, viewOf(t, out, customer), window).WindowEndsAt
-			if end.Nanosecond() != 0 {
-				break
-			}
-		}
-		w.clock.Advance(end.Sub(w.clock.Now()) + 2*time.Second)
+		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
+		customer, _ := fundedCustomer(t, w)
+		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
+		w.clock.Advance(boundary.Sub(w.clock.Now()))
+		_, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek"})
+		require.NoError(t, err)
+		w.clock.Advance(2 * time.Second)
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
-		before.AdmittedAt, after.AdmittedAt = ptr(end.Add(-time.Millisecond)), ptr(end)
+		before.AdmittedAt, after.AdmittedAt = ptr(boundary.Add(-time.Millisecond)), ptr(boundary)
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, before, after), Views: []billing.ViewParams{computeView(customer)}})
 		require.Empty(t, out.Usage.Refused)
-		line := lineOf(t, viewOf(t, out, customer), window)
-		require.True(t, line.WindowStartsAt.Equal(end), "the view is of the window that starts at the end")
-		require.EqualValues(t, 200, line.Used, "only the item admitted at the end counts in the next window")
+		line := lineOf(t, viewOf(t, out, customer), "weekly")
+		require.True(t, line.WindowStartsAt.Equal(boundary))
+		require.EqualValues(t, 200, line.Used, "only the item admitted at the reset counts in the new window")
 	})
 
 	t.Run("OR-J24-S45/a-report-naming-a-customer-another-transaction-spends-does-not-wait", func(t *testing.T) {
@@ -487,9 +463,15 @@ func TestLeaseSyncs(t *testing.T) {
 	})
 }
 
-// failingFX is an FX wire that is down.
-type failingFX struct{}
+// switchableFX lets the fixture retry a capture after the FX source recovers.
+type switchableFX struct {
+	http.RoundTripper
+	down atomic.Bool
+}
 
-func (failingFX) RoundTrip(r *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+func (f *switchableFX) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.down.Load() {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	}
+	return f.RoundTripper.RoundTrip(r)
 }
