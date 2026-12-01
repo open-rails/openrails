@@ -372,8 +372,10 @@ type BillingDispute struct {
 	RecoveryPaymentID *uuid.UUID
 	// The provider refund an RDR resolution absorbed (Stripe re_), so it is booked once.
 	AbsorbedRefundRef *string
-	// Whether a provider read or notice reported the case. A later notice takes precedence.
+	// A case a pull found is acted on only once the merchant is armed.
 	ObservedVia string
+	// When the automatic response (card blocked, its other provider-billed subscriptions canceled at period end) finished.
+	RespondedAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -407,7 +409,7 @@ type BillingEventlogStream struct {
 	RecordedAt *time.Time
 }
 
-// An issuer's fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning). Retention: permanent, never pruned.
+// An issuer's fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.
 type BillingFraudReport struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -424,8 +426,15 @@ type BillingFraudReport struct {
 	Amount     int64
 	Currency   string
 	ReportedAt time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// pending: an actionable report awaiting the merchant's refund; recorded: the report only; disputed: a dispute or chargeback decides the charge.
+	Action          string
+	RefundPaymentID *uuid.UUID
+	// When the charge was refunded, what it paid for ended and its card blocked.
+	EndedAt *time.Time
+	// When the response, canceling the card's other provider-billed subscriptions at period end, finished.
+	RespondedAt *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // Idempotency-Key records of API requests, one per merchant, operation and key: the first request's result, which a retry replays instead of acting twice. Retention: rows are deleted at expires_at.

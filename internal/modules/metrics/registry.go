@@ -274,7 +274,7 @@ var Dimensions = []Dimension{
 	{Name: "customer", Description: "the customer id (usage and limit measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -699,7 +699,9 @@ var families = map[Family]familySpec{
 			"rail":     `fr.rail`,
 			"psp":      `'psp_' || fr.psp_id::text`,
 			"network":  `fr.network`,
+			"outcome":  `fr.action`,
 		},
+		DimValues: map[string][]string{"outcome": {"pending", "recorded", "refunded", "nothing_to_refund", "disputed"}},
 	},
 	// What the monitoring programs divide, per card PSP, network and day.
 	FamNetwork: {
@@ -1322,10 +1324,10 @@ var declared = []Measure{
 		Description: "disputes won / disputes decided (won or lost), by when they opened; NMI and CCBill report no outcome",
 		Formula:     "disputes(won) / disputes(won, lost)"},
 	{Name: "fraud_reports", Class: ClassAdditive, Family: FamFraudReports, Unit: "count", Direction: DownIsGood,
-		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on; Stripe supplies early fraud warnings",
+		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on, by outcome: what OpenRails did (recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
 		Formula:     "COUNT(fraud reports in the bucket)",
 		Agg:         count(""),
-		Dims:        []string{"currency", "rail", "psp", "network"}},
+		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood, Change: "net_new_mrr",
 		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",

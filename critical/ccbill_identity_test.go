@@ -233,15 +233,15 @@ func TestCCBillIdentity(t *testing.T) {
 			require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "a cancellation keeps the paid period")
 		})
 
-		t.Run("chargeback-is-booked-without-changing-subscription-state", func(t *testing.T) {
+		t.Run("chargeback-applies-and-takes-the-providers-spelling", func(t *testing.T) {
 			status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566778803",
 				"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
 			require.Equal(t, http.StatusOK, status, body)
 			sub := onlySubscription(t, a.alpha, carolID)
 			require.Equal(t, "0334455667788990011", *sub.RailSubscriptionID)
-			require.Equal(t, billing.SubscriptionActive, sub.Status)
-			require.Nil(t, sub.CancelType)
-			require.True(t, entitledTo(t, a.alpha, carolID, "ccbill:member"))
+			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.Equal(t, "chargeback", string(*sub.CancelType))
+			require.False(t, entitledTo(t, a.alpha, carolID, "ccbill:member"), "a chargeback ends access now")
 			payments := ccbillPayments(t, a.world, carolID)
 			require.Contains(t, payments, "chargeback:0812233445566778803", "%v", payments)
 		})
@@ -639,9 +639,10 @@ func TestCCBillIdentity(t *testing.T) {
 		provided.End = &billing.DeclaredEnd{At: due, CancelType: billing.CancelTypeUser}
 		land := importLegacyCCBill(t, a, now)
 		land(provided, sale)
-		disputed, sale := legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due)
-		disputed.End = &billing.DeclaredEnd{At: due, CancelType: billing.CancelTypeChargeback}
-		land(disputed, sale)
+		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))
+		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566778803",
+			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
+		require.Equal(t, http.StatusOK, status, body)
 		// A member's cancel and a chargeback are decided: CCBill's rebill
 		// restores neither.
 		for _, member := range []struct {

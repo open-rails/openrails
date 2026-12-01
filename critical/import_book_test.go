@@ -989,7 +989,7 @@ func TestImportBook(t *testing.T) {
 		require.Zero(t, c.count(t, "operator_findings", "finding_type IN ('pull.charge.after_cancel', 'life.charge_after_cancel')"), "both charges precede the book's end even when canceled_at is absent")
 	})
 
-	t.Run("OR-J61-S21/an-nmi-chargeback-does-not-replace-a-pending-end", func(t *testing.T) {
+	t.Run("OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end", func(t *testing.T) {
 		c := newClaimWorld(t)
 		ann := c.schedule(t, c.now.Add(-4*claimDay), c.now.Add(3*claimDay))
 		sale := c.p.core.AddScheduleSale(ann.schedule, ann.start)
@@ -1005,11 +1005,6 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the read records her sale")
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", sub.ID.UUID()), "the read links the card NMI bills")
 
-		paid, err := c.a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
-		require.NoError(t, err)
-		require.Len(t, paid.Items, 1)
-		paymentID := paid.Items[0].ID
-
 		// The book says she left; NMI still runs the schedule, so the book's
 		// end waits for a read to end it.
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
@@ -1022,33 +1017,32 @@ func TestImportBook(t *testing.T) {
 			return c.count(t, "psp_reads", "true") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the conflict's read settles")
 
-		// Her bank charges the sale back while the schedule is still active.
+		// Her bank charges the sale back: a cancel that says why.
 		status, body := nmiSignedDelivery(t, c.a, map[string]any{"event_id": "ann-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
 			"chargebacks": []map[string]string{{"id": "cb-ann", "date": ann.start.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "ann-chargeback")
 		require.Equal(t, http.StatusOK, status, body)
 		waitDisputeJobs(t, c.a)
-		subscriptionState(t, c.a, sub.ID, "active")
-		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the provider still has the schedule")
-		payment, err := c.a.alpha.GetPayment(t.Context(), paymentID)
-		require.NoError(t, err)
-		require.Len(t, payment.Refunds, 1, "the sale and its debit are recorded")
-		require.Equal(t, billing.PaymentChargeback, payment.Refunds[0].Kind)
+		canceled := subscriptionState(t, c.a, sub.ID, "canceled")
+		require.NotNil(t, canceled.CancelType)
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the chargeback drops the book's pending end")
 
 		// A read lands after it.
 		before := c.stored(t, ann).Read
 		c.a.clock.Advance(time.Hour)
-		_, err = c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err, "request a read after the chargeback")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			s := c.stored(t, ann)
 			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "true") == 0
-		}, 3*time.Minute, 100*time.Millisecond, "the subsequent provider read finishes")
+		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
 		s := c.stored(t, ann)
-		require.Equal(t, "active", s.Status)
-		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"))
-		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "a read of the live schedule keeps the pending end")
+		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
+		require.NotNil(t, s.Feedback)
+		require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
 	})
 
 	t.Run("OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book", func(t *testing.T) {

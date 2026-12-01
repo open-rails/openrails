@@ -30,6 +30,24 @@ UPDATE billing.disputes SET
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
+-- name: MarkDisputeResponded :exec
+UPDATE billing.disputes SET responded_at = sqlc.arg(responded_at)::timestamptz, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND responded_at IS NULL;
+
+-- name: MarkUnmatchedDisputeResponded :exec
+UPDATE billing.disputes SET responded_at = sqlc.arg(responded_at)::timestamptz, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND responded_at IS NULL AND payment_id IS NULL;
+
+-- name: PaymentDisputeDecides :one
+-- Whether a dispute decides the charge: an open inquiry or chargeback, or a
+-- chargeback whose reversal was not booked.
+SELECT EXISTS (
+    SELECT 1 FROM billing.disputes
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
+      AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
+)::boolean;
+
 -- name: PSPHasOpenThresholdFinding :one
 -- Whether a dispute threshold finding of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
@@ -63,6 +81,22 @@ SELECT EXISTS (
     SELECT 1 FROM billing.disputes
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND absorbed_refund_ref = sqlc.arg(refund_ref)::text
 )::boolean;
+
+-- name: ListWaitingDisputeResponses :many
+-- Every response not yet finished, across merchants: a wake queues them.
+SELECT merchant_id, 'dispute'::text AS subject, id FROM billing.disputes
+WHERE kind = 'chargeback' AND responded_at IS NULL
+UNION ALL
+SELECT merchant_id, 'fraud_report'::text AS subject, id FROM billing.fraud_reports
+WHERE responded_at IS NULL AND action IN ('pending', 'refunded', 'nothing_to_refund');
+
+-- name: MerchantHasWaitingDisputeResponses :one
+SELECT (EXISTS (
+    SELECT 1 FROM billing.disputes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'chargeback' AND responded_at IS NULL
+) OR EXISTS (
+    SELECT 1 FROM billing.fraud_reports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND responded_at IS NULL
+      AND action IN ('pending', 'refunded', 'nothing_to_refund')
+))::boolean;
 
 -- name: ListOpenThresholdFindings :many
 -- The PSP's open dispute threshold findings: a past month's is finalized.
@@ -118,11 +152,11 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: InsertFraudReport :one
 INSERT INTO billing.fraud_reports (
-    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at
+    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(provider_ref)::text,
     sqlc.arg(customer_id)::uuid, sqlc.arg(payment_id)::uuid, sqlc.arg(network)::text, sqlc.arg(fraud_type)::text,
-    sqlc.arg(actionable)::boolean, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(reported_at)::timestamptz
+    sqlc.arg(actionable)::boolean, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(reported_at)::timestamptz, sqlc.arg(action)::text
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
 RETURNING *;
@@ -133,12 +167,30 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 FOR UPDATE;
 
 -- name: NoteFraudReportActionable :one
--- Once the issuer reports that a warning is no longer actionable, a repeated
--- older report cannot change it back.
+-- A report stays actionable only while every report of it says so; one no
+-- longer actionable before it was answered is recorded only.
 UPDATE billing.fraud_reports SET actionable = actionable AND sqlc.arg(actionable)::boolean,
+    action = CASE WHEN action = 'pending' AND NOT sqlc.arg(actionable)::boolean THEN 'recorded' ELSE action END,
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 RETURNING *;
+
+-- name: DecideFraudReport :execrows
+-- What OpenRails does about a pending report, decided once.
+UPDATE billing.fraud_reports SET action = sqlc.arg(action)::text, refund_payment_id = sqlc.narg(refund_payment_id)::uuid,
+    responded_at = CASE WHEN sqlc.arg(action)::text = 'disputed' THEN sqlc.arg(now)::timestamptz END, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND action = 'pending';
+
+-- name: MarkFraudReportResponded :exec
+UPDATE billing.fraud_reports SET responded_at = sqlc.arg(responded_at)::timestamptz, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND responded_at IS NULL;
+
+-- name: MarkFraudReportEnded :exec
+UPDATE billing.fraud_reports SET ended_at = sqlc.arg(ended_at)::timestamptz, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND ended_at IS NULL;
+
+-- name: GetFraudReport :one
+SELECT * FROM billing.fraud_reports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: ListNetworkActivity :many
 -- The rollup's days in [from_at, to_at) for every card PSP, or one.
@@ -157,9 +209,22 @@ SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id);
 
+-- name: MarkPaymentMethodDisputed :execrows
+-- A card charged back is never charged again.
+UPDATE billing.payment_methods SET status = 'disputed', updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'active';
+
 -- name: CountCustomerChargebacks :one
 SELECT count(*)::bigint FROM billing.disputes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND kind = 'chargeback';
+
+-- name: ListLiveSubscriptionsOnCard :many
+-- The customer's live subscriptions that charge one card.
+SELECT s.id, s.collection_policy FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = sqlc.arg(payment_method_id)::uuid
+ORDER BY s.id;
 
 -- name: ListCustomerCardsByRailCustomerRef :many
 -- The customer's saved cards a provider vault holds: an NMI schedule's sale
@@ -178,6 +243,7 @@ UPDATE billing.disputes SET
     currency = sqlc.arg(currency)::text,
     network = sqlc.arg(network)::text,
     reason = sqlc.arg(reason)::text,
+    responded_at = NULL,
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND payment_id IS NULL
