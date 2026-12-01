@@ -997,9 +997,7 @@ func (c *Client) GetMerchantConfiguration(ctx context.Context) (*billing.Merchan
 
 // UpdateMerchantConfiguration merges params into the merchant's
 // configuration and returns it. It needs merchant configuration held in
-// Vault: a configuration read from a file is read-only. An explicit null
-// under profile clears that field; omitted fields and empty strings keep
-// their values.
+// Vault: a configuration read from a file is read-only.
 func (c *Client) UpdateMerchantConfiguration(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
 	var out billing.MerchantConfigurationState
 	if err := c.send(ctx, routeCall{method: http.MethodPatch, path: "/v1/merchant/configuration", body: params}, &out); err != nil {
@@ -1057,11 +1055,10 @@ func (c *Client) ListAlertWebhooks(ctx context.Context, params billing.AlertWebh
 }
 
 // CreateAlertWebhook adds a destination for the merchant's operational
-// alerts. Retrying with the same non-empty idempotency key and terms returns
-// the first webhook; different terms are refused.
-func (c *Client) CreateAlertWebhook(ctx context.Context, idempotencyKey string, params billing.CreateAlertWebhookParams) (*billing.AlertWebhook, error) {
+// alerts.
+func (c *Client) CreateAlertWebhook(ctx context.Context, params billing.CreateAlertWebhookParams) (*billing.AlertWebhook, error) {
 	var out billing.AlertWebhook
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/alert-webhooks", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/alert-webhooks", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

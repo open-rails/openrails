@@ -33,24 +33,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		return loaded, nil
 	}
 	if versioned(previous) && maps.Equal(previous.Revisions(), loaded.Revisions()) {
-		rejected := map[string]string{}
-		revisions := loaded.Revisions()
-		for path, why := range previous.Rejected {
-			psp, custodian := merchantdocs.ParseDoc(path)
-			if path == merchantdocs.MerchantDoc || path == merchantdocs.MessagesDoc || psp != "" || custodian != "" {
-				_, served := revisions[path]
-				_, refused := loaded.Rejected[path]
-				if !served && !refused {
-					continue
-				}
-			}
-			rejected[path] = why
-		}
-		maps.Copy(rejected, loaded.Rejected)
-		if len(rejected) == 0 {
-			rejected = nil
-		}
-		loaded.Rejected, loaded.Undeclared = rejected, previous.Undeclared
+		loaded.Rejected, loaded.Undeclared = previous.Rejected, previous.Undeclared
 		return keepServed(previous, loaded), nil
 	}
 	set := loaded.Clone()
