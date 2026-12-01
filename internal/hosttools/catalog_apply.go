@@ -31,8 +31,6 @@ type CatalogApplyOptions struct {
 	Merchant             string
 	File                 string
 	Manifest             []byte
-	// Force overwrites the fields an edit set and takes them.
-	Force bool
 	// EventStore is the deployment's; nil refuses meters, limits and rate
 	// cards.
 	EventStore *eventstore.Store
@@ -72,5 +70,5 @@ func ApplyMerchantCatalog(ctx context.Context, logger *slog.Logger, opts Catalog
 	if err != nil {
 		return nil, err
 	}
-	return svc.ApplyOperatorCatalog(ctx, *params, billing.ApplyCatalogParams{Force: opts.Force})
+	return svc.ApplyOperatorCatalog(ctx, *params)
 }

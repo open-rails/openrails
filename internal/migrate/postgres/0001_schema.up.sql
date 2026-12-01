@@ -1307,28 +1307,6 @@ END $$;
 CREATE TRIGGER immutable_catalog_application_receipt BEFORE DELETE OR UPDATE ON billing.catalog_applications
     FOR EACH ROW EXECUTE FUNCTION billing.guard_catalog_application_receipt();
 
-CREATE TABLE billing.catalog_field_owners (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    object text NOT NULL CHECK (object IN ('product', 'price', 'meter', 'limit')),
-    key text NOT NULL CHECK (key <> '' AND octet_length(key) <= 255),
-    price_key text NOT NULL,
-    field text NOT NULL,
-    manager text NOT NULL CHECK (manager IN ('apply', 'edit')),
-    actor text NOT NULL CHECK (actor <> '' AND octet_length(actor) <= 255),
-    set_at timestamptz NOT NULL,
-    PRIMARY KEY (merchant_id, object, key, price_key, field, manager),
-    CONSTRAINT catalog_field_owners_field_check CHECK (
-        (object = 'product' AND field IN ('display_name', 'description', 'tier_group', 'tier_rank', 'archived', 'ownership', 'entitlements', 'required_entitlements', 'credit_grant', 'limits'))
-        OR (object = 'price' AND field IN ('kind', 'metered', 'currency', 'unit_amount', 'access_duration_hours', 'billing_interval_hours', 'billing_interval_months', 'provider_access_default', 'trial_unit_amount', 'trial_duration_hours', 'customer_amount', 'quantity', 'archived', 'sell_via', 'provider'))
-        OR (object = 'meter' AND field IN ('event_type', 'value_property', 'aggregation', 'unit', 'group_by'))
-        OR (object = 'limit' AND field IN ('unit', 'reset', 'overrun', 'counts'))
-    ),
-    CONSTRAINT catalog_field_owners_price_key_check CHECK ((object = 'price') = (price_key <> '') AND octet_length(price_key) <= 255)
-);
-COMMENT ON TABLE billing.catalog_field_owners IS 'Which manager (a document or an edit) last set each catalog field.';
-COMMENT ON COLUMN billing.catalog_field_owners.key IS 'The product, meter or limit key; a price''s product key.';
-COMMENT ON COLUMN billing.catalog_field_owners.actor IS 'apply: the document''s application id; edit: the signed-in user, or api.';
-
 -- ---------------------------------------------------------------------------
 -- Payment methods
 -- ---------------------------------------------------------------------------

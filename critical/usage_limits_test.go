@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -40,15 +41,11 @@ products:
   boost: {display_name: Boost, limits: {weekly: "1500"}}
 `
 
-func applyLimits(t *testing.T, client *openrails.Client, document string, params ...billing.ApplyCatalogParams) *billing.CatalogApplicationReceipt {
+func applyLimits(t *testing.T, client *openrails.Client, document string) *billing.CatalogApplicationReceipt {
 	t.Helper()
 	app, err := catalog.ParseApplicationYAML([]byte(document))
 	require.NoError(t, err)
-	var p billing.ApplyCatalogParams
-	if len(params) > 0 {
-		p = params[0]
-	}
-	receipt, err := client.ApplyCatalog(t.Context(), app, p)
+	receipt, err := client.ApplyCatalog(t.Context(), app)
 	require.NoError(t, err)
 	return receipt
 }
@@ -145,8 +142,7 @@ func TestUsageLimits(t *testing.T) {
 		_, err = a.alphaRemote.SetLimit(t.Context(), "daily", billing.SetLimitParams{Unit: "messages", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}, ExpectedRevision: ptr(int64(0))})
 		requireCode(t, err, billing.CodeRevisionMismatch)
 
-		// An edit owns the field it set: a document naming it differently skips
-		// the limit, and force applies it.
+		// A changed limit requires its current revision.
 		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Unit: weekly.Unit, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 		require.Greater(t, edited.Revision, weekly.Revision)
@@ -155,14 +151,15 @@ func TestUsageLimits(t *testing.T) {
 		require.Len(t, conflict.Conflicts, 1)
 		require.Equal(t, billing.CatalogObjectLimit, conflict.Conflicts[0].Object)
 		require.Equal(t, "weekly", conflict.Conflicts[0].Key)
-		require.Len(t, conflict.Conflicts[0].Fields, 1)
-		require.Equal(t, "overrun", conflict.Conflicts[0].Fields[0].Field)
+		require.Nil(t, conflict.Conflicts[0].ExpectedRevision)
+		require.Equal(t, edited.Revision, *conflict.Conflicts[0].CurrentRevision)
 		kept, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunRequireEstimate, kept.Overrun)
 		require.Len(t, kept.Products, 3, "the rest of the document applied")
-		forced := applyLimits(t, a.alphaRemote, changed, billing.ApplyCatalogParams{Force: true})
-		require.Empty(t, forced.Conflicts)
+		changed = strings.Replace(changed, "  weekly:\n", fmt.Sprintf("  weekly:\n    expected_revision: %d\n", edited.Revision), 1)
+		reconciled := applyLimits(t, a.alphaRemote, changed)
+		require.Empty(t, reconciled.Conflicts)
 		kept, err = a.alphaRemote.GetLimit(t.Context(), "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, kept.Overrun)
@@ -193,7 +190,7 @@ func TestUsageLimits(t *testing.T) {
 		}
 		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, limits: {undeclared: \"1\"}}\n"))
 		require.NoError(t, err)
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document)
 		require.ErrorIs(t, err, billing.ErrInvalid, "a product gives capacity only to a declared limit")
 		ghosts, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"ghost"}})
 		require.NoError(t, err)

@@ -608,13 +608,12 @@ export function createEndpoints(client: AdminClient) {
 
   // JSON is valid YAML too. Keep the reviewed document byte-for-byte unchanged
   // instead of parsing/re-encoding money in the browser. The server deduplicates
-  // batches by their canonical content. force overwrites what edits set.
-  const applyCatalog = (document: string, force = false) =>
+  // batches by their canonical content.
+  const applyCatalog = (document: string) =>
     api<CatalogApplicationReceipt>("/catalog/apply", {
       method: "POST",
       rawBody: document,
       headers: { "Content-Type": "application/yaml" },
-      ...(force ? { query: { force: "true" } } : {}),
     })
 
   // getCatalogDocument reads the catalog as the document applyCatalog

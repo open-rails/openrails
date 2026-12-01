@@ -130,7 +130,7 @@
     {
       "id": "OR-J05-S03",
       "journey": "J05",
-      "name": "Apply catalog respects revision and manual-edit ownership"
+      "name": "Stale catalog objects keep their newer revisions while unrelated changes apply"
     },
     {
       "id": "OR-J05-S04",
@@ -180,7 +180,7 @@
     {
       "id": "OR-J05-S13",
       "journey": "J05",
-      "name": "Prune keeps a price refused during preparation live with its ownership unchanged, prunes an omitted file-owned price, and does not record the document as applied"
+      "name": "A provider refusal leaves existing and omitted prices alone and the document retryable"
     },
     {
       "id": "OR-J05-S14",

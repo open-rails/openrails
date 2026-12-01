@@ -31,17 +31,21 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		return catalogDocument(state, s.rt.EventStore != nil)
+		revision, err := scoped.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
+		if err != nil {
+			return nil, err
+		}
+		return catalogDocument(state, revision, s.rt.EventStore != nil)
 	})
 }
 
 // catalogDocument parses the state written as a document, so the answer is
 // one ApplyCatalog accepts.
-func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, error) {
+func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwire.Application, error) {
 	type object = map[string]any
 	usageOnly := map[string]bool{"limits": true}
 	declared := func(kind billing.CatalogObjectKind, st *catalogObjectState) object {
-		out := object{}
+		out := object{"expected_revision": st.revision}
 		for _, field := range catalogFields[kind] {
 			if !emptyCatalogValue(st.fields[field]) && (usage || kind != billing.CatalogObjectProduct || !usageOnly[field]) {
 				out[field] = st.fields[field]
@@ -87,9 +91,10 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 			prices = object{}
 			product[collection] = prices
 		}
+		value["expected_revision"] = catalogJSON(st.revision)
 		prices[obj.priceKey] = value
 	}
-	document := object{"schema_version": catalogwire.ApplicationSchemaVersion}
+	document := object{"schema_version": catalogwire.ApplicationSchemaVersion, "expected_catalog_revision": revision}
 	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "limits": limits} {
 		if len(collection) > 0 {
 			document[name] = collection

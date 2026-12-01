@@ -263,20 +263,20 @@ func statePlans(state *catalogObjectState) map[string]map[string]string {
 	return plans
 }
 
-func applicationAdmissionPlan(document catalogwire.Application, prepared *catalogApplicationPreparation, force bool) catalogClassification {
+func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		owners, err := readCatalogOwners(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
+		revision, err := s.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
 		if err != nil {
 			return nil, err
 		}
-		plan, err := planCatalogApplication(withoutRefused(document, prepared.refused), state, owners, prepared.providers, prepared.refused, force)
-		if err != nil {
-			return nil, err
+		if revision != prepared.revision {
+			return nil, errCatalogSnapshotMoved
 		}
+		plan := prepared.plan
 		targets := map[catalogObject]bool{}
 		for key, product := range plan.document.Products {
 			fields, err := documentProductFields(key, product)
@@ -317,23 +317,8 @@ func applicationAdmissionPlan(document catalogwire.Application, prepared *catalo
 				targets[obj] = true
 			}
 		}
-		if s.rt.EventStore == nil {
-			// Applying without an event store retires usage configuration.
-			for obj, value := range state {
-				switch {
-				case obj.kind == billing.CatalogObjectLimit,
-					obj.kind == billing.CatalogObjectMeter && !value.referencedByPrice,
-					obj.kind == billing.CatalogObjectPrice && string(value.fields["kind"]) == `"metered"` && string(value.fields["archived"]) == "false",
-					obj.kind == billing.CatalogObjectProduct && string(value.fields["limits"]) != "{}":
-					targets[obj] = true
-				}
-			}
-		}
-		for obj := range plan.renamed {
-			targets[obj] = true
-		}
-		for _, obj := range plan.prune {
-			targets[obj] = true
+		for key := range plan.renamed {
+			targets[productObject(key)] = true
 		}
 		return slices.SortedFunc(maps.Keys(targets), compareCatalogObjects), nil
 	}

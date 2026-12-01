@@ -172,9 +172,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - One document model, `catalog.Application` (`catalog.ParseApplicationYAML`). Applying
   one is an operator action: `Client.ApplyCatalog` (a host's own command),
   `POST /v1/catalog/apply` or `openrails catalog apply FILE`. Startup never applies or
-  mutates a catalog; don't add a boot-time apply. Files and console edits share
-  fields by ownership: a field an edit changed last is not overwritten by the
-  file, and the conflict is reported.
+  mutates a catalog; don't add a boot-time apply. Changing a declared object
+  requires its current `expected_revision`. The receipt reports stale changes
+  and equal declarations are no-ops. Entitlement replacements guard the whole
+  selection with `expected_catalog_revision`.
 - `prices` are OpenRails-owned terms; new card subscriptions always use its billing
   cycle. `provider_prices` mirror existing NMI/Stripe objects and declare CCBill
   FlexForms, read-only. NMI and Stripe catalog objects are never created or edited.

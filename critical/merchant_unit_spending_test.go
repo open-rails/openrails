@@ -488,7 +488,7 @@ func unitUsage(t *testing.T) {
 	// A rate card naming no currency is money: it prices no unit.
 	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, prices: {pings: {kind: metered, metered: {meter: pings, pricing: {model: per_unit, per_unit: {unit_amount: \"1\"}}}}}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(t.Context(), pings, billing.ApplyCatalogParams{})
+	_, err = a.alpha.ApplyCatalog(t.Context(), pings)
 	require.NoError(t, err)
 
 	customer := billing.CustomerID(uuid.New())

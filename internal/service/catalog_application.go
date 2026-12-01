@@ -27,10 +27,9 @@ import (
 // ApplyCatalog applies a catalog document as the apply manager. Nothing is
 // written to a provider's catalog: provider prices are read from their
 // provider, and the only provider write publishes the Solana plan a recurring
-// price of ours sells on, before local mutation. An object whose named field
-// an edit set differently is skipped and reported unless params.Force.
-func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application, params billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error) {
-	receipt, err := s.applyCatalog(ctx, document, params.Force, "")
+// price of ours sells on, before local mutation. An object whose revision changed is skipped and reported in the receipt.
+func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	receipt, err := s.applyCatalog(ctx, document, "")
 	if err == nil {
 		s.prepareBooks(ctx)
 	}
@@ -40,8 +39,8 @@ func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Applica
 // ApplyOperatorCatalog applies a catalog file for trusted operator tooling,
 // which carries no verified identity. Its substantive changes are admitted on
 // the merchant's autonomous budget.
-func (s *Service) ApplyOperatorCatalog(ctx context.Context, document catalogwire.Application, params billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error) {
-	receipt, err := s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, params.Force, "operator_catalog")
+func (s *Service) ApplyOperatorCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	receipt, err := s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, "operator_catalog")
 	if err == nil {
 		s.prepareBooks(ctx)
 	}
@@ -58,13 +57,7 @@ func (s *Service) prepareBooks(ctx context.Context) {
 	books.Prepare(ctx, s.rt.DB.DataPool(), s.Log, mid.UUID())
 }
 
-func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Application, force bool, origin string) (*billing.CatalogApplicationReceipt, error) {
-	if err := s.refuseUsageCatalog(params); err != nil {
-		return nil, err
-	}
-	if err := s.checkCatalogUnits(ctx, params); err != nil {
-		return nil, err
-	}
+func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Application, origin string) (*billing.CatalogApplicationReceipt, error) {
 	if err := params.Validate(); err != nil {
 		return nil, apperr.Invalidf("%s", err)
 	}
@@ -111,8 +104,8 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		if prepared.replay != nil {
 			return prepared.replay, nil
 		}
-		receipt, err := catalogCommandOnce(ctx, s, "catalog/application", params, origin, applicationAdmissionPlan(params, prepared, force), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
-			return s.commitCatalogApplication(ctx, params, digest, prepared, force)
+		receipt, err := catalogCommandOnce(ctx, s, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
+			return s.commitCatalogApplication(ctx, digest, prepared)
 		})
 		if !errors.Is(err, errCatalogSnapshotMoved) {
 			return receipt, err
@@ -154,16 +147,11 @@ var errCatalogSnapshotMoved = errors.New("catalog changed after preparation")
 
 const maxCatalogSnapshotAttempts = 3
 
-// commitCatalogApplication applies every object of the document that no edit
-// contests, skips the rest whole, and records the document as applied only
-// when it skipped nothing.
-func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwire.Application, digest [32]byte, prepared *catalogApplicationPreparation, force bool) (*billing.CatalogApplicationReceipt, error) {
+// commitCatalogApplication applies the declarations approved from the same
+// locked snapshot and records a completed receipt when nothing was skipped.
+func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		scoped.catalogApplying = true
-		// Under the catalog lock a configuration edit takes to remove a unit.
-		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
-			return nil, err
-		}
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
@@ -181,12 +169,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwi
 		if err := scoped.revalidateCatalogApplicationProviders(ctx, prepared); err != nil {
 			return nil, err
 		}
-		owners, err := readCatalogOwners(ctx, q, mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		plan, err := planCatalogApplication(withoutRefused(params, prepared.refused), scoped.catalogBefore, owners, prepared.providers, prepared.refused, force)
-		if err != nil {
+		plan := prepared.plan
+		// A settings edit that removes a unit also takes this lock.
+		if err := scoped.checkCatalogUnits(ctx, plan.document); err != nil {
 			return nil, err
 		}
 		// Scope is resolved only for a new operation. A committed replay does not
@@ -215,12 +200,6 @@ func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwi
 		if err := scoped.applyCatalogLimits(ctx, plan.document); err != nil {
 			return nil, err
 		}
-		if err := scoped.removeDormantUsage(ctx); err != nil {
-			return nil, err
-		}
-		if err := scoped.pruneCatalogObjects(ctx, plan.prune); err != nil {
-			return nil, err
-		}
 		for _, meter := range meters {
 			if err := money.ValidateMeteredPriceForMeter(ctx, q, mid.UUID(), meter); err != nil {
 				if errors.Is(err, money.ErrMeterPriceConflict) {
@@ -233,7 +212,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwi
 		if err != nil {
 			return nil, err
 		}
-		changes, ownersChanged, err := scoped.recordCatalogApply(ctx, q, mid.UUID(), scoped.catalogBefore, after, plan, receipt.ApplicationID)
+		changes, err := catalogApplyChanges(ctx, q, mid.UUID(), scoped.catalogBefore, after)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +226,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwi
 				receipt.PricesChanged++
 			}
 		}
-		changed := len(changes) > 0 || ownersChanged
+		changed := len(changes) > 0
 		recorded := changed && len(plan.conflicts) == 0 && len(prepared.warnings) == 0
 		receipt.AppliedRevision = revision
 		if changed {
@@ -256,7 +235,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, params catalogwi
 			}
 		}
 		if recorded {
-			if err := scoped.recordCatalogReceipt(ctx, receipt, params.SchemaVersion, digest); err != nil {
+			if err := scoped.recordCatalogReceipt(ctx, receipt, plan.document.SchemaVersion, digest); err != nil {
 				return nil, err
 			}
 		}

@@ -523,6 +523,15 @@ products:
 		require.NoError(t, err)
 		client, err := declaredMerchant(degraded, "alpha")
 		require.NoError(t, err)
+		// Applying an unrelated document without ClickHouse must preserve the
+		// dormant meter and its terms for the next store attachment.
+		applied, err := client.ApplyCatalog(ctx, &catalog.Application{
+			SchemaVersion: catalog.ApplicationSchemaVersion,
+			Products:      map[string]catalog.ApplyProduct{"standalone": {DisplayName: catalog.Value("Standalone product")}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, applied.Conflicts)
+		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = client.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)

@@ -1,20 +1,13 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strconv"
 
-	"github.com/google/uuid"
-
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
-	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/findings"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -79,38 +72,4 @@ func (s *Service) eventStoreRefusal(what string, paths []string) error {
 		return err
 	}
 	return refusal.WithParam(paths[0]).WithMetadata(map[string]any{"paths": paths})
-}
-
-// removeDormantUsage archives active metered prices when a catalog is applied
-// without an event store. It removes unreferenced meters, limits, overrides,
-// adjustments and windows.
-func (s *Service) removeDormantUsage(ctx context.Context) error {
-	if s.rt.EventStore != nil {
-		return nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	q := s.catalogDatabase().Gen(ctx)
-	id := mid.UUID()
-	archived, err := q.ArchiveDormantMeteredPrices(ctx, id)
-	if err != nil {
-		return err
-	}
-	moved := make([]catalogrev.PriceKey, 0, len(archived))
-	for _, price := range archived {
-		moved = append(moved, catalogrev.PriceKey{ProductID: price.ProductID, Key: price.Key})
-	}
-	if err := catalogrev.StepPriceKeys(ctx, q, id, moved); err != nil {
-		return err
-	}
-	for _, remove := range []func(context.Context, uuid.UUID) error{q.DeleteDormantProductLimits, q.DeleteDormantLimitOverrides,
-		q.DeleteDormantLimitAdjustments, q.DeleteDormantLimitWindows, q.DeleteDormantLimits, q.DeleteDormantMeters, q.DeleteDormantUsageOwners} {
-		if err := remove(ctx, id); err != nil {
-			return err
-		}
-	}
-	_, err = findings.ResolveConfig(ctx, q, id, eventstore.DormantFindingType, eventstore.DormantFindingSubject)
-	return err
 }

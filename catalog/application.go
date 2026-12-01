@@ -94,8 +94,8 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 // meters and limits are maps keyed by their key. Its canonical content hash is its
 // permanent replay identity; omitted records and fields are preserved.
 type Application struct {
-	SchemaVersion int  `json:"schema_version"`
-	Prune         bool `json:"prune,omitempty"`
+	SchemaVersion           int    `json:"schema_version"`
+	ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
@@ -148,20 +148,22 @@ func validateReplacements(pairs []EntitlementReplacement) error {
 // ApplyMeter declares the meter its map key names; omitted fields keep their
 // values.
 type ApplyMeter struct {
-	EventType     Field[string]            `json:"event_type,omitzero"`
-	ValueProperty Field[string]            `json:"value_property,omitzero"`
-	Aggregation   Field[Aggregation]       `json:"aggregation,omitzero"`
-	Unit          Field[string]            `json:"unit,omitzero"`
-	GroupBy       Field[map[string]string] `json:"group_by,omitzero"`
+	ExpectedRevision *int64                   `json:"expected_revision,omitempty"`
+	EventType        Field[string]            `json:"event_type,omitzero"`
+	ValueProperty    Field[string]            `json:"value_property,omitzero"`
+	Aggregation      Field[Aggregation]       `json:"aggregation,omitzero"`
+	Unit             Field[string]            `json:"unit,omitzero"`
+	GroupBy          Field[map[string]string] `json:"group_by,omitzero"`
 }
 
 // ApplyProduct declares the product its map key names and its prices.
 type ApplyProduct struct {
-	DisplayName Field[string] `json:"display_name,omitzero"`
-	Description Field[string] `json:"description,omitzero"`
-	TierGroup   Field[string] `json:"tier_group,omitzero"`
-	TierRank    Field[int]    `json:"tier_rank,omitzero"`
-	Archived    Field[bool]   `json:"archived,omitzero"`
+	ExpectedRevision *int64        `json:"expected_revision,omitempty"`
+	DisplayName      Field[string] `json:"display_name,omitzero"`
+	Description      Field[string] `json:"description,omitzero"`
+	TierGroup        Field[string] `json:"tier_group,omitzero"`
+	TierRank         Field[int]    `json:"tier_rank,omitzero"`
+	Archived         Field[bool]   `json:"archived,omitzero"`
 	// Ownership declares the product's rule; null derives it.
 	Ownership    Field[Ownership] `json:"ownership,omitzero"`
 	Entitlements Field[[]string]  `json:"entitlements,omitzero"`
@@ -186,6 +188,7 @@ type ApplyProduct struct {
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.
 type ApplyPrice struct {
+	ExpectedRevision *int64          `json:"expected_revision,omitempty"`
 	ID               string          `json:"id,omitempty"`
 	Kind             PriceKind       `json:"kind"`
 	Currency         Field[Currency] `json:"currency,omitzero"`
@@ -215,6 +218,9 @@ type ApplyFixedPrice struct {
 func (a Application) Validate() error {
 	if a.SchemaVersion != ApplicationSchemaVersion {
 		return fmt.Errorf("unsupported catalog application schema_version %d", a.SchemaVersion)
+	}
+	if a.ExpectedCatalogRevision != nil && *a.ExpectedCatalogRevision < 0 {
+		return fmt.Errorf("expected_catalog_revision cannot be negative")
 	}
 	if err := validateReplacements(a.EntitlementReplacements); err != nil {
 		return err
@@ -366,11 +372,23 @@ func (a Application) Validate() error {
 func validateApplicationFields(value any) error {
 	v := reflect.ValueOf(value)
 	for i := 0; i < v.NumField(); i++ {
+		if v.Type().Field(i).Name == "ExpectedRevision" {
+			if err := validateExpectedRevision(v.Field(i).Interface().(*int64)); err != nil {
+				return err
+			}
+		}
 		if f, ok := v.Field(i).Interface().(interface{ validateField() error }); ok {
 			if err := f.validateField(); err != nil {
 				return fmt.Errorf("%s: %w", v.Type().Field(i).Name, err)
 			}
 		}
+	}
+	return nil
+}
+
+func validateExpectedRevision(expected *int64) error {
+	if expected != nil && *expected < 0 {
+		return fmt.Errorf("expected_revision cannot be negative")
 	}
 	return nil
 }

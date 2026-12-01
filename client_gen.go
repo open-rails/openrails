@@ -108,21 +108,15 @@ func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.Invoic
 	return &out, nil
 }
 
-// ApplyCatalog applies a catalog document as the apply manager. Each
-// product, price key and meter in it applies whole, unless a field it names
-// was set differently by an edit: that object is skipped and listed in the
-// receipt's Conflicts, the rest applies, and the document is not recorded as
-// applied, so applying it again retries the skipped objects. params.Force
-// overwrites those fields instead. The receipt lists deleted objects in
-// Changes with Deleted true, empty Fields and their last Revision before
-// deletion. A document that applied whole and changed the catalog or its
-// ownership is remembered by its canonical content hash: applying it again
-// returns the original receipt even after later catalog edits. It is an
-// operator action, never a side effect of starting: run it from a command
-// (openrails catalog apply, or the host's own) or the console.
-func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Application, params billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error) {
+// ApplyCatalog creates absent objects and applies changes to existing
+// objects only at their expected_revision. Equal declarations do nothing.
+// Stale changes are reported in Conflicts. The rest of the document applies.
+// Entitlement replacements compare expected_catalog_revision as a group.
+// Omitted objects are preserved. Completed changes replay by their content
+// hash. Applying a catalog is an operator action.
+func (c *Client) ApplyCatalog(ctx context.Context, params *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
 	var out billing.CatalogApplicationReceipt
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/apply", body: application, query: params}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/apply", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -132,8 +126,9 @@ func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Applicat
 // ApplyCatalog takes, so applying it changes nothing. Each product, price
 // key, meter and limit is there with the fields that are not empty; a price
 // key is its current version, and an archived key with earlier versions
-// names that version by id. Without the event store it leaves out meters,
-// limits and metered prices.
+// names that version by id. Each declaration carries its current
+// expected_revision. Without the event store it leaves out meters, limits
+// and metered prices.
 func (c *Client) GetCatalogDocument(ctx context.Context) (*catalog.Application, error) {
 	var out catalog.Application
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/document"}, &out); err != nil {

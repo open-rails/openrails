@@ -34,33 +34,6 @@ FROM billing.catalog_meters m
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY m.key;
 
--- name: ListCatalogFieldOwners :many
-SELECT object, key, price_key, field, manager, actor, set_at
-FROM billing.catalog_field_owners
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-ORDER BY object, key, price_key, field, manager;
-
--- name: UpsertCatalogFieldOwners :exec
--- One manager takes the fields; it is now the one that last set them.
-INSERT INTO billing.catalog_field_owners (merchant_id, object, key, price_key, field, manager, actor, set_at)
-SELECT sqlc.arg(merchant_id)::uuid, f.object, f.key, f.price_key, f.field, sqlc.arg(manager)::text, sqlc.arg(actor)::text, sqlc.arg(set_at)::timestamptz
-FROM unnest(sqlc.arg(objects)::text[], sqlc.arg(keys)::text[], sqlc.arg(price_keys)::text[], sqlc.arg(fields)::text[]) AS f(object, key, price_key, field)
-ON CONFLICT (merchant_id, object, key, price_key, field, manager) DO UPDATE SET actor = EXCLUDED.actor, set_at = EXCLUDED.set_at;
-
--- name: DeleteCatalogFieldOwners :exec
--- The manager no longer owns the fields.
-DELETE FROM billing.catalog_field_owners o
-USING unnest(sqlc.arg(objects)::text[], sqlc.arg(keys)::text[], sqlc.arg(price_keys)::text[], sqlc.arg(fields)::text[]) AS f(object, key, price_key, field)
-WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.manager = sqlc.arg(manager)::text
-  AND o.object = f.object AND o.key = f.key AND o.price_key = f.price_key AND o.field = f.field;
-
--- name: DeleteCatalogObjectOwners :exec
--- A deleted object has no fields to own.
-DELETE FROM billing.catalog_field_owners o
-USING unnest(sqlc.arg(objects)::text[], sqlc.arg(keys)::text[], sqlc.arg(price_keys)::text[]) AS f(object, key, price_key)
-WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND o.object = f.object AND o.key = f.key AND o.price_key = f.price_key;
-
 -- name: StepMeterRevisions :execrows
 -- Meter revisions track only changes in its definition.
 UPDATE billing.catalog_meters

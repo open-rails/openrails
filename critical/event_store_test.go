@@ -88,7 +88,7 @@ func noStoreRefusals(t *testing.T) {
 	document, err := catalog.ParseApplicationYAML([]byte(usageCatalog))
 	require.NoError(t, err)
 	for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
-		_, err := client.ApplyCatalog(ctx, document, billing.ApplyCatalogParams{})
+		_, err := client.ApplyCatalog(ctx, document)
 		failure := requireNoStore(t, err)
 		require.NotNil(t, failure.Param)
 		require.Equal(t, "meters.tokens", *failure.Param)
@@ -99,7 +99,7 @@ func noStoreRefusals(t *testing.T) {
 	require.Empty(t, meters.Items, "a refused document applies nothing")
 	plain, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  basic:\n    display_name: Basic\n    prices:\n      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(ctx, plain, billing.ApplyCatalogParams{})
+	_, err = a.alpha.ApplyCatalog(ctx, plain)
 	require.NoError(t, err, "products and prices need no event store")
 
 	// Every event-store route answers 409 once its caller is authenticated,

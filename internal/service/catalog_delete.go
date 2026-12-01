@@ -111,38 +111,10 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 }
 
 // deletedPrices advances the keys of the price versions a delete wrote.
-func deletedPrices[R gen.DeletePriceKeyRow | gen.DeleteProductPricesRow](ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []R) error {
+func deletedPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.DeleteProductPricesRow) error {
 	keys := make([]catalogrev.PriceKey, len(rows))
-	for i, r := range rows {
-		k := gen.DeletePriceKeyRow(r)
-		keys[i] = catalogrev.PriceKey{ProductID: k.ProductID, Key: k.Key}
+	for i, row := range rows {
+		keys[i] = catalogrev.PriceKey{ProductID: row.ProductID, Key: row.Key}
 	}
 	return catalogrev.StepPriceKeys(ctx, q, merchantID, keys)
-}
-
-// deletePriceKey deletes every version of a price key nothing ever referred
-// to and reports true, or reports false when a record refers to one of them.
-// Within a catalog mutation.
-func (s *Service) deletePriceKey(ctx context.Context, productID uuid.UUID, key string) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	q := s.catalogDatabase().Gen(ctx)
-	ids, err := q.ListPriceKeyIDs(ctx, gen.ListPriceKeyIDsParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
-	if err != nil || len(ids) == 0 {
-		return false, err
-	}
-	referenced, err := q.PricesHoldReferences(ctx, gen.PricesHoldReferencesParams{MerchantID: mid.UUID(), PriceIds: ids})
-	if err != nil || referenced {
-		return false, err
-	}
-	rows, err := q.DeletePriceKey(ctx, gen.DeletePriceKeyParams{MerchantID: mid.UUID(), ProductID: productID, Key: key})
-	if err != nil || len(rows) == 0 {
-		return true, err
-	}
-	if err := deletedPrices(ctx, q, mid.UUID(), rows); err != nil {
-		return true, err
-	}
-	return true, catalogrev.Authored(ctx, q, mid.UUID())
 }

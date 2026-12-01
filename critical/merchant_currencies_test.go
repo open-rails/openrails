@@ -210,7 +210,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
 			require.NoError(t, err)
-			_, err = a.alphaRemote.ApplyCatalog(t.Context(), parsed, billing.ApplyCatalogParams{})
+			_, err = a.alphaRemote.ApplyCatalog(t.Context(), parsed)
 			refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 			require.Equal(t, param, *refusal.Param)
 		}

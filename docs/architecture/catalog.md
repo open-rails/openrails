@@ -11,8 +11,7 @@ What a merchant sells: products, fixed and metered prices, meters and usage limi
 - **Version and revision**: a *version* is a new immutable row (only prices have versions); a *revision* counts edits to something mutable (products and price keys).
 - **Provider price**: mirrors an NMI plan, Stripe price or CCBill FlexForm; read,
   never written. Its **binding** (`price_psp_bindings`) names the object.
-- **Manager**: who last set a field, `apply` (a document) or `edit`
-  (`catalog_field_owners`).
+- **Catalog revision**: the merchant-wide revision advances when a transaction changes its catalog. It guards entitlement replacements spanning multiple products. Each independently editable object has its own revision.
 - **Price migration** (`price_migrations`, id `pmig_`): moves a price's subscribers to another recurring price, possibly of another product; each subscriber's **move** is a `scheduled_changes` row.
 
 ## How it works
@@ -24,9 +23,7 @@ What a merchant sells: products, fixed and metered prices, meters and usage limi
    `readCatalogState`): list the existing objects it changes.
 2. Admit them, if any, as one destructive command (`destructive.CatalogChange`).
 3. Commit in one merchant transaction (`catalogMutation`): lock the revision
-   (`LockCatalogRevision`), record edit ownership (`recordCatalogEdit`) and the
-   change's history (`recordCatalogHistory`), refuse a new recurring benefit
-   overlap (`catalog_benefit_overlap`), finish the admission.
+   (`LockCatalogRevision`), record the change's history (`recordCatalogHistory`), refuse a new recurring benefit overlap (`catalog_benefit_overlap`) and finish the admission.
 4. If the catalog moved since planning, or a changed object was not admitted
    (`errCatalogSnapshotMoved`), release the admission as no-effect and plan
    again, up to three times, then answer `409 catalog_revision_conflict`.
@@ -37,26 +34,9 @@ Every writer of the catalog tables calls `catalogrev` in its transaction: `catal
 
 **Prices are versions.** `writeCatalogPrice` archives the key's current row and creates or revives the row whose id derives from the terms (`RevivePrice`); the key's move is folded into its change's payload in `change_log`, while a product's archive makes a standalone `move` entry; a price migration archives its sources with the catalog command, as an edit. `immutable_price_terms` lets only `archived`, `updated_at`, `deleted_at` and `sell_via` change, so an invoice keeps its terms. Product keys are valid-time rows in `product_entitlements`; a change emits `product.entitlements_changed`. `DeleteProduct` soft-deletes only what nothing refers to (`ProductHoldsReferences`, `PricesHoldReferences`), else `409 product_in_use`.
 
-**Applying a document** (`internal/service/catalog_application.go`):
+**Applying a document.** Validate and hash the canonical input, including its preconditions. Under the catalog lock, return a completed receipt if its hash already applied. Otherwise compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. A document with a conflict or warning is retryable. The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
 
-1. Validate (1 MiB, 2000 items), normalize through the JSON wire form, and hash
-   (`CanonicalDigest`, plus the Solana PSPs in `treasuryDigest`).
-2. Prepare (`prepareCatalogApplication`): under the lock, return the stored
-   receipt if the hash applied before (`catalogApplicationGate`); then, with no
-   transaction open, read provider terms, find or publish Solana plans, collect warnings.
-3. Commit: plan against `catalog_field_owners` (`planCatalogApplication`), apply
-   meters, products and their prices, and limits, prune, take ownership of the
-   named fields (`recordCatalogApply`). Only a document that skipped and warned
-   nothing, and changed the catalog or its ownership, is stored in
-   `catalog_applications`; any other runs again when re-applied. A skip also raises `life.catalog.conflicts`, which the next apply
-   that skips nothing resolves.
-
-An object is skipped whole when a field it names has a live value an edit set
-differently (`fieldConflicts`), unless `Force`. `prune: true` deletes an omitted
-product or price only documents set and nothing refers to, archives it when
-something does, and releases one an edit touched to the edit
-(`pruneCatalogObjects`); meters and limits are never pruned. The stored receipt
-keeps ids, revisions and counts, not the change list.
+Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects.
 
 **Provider prices.** NMI and Stripe terms come from `provider_catalog_objects`
 via `providerobjects.Observer`, read by id when absent (`readProviderPriceTerms`,
@@ -109,7 +89,7 @@ A price migration (`PriceMigrationService`, `internal/modules/subscriptions/pric
 - A move to another product grants that product's access from the next renewal; a Stripe move swaps it as it is adopted.
 - While an accepted renewal owns the terms, a move can be neither scheduled nor canceled (`RefuseOwnedRebillTerms`, `rebill_terms_committed`), so that renewal bills what it admitted. Each resolution drops the move's waiting push and settles its migration if it was the last (`resolved`).
 
-**Retiring prices and products.** Archiving stops sales and keeps subscribers; a migration moves them. A price or product a migration, a move or a PSP import's price pick refers to is never deleted (`PricesHoldReferences`, `ProductHoldsReferences`; OR-J38-S77): `DeleteProduct` answers `409 product_in_use` and `prune: true` archives it.
+**Retiring prices and products.** Archiving stops sales and keeps subscribers; a migration moves them. A price or product a migration, a move or a PSP import's price pick refers to is never deleted (`PricesHoldReferences`, `ProductHoldsReferences`; OR-J38-S77): `DeleteProduct` answers `409 product_in_use` so archive it explicitly.
 
 Tables: `price_migrations`; moves are `scheduled_changes` ([subscriptions](subscriptions.md)).
 
@@ -121,7 +101,7 @@ Tables: `price_migrations`; moves are `scheduled_changes` ([subscriptions](subsc
   Reads are cached per handle (`ReadCatalog`, `ReadMeters`).
 - HTTP: `POST /v1/catalog/apply`, `GET /v1/catalog/document`, `/v1/catalog/products`, `/v1/catalog/prices`, `POST /v1/catalog/provider-prices`, `/v1/catalog/meters`, `/v1/catalog/limits`; reads need `merchant:catalog:read`, writes `merchant:catalog:manage` (or `root:` twins). No public route reads the catalog.
 - Price migrations: `PreviewPriceMigration`, `CreatePriceMigration`, `ListPriceMigrations`, `GetPriceMigration`, `CancelPriceMigration` on `POST /v1/catalog/price-migrations/preview`, `POST /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations`, `GET /v1/catalog/price-migrations/{id}`, `POST /v1/catalog/price-migrations/{id}/cancel`, with the catalog permissions (preview is a read); events `subscription_reprice_scheduled`, `subscription_plan_change_scheduled` ([events](../client.md#events)); configuration `reprice_notice_window_days`.
-- CLI: `openrails catalog apply FILE --merchant NAME [--force-conflicts]`;
+- CLI: `openrails catalog apply FILE --merchant NAME`;
   `openrails billing export|import` preserves the catalog in the billing archive.
 
 ## Guarantees
@@ -233,7 +213,7 @@ a display name or description, spends none. A CLI file spends the merchant's
 autonomous budget (`AdmitAutonomous`, `operator_catalog`). A held command never
 starts; a document is admitted after preparation, so a refused one can leave an
 unlinked Solana plan, never a catalog change. Deletes are soft and refused for
-anything referenced. `catalog_field_owners.actor` records who set each field.
+anything referenced. The change log records the actor.
 
 A migration is one `destructive.CatalogChange` whose units are its counted subscribers and the sources it archives, admitted before any is read and reserved until its last scheduled move resolves; its archives are catalog edits under it, spending no unit of their own (`catalogAdmission.outer`); canceling spends nothing, and `cancel_at_period_end` cancels nothing.
 
@@ -265,7 +245,6 @@ Other tests: `TestBillingIntervalUnits`; metered pricing in
 are published only as setup (`CreatePrice` in `TestSolanaPlanChanges`).
 
 Gaps:
-- Nothing covers `prune: true`, entitlement replacements or a warned document.
 - No scenario shows a catalog edit spending a unit or held by an incident.
 - No scenario crashes between a Solana plan publish and the commit, or asserts
   the re-publish guard or the `limited`/`readonly` attach.

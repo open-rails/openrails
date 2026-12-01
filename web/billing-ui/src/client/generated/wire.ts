@@ -79,7 +79,7 @@ export type Allowance = {
 
 export type Application = {
   schema_version: number
-  prune?: boolean
+  expected_catalog_revision?: number
   entitlement_replacements?: EntitlementReplacement[]
   products?: Record<string, ApplyProduct>
   meters?: Record<string, ApplyMeter>
@@ -99,6 +99,7 @@ export type ApplyFixedPrice = {
 }
 
 export type ApplyLimit = {
+  expected_revision?: number
   unit?: string | null
   reset?: LimitReset | null
   overrun?: "admit_while_positive" | "require_estimate" | null
@@ -106,6 +107,7 @@ export type ApplyLimit = {
 }
 
 export type ApplyMeter = {
+  expected_revision?: number
   event_type?: string | null
   value_property?: string | null
   aggregation?: "count" | "latest" | "max" | "min" | "sum" | "unique_count" | null
@@ -114,6 +116,7 @@ export type ApplyMeter = {
 }
 
 export type ApplyPrice = {
+  expected_revision?: number
   id?: string
   kind: "fixed" | "metered"
   currency?: string | null
@@ -127,6 +130,7 @@ export type ApplyPrice = {
 }
 
 export type ApplyProduct = {
+  expected_revision?: number
   display_name?: string | null
   description?: string | null
   tier_group?: string | null
@@ -142,6 +146,7 @@ export type ApplyProduct = {
 }
 
 export type ApplyProviderPrice = {
+  expected_revision?: number
   psp: string
   plan_id?: string
   price_id?: string
@@ -340,28 +345,19 @@ export type CatalogApplicationReceipt = {
 }
 
 export type CatalogChange = {
-  object: "limit" | "meter" | "price" | "product"
+  object: "entitlement_replacements" | "limit" | "meter" | "price" | "product"
   key: string
   product_key: string | null
   fields: string[]
   revision: number
-  deleted: boolean
 }
 
 export type CatalogConflict = {
-  object: "limit" | "meter" | "price" | "product"
+  object: "entitlement_replacements" | "limit" | "meter" | "price" | "product"
   key: string
   product_key: string | null
-  currency: string | null
-  fields: CatalogFieldConflict[]
-}
-
-export type CatalogFieldConflict = {
-  field: string
-  file_value: unknown | null
-  live_value: unknown | null
-  set_by: string
-  set_at: string
+  expected_revision: number | null
+  current_revision: number | null
 }
 
 export type CatalogWarning = {

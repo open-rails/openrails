@@ -14,7 +14,6 @@ var ownedTables = []string{
 	"event_store",
 	"carts",
 	"catalog_applications",
-	"catalog_field_owners",
 	"catalog_limits",
 	"catalog_meters",
 	"catalog_product_limits",
