@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	boot "github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -146,11 +144,4 @@ func parseProviderTime(s, name string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("invalid --%s %q (want RFC3339 or YYYY-MM-DD)", name, s)
 	}
 	return t, nil
-}
-
-func nmiClients(logger *slog.Logger, transport http.RoundTripper) *railresolve.NMIFactory {
-	if transport == nil {
-		return nil
-	}
-	return &railresolve.NMIFactory{Transport: transport, Log: logger}
 }

@@ -579,10 +579,12 @@ func mrrOnFacts(t *testing.T) {
 	// What MRR is read from: the facts, and the state at-risk MRR and
 	// scheduled changes are read from now.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations"}
+		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations", "products"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
-		"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due"}
+		"net_new_mrr", "net_new_mrr_at_risk",
+		"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
+		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0
@@ -607,6 +609,12 @@ func mrrOnFacts(t *testing.T) {
 			}
 			if len(measure.Dims) > 1 {
 				variants = append(variants, variant{by: measure.Dims[:2]})
+			}
+			// A measure read per a dimension is grouped by it too.
+			for i, v := range variants {
+				if measure.Per != "" && !slices.Contains(v.by, measure.Per) {
+					variants[i].by = append([]string{measure.Per}, v.by...)
+				}
 			}
 			for _, v := range variants {
 				for _, timed := range []bool{false, true} {

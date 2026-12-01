@@ -177,8 +177,13 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			return lifecycle.Cancel{Kind: kind, At: at}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
-			// confirmed end is immediate.
-			return lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: true, At: at}
+			// confirmed end is immediate, of the kind it states (a dispute's
+			// is a chargeback), else the provider's.
+			kind := d.ProviderKind
+			if kind == "" {
+				kind = lifecycle.CancelProvider
+			}
+			return lifecycle.Cancel{Kind: kind, Immediate: true, At: at}
 		case d.RemoteGone:
 			// The schedule ended (NMI), or only its rebilling (a CCBill
 			// cancellation): paid time is kept, through the provider's own

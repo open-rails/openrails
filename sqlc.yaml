@@ -17,6 +17,14 @@ sql:
       - "internal/migrate/postgres/0013_restate_passed_end.up.sql"
       - "internal/migrate/postgres/0014_renewal_declined_risk.up.sql"
       - "internal/migrate/postgres/0015_import_invents_nothing.up.sql"
+      - "internal/migrate/postgres/0016_churn_tile_charts.up.sql"
+      - "internal/migrate/postgres/0017_returning_is_reactivation.up.sql"
+      - "internal/migrate/postgres/0019_plan_move_reads.up.sql"
+      - "internal/migrate/postgres/0020_provider_terms.up.sql"
+      - "internal/migrate/postgres/0021_psp_reads.up.sql"
+      - "internal/migrate/postgres/0022_risk_product_reads.up.sql"
+      - "internal/migrate/postgres/0023_drop_reconciliation_state.up.sql"
+      - "internal/migrate/postgres/0024_psp_transactions_mark.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

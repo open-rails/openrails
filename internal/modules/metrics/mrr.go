@@ -26,6 +26,9 @@ func (b *binder) arg(v any) string {
 // evidence (a failed payment); an end no one recorded a reason for is unknown.
 const churnTypeExpr = `CASE WHEN mv.voluntary THEN 'voluntary' WHEN mv.cause = 'chargeback' THEN 'chargeback' WHEN mv.cause = 'expired' THEN 'involuntary' ELSE 'unknown' END`
 
+// movementChurnType is churnTypeExpr over the movements read as m.
+var movementChurnType = strings.ReplaceAll(churnTypeExpr, "mv.", "m.")
+
 // churnTypes joins every churn_type to each row (each type sees every
 // subscriber), restricted to a churn_type filter.
 func churnTypes(plan *Plan, b *binder) (join string, where []string) {
@@ -109,31 +112,35 @@ func snapshotSQL(plan *Plan, b *binder, merchant string, src snapshotSource, lea
 var (
 	movementsSource = snapshotSource{from: "billing.mrr_movements m", merchant: "m.merchant_id", at: "m.occurred_at",
 		dims: map[string]string{"currency": "m.currency"}}
-	linesSource = snapshotSource{from: "billing.mrr_movement_lines l", merchant: "l.merchant_id", at: "l.occurred_at",
-		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text"}}
 	// pspLinesSource is the lines with their subscription's PSP.
 	pspLinesSource = snapshotSource{from: "billing.mrr_movement_lines l\n  JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id",
 		merchant: "l.merchant_id", at: "l.occurred_at",
-		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text", "psp": "'psp_' || s.psp_id::text"}}
+		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text", "product_group": productGroupKey("l"), "psp": "'psp_' || s.psp_id::text"}}
 )
 
 // compileMRR is MRR, its customers and their values at a period's start: the
-// movements before each edge; by product or PSP the lines, per
-// subscription; without a currency a count of customers counts each once.
+// movements before each edge; by PSP the lines, per subscription; by product
+// the units' movements from the lines (lineMovements); without a currency a
+// count of customers counts each once.
 func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, error) {
 	edges := snapshotEdges(plan, leaves)
-	one := func(src snapshotSource, ls []*Measure, exprOf func(*Measure) string) (stmt, error) {
+	one := func(srcOf func(*binder, string) snapshotSource, ls []*Measure, exprOf func(*Measure) string) (stmt, error) {
 		b := &binder{}
-		sql, err := snapshotSQL(plan, b, b.arg(merchantID), src, ls, exprOf, edges)
+		m := b.arg(merchantID)
+		src, scoped := srcOf(b, m), plan
+		if byProducts(plan) && !byPSP(plan) {
+			scoped = withoutProducts(plan)
+		}
+		sql, err := snapshotSQL(scoped, b, m, src, ls, exprOf, edges)
 		return stmt{family: FamMRR, sql: sql, args: b.args, leaves: ls, hasTime: true, snapshot: true}, err
 	}
-	if byLines(plan) {
-		src := linesSource
-		if byPSP(plan) {
-			src = pspLinesSource
-		}
-		st, err := one(src, leaves, func(m *Measure) string { return m.ByLine })
+	if byPSP(plan) {
+		st, err := one(func(*binder, string) snapshotSource { return pspLinesSource }, leaves, func(m *Measure) string { return m.ByLine })
 		return []stmt{st}, err
+	}
+	movements := func(*binder, string) snapshotSource { return movementsSource }
+	if byProducts(plan) {
+		movements = func(b *binder, m string) snapshotSource { return lineSource(plan, b, m, edges[len(edges)-1]) }
 	}
 	perCurrency, distinct := leaves, []*Measure(nil)
 	if !byCurrency(plan) {
@@ -148,14 +155,14 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 	}
 	var out []stmt
 	if len(distinct) > 0 {
-		st, err := one(movementsSource, distinct, func(m *Measure) string { return m.ByCustomer })
+		st, err := one(movements, distinct, func(m *Measure) string { return m.ByCustomer })
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, st)
 	}
 	if len(perCurrency) > 0 {
-		st, err := one(movementsSource, perCurrency, func(m *Measure) string { return m.Expr })
+		st, err := one(movements, perCurrency, func(m *Measure) string { return m.Expr })
 		if err != nil {
 			return nil, err
 		}
@@ -186,6 +193,27 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
          'psp_' || s.psp_id::text AS psp, `
 		source = pspLinesSource.from
 	}
+	// By product, a PSP's subscriptions of the products; else the units'
+	// movements from the lines.
+	scope := ""
+	if byProducts(plan) {
+		sc := bindProducts(plan, b)
+		if byPSP(plan) {
+			scope = strings.TrimPrefix(sc.in("l"), " AND ")
+		} else {
+			source = "(" + lineMovements(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") m"
+			if sc.by != "" {
+				unit = "(m.customer_id, m.product)"
+			}
+		}
+		switch {
+		case sc.by == "":
+		case byPSP(plan):
+			cols += sc.key("l") + " AS product, "
+		default:
+			cols += "m.product, "
+		}
+	}
 	spec := families[FamMRRBase]
 	spec.TimeExpr = a + ".occurred_at"
 	period, partition, start := "", unit+", "+a+".currency", plan.From
@@ -196,6 +224,9 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	where := []string{a + ".merchant_id = " + m, a + ".occurred_at >= " + b.arg(start), a + ".occurred_at < " + b.arg(plan.To), a + ".occurred_at <= " + b.arg(plan.AsOf)}
 	if f := plan.Filters["currency"]; f != nil {
 		where = append(where, a+".currency = ANY("+b.arg(f)+")")
+	}
+	if scope != "" {
+		where = append(where, scope)
 	}
 	from := b.arg(plan.From)
 	join, ctWhere := churnTypes(plan, b)
@@ -301,6 +332,17 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 		sel = append(sel, l.Expr+" AS m_"+l.Name)
 	}
 	from, upto := b.arg(uniq[0]), b.arg(hi)
+	// By product, the units' movements from the lines, read once.
+	src, lm, sc := "billing.mrr_movements", "", productScope{}
+	if byProducts(plan) {
+		sc = bindProducts(plan, b)
+		src, lm = "lm", "lm AS MATERIALIZED (\n"+lineMovements(sc, m, upto, b.arg(plan.AsOf))+"\n), "
+	}
+	gGroup, sGroup := "1, 2", "1, 2"
+	if sc.by != "" {
+		gGroup, sGroup = "1, 2, 3", "1, 2, 3"
+		group = append(group, "s.product")
+	}
 	// A forecast's churn knows by when its cancel was decided: the latest
 	// open decision of a subscription it ended, an undated one by its bound.
 	// Its lines and the decisions made by the window's end are each read
@@ -309,11 +351,11 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	if prior {
 		decided, joined = "dd.decided_at", "\n  LEFT JOIN dd ON dd.movement_id = mv.id"
 	}
-	sql := `WITH mv AS (
-  SELECT m.id, m.currency, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at,
-         max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id, m.currency ORDER BY m.occurred_at, m.id
+	sql := `WITH ` + lm + `mv AS (
+  SELECT m.id, m.currency` + sc.unit("m") + `, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at,
+         max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id` + sc.unit("m") + `, m.currency ORDER BY m.occurred_at, m.id
            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS began
-  FROM billing.mrr_movements m
+  FROM ` + src + ` m
   WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + upto + currency + `
 ),`
 	if prior {
@@ -321,7 +363,7 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 		sql += ` dl AS MATERIALIZED (
   SELECT l.movement_id, l.subscription_id
   FROM billing.mrr_movement_lines l
-  WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + upto + ` AND l.occurred_at <= ` + asOf + `
+  WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + upto + ` AND l.occurred_at <= ` + asOf + sc.in("l") + `
 ), dc AS MATERIALIZED (
   SELECT sc.subscription_id, COALESCE(sc.decided_at, sc.first_seen_at) AS decided_at, sc.reversed_at
   FROM billing.subscription_cancellations sc
@@ -333,25 +375,25 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 ),`
 	}
 	sql += ` ev AS (
-  SELECT mv.currency, mv.kind, mv.logo_delta, mv.voluntary, mv.cause, mv.occurred_at, mv.began,
+  SELECT mv.currency` + sc.unit("mv") + `, mv.kind, mv.logo_delta, mv.voluntary, mv.cause, mv.occurred_at, mv.began,
          CASE WHEN mv.kind = 'churn' THEN ` + decided + ` END AS decided_at
   FROM mv` + joined + ` WHERE mv.kind IN ('churn', 'correction')
 ), g AS (
-  SELECT m.currency, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
-  FROM billing.mrr_movements m
+  SELECT m.currency` + sc.unit("m") + `, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
+  FROM ` + src + ` m
   WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at < ` + b.arg(uniq[len(uniq)-1]) + currency + `
-  GROUP BY 1, 2
+  GROUP BY ` + gGroup + `
 ), s AS (
-  SELECT c.currency, uu.u, COALESCE(sum(g.d), 0) AS subs
+  SELECT c.currency` + sc.unit("c") + `, uu.u, COALESCE(sum(g.d), 0) AS subs
   FROM unnest(` + u + `::timestamptz[]) WITH ORDINALITY AS uu(u, k)
-  CROSS JOIN (SELECT DISTINCT currency FROM g) c
-  LEFT JOIN g ON g.currency = c.currency AND g.k < uu.k
-  GROUP BY 1, 2
+  CROSS JOIN (SELECT DISTINCT g.currency` + sc.unit("g") + ` FROM g) c
+  LEFT JOIN g ON g.currency = c.currency` + sc.same("g", "c") + ` AND g.k < uu.k
+  GROUP BY ` + sGroup + `
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
 FROM unnest(` + b.arg(labels) + `::timestamptz[], ` + b.arg(starts) + `::timestamptz[], ` + b.arg(ends) + `::timestamptz[]) AS w(bucket, starts_at, ends_at)
 JOIN s ON s.u = w.starts_at
-LEFT JOIN ev ON ev.currency = s.currency AND ev.occurred_at >= w.starts_at AND ev.occurred_at < w.ends_at
+LEFT JOIN ev ON ev.currency = s.currency` + sc.same("ev", "s") + ` AND ev.occurred_at >= w.starts_at AND ev.occurred_at < w.ends_at
   AND (ev.began IS NULL OR ev.began < w.starts_at)
 GROUP BY ` + strings.Join(group, ", ")
 	return stmt{family: FamMRRTrailing, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
@@ -378,17 +420,35 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	}
 	var where []string
 	for _, d := range sortedFilterDims(plan.Filters) {
+		if d == "product_id" || d == "product_group" {
+			continue
+		}
 		where = append(where, spec.DimExprs[d]+" = ANY("+b.arg(plan.Filters[d])+")")
+	}
+	// By product, the lines dated ahead (only a scheduled movement's are)
+	// and each change by its subscription's product.
+	asOf := b.arg(plan.AsOf)
+	ahead := `SELECT m.occurred_at AS at, m.currency, 'churn' AS kind, m.delta AS amount
+  FROM billing.mrr_movements m
+  WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + asOf + ` AND m.scheduled`
+	changes := `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
+  FROM billing.mrr_scheduled_changes(` + m + `) c
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to
+	if byProducts(plan) {
+		sc := bindProducts(plan, b)
+		ahead = `SELECT l.occurred_at AS at, l.currency, 'churn' AS kind, l.delta AS amount` + sc.keyCol("l") + `
+  FROM billing.mrr_movement_lines l
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + sc.in("l")
+		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("sm") + `
+  FROM billing.mrr_scheduled_changes(` + m + `) c
+  JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + m + ` AND sm.subscription_id = c.subscription_id
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("sm")
 	}
 	sql := "SELECT " + strings.Join(sel, ",\n       ") + `
 FROM (
-  SELECT m.occurred_at AS at, m.currency, 'churn' AS kind, m.delta AS amount
-  FROM billing.mrr_movements m
-  WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + b.arg(plan.AsOf) + ` AND m.scheduled
+  ` + ahead + `
   UNION ALL
-  SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
-  FROM billing.mrr_scheduled_changes(` + m + `) c
-  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + `
+  ` + changes + `
 ) x`
 	if len(where) > 0 {
 		sql += "\nWHERE " + strings.Join(where, " AND ")
@@ -469,12 +529,6 @@ FROM ` + from
 	return stmt{family: FamCommitted, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
-// cohortKnown leaves out a customer whose MRR in the currency includes an
-// opening by the as-of instant (op, read once by its instant): a
-// subscription whose start no source recorded may have begun before any
-// other, so its cohort is unknown.
-const cohortKnown = `NOT EXISTS (SELECT 1 FROM op WHERE op.customer_id = m.customer_id AND op.currency = m.currency)`
-
 // compileCohort reads the movements by the cohort month (their cohort_at)
 // and the months since it, in the merchant's zone: a cohort's value at the
 // end of month k is its movements through that month. Its size is its
@@ -484,6 +538,15 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	b := &binder{}
 	zone := b.arg(plan.zone().String())
 	merchant, from, to, asOf := b.arg(merchantID), b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
+	// By product, the units' movements from the lines; grouped, each
+	// product's cohorts apart.
+	source, sc, groupF, groupA, u := "billing.mrr_movements", productScope{}, "1, 2, 3", "1, 2", ""
+	if byProducts(plan) {
+		source, sc = "lm", bindProducts(plan, b)
+		if sc.by != "" {
+			groupF, groupA, u = "1, 2, 3, 4", "1, 2, 3", ", product"
+		}
+	}
 	basis := `'subscribers'`
 	bases := `(VALUES ('subscribers'))`
 	if slices.Contains(plan.Dims, "basis") || plan.Filters["basis"] != nil {
@@ -492,6 +555,9 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	}
 	var filters []string
 	for _, d := range sortedFilterDims(plan.Filters) {
+		if d == "product_id" || d == "product_group" {
+			continue
+		}
 		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": "b.basis"}[d]
 		if !ok {
 			return stmt{}, fmt.Errorf("metrics: cohort lacks filter dimension %s (registry bug)", d)
@@ -500,7 +566,7 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	}
 	sel := []string{}
 	for _, d := range plan.Dims {
-		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": basis}[d]
+		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": basis, "product_id": "g.product", "product_group": "g.product"}[d]
 		if !ok {
 			return stmt{}, fmt.Errorf("metrics: cohort lacks dimension %s (registry bug)", d)
 		}
@@ -508,7 +574,7 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	}
 	value := func(through string) string {
 		return `(SELECT COALESCE(SUM(CASE WHEN ` + basis + ` = 'mrr' THEN f.amount ELSE f.logos END), 0)::bigint FROM f
-			WHERE f.currency = g.currency AND f.cohort = g.cohort AND f.month <= ` + through + `)`
+			WHERE f.currency = g.currency AND f.cohort = g.cohort` + sc.same("f", "g") + ` AND f.month <= ` + through + `)`
 	}
 	for _, m := range leaves {
 		switch m.Name {
@@ -516,32 +582,39 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 			sel = append(sel, value("g.month")+" AS m_cohort_value")
 		case "cohort_size":
 			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN "+value("g.cohort")+
-				" ELSE COALESCE((SELECT a.members FROM a WHERE a.currency = g.currency AND a.cohort = g.cohort), 0) END AS m_cohort_size")
+				" ELSE COALESCE((SELECT a.members FROM a WHERE a.currency = g.currency AND a.cohort = g.cohort"+sc.same("a", "g")+"), 0) END AS m_cohort_size")
 		default:
 			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
 		}
 	}
-	sql := `WITH op AS MATERIALIZED (
-	SELECT DISTINCT o.customer_id, o.currency
-	FROM billing.mrr_movements o
+	with := ""
+	if source == "lm" {
+		with = "lm AS MATERIALIZED (\n" + lineMovements(sc, merchant, to, asOf) + "\n), "
+	}
+	// A unit whose MRR includes an opening by the as-of instant (op, read
+	// once) has no known cohort: its subscription may have begun first.
+	known := `NOT EXISTS (SELECT 1 FROM op WHERE op.customer_id = m.customer_id AND op.currency = m.currency` + sc.same("op", "m") + `)`
+	sql := `WITH ` + with + `op AS MATERIALIZED (
+	SELECT DISTINCT o.customer_id, o.currency` + sc.unit("o") + `
+	FROM ` + source + ` o
 	WHERE o.merchant_id = ` + merchant + ` AND o.occurred_at <= ` + asOf + ` AND o.kind = 'opening'
 ), f AS (
-	SELECT m.currency, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, date_trunc('month', m.occurred_at, ` + zone + `) AS month,
+	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, date_trunc('month', m.occurred_at, ` + zone + `) AS month,
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
-	FROM billing.mrr_movements m
+	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
-	  AND ` + cohortKnown + `
-	GROUP BY 1, 2, 3
+	  AND ` + known + `
+	GROUP BY ` + groupF + `
 ), a AS (
-	SELECT m.currency, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, count(DISTINCT m.customer_id)::bigint AS members
-	FROM billing.mrr_movements m
+	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, count(DISTINCT m.customer_id)::bigint AS members
+	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
-	  AND ` + cohortKnown + `
-	GROUP BY 1, 2
+	  AND ` + known + `
+	GROUP BY ` + groupA + `
 ), g AS (
-	SELECT k.currency, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,
+	SELECT k.currency` + sc.unit("k") + `, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,
 	       ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => mm.n)) AT TIME ZONE ` + zone + ` AS month
-	FROM (SELECT currency, cohort FROM f UNION SELECT currency, cohort FROM a) k
+	FROM (SELECT currency` + u + `, cohort FROM f UNION SELECT currency` + u + `, cohort FROM a) k
 	CROSS JOIN LATERAL generate_series(0, 1200) mm(n)
 	WHERE ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => mm.n)) AT TIME ZONE ` + zone + ` < ` + to + `
 )
@@ -552,6 +625,9 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 	}
 	return stmt{family: FamCohort, sql: sql, args: b.args, leaves: leaves}, nil
 }
+
+// riskCols are the columns of at-risk MRR's rows read now, by dimension.
+var riskCols = map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "x.product_id", "product_group": "x.product_group"}
 
 // compileRisk is at-risk MRR at each edge: before the as-of instant, the
 // episodes open there (reason any counts a subscription once); from it on,
@@ -581,13 +657,17 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 		}
 		last := b.arg(past[len(past)-1])
 		src := snapshotSource{
-			from: `(SELECT e.merchant_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
+			from: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
     WHERE e.merchant_id = ` + m + ` AND e.entered_at < ` + last + ` AND ` + reason + `
     UNION ALL
-    SELECT e.merchant_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e
+    SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e
     WHERE e.merchant_id = ` + m + ` AND e.left_at < ` + last + ` AND ` + reason + `) x`,
 			merchant: "x.merchant_id", at: "x.at",
-			dims: map[string]string{"currency": "x.currency", "risk_reason": "x.reason"},
+			dims: map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "'prod_' || sm.product_id::text", "product_group": productGroupKey("sm")},
+		}
+		// By product, each subscription's product.
+		if byProducts(plan) {
+			src.from += "\n  JOIN billing.subscription_mrr sm ON sm.merchant_id = x.merchant_id AND sm.subscription_id = x.subscription_id"
 		}
 		sql, err := snapshotSQL(plan, b, m, src, leaves, func(l *Measure) string { return l.Expr }, past)
 		if err != nil {
@@ -598,24 +678,29 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 	if len(now) > 0 {
 		at := b.arg(plan.AsOf)
 		grouped := slices.Contains(plan.Dims, "risk_reason")
-		rows := `SELECT r.currency, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r WHERE r.merchant_id = ` + m
+		cols, product := "r.currency", ""
+		if byProducts(plan) {
+			cols += ", 'prod_' || sm.product_id::text AS product_id, " + productGroupKey("sm") + " AS product_group"
+			product = "\n    JOIN billing.subscription_mrr sm ON sm.merchant_id = r.merchant_id AND sm.subscription_id = r.subscription_id"
+		}
+		rows := `SELECT ` + cols + `, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + ` WHERE r.merchant_id = ` + m
 		switch {
 		case grouped:
-			rows = `SELECT r.currency, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r
+			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + `
     CROSS JOIN LATERAL unnest(r.reasons) AS x(reason) WHERE r.merchant_id = ` + m
 		case byReason:
 			rows += ` AND r.reasons && ` + b.arg(plan.Filters["risk_reason"]) + `::text[]`
 		}
 		sel, group, where := []string{"e.edge AS bucket"}, []string{"e.edge"}, []string{}
 		for _, d := range plan.Dims {
-			col := map[string]string{"currency": "x.currency", "risk_reason": "x.reason"}[d]
+			col := riskCols[d]
 			sel, group = append(sel, col+" AS dim_"+d), append(group, col)
 		}
 		for _, d := range sortedFilterDims(plan.Filters) {
 			if d == "risk_reason" && !grouped {
 				continue
 			}
-			col := map[string]string{"currency": "x.currency", "risk_reason": "x.reason"}[d]
+			col := riskCols[d]
 			where = append(where, col+" = ANY("+b.arg(plan.Filters[d])+")")
 		}
 		sel = append(sel, "COALESCE(sum(x.amount), 0)::bigint AS m_mrr_at_risk")

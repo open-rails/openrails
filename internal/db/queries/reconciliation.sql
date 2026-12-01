@@ -581,26 +581,6 @@ WHERE id = sqlc.arg(id)
        OR (sqlc.narg(card_exp_month)::smallint IS NOT NULL AND card_exp_month IS DISTINCT FROM sqlc.narg(card_exp_month)::smallint)
        OR (sqlc.narg(card_exp_year)::smallint IS NOT NULL AND card_exp_year IS DISTINCT FROM sqlc.narg(card_exp_year)::smallint));
 
--- The per-(merchant, source_domain) confirmed-absence gate.
--- reconcile.MarkReconciledSourceDomains sets it once a pull proves exhaustive
--- coverage of every PSP whose rail could hold the domain's sources. No pull
--- proves the local-sourced grants domain; it stays a manual decision. Pulls
--- never unset the flag.
-
--- name: UpsertReconciliationState :one
--- Mark a source domain's reconciliation watermark: pass fully_reconciled=true
--- after a completed authoritative pull/import for that domain.
-INSERT INTO billing.reconciliation_state (
-    merchant_id, source_domain, fully_reconciled, updated_at
-) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(source_domain)::text,
-    sqlc.arg(fully_reconciled)::boolean, now()
-)
-ON CONFLICT (merchant_id, source_domain) DO UPDATE SET
-    fully_reconciled = EXCLUDED.fully_reconciled,
-    updated_at = now()
-RETURNING *;
-
 -- CROSS-MERCHANT: merchants holding an active provider-billed subscription
 -- past its rail's deadline with no renewal payment (see ListOverdueRenewals),
 -- ids in order after a cursor.
@@ -684,21 +664,6 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
              OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
   );
-
--- The unverified cohort awaiting provider verification, oldest period first,
--- bounded per call so a provider pull windows it in batches. NULLS FIRST: rows
--- without a local period (legacy imports) resolve only here and must not starve
--- behind the dated cohort.
--- name: ListUnknownSubscriptions :many
-SELECT id, rail, psp_id, current_period_starts_at, current_period_ends_at, rail_subscription_id FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR customer_id = sqlc.narg(customer_id)::uuid)
-  AND deleted_at IS NULL
-  AND collection_policy <> 'engine'
-  AND status = 'unverified'
-  AND (sqlc.narg(rail)::text IS NULL OR rail = sqlc.narg(rail)::text)
-ORDER BY current_period_ends_at ASC NULLS FIRST
-LIMIT sqlc.arg(max_rows)::int;
 
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
 -- running period with a subscription grant but no subscription window (live or
@@ -1050,6 +1015,14 @@ SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
   AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 GROUP BY psp_id
+ORDER BY psp_id;
+
+-- name: CountUnverifiedSubscriptionsByPSP :many
+-- Every rail's unverified rows a provider read verifies, per PSP.
+SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'unverified' AND deleted_at IS NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
+GROUP BY psp_id, rail
 ORDER BY psp_id;
 
 -- name: ListUnverifiedSubscriptionIDsForPSP :many

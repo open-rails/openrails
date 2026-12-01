@@ -26,7 +26,7 @@ import (
 // Solana on-chain subscription lifecycle events (no money movement): the
 // subscription PDA's history interleaves pulls with lifecycle instructions,
 // and classifying a subscribe/cancel as a "sale" would fabricate payment
-// evidence. The money paths (diff PS-4/PS-5, decider, forensics) ignore these
+// evidence. The money paths (diff PS-4/PS-5, decider) ignore these
 // types by construction.
 const (
 	TransactionTypeSubscribe TransactionType = "subscribe"

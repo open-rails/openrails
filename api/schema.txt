@@ -15,6 +15,12 @@ migration 0012_customer_signed_in.up.sql sha256:2ed86a0979471da24d08245fb8d6c375
 migration 0013_restate_passed_end.up.sql sha256:ccf9321674955f7f8f20602044d56e8e83e398e0106cdf00bda13738db9f897e
 migration 0014_renewal_declined_risk.up.sql sha256:370b5515c344ca3c94bdf87665154bb2f04ab7fa887b0c52d37fd06129daa9eb
 migration 0015_import_invents_nothing.up.sql sha256:c7c8d6395c0032730564e5eada5072f94beff3a91972b3e2c2934ee1ec908c06
+migration 0016_churn_tile_charts.up.sql sha256:f9b6b601cf5d526228762345b9fcb5a547d170fb7714612de2756d57c204c829
+migration 0017_returning_is_reactivation.up.sql sha256:63e048261cd3c247c2f1a23a3e5682377f84e6456a94d4bc2257bad884c948c6
+migration 0019_plan_move_reads.up.sql sha256:a7ea26d3bf0e087b0cb472a8f0588d67880c5a883e90f9a40474efcbf257fb3f
+migration 0020_provider_terms.up.sql sha256:d60f42c1188b442687ee3ef06bfa3cf5276fe95eca40c1e114323022c797614a
+migration 0021_psp_reads.up.sql sha256:03b7970fb3d46aa619c55b59922f341dcea60ca35dda67fea7bc085673dad77b
+migration 0024_psp_transactions_mark.up.sql sha256:487046cf25210b4115e7572268185dfce972d922772298614358027fa532ed10
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -1674,7 +1680,7 @@ table billing.mrr_movement_lines
   constraint mrr_movement_lines_subscriber_delta_check CHECK ((abs(subscriber_delta) <= 1))
   constraint mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id)
-  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id, mrr_before)
+  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id, mrr_before, price_id)
   index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id)
   index CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, subscription_id)
   trigger CREATE TRIGGER immutable_mrr_movement_lines BEFORE DELETE OR UPDATE ON billing.mrr_movement_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line()
@@ -2867,6 +2873,25 @@ table billing.psp_imports
   index CREATE UNIQUE INDEX psp_imports_in_flight_key ON billing.psp_imports USING btree (merchant_id, psp_id) WHERE (status = ANY (ARRAY['pulling'::text, 'applying'::text]))
   index CREATE UNIQUE INDEX psp_imports_pkey ON billing.psp_imports USING btree (merchant_id, id)
 
+table billing.psp_reads
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column reason text NOT NULL
+  column due_at timestamp with time zone NOT NULL
+  column attempts integer NOT NULL DEFAULT 0
+  column last_error text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint psp_reads_attempts_check CHECK ((attempts >= 0))
+  constraint psp_reads_last_error_check CHECK ((last_error <> ''::text))
+  constraint psp_reads_pkey PRIMARY KEY (merchant_id, subscription_id, reason)
+  constraint psp_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
+  constraint psp_reads_reason_check CHECK ((reason = 'import'::text))
+  constraint psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  index CREATE INDEX psp_reads_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at, subscription_id)
+  index CREATE UNIQUE INDEX psp_reads_pkey ON billing.psp_reads USING btree (merchant_id, subscription_id, reason)
+
 table billing.psp_refresh_watermarks
   column merchant_id uuid NOT NULL
   column psp_id uuid NOT NULL
@@ -2874,7 +2899,7 @@ table billing.psp_refresh_watermarks
   column watermark_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text, 'history'::text, 'history_rows'::text])))
+  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text, 'history'::text, 'history_rows'::text, 'transactions'::text])))
   constraint psp_refresh_watermarks_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psp_refresh_watermarks_pkey PRIMARY KEY (merchant_id, psp_id, event_domain)
   constraint psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
@@ -2997,16 +3022,6 @@ table billing.reconciliation_findings
   index CREATE INDEX reconciliation_findings_resolved_idx ON billing.reconciliation_findings USING btree (merchant_id, GREATEST(resolved_at, last_seen_at)) WHERE (resolved_at IS NOT NULL)
   trigger CREATE TRIGGER reconciliation_findings_requeue_stripe_fee_read AFTER UPDATE OF status ON billing.reconciliation_findings FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_fee_read()
   trigger CREATE TRIGGER reconciliation_findings_requeue_stripe_payout_read AFTER UPDATE OF status ON billing.reconciliation_findings FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_payout_read()
-
-table billing.reconciliation_state
-  column merchant_id uuid NOT NULL
-  column source_domain text NOT NULL
-  column fully_reconciled boolean NOT NULL
-  column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint reconciliation_state_domain_check CHECK ((source_domain = ANY (ARRAY['subscriptions'::text, 'payments'::text, 'grants'::text])))
-  constraint reconciliation_state_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint reconciliation_state_pkey PRIMARY KEY (merchant_id, source_domain)
-  index CREATE UNIQUE INDEX reconciliation_state_pkey ON billing.reconciliation_state USING btree (merchant_id, source_domain)
 
 table billing.renewal_declines
   column merchant_id uuid NOT NULL
@@ -3526,6 +3541,10 @@ table billing.subscriptions
   column provider_ended_at timestamp with time zone
   column first_seen_at timestamp with time zone
   column last_seen_at timestamp with time zone
+  column provider_amount bigint
+  column provider_currency text
+  column provider_interval_months integer
+  column provider_interval_hours integer
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscriptions_canceled_has_type_check CHECK (((status <> 'canceled'::text) OR (cancel_type IS NOT NULL)))
@@ -3550,6 +3569,7 @@ table billing.subscriptions
   constraint subscriptions_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
   constraint subscriptions_provider_access_choice_check CHECK (((NOT provider_access_default_snapshot) OR (access_duration_hours_snapshot IS NULL)))
   constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'canceled'::text) OR (provider_ended_at IS NULL)))
+  constraint subscriptions_provider_terms_check CHECK ( CASE WHEN (provider_amount IS NULL) THEN ((provider_currency IS NULL) AND (provider_interval_months IS NULL) AND (provider_interval_hours IS NULL)) ELSE ((provider_amount >= 0) AND (provider_currency IS NOT NULL) AND ((provider_interval_months IS NULL) <> (provider_interval_hours IS NULL)) AND COALESCE(((provider_interval_months >= 1) AND (provider_interval_months <= 1200)), true) AND COALESCE((provider_interval_hours > 0), true)) END)
   constraint subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint subscriptions_quantity_check CHECK (((quantity IS NULL) OR ((quantity >= 1) AND (collection_policy = 'engine'::text) AND (rail = ANY (ARRAY['nmi'::text, 'stripe'::text])))))
   constraint subscriptions_quantity_max_check CHECK ((quantity <= 10000))
@@ -3606,7 +3626,7 @@ table billing.subscriptions
   trigger CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF status, current_period_ends_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_status_transition()
   trigger CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
   trigger CREATE TRIGGER trg_subscriptions_track_inserted_cancellations AFTER INSERT ON billing.subscriptions FOR EACH ROW WHEN ((new.status = 'canceled'::text)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
-  trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, started_at, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, last_seen_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
+  trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, started_at, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
   trigger CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified()
 
 table billing.unpriced_purchases
@@ -3941,6 +3961,17 @@ function billing.book_armed()
             AND d.datname = current_database() AND b.database_oid = d.oid
             AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass));
   END;
+  $function$
+
+function billing.cadence(integer,integer)
+  CREATE OR REPLACE FUNCTION billing.cadence(p_months integer, p_hours integer)
+   RETURNS text
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+  SELECT CASE WHEN p_months > 0 THEN p_months || 'M'
+              WHEN p_hours IN (720, 2160, 4320, 8760) THEN (CASE p_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 ELSE 12 END) || 'M'
+              WHEN p_hours > 0 THEN p_hours || 'H' END
   $function$
 
 function billing.capture_host_event_log()
@@ -4630,13 +4661,13 @@ function billing.guard_billing_restore_receipt()
                     'provider_schedules',
                     'psp_customers',
                     'psp_freshness',
+                    'psp_reads',
                     'psp_refresh_watermarks',
                     'psps',
                     'rebill_cycles',
                     'renewal_declines',
                     'reconciliation_findings',
                     'reported_attempts',
-                    'reconciliation_state',
                     'revenue_schedules',
                     'running_charges',
                     'scheduled_changes',
@@ -5374,6 +5405,30 @@ function billing.notification_event_record(billing.notification_events)
   END;
   $function$
 
+function billing.paid_before(uuid,uuid,timestamp with time zone,uuid[])
+  CREATE OR REPLACE FUNCTION billing.paid_before(p_merchant uuid, p_customer uuid, p_at timestamp with time zone, p_moving uuid[])
+   RETURNS boolean
+   LANGUAGE sql
+   STABLE
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  SELECT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+       WHERE s.merchant_id = p_merchant AND s.customer_id = p_customer AND s.deleted_at IS NULL
+         AND COALESCE(s.started_at, s.first_seen_at) < p_at AND s.id <> ALL (p_moving)
+         AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.subscription_id = s.id AND b.origin = 'subscription'
+                         AND b.status = 'complete' AND b.total > 0)
+              OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.id = s.checkout_invoice_id
+                         AND b.status = 'complete' AND b.total > 0)
+              OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p_merchant AND y.subscription_id = s.id
+                         AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
+              OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = p_merchant AND a.subscription_id = s.id AND a.outcome = 'approved')
+              OR EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = p_merchant AND r.subscription_id = s.id AND r.outcome = 'approved')
+              OR EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = p_merchant AND r.kind = 'checkout' AND r.reported_at = s.started_at
+                         AND r.customer_id = s.customer_id AND r.psp_id = s.psp_id AND r.outcome = 'approved'))
+  )
+  $function$
+
 function billing.payment_network_activity()
   CREATE OR REPLACE FUNCTION billing.payment_network_activity()
    RETURNS trigger
@@ -5470,6 +5525,19 @@ function billing.preserve_subscription_collection_policy()
    END IF;
    RETURN NEW;
   END;
+  $function$
+
+function billing.price_cadence(billing.prices)
+  CREATE OR REPLACE FUNCTION billing.price_cadence(p billing.prices)
+   RETURNS text
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+  SELECT billing.cadence(
+      CASE WHEN p.provider_snapshot ? 'provider_billing_interval_months'
+           THEN substring(p.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer ELSE p.billing_interval_months END,
+      CASE WHEN p.provider_snapshot ? 'provider_billing_interval_hours'
+           THEN substring(p.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer ELSE p.billing_interval_hours END)
   $function$
 
 function billing.price_mrr(billing.prices,integer)
@@ -5704,12 +5772,12 @@ function billing.refresh_subscription_mrr(billing.subscriptions,timestamp with t
           END IF;
       END IF;
       IF v_live THEN
-          v_level := billing.price_mrr(v_price, s.quantity);
+          v_level := billing.terms_mrr(s, v_price);
       ELSE
           v_ends := NULL;
       END IF;
       v_risk := billing.subscription_risk(s, v_level, COALESCE(v_prev.risk, '{}'));
-      v_currency := v_price.currency;
+      v_currency := billing.terms_currency(s, v_price);
       v_product := s.product_id;
       v_price_id := s.price_id;
       v_contributes := v_live;
@@ -6045,7 +6113,12 @@ function billing.settle_customer_mrr(uuid,uuid)
               v_kind := CASE
                   WHEN v_cause IN ('prune', 'undo') THEN 'correction'
                   WHEN v_cause = 'opening' THEN 'opening'
-                  WHEN v_before = 0 THEN CASE WHEN v_first IS NULL THEN 'new' ELSE 'reactivation' END
+                  WHEN v_before = 0 THEN CASE
+                      WHEN v_first IS NOT NULL THEN 'reactivation'
+                      WHEN v_active > 0 THEN 'new'
+                      WHEN billing.paid_before(p_merchant, p_customer, v_at,
+                          ARRAY(SELECT l.subscription_id FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l)) THEN 'reactivation'
+                      ELSE 'new' END
                   WHEN v_after = 0 THEN 'churn'
                   WHEN v_total > 0 THEN 'expansion'
                   ELSE 'contraction'
@@ -6606,9 +6679,11 @@ function billing.subscriptions_track_mrr()
   AS $function$
   BEGIN
       IF NEW.price_id IS NULL OR NEW.last_seen_at IS NOT NULL AND (TG_OP = 'INSERT' OR OLD.last_seen_at IS NOT NULL) OR TG_OP = 'UPDATE' AND ROW(OLD.status, OLD.price_id, OLD.product_id, OLD.quantity, OLD.ended_at,
-              OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type, OLD.started_at, OLD.last_seen_at)
+              OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type, OLD.started_at, OLD.last_seen_at,
+              OLD.provider_amount, OLD.provider_currency, OLD.provider_interval_months, OLD.provider_interval_hours)
           IS NOT DISTINCT FROM ROW(NEW.status, NEW.price_id, NEW.product_id, NEW.quantity, NEW.ended_at,
-              NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type, NEW.started_at, NEW.last_seen_at) THEN
+              NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type, NEW.started_at, NEW.last_seen_at,
+              NEW.provider_amount, NEW.provider_currency, NEW.provider_interval_months, NEW.provider_interval_hours) THEN
           RETURN NULL;
       END IF;
       IF billing.billing_restore_active(NEW.merchant_id) THEN
@@ -6620,7 +6695,8 @@ function billing.subscriptions_track_mrr()
           WHEN NEW.status = 'canceled' THEN billing.mrr_cancel_cause(NEW.cancel_type)
           WHEN TG_OP = 'INSERT' AND NEW.started_at IS NULL THEN 'opening'
           WHEN TG_OP = 'INSERT' THEN 'subscribed'
-          WHEN OLD.price_id IS DISTINCT FROM NEW.price_id THEN 'price_change'
+          WHEN OLD.price_id IS DISTINCT FROM NEW.price_id OR ROW(OLD.provider_amount, OLD.provider_currency, OLD.provider_interval_months, OLD.provider_interval_hours)
+              IS DISTINCT FROM ROW(NEW.provider_amount, NEW.provider_currency, NEW.provider_interval_months, NEW.provider_interval_hours) THEN 'price_change'
           WHEN OLD.quantity IS DISTINCT FROM NEW.quantity THEN 'seat_change'
           WHEN OLD.status = 'canceled' THEN 'resumed'
           WHEN OLD.status = 'pending' THEN 'subscribed'
@@ -6686,6 +6762,37 @@ function billing.subscriptions_unverified_reason()
       END IF;
       RETURN NEW;
   END;
+  $function$
+
+function billing.terms_currency(billing.subscriptions,billing.prices)
+  CREATE OR REPLACE FUNCTION billing.terms_currency(s billing.subscriptions, p billing.prices)
+   RETURNS text
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+  SELECT COALESCE(s.provider_currency, p.currency)
+  $function$
+
+function billing.terms_differ(billing.subscriptions,billing.prices)
+  CREATE OR REPLACE FUNCTION billing.terms_differ(s billing.subscriptions, p billing.prices)
+   RETURNS boolean
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+  SELECT s.provider_amount IS NOT NULL AND (
+         s.provider_currency <> p.currency
+      OR s.provider_amount <> p.amount * greatest(COALESCE(s.quantity, 1), 1)
+      OR billing.cadence(s.provider_interval_months, s.provider_interval_hours) IS DISTINCT FROM billing.price_cadence(p))
+  $function$
+
+function billing.terms_mrr(billing.subscriptions,billing.prices)
+  CREATE OR REPLACE FUNCTION billing.terms_mrr(s billing.subscriptions, p billing.prices)
+   RETURNS bigint
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+  SELECT CASE WHEN s.provider_amount IS NULL THEN billing.price_mrr(p, s.quantity)
+              ELSE billing.line_mrr(s.provider_amount, COALESCE(s.quantity, 1), s.provider_interval_months, s.provider_interval_hours, p) END
   $function$
 
 function billing.trust_tier(jsonb,text,text,bigint,timestamp with time zone,timestamp with time zone)
@@ -6757,6 +6864,8 @@ function billing.write_mrr_history(uuid,timestamp with time zone)
       WITH span AS (
           SELECT i.customer_id, i.subscription_id, i.cutoff, i.currency AS cut_currency, i.product_id AS cut_product, i.price_id AS cut_price, i.mrr AS cut_mrr,
                  s.price_id AS sub_price, COALESCE(s.quantity, 1) AS sub_quantity, s.cancel_type, s.started_at IS NULL AS opening,
+                 s.provider_amount AS terms_amount, s.provider_currency AS terms_currency, s.provider_interval_months AS terms_months,
+                 s.provider_interval_hours AS terms_hours,
                  -- A start no source recorded opens at the earliest evidence:
                  -- its first paid bill, else its first_seen_at. No trial.
                  CASE WHEN s.started_at IS NULL THEN least(s.first_seen_at,
@@ -6811,15 +6920,20 @@ function billing.write_mrr_history(uuid,timestamp with time zone)
            WHERE pd.cut_mrr > 0 AND EXISTS (SELECT 1 FROM bills b WHERE b.subscription_id = pd.subscription_id)
       ),
       valued AS (
-          -- What each segment added: a bill what it paid, else its price's;
-          -- the last, of one that added MRR at its cutoff, what it added then.
+          -- What each segment added: a bill what it paid, else its provider's
+          -- stated terms on its own price, else its price's; the last, of one
+          -- that added MRR at its cutoff, what it added then.
           SELECT pd.customer_id, g.subscription_id, g.at, g.ord,
-                 CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_currency ELSE pr.currency END AS currency,
+                 CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_currency WHEN g.termed THEN pd.terms_currency ELSE pr.currency END AS currency,
                  CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_product ELSE pr.product_id END AS product_id,
                  CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_price ELSE g.price_id END AS price_id,
-                 CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_mrr ELSE COALESCE(g.billed, billing.price_mrr(pr, g.quantity)) END AS mrr,
+                 CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_mrr
+                      WHEN g.termed THEN billing.line_mrr(pd.terms_amount, g.quantity, pd.terms_months, pd.terms_hours, pr)
+                      ELSE COALESCE(g.billed, billing.price_mrr(pr, g.quantity)) END AS mrr,
                  g.price_id AS billed_price, g.quantity
-            FROM (SELECT g.*, row_number() OVER (PARTITION BY g.subscription_id ORDER BY g.at DESC, g.ord DESC) = 1 AS last FROM segment g) g
+            FROM (SELECT g.*, row_number() OVER (PARTITION BY g.subscription_id ORDER BY g.at DESC, g.ord DESC) = 1 AS last,
+                         g.billed IS NULL AND p.terms_amount IS NOT NULL AND g.price_id = p.sub_price AS termed
+                    FROM segment g JOIN paid p ON p.subscription_id = g.subscription_id) g
             JOIN paid pd ON pd.subscription_id = g.subscription_id
             JOIN billing.prices pr ON pr.merchant_id = p_merchant AND pr.id = g.price_id
       ),
@@ -6921,12 +7035,22 @@ function billing.write_mrr_history(uuid,timestamp with time zone)
                     FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at, h.subscription_id, h.cause) p
            WHERE p.net <> 0
            ORDER BY p.customer_id, p.currency, p.at, (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id
+      ),
+      moving AS (
+          SELECT h.customer_id, h.currency, h.at, array_agg(h.subscription_id) AS subscriptions
+            FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at
       )
-      SELECT uuidv7(), a.customer_id, a.currency, a.at, CASE WHEN c.cause = 'opening' THEN 'opening' ELSE a.kind END, a.delta, a.before, a.after, a.logo,
+      SELECT uuidv7(), a.customer_id, a.currency, a.at,
+             CASE WHEN c.cause = 'opening' THEN 'opening'
+                  WHEN a.kind <> 'new' OR a.active - a.logo > 0 THEN a.kind
+                  WHEN billing.paid_before(p_merchant, a.customer_id, a.at, mv.subscriptions) THEN 'reactivation'
+                  ELSE 'new' END,
+             a.delta, a.before, a.after, a.logo,
              (a.active > 0)::integer - (a.active - a.logo > 0)::integer, COALESCE(a.prior_first, a.at), c.cause,
              CASE WHEN a.kind = 'churn' AND c.cause <> 'opening' THEN c.cause IN ('canceled', 'merchant_canceled') END
         FROM active a
         JOIN cause c ON c.customer_id = a.customer_id AND c.currency = a.currency AND c.at = a.at
+        JOIN moving mv ON mv.customer_id = a.customer_id AND mv.currency = a.currency AND mv.at = a.at
        WHERE a.ord = 1
        ORDER BY a.at, a.customer_id, a.currency;
       INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,

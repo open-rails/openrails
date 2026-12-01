@@ -83,6 +83,11 @@
       "name": "A merchant's return URLs name only its own sites: another merchant's embed origin is refused, its issuer's origin and its own embed origins are accepted"
     },
     {
+      "id": "OR-J03-S07",
+      "journey": "J03",
+      "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -1990,7 +1995,7 @@
     {
       "id": "OR-J38-S35",
       "journey": "J38",
-      "name": "A correction adopts an ended row's cancel kind and date from the provider at Apply, never into or out of a chargeback and never for an unpaid Stripe subscription; status, period and access stay byte-identical and the provider sees no write"
+      "name": "A Stripe end a read finds is recorded as Stripe states it, for every rail: a member's cancel as the user's, a dispute's end as a chargeback (access ended at once), each decided when the provider says; an unpaid subscription Stripe has not ended keeps OpenRails' own end, a book's chargeback stands, and a later pull proposes no correction and writes nothing"
     },
     {
       "id": "OR-J38-S36",
@@ -2023,9 +2028,19 @@
       "name": "A CCBill sale that arrives after its lapsed page's invoice was paid by card is recorded once against the invoice as a payment held for refund, with a late-payment finding to refund it at CCBill and a repair to cancel its CCBill subscription; it grants nothing, the card keeps paying the invoice, the card is never refunded, and a replay changes nothing"
     },
     {
+      "id": "OR-J38-S51",
+      "journey": "J38",
+      "name": "A second CCBill sale on an invoice that closed (canceled or expired) holding an earlier late sale is recorded once and held for refund beside it, with its own late-payment finding and repair to cancel its CCBill subscription; it is not refused as a duplicate and grants nothing"
+    },
+    {
+      "id": "OR-J38-S52",
+      "journey": "J38",
+      "name": "A card challenge answered after its invoice was canceled, and after a lapsed CCBill page's sale was held on it or completed it, is recorded once against the invoice and held for refund beside that sale, its full refund queued with a late-payment finding; it is not refused as a duplicate, grants nothing, and the sale still holds the invoice"
+    },
+    {
       "id": "OR-J38-S41",
       "journey": "J38",
-      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut and names PSPs by key; staff lists name the customer and plan, and still list by id with the directory down; customer controls find a customer by name and offer its currencies; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
+      "name": "The dashboard keeps every stat label within two lines at any column width, legends a one-rail donut, names PSPs by key, opens the at-risk tile on its reasons and the first-try tile on the renewals paid, and shows no MRR, revenue or cash charts for a subscription business; staff lists name the customer and plan, and still list by id with the directory down; customer controls find a customer by name and offer its currencies; a membership with no other plan offers Change subscription disabled, saying why; ending a membership from the console says the customer loses access now once End access now is ticked; an ended membership offers no plan or card change; clearing a hold confirms it and drops it from Ops; at 1440 the findings table shows Resolve unscrolled; a missing customer, subscription or payment is reported once, by its page"
     },
     {
       "id": "OR-J38-S85",
@@ -2273,6 +2288,11 @@
       "name": "An NMI schedule whose card the updater closed or flagged, and which NMI therefore paused, waits for another card once its renewal goes uncharged past NMI's rebill deadline: awaiting_method, nothing charged, the customer asked"
     },
     {
+      "id": "OR-J12-S23",
+      "journey": "J12",
+      "name": "The purchase rate limit counts an IPv6 client by its /64, the block one subscriber is given: fresh addresses in one /64 share its limit, and another /64 has its own"
+    },
+    {
       "id": "OR-J06-S30",
       "journey": "J06",
       "name": "A declared or changed Stripe PSP registers its webhook endpoint at once"
@@ -2361,6 +2381,11 @@
       "id": "OR-J22-S57",
       "journey": "J22",
       "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
+    },
+    {
+      "id": "OR-J22-S58",
+      "journey": "J22",
+      "name": "A reinstatement posts the usage of the revoked time first, from the lots live then, as a revocation does: the reinstated lot funds none of it; in a merchant's unit, where nothing is owed, that usage is forgiven"
     },
     {
       "id": "OR-J26-S54",
@@ -2541,6 +2566,11 @@
       "id": "OR-J16-S72",
       "journey": "J16",
       "name": "A Stripe or CCBill renewal unpaid a day past its period stays active; two days past, it is unverified with access kept"
+    },
+    {
+      "id": "OR-J16-S75",
+      "journey": "J16",
+      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing, imported paid through its first month (a claim), is verified with every invoice Stripe collected recorded: its record names only the latest, so the verifier reads its history since its period ended; the row is active with access"
     },
     {
       "id": "OR-J16-S54",
@@ -3530,22 +3560,22 @@
     {
       "id": "OR-J53-S20",
       "journey": "J53",
-      "name": "A weekly subscription past due with a card expiring before its renewal is at risk under both reasons, and the overview's at-risk tile, dunning and card expiry, counts its MRR once"
+      "name": "A weekly subscription past due with a card expiring before its renewal is at risk under both reasons, and the overview's at-risk tile, dunning and card expiry, counts its MRR once; opened large the tile draws its MRR by reason each day, under both"
     },
     {
       "id": "OR-J53-S21",
       "journey": "J53",
-      "name": "Two CCBill members imported paid through five days ahead, one with the sale that opened her cycle and one on the book's claim: the second is unverified, her MRR unconfirmed_mrr and no part of the at-risk tile, and she is an unconfirmed member"
+      "name": "Two CCBill members imported paid through five days ahead, one with the sale that opened her cycle and one on the book's claim: the second is unverified, her MRR unconfirmed_mrr and no part of the at-risk tile, and her member state is unknown"
     },
     {
       "id": "OR-J53-S22",
       "journey": "J53",
-      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one each of at risk, canceling, established, returning, new and no subscription, adding up to six; the morning after they subscribed read two new, one canceling and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members and Revenue, with no subscribers tile"
+      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; the morning after they subscribed read two new, one leaving and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
     },
     {
       "id": "OR-J53-S23",
       "journey": "J53",
-      "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's first month reads tenure unknown"
+      "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's state reads unknown"
     },
     {
       "id": "OR-J53-S24",
@@ -3555,7 +3585,7 @@
     {
       "id": "OR-J53-S25",
       "journey": "J53",
-      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half, and a level by a dimension its change does not take has no comparison"
+      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half"
     },
     {
       "id": "OR-J53-S26",
@@ -3566,6 +3596,31 @@
       "id": "OR-J53-S27",
       "journey": "J53",
       "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due counts the first; undated_renewals names the three by the PSP whose read would date them, and the forecast counts their MRR over the window (estimated_renewals_due), never a guessed date"
+    },
+    {
+      "id": "OR-J53-S28",
+      "journey": "J53",
+      "name": "Alice cancels twenty days ago, Bob cancels and resumes an hour later, the merchant cancels Carol eight days ago, and a legacy book holds a cancel decided twenty-five days ago and one no one dated: the voluntary churn tile's chart draws each day's cancel decisions by when they were made, Alice's, Carol's and the dated legacy one, the resumed and the undated on no day"
+    },
+    {
+      "id": "OR-J53-S29",
+      "journey": "J53",
+      "name": "A legacy book holds memberships ended on a failed payment, on the customer's cancel and for no recorded reason: the involuntary churn tile's chart draws only the failed payment's customer, on the day their MRR went to none"
+    },
+    {
+      "id": "OR-J53-S30",
+      "journey": "J53",
+      "name": "A merchant selling two products: the page lists them for the overview's product picker, MRR sums the products asked, and each product's members and their change stand alone, a customer holding both counted in each and a leave of one product a leave of that product alone"
+    },
+    {
+      "id": "OR-J53-S40",
+      "journey": "J53",
+      "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; the tier group reads as one product as nrr does (the whole, its entries and first upgrades too), each product apart has none; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; Erin is the one entry, on Basic at $10 of entry ARPA; Alice's, Erin's and Dave's first upgrades 10, 1 and 15 days after they first paid have a median of 10, and a window with none is unknown; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
+    },
+    {
+      "id": "OR-J53-S41",
+      "journey": "J53",
+      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole; the membership of unknown start is in no plan's base for the plan movement matrix and no entry: the customer entered once"
     },
     {
       "id": "OR-J43-S01",
@@ -3780,7 +3835,7 @@
     {
       "id": "OR-J45-S07",
       "journey": "J45",
-      "name": "Authorization rate, issuer-discretion decline rate and first-try rebill approval read the stored outcomes and causes: refusals and errors are in neither, missed renewals in neither; the decline mix and Visa categories, and cuts by kind, card brand, BIN, token type and whether the storing transaction's id was sent; the overview shows them as tiles and in Payment health"
+      "name": "Authorization rate, issuer-discretion decline rate and first-try rebill approval read the stored outcomes and causes: refusals and errors are in neither, missed renewals in neither; the decline mix and Visa categories, and cuts by kind, card brand, BIN, token type and whether the storing transaction's id was sent; the overview shows them as tiles and in Payment health, the first-try tile opening on the renewals paid at the first try and after retries, which Payment health charts by month (Retention has no rebill rate)"
     },
     {
       "id": "OR-J45-S10",
@@ -4663,6 +4718,16 @@
       "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads active"
     },
     {
+      "id": "OR-J38-S100",
+      "journey": "J38",
+      "name": "The console's sidebar is the viewport's height whatever the page: a short page does not shorten it, and a long page scrolled to its end leaves it at the top"
+    },
+    {
+      "id": "OR-J38-S61",
+      "journey": "J38",
+      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, her first upgrade 35 days after she first paid and entry ARPA unknown with nobody new, each tile saying what it counts, and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
+    },
+    {
       "id": "OR-J24-S76",
       "journey": "J24",
       "name": "An hourly usage series across a clock change has the local day's 25 hours, the repeated 01:00 twice, each its own usage; by day the same window is one bucket"
@@ -5073,6 +5138,21 @@
       "name": "The console's overview asks its figures in one request: the page and every widget's reads go in one POST /v1/metrics/batch, answered line by line, and no figure is asked on its own"
     },
     {
+      "id": "OR-J42-S54",
+      "journey": "J42",
+      "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure"
+    },
+    {
+      "id": "OR-J42-S55",
+      "journey": "J42",
+      "name": "A merchant selling two products gets a product picker beside the range, all products by default: picking one names it on the page of every metrics batch, the MRR tile reads that product's alone and its info says so, the pick stays in the URL and a reload reads it at once, All products clears it; a merchant selling one product has no picker"
+    },
+    {
+      "id": "OR-J42-S56",
+      "journey": "J42",
+      "name": "A merchant selling two products sees each product's members apart on the overview: the Members tile a line per product with its count (a customer holding both counted in each) and an info saying so, members by state today a donut per product, and one product picked the plain figure"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
@@ -5086,6 +5166,16 @@
       "id": "OR-J04-S97",
       "journey": "J04",
       "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
+    },
+    {
+      "id": "OR-J04-S98",
+      "journey": "J04",
+      "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
+    },
+    {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
     },
     {
       "id": "OR-J54-S01",
@@ -5313,6 +5403,11 @@
       "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
     },
     {
+      "id": "OR-J58-S09",
+      "journey": "J58",
+      "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
+    },
+    {
       "id": "OR-J57-S04",
       "journey": "J57",
       "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"
@@ -5388,6 +5483,11 @@
       "name": "A card expiring before a renewal its source only claims (an unverified provider-run subscription's paid-through) puts nothing at risk: no card_expiring, member unconfirmed, not at_risk"
     },
     {
+      "id": "OR-J59-S12",
+      "journey": "J59",
+      "name": "A customer's MRR from none is a reactivation when it paid for an earlier subscription, whatever that subscription's end: the approved checkout its source logged at its start or an approved renewal reported on it, on the import path and on a live subscription; a first-ever customer, or one whose earlier subscription never paid (a declined checkout only), is new; the earlier subscription's unknown end stays unknown and moves no MRR, no churn made up for it"
+    },
+    {
       "id": "OR-J60-S01",
       "journey": "J60",
       "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"
@@ -5433,6 +5533,11 @@
       "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
     },
     {
+      "id": "OR-J57-S09",
+      "journey": "J57",
+      "name": "A book's reported attempts of a customer it declares nothing else of (a card-testing burst of declined checkouts, its only subscription never paid and not declared) are all kept, the customer with them, and counted as kept: never refused for a customer the book did not list"
+    },
+    {
       "id": "OR-J60-S09",
       "journey": "J60",
       "name": "Reconcile's create-subscription takes Stripe's start for a subscription Stripe began months before, never its current period's start"
@@ -5451,6 +5556,36 @@
       "id": "OR-J60-S12",
       "journey": "J60",
       "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
+    },
+    {
+      "id": "OR-J60-S13",
+      "journey": "J60",
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
+    },
+    {
+      "id": "OR-J60-S18",
+      "journey": "J60",
+      "name": "The PSP's history is read back in date windows after its subscriptions: a charge no subscription spans is its customer's payment with a finding, one on a vault no customer holds is a finding recorded nowhere"
+    },
+    {
+      "id": "OR-J60-S15",
+      "journey": "J60",
+      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended with its end unknown) with its charges as its payments"
+    },
+    {
+      "id": "OR-J60-S19",
+      "journey": "J60",
+      "name": "A live imported subscription that names no card or schedule terms takes from its NMI read the card its vault bills (created from the vault read) and NMI's recurring terms as an accepted schedule"
+    },
+    {
+      "id": "OR-J60-S14",
+      "journey": "J60",
+      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end, and the read records NMI's terms. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
+    },
+    {
+      "id": "OR-J60-S21",
+      "journey": "J60",
+      "name": "Once a day each armed NMI PSP's new transactions are read forward from its transactions mark in date windows and recorded through the history read's attachment rule, writing nothing to NMI"
     }
   ]
 }

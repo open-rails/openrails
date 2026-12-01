@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/controls"
@@ -54,27 +55,70 @@ func overdueNMICycle(sub *models.Subscription, now time.Time) bool {
 		!sub.CurrentPeriodEndsAt.Add(NMIRebillDeadline).After(now)
 }
 
-// settleNMICycle decides the cycle due at sub's period end after the read's
-// converge: an attempt it recorded (a charge or decline found) or a miss
-// already recorded settles it. Otherwise any transaction NMI holds for the
-// cycle (voided, refunded, off the schedule's date or order) is a miss
-// OpenRails never collects, and with none the read's roster entry names it.
-// sub is the row as the read found it.
-func settleNMICycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, sub *models.Subscription, snap *RemoteSnapshot, now time.Time) error {
-	settled, err := database.Gen(ctx).RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
-	if err != nil || settled {
-		return err
+// settleNMICycles decides, after the read's converge, each cycle due at a
+// read row's period end that no attempt or recorded miss settles: any
+// transaction NMI holds for it (voided, refunded, off the schedule's date or
+// order) is a miss OpenRails never collects, and with none the read's roster
+// entry names it. Every schedule's transactions are read in batches
+// (searchSchedules). A miss OpenRails would collect is first read by its
+// order references and vault one by one, since NMI searches one of each a
+// request: a charge outside the schedule keeps OpenRails from charging the
+// cycle again. subs are the rows as the read found them.
+func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) error {
+	var due []*models.Subscription
+	for _, sub := range subs {
+		settled, err := database.Gen(ctx).RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
+		if err != nil {
+			return err
+		}
+		if !settled {
+			due = append(due, sub)
+		}
 	}
-	vaults, err := vaultsOf(ctx, database, []*models.Subscription{sub})
+	if len(due) == 0 {
+		return nil
+	}
+	vaults, err := vaultsOf(ctx, database, due)
 	if err != nil {
 		return err
 	}
-	scope := nmi.CycleScope{ScheduleID: sub.RailSubscriptionID, OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
-	held, err := client.ReadCycleTransactions(ctx, scope, cycleWindowStart(sub))
-	if err != nil {
-		return fmt.Errorf("nmi cycle transactions: %w", err)
+	refs := make([]nmiScheduleRef, len(due))
+	since := map[string]time.Time{}
+	for i, sub := range due {
+		refs[i] = nmiScheduleRef{ID: sub.RailSubscriptionID, Vault: vaults[sub.ID]}
+		since[sub.RailSubscriptionID] = cycleWindowStart(sub)
 	}
-	return missCycle(ctx, database, lc, sub, nmiMissReason(sub, snap, held), held, now)
+	var counts nmiReadCounts
+	txns, failed := searchSchedules(ctx, client, refs, func(id string) time.Time { return since[id] }, &counts)
+	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
+	var errs error
+	for _, sub := range due {
+		if err := failed[sub.RailSubscriptionID]; err != nil {
+			errs = errors.Join(errs, fmt.Errorf("verify %s: nmi cycle transactions: %w", sub.ID, err))
+			continue
+		}
+		var held []nmi.CycleTransaction
+		for _, t := range txns[sub.RailSubscriptionID] {
+			if c, ok := nmi.CycleTransactionOf(t, cycleWindowStart(sub)); ok {
+				held = append(held, c)
+			}
+		}
+		reason := nmiMissReason(sub, snaps[sub.ID], held)
+		if reason == missProviderSkipped && !readonly {
+			scope := nmi.CycleScope{OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
+			more, err := client.ReadCycleTransactions(ctx, scope, cycleWindowStart(sub))
+			if err != nil {
+				errs = errors.Join(errs, fmt.Errorf("verify %s: nmi cycle transactions: %w", sub.ID, err))
+				continue
+			}
+			held = append(held, more...)
+			reason = nmiMissReason(sub, snaps[sub.ID], held)
+		}
+		if err := missCycle(ctx, database, lc, sub, reason, held, now); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
+		}
+	}
+	return errs
 }
 
 // nmiMissReason names why no attempt records the cycle, from what NMI holds

@@ -6,10 +6,14 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -22,23 +26,26 @@ const MaxBatch = 256
 const batchParallel = 4
 
 // BatchAnswer is one query's answer, by its id: its result or why it has
-// none. Currency is the page's currency when it was applied.
+// none. Currency is the page's currency when it was applied, Products the
+// page's products.
 type BatchAnswer struct {
 	ID       string
 	Currency string
+	Products []string
 	Result   *Result
 	Invalid  *ValidationError
 	Err      error
 }
 
 // Page is a batch's page as the server settled it: the currencies with
-// activity in its range, the most cash first, the one applied, and the
-// PSPs' known-through at the read.
+// activity in its range, the most cash first, the one applied, the products
+// its figures may be narrowed to, and the PSPs' known-through at the read.
 type Page struct {
 	Range      RangeOut
 	Timezone   string
 	Currencies []string
 	Currency   string
+	Products   []billing.MetricsPageProduct
 	Freshness  []billing.PSPKnownThrough
 }
 
@@ -47,45 +54,73 @@ type Page struct {
 // first asked are answered first; identical queries are computed once. A
 // page's currency (page.Currency, or the range's most cash when empty) is
 // applied to each query whose measures all take one and whose filters name
-// none; its settlement is answered first. allow refuses a plan the
-// deployment cannot read.
+// none, and its products (page.Products) to each whose measures all take
+// product_id and whose filters name no product. With more than one product
+// in view (those picked, else all the page's), a query of measures counting
+// customers per product is split by product_group, never summed. Its
+// settlement is answered first. allow refuses a plan the deployment cannot
+// read.
 func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.MetricsPage, queries []billing.MetricsBatchQuery,
 	allow func(*Plan) error, settled func(Page), answer func(BatchAnswer)) error {
 	zone, err := s.Zone(ctx)
 	if err != nil {
 		return err
 	}
-	currency := ""
+	currency, picked, productIDs, inView := "", []string(nil), []string(nil), 0
 	if page != nil {
 		p, err := s.page(ctx, now, zone, page, allow)
 		if err != nil {
 			return err
 		}
 		currency = p.Currency
+		for _, product := range p.Products {
+			if slices.Contains(page.Products, product.ID) {
+				picked = append(picked, product.ID)
+				for _, id := range product.ProductIDs {
+					productIDs = append(productIDs, id.String())
+				}
+			}
+		}
+		inView = len(p.Products)
+		if picked != nil {
+			inView = len(picked)
+		}
 		settled(p)
 	}
 	type job struct {
-		ids     []string
-		plan    *Plan
-		applied string
+		ids      []string
+		plan     *Plan
+		applied  string
+		products []string
 	}
 	var jobs []*job
 	byKey := map[string]*job{}
 	for _, q := range queries {
 		query := q.Query
-		applied := ""
+		applied, products, split := "", []string(nil), false
 		if currency != "" && takesCurrency(&query) {
-			query.Filters = withCurrency(query.Filters, currency)
+			query.Filters = withFilter(query.Filters, "currency", currency)
 			applied = currency
 		}
+		if inView > 1 && splitsProducts(&query) {
+			query.By, split = append(slices.Clone(query.By), "product_group"), true
+		}
+		if productIDs != nil && takesProducts(&query) {
+			query.Filters = withFilter(query.Filters, "product_id", productIDs...)
+			products = picked
+		}
 		plan, invalid := ValidateIn(&query, now, zone)
+		if invalid == nil && split {
+			// Its rows are each product's: the cap is each product's.
+			plan.Limit *= inView
+		}
 		if invalid == nil {
 			if err := allow(plan); err != nil {
-				answer(BatchAnswer{ID: q.ID, Currency: applied, Err: err})
+				answer(BatchAnswer{ID: q.ID, Currency: applied, Products: products, Err: err})
 				continue
 			}
 		} else {
-			answer(BatchAnswer{ID: q.ID, Currency: applied, Invalid: invalid})
+			answer(BatchAnswer{ID: q.ID, Currency: applied, Products: products, Invalid: invalid})
 			continue
 		}
 		key, _ := json.Marshal(query)
@@ -93,7 +128,7 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 			j.ids = append(j.ids, q.ID)
 			continue
 		}
-		j := &job{ids: []string{q.ID}, plan: plan, applied: applied}
+		j := &job{ids: []string{q.ID}, plan: plan, applied: applied, products: products}
 		byKey[string(key)] = j
 		jobs = append(jobs, j)
 	}
@@ -111,7 +146,7 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 				res, err := s.Execute(ctx, j.plan)
 				mu.Lock()
 				for i, id := range j.ids {
-					a := BatchAnswer{ID: id, Currency: j.applied, Err: err}
+					a := BatchAnswer{ID: id, Currency: j.applied, Products: j.products, Err: err}
 					if err == nil {
 						a.Result = res
 						if i > 0 {
@@ -193,6 +228,49 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 			out.Currency = out.Currencies[0]
 		}
 	}
+	out.Products, err = s.products(ctx)
+	return out, err
+}
+
+// products are the merchant's priced products as customers hold them: a
+// tier group once, else each product; those on sale first, by name.
+func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []gen.ListDashboardProductsRow
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err = gen.New(tx).ListDashboardProducts(ctx, mid.UUID())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := []billing.MetricsPageProduct{}
+	at := map[string]int{}
+	for _, r := range rows {
+		id, name := billing.ProductID(r.ID).String(), r.DisplayName
+		if r.TierGroup != nil {
+			id, name = "tier_group:"+*r.TierGroup, *r.TierGroup
+		}
+		i, ok := at[id]
+		if !ok {
+			i, at[id] = len(out), len(out)
+			out = append(out, billing.MetricsPageProduct{ID: id, Name: name, Archived: true})
+		}
+		out[i].Archived = out[i].Archived && r.Archived
+		out[i].ProductIDs = append(out[i].ProductIDs, billing.ProductID(r.ID))
+	}
+	slices.SortStableFunc(out, func(a, b billing.MetricsPageProduct) int {
+		if a.Archived != b.Archived {
+			if a.Archived {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return out, nil
 }
 
@@ -211,12 +289,48 @@ func takesCurrency(q *billing.QueryMetricsParams) bool {
 	return true
 }
 
-func withCurrency(filters map[string][]string, currency string) map[string][]string {
+// takesProducts reports a query whose measures all take a product_id filter
+// and that names no product.
+func takesProducts(q *billing.QueryMetricsParams) bool {
+	if len(q.Measures) == 0 || q.Filters["product_id"] != nil || q.Filters["product_group"] != nil {
+		return false
+	}
+	for _, name := range q.Measures {
+		m, ok := measureByName[name]
+		if !ok || !slices.Contains(m.Dims, "product_id") {
+			return false
+		}
+	}
+	return true
+}
+
+// splitsProducts reports a query whose measures all count customers per
+// product and take product_group, and that neither groups nor filters by a
+// product.
+func splitsProducts(q *billing.QueryMetricsParams) bool {
+	if len(q.Measures) == 0 {
+		return false
+	}
+	for _, d := range []string{"product_id", "product_group"} {
+		if slices.Contains(q.By, d) || q.Filters[d] != nil {
+			return false
+		}
+	}
+	for _, name := range q.Measures {
+		m, ok := measureByName[name]
+		if !ok || !m.PerProduct || !slices.Contains(m.Dims, "product_group") {
+			return false
+		}
+	}
+	return true
+}
+
+func withFilter(filters map[string][]string, dim string, values ...string) map[string][]string {
 	out := make(map[string][]string, len(filters)+1)
 	for k, v := range filters {
 		out[k] = v
 	}
-	out["currency"] = []string{currency}
+	out[dim] = values
 	return out
 }
 

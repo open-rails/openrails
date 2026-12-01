@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -361,6 +362,25 @@ func TestReportedAttempts(t *testing.T) {
 		risk, reported = atRisk()
 		require.Zero(t, risk)
 		require.Nil(t, reported)
+	})
+	t.Run("OR-J57-S09/a-book-keeps-every-attempt-of-a-customer-it-names-nowhere-else", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// A card-testing burst: thousands of declined checkouts of a customer
+		// whose only subscription the host did not declare (never paid).
+		tester := billing.CustomerID(uuid.New())
+		burst := c.now.Add(-600 * claimDay)
+		const declines = 3000
+		logged := make([]billing.DeclaredReportedAttempt, 0, declines)
+		for i := range declines {
+			logged = append(logged, billing.DeclaredReportedAttempt{SourceID: fmt.Sprintf("users_logs:%d", 900_000+i), Customer: tester,
+				Kind: billing.ReportedCheckout, Outcome: billing.AttemptDeclined, At: burst.Add(time.Duration(i) * time.Second)})
+		}
+		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, ReportedAttempts: logged})
+		require.Equal(t, billing.ReportedAttemptCounts{Checkouts: declines}, res.ReportedAttempts)
+		require.Equal(t, declines, c.count(t, "reported_attempts", "customer_id = $2 AND kind = 'checkout' AND outcome = 'declined'", tester.UUID()),
+			"every attempt is kept, its customer with it")
+		require.Equal(t, 1, c.count(t, "customers", "id = $2", tester.UUID()))
+		require.Zero(t, c.count(t, "subscriptions", "customer_id = $2", tester.UUID()))
 	})
 }
 

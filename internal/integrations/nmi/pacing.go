@@ -25,8 +25,11 @@ import (
 // at most maxReads of them, and sends spaced on one schedule per account,
 // shared by every instance when the runtime shares one (SharePacing). A
 // write reserves the account's next instant; a read takes the schedule only
-// when it is idle, so reads yield to writes. The account may be shared with
-// another system, so the limits are conservative.
+// when it is idle, so reads yield to writes. A bulk read (Bulk: a one-time
+// bootstrap's) takes it only while no other request of the account waits in
+// this process, one at a time, so live reads never queue behind a bootstrap.
+// The account may be shared with another system, so the limits are
+// conservative.
 const (
 	maxInFlight = 4
 	maxReads    = 2
@@ -51,6 +54,22 @@ const (
 // account's backoff kept from being sent: unprocessed, never a decline, and
 // safe to send again later.
 var ErrRateLimited = fmt.Errorf("nmi: rate limit: %w", transient.ErrUnavailable)
+
+// Backoff is a request the account's pacing kept from being sent, unsent: it
+// may be sent at Until (wall clock). It is ErrRateLimited. A job meeting it
+// sleeps until Until rather than waiting in process.
+type Backoff struct {
+	Until time.Time
+	Cause string
+}
+
+func (b *Backoff) Error() string { return "nmi: rate limit: " + b.Cause }
+
+// Unwrap makes a backoff ErrRateLimited, which is transient.
+func (b *Backoff) Unwrap() error { return ErrRateLimited }
+
+// BackoffUntil is when the request may be sent.
+func (b *Backoff) BackoffUntil() time.Time { return b.Until }
 
 // Schedule keeps each account's next send instant, shared by every process
 // that reaches the account (abusestate.Store).
@@ -88,11 +107,23 @@ func schedule() Schedule {
 
 // pacer is one account's pacing in this process.
 type pacer struct {
-	key    string
-	reads  chan struct{}
-	all    chan struct{}
-	streak atomic.Int32
+	key   string
+	reads chan struct{}
+	all   chan struct{}
+	// bulk holds the one bulk read in flight; waiting counts the other
+	// requests waiting for their instant, which a bulk read yields to.
+	bulk    chan struct{}
+	waiting atomic.Int32
+	streak  atomic.Int32
 }
+
+type bulkKey struct{}
+
+// Bulk marks ctx's reads as bulk: a one-time bootstrap's, which yield to
+// every other request of the account and wait longer for their turn.
+func Bulk(ctx context.Context) context.Context { return context.WithValue(ctx, bulkKey{}, true) }
+
+func isBulk(ctx context.Context) bool { b, _ := ctx.Value(bulkKey{}).(bool); return b }
 
 // pacer is the client's account pacing: merchant, gateway and account, so a
 // live and a test PSP of one account share it.
@@ -105,13 +136,29 @@ func (c *NMIClient) pacer() *pacer {
 	if p, ok := pacers.Load(key); ok {
 		return p.(*pacer)
 	}
-	p, _ := pacers.LoadOrStore(key, &pacer{key: key, reads: make(chan struct{}, maxReads), all: make(chan struct{}, maxInFlight)})
+	p, _ := pacers.LoadOrStore(key, &pacer{key: key, reads: make(chan struct{}, maxReads), all: make(chan struct{}, maxInFlight), bulk: make(chan struct{}, 1)})
 	return p.(*pacer)
 }
 
 // admit holds a send slot and waits for the request's instant. The error,
 // ErrRateLimited, means nothing was sent.
 func (p *pacer) admit(ctx context.Context, write bool) (release func(), err error) {
+	bulk := !write && isBulk(ctx)
+	if bulk {
+		select {
+		case p.bulk <- struct{}{}:
+		case <-ctx.Done():
+			return nil, errors.Join(ErrRateLimited, ctx.Err())
+		}
+		defer func() {
+			if err != nil {
+				<-p.bulk
+			}
+		}()
+	} else {
+		p.waiting.Add(1)
+		defer p.waiting.Add(-1)
+	}
 	if !write {
 		select {
 		case p.reads <- struct{}{}:
@@ -132,15 +179,18 @@ func (p *pacer) admit(ctx context.Context, write bool) (release func(), err erro
 		if !write {
 			<-p.reads
 		}
+		if bulk {
+			<-p.bulk
+		}
 	}
-	if err := p.wait(ctx, write); err != nil {
+	if err := p.wait(ctx, write, bulk); err != nil {
 		release()
 		return nil, err
 	}
 	return release, nil
 }
 
-func (p *pacer) wait(ctx context.Context, write bool) error {
+func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 	start := time.Now()
 	limit := start.Add(readWait)
 	if write {
@@ -151,13 +201,25 @@ func (p *pacer) wait(ctx context.Context, write bool) error {
 	}
 	for {
 		now := time.Now()
+		if bulk && p.waiting.Load() > 0 {
+			// Another request waits: the bulk read lets it go first.
+			if now.After(limit) {
+				return &Backoff{Until: now.Add(readWait), Cause: "the account's other requests kept a bulk read waiting"}
+			}
+			if err := sleepUntil(ctx, now.Add(readSpacing/2+time.Duration(rand.Int64N(int64(25*time.Millisecond))))); err != nil {
+				return errors.Join(ErrRateLimited, err)
+			}
+			continue
+		}
 		spacing, ahead := readSpacing, time.Duration(0)
 		if write {
 			spacing, ahead = writeSpacing, max(limit.Sub(now), 0)
 		}
 		at, ok := schedule().Reserve(ctx, p.key, now, spacing, ahead)
 		if !ok && (write || at.After(limit)) {
-			return fmt.Errorf("%w: the account's next request is at %s", ErrRateLimited, at.UTC().Format(time.RFC3339Nano))
+			// The account backs off, or is busy, past what a request waits
+			// in process: the caller may send it at Until.
+			return &Backoff{Until: at, Cause: "the account's next request is at " + at.UTC().Format(time.RFC3339Nano)}
 		}
 		if !ok {
 			// Readers wake a little apart so one does not lose every race.

@@ -61,7 +61,7 @@ const (
 	// can say whether an imported record is true, and a withheld action must
 	// be visible.
 	//
-	// Not in stateRosterFindingTypes: the unknown-cohort and webhook planes
+	// Not in stateRosterFindingTypes: the Verifier and webhook planes
 	// write it too, so auto-resolving it on absence from a pull run would
 	// erase their open findings.
 	FindingEvidenceStale FindingType = "pull.subscription.evidence_stale"
