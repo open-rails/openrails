@@ -360,20 +360,22 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, a.clock.Now().Add(24*time.Hour), psp, expires, evidence).Scan(&id))
 			return "provider_intent:" + id.String()
 		}
-		findings := func(status billing.FindingStatus) map[string]billing.Finding {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.abandoned", Status: status})
-			require.NoError(t, err)
-			out := map[string]billing.Finding{}
-			for _, finding := range page.Items {
-				out[finding.SubjectKey] = finding
+		// The PSP's abandoned operations are one finding; each is a record.
+		records := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.abandoned") }
+		cleared := func() int {
+			n := 0
+			for _, open := range records() {
+				if !open {
+					n++
+				}
 			}
-			return out
+			return n
 		}
 		requireOpen := func(subjects map[string]string, names ...string) {
 			t.Helper()
-			open := findings("")
+			open := records()
 			for _, name := range names {
-				require.Contains(t, open, subjects[name], "%s is no decline: its operation stays abandoned", name)
+				require.True(t, open[subjects[name]], "%s is no decline: its operation stays abandoned", name)
 			}
 		}
 		undeclined := []string{"no-evidence", "other-evidence", "not-declined"}
@@ -385,7 +387,7 @@ func TestDueWork(t *testing.T) {
 		}
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(ended, undeclined...)
-		require.NotContains(t, findings(""), ended["declined"], "a decline is no abandoned operation")
+		require.NotContains(t, records(), ended["declined"], "a decline is no abandoned operation")
 
 		// An open finding outlives its operation ending, unless it was declined.
 		past := a.clock.Now().Add(-time.Hour)
@@ -401,10 +403,9 @@ func TestDueWork(t *testing.T) {
 		}
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(overdue, undeclined...)
-		closed := findings("fixed")
-		require.Contains(t, closed, overdue["declined"], "a declined operation is no longer abandoned")
-		require.Equal(t, "auto_vanished", *closed[overdue["declined"]].Resolution)
-		require.Len(t, closed, 1)
+		require.Contains(t, records(), overdue["declined"])
+		require.False(t, records()[overdue["declined"]], "a declined operation is no longer abandoned: its record clears")
+		require.Equal(t, 1, cleared())
 
 		// Past the lookback the list no longer re-raises them: closing is the
 		// resolve query's call alone.
@@ -412,7 +413,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(ended, undeclined...)
 		requireOpen(overdue, undeclined...)
-		require.Len(t, findings("fixed"), 1)
+		require.Equal(t, 1, cleared())
 	})
 	t.Run("OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
@@ -432,15 +433,8 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, attempts, next, failure, psp, now.Add(-48*time.Hour)).Scan(&id))
 			return id.String()
 		}
-		stuck := func() map[string]bool {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
-			require.NoError(t, err)
-			out := map[string]bool{}
-			for _, finding := range page.Items {
-				out[finding.SubjectKey] = true
-			}
-			return out
-		}
+		// The PSP's stuck operations are one finding; each is a record.
+		stuck := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.stuck") }
 		scheduled := seed("scheduled-a-week-ahead", "pending", 0, now.Add(7*24*time.Hour), nil)
 		recent := seed("due-an-hour-ago", "pending", 0, now.Add(-time.Hour), nil)
 		lost := seed("due-a-day-ago", "pending", 0, now.Add(-25*time.Hour), nil)
@@ -599,4 +593,24 @@ func TestDueWork(t *testing.T) {
 		require.Contains(t, closed, subject)
 		require.Equal(t, "auto_vanished", *closed[subject].Resolution)
 	})
+}
+
+// typeRecords are the records of a type's findings, open or resolved, each
+// with whether it is open: an aggregated type's finding holds a record per
+// affected subject.
+func typeRecords(t *testing.T, client *openrails.Client, findingType string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	for _, status := range []billing.FindingStatus{"fixed", ""} {
+		page, err := client.ListFindings(t.Context(), billing.FindingListParams{Type: findingType, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		for _, f := range page.Items {
+			records, err := client.ListFindingSubjects(t.Context(), f.ID, billing.FindingSubjectListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
+			require.NoError(t, err)
+			for _, r := range records.Items {
+				out[r.SubjectKey] = out[r.SubjectKey] || r.ClearedAt == nil
+			}
+		}
+	}
+	return out
 }

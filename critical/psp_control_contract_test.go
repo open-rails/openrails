@@ -797,14 +797,19 @@ func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
 
 func (m *alertMailbox) CheckHealth(context.Context) error { return nil }
 
-// count is how many messages mention text.
-func (m *alertMailbox) count(text string) int {
+// swept runs the alert sweep, when the world wired one.
+func (m *alertMailbox) swept() {
 	m.mu.Lock()
 	sweep := m.sweep
 	m.mu.Unlock()
 	if sweep != nil {
 		sweep()
 	}
+}
+
+// count is how many messages mention text.
+func (m *alertMailbox) count(text string) int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
@@ -818,6 +823,7 @@ func (m *alertMailbox) count(text string) int {
 
 // refusals is how many sends it refused.
 func (m *alertMailbox) refusals() int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.refused
