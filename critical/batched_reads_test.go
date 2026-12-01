@@ -473,7 +473,11 @@ func TestFirstRead(t *testing.T) {
 		current := started.Add(2 * cycle)
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
 			annID, started, current, next), "%+v", c.stored(t, ann))
-		for _, at := range []time.Time{current.Add(time.Hour), c.now, next.Add(-time.Hour)} {
+		// Her access is held from the period's start; the product grants its
+		// key only from when it was created, now.
+		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at = $4 AND (ends_at IS NULL OR ends_at >= $5) AND revoked_at IS NULL AND deleted_at IS NULL",
+			ann.customer.UUID(), annID.String(), current, next), "her access window is the period NMI's schedule is in")
+		for _, at := range []time.Time{c.now, next.Add(-time.Hour)} {
 			got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)

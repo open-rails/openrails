@@ -1213,11 +1213,11 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, billing.RailNMI, methods.Items[0].Rail, "the NMI vault lands as the customer's card")
 		require.NotNil(t, methods.Items[0].Card, "NMI's read states the card")
 		require.Equal(t, "4242", *methods.Items[0].Card.Last4)
-		for _, who := range members {
+		for key, who := range members {
 			payments, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: who})
 			require.NoError(t, err)
 			for _, p := range payments.Items {
-				require.Equal(t, billing.RailNMI, *p.Rail, "only NMI's read records a charge")
+				require.Equal(t, billing.Rail(key), *p.Rail, "a read records only its own provider's charges")
 			}
 		}
 
