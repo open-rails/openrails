@@ -18,46 +18,30 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
-// TrustLevel is the customer's effective trust tier in one currency: its
-// explicit level or the earned tier persisted by payment and policy updates.
+// TrustLevel reads the stored tier and its source for admission.
 func (s *MoneyService) TrustLevel(ctx context.Context, customer identity.CustomerID, currency string) (billing.EffectiveTrustLevel, error) {
-	levels, err := s.TrustLevelsIn(ctx, []uuid.UUID{customer.UUID()}, currency)
-	return levels[customer.UUID()], err
-}
-
-// TrustLevelsIn are TrustLevel for many customers in one currency, in one
-// read; every customer named is present.
-func (s *MoneyService) TrustLevelsIn(ctx context.Context, customers []uuid.UUID, currency string) (map[uuid.UUID]billing.EffectiveTrustLevel, error) {
 	cur := normalizeCurrency(currency)
-	out := make(map[uuid.UUID]billing.EffectiveTrustLevel, len(customers))
-	for _, id := range customers {
-		out[id] = defaultTrust(cur)
-	}
 	// A merchant's own unit is never paid in nor given a level.
-	if len(customers) == 0 || IsMerchantUnit(cur) || RequireBillingCurrency(cur) != nil {
-		return out, nil
+	if IsMerchantUnit(cur) || RequireBillingCurrency(cur) != nil {
+		return defaultTrust(cur), nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, err
+		return billing.EffectiveTrustLevel{}, err
 	}
-	rows, err := s.db.Gen(ctx).ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: mid.UUID(), CustomerIds: customers, Currency: cur})
-	if err != nil {
-		return nil, err
+	rows, err := s.db.Gen(ctx).ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{
+		MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer.UUID()}, Currency: cur,
+	})
+	if err != nil || len(rows) == 0 {
+		return defaultTrust(cur), err
 	}
-	for _, r := range rows {
-		tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
-		if err != nil {
-			return nil, err
-		}
-		out[r.CustomerID] = effectiveTrust(cur, r.ExplicitTier, tier, r.NetPaidAmount, r.FirstPaidAt)
-	}
-	return out, nil
+	r := rows[0]
+	tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
+	return effectiveTrust(cur, r.ExplicitTier, tier, 0, nil), err
 }
 
 // CustomersTrustLevels are the customers' effective trust tiers in each
-// currency they hold an explicit level or paid totals in, or the merchant's
-// trust_tiers name, by currency.
+// currency, with payment history for the customer settings response.
 func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID][]billing.EffectiveTrustLevel, error) {
 	out := make(map[uuid.UUID][]billing.EffectiveTrustLevel, len(customers))
 	for _, id := range customers {
@@ -79,12 +63,21 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 	if err != nil {
 		return nil, err
 	}
+	accounts := make([]merchantconfig.TierAccount, 0, len(rows))
+	for _, row := range rows {
+		accounts = append(accounts, merchantconfig.TierAccount{CustomerID: row.CustomerID, Currency: row.Currency})
+	}
+	inputs, err := merchantconfig.PaymentTierInputs(ctx, s.db.Gen(ctx), mid.UUID(), accounts)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range rows {
 		tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
 		if err != nil {
 			return nil, err
 		}
-		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, tier, r.NetPaidAmount, r.FirstPaidAt))
+		in := inputs[merchantconfig.TierAccount{CustomerID: r.CustomerID, Currency: r.Currency}]
+		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, tier, in.NetPaidAmount, in.FirstPaidAt))
 	}
 	for id, levels := range out {
 		for cur := range settings.TrustRules {

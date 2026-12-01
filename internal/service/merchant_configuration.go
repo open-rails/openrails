@@ -141,13 +141,23 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-					accounts, err := s.rt.DB.Gen(ctx).ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: []string{string(cur.Currency)}})
+					q := s.rt.DB.Gen(ctx)
+					accounts, err := q.ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: []string{string(cur.Currency)}})
+					if err != nil {
+						return err
+					}
+					keys := make([]merchantconfig.TierAccount, 0, len(accounts))
+					for _, a := range accounts {
+						keys = append(keys, merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency})
+					}
+					payments, err := merchantconfig.PaymentTierInputs(ctx, q, mid.UUID(), keys)
 					if err != nil {
 						return err
 					}
 					now := s.now()
 					for _, a := range accounts {
-						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.Tier, a.NetPaidAmount, a.FirstPaidAt, now)
+						in := payments[merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency}]
+						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.Tier, in.NetPaidAmount, in.FirstPaidAt, now)
 						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitOverride, a.CreditLimitAmount, cur.CreditLimit)
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {

@@ -56,7 +56,7 @@ var excludedTables = map[string]string{
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
-	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
+	"customer_tiers":                "derived: evaluated from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
@@ -106,7 +106,7 @@ var excludedColumns = map[string]string{
 	"destructive_run_before_images": "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
-	"customer_paid_totals":          "merchant_id customer_id currency net_paid_amount first_paid_at earned_tier next_tier_at",
+	"customer_tiers":                "merchant_id customer_id currency earned_tier next_tier_at",
 	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
 	"ledger_type_totals":            "merchant_id book currency account_type psp_id credits_posted debits_posted",
 	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id product_id credits debits",

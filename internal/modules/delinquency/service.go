@@ -264,7 +264,13 @@ func MerchantPolicyChange(ctx context.Context, d *db.DB, previous, current merch
 		q := d.NewWithPgxTx(tx).Gen(ctx)
 		load := func(s merchantconfig.Settings) ([]*account, error) {
 			return loadAllWithTier(ctx, q, mid.UUID(), s, nil, now, func(in gen.ListCustomerPolicyInputsRow) (string, error) {
-				return s.TrustTier(in.Currency, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now), nil
+				key := merchantconfig.TierAccount{CustomerID: in.CustomerID, Currency: in.Currency}
+				inputs, err := merchantconfig.PaymentTierInputs(ctx, q, mid.UUID(), []merchantconfig.TierAccount{key})
+				if err != nil {
+					return "", err
+				}
+				payment := inputs[key]
+				return s.TrustTier(in.Currency, in.Tier, payment.NetPaidAmount, payment.FirstPaidAt, now), nil
 			})
 		}
 		before, err := load(previous)

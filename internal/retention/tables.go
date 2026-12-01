@@ -80,7 +80,7 @@ var Tables = map[string]Table{
 	"rebill_cycles":                 {Rows, "rows are deleted 25 months (761 days) after due_at, once their attempts are gone."},
 	"idempotency_keys":              {Rows, "rows are deleted at expires_at."},
 	"network_activity_daily":        {Class: State},
-	"customer_paid_totals":          {Class: State},
+	"customer_tiers":                {Class: State},
 	"limit_windows":                 {Rows, "rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does."},
 	"leases":                        {Rows, "rows are deleted 61 days after last_sync_at."},
 	"lease_in_flight":               {Rows, "rows; each sync replaces its lease's rows, close clears them, and they go with the lease."},
