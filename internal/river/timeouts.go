@@ -46,7 +46,6 @@ var kinds = map[string]time.Duration{
 	KindProviderObjectObserve:            DefaultTimeout,
 	convergejob.Kind:                     DefaultTimeout,
 	disputejob.MonitorKind:               DefaultTimeout,
-	disputejob.ResponseKind:              DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,

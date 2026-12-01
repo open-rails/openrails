@@ -23368,13 +23368,6 @@
               "revoke_on_full"
             ]
           },
-          "fraud_warning_refund": {
-            "type": "string",
-            "enum": [
-              "record",
-              "refund"
-            ]
-          },
           "arrears_grace_days": {
             "type": "integer"
           },
@@ -31054,13 +31047,6 @@
               "keep",
               "revoke_on_any",
               "revoke_on_full"
-            ]
-          },
-          "fraud_warning_refund": {
-            "type": "string",
-            "enum": [
-              "record",
-              "refund"
             ]
           },
           "arrears_grace_days": {
