@@ -1944,7 +1944,7 @@
       "TestOverviewRange/OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day"
     ],
     "OR-J53-S28": [
-      "TestOverviewRange/OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none"
+      "TestOverviewRange/OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-one-on-none"
     ],
     "OR-J53-S29": [
       "TestOverviewRange/OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day"
