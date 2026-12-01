@@ -1,6 +1,8 @@
 package eventstore
 
 import (
+	"math"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -59,5 +61,31 @@ func TestLiteralsAreFormattedValues(t *testing.T) {
 	at := time.Date(2026, 11, 24, 1, 2, 3, 123456789, time.FixedZone("x", 3600))
 	if got := timeLiteral(at); got != "toDateTime64('2026-11-24 00:02:03.123456', 6, 'UTC')" {
 		t.Fatal(got)
+	}
+}
+
+func TestUnitSumsSaturateToInt64(t *testing.T) {
+	sum := func(xs ...int64) *big.Int {
+		n := new(big.Int)
+		for _, x := range xs {
+			n.Add(n, big.NewInt(x))
+		}
+		return n
+	}
+	for _, c := range []struct {
+		sum  *big.Int
+		want int64
+	}{
+		{sum(200, 300), 500},
+		{sum(-200, 3), -197},
+		{sum(math.MaxInt64), math.MaxInt64},
+		{sum(math.MaxInt64, 1), math.MaxInt64},
+		{sum(math.MaxInt64, math.MaxInt64), math.MaxInt64},
+		{sum(math.MinInt64), math.MinInt64},
+		{sum(math.MinInt64, -1), math.MinInt64},
+	} {
+		if got := saturate(c.sum); got != c.want {
+			t.Errorf("saturate(%s) = %d, want %d", c.sum, got, c.want)
+		}
 	}
 }
