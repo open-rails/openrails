@@ -36,6 +36,22 @@ import (
 
 const receiptEvent = "one_off_purchase_completed"
 
+type receiptMailbox struct {
+	alertMailbox
+	atSend  chan struct{}
+	release <-chan struct{}
+}
+
+func (m *receiptMailbox) Send(ctx context.Context, email openrails.Email) error {
+	m.atSend <- struct{}{}
+	select {
+	case <-m.release:
+		return m.alertMailbox.Send(ctx, email)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
@@ -67,7 +83,8 @@ func TestCustomerMessages(t *testing.T) {
 		require.Nil(t, log[0].LastError)
 	})
 	t.Run("OR-J39-S31/competing-workers-that-saw-the-same-receipt-send-once", func(t *testing.T) {
-		mail := &alertMailbox{}
+		smtpAccepted := make(chan struct{})
+		mail := &receiptMailbox{atSend: make(chan struct{}, 2), release: smtpAccepted}
 		atRenderer := make(chan struct{}, 2)
 		release := make(chan struct{})
 		a, _ := newPaymentWorld(t, func(w *world) {
@@ -104,13 +121,27 @@ func TestCustomerMessages(t *testing.T) {
 			}
 		}
 		close(release)
-		for range 2 {
-			select {
-			case err := <-result:
-				require.NoError(t, err)
-			case <-ctx.Done():
-				t.Fatal("a receipt worker did not settle")
-			}
+		select {
+		case <-mail.atSend:
+		case <-ctx.Done():
+			t.Fatal("no worker reached the sender")
+		}
+		// Hold the accepted attempt in sending until its competitor returns.
+		// Otherwise the first worker could finish before the second's claim.
+		select {
+		case <-mail.atSend:
+			t.Fatal("both workers reached the sender for one receipt")
+		case err := <-result:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("the stale worker did not return")
+		}
+		close(smtpAccepted)
+		select {
+		case err := <-result:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("the accepted attempt did not settle")
 		}
 		require.Len(t, mail.to(a.alice.Email), 1)
 		log := settledMessages(t, a.world, alice, 1)
