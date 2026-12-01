@@ -131,6 +131,7 @@ type UsageIntake struct {
 	settled  *UsageSettlement
 	fx       *fx.Rates
 	quotes   map[[2]string]float64
+	tiers    map[uuid.UUID]map[string]string
 	merchant uuid.UUID
 	items    []UsageItem
 	Results  []UsageResult
@@ -258,8 +259,8 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
 	})
 	// Rows, accounts and anchors are made and read for all customers at once.
+	var customers []uuid.UUID
 	if len(accounts) > 0 {
-		var customers []uuid.UUID
 		balances := make([]ledger.CustomerCurrency, len(accounts))
 		for i, a := range accounts {
 			if i == 0 || a.customer != accounts[i-1].customer {
@@ -284,6 +285,9 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	}
 	defs, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := b.readLimitTiers(ctx, q, defs, accounts, customers); err != nil {
 		return nil, err
 	}
 	var meters map[string]limits.Meter
@@ -327,6 +331,49 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		b.events[i] = b.event(i, it, priced[i])
 	}
 	return b, nil
+}
+
+// readLimitTiers reads the persisted currency tiers once for the batch.
+// Rated-spend quotas select the tier in their own metered currency.
+func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID) error {
+	scoped := map[string][]uuid.UUID{}
+	rated := map[string]bool{}
+	named := false
+	for _, def := range defs {
+		if def.Tier == "" {
+			continue
+		}
+		if def.Meter == catalog.RatedSpendMeter {
+			scoped[def.Unit], rated[def.Unit] = customers, true
+		} else {
+			named = true
+		}
+	}
+	if named {
+		for _, a := range accounts {
+			if !rated[a.currency] && moneyutil.ValidateCurrency(a.currency) == nil {
+				scoped[a.currency] = append(scoped[a.currency], a.customer)
+			}
+		}
+	}
+	b.tiers = map[uuid.UUID]map[string]string{}
+	for _, currency := range slices.Sorted(maps.Keys(scoped)) {
+		rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: b.merchant, CustomerIds: scoped[currency], Currency: currency})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
+			if err != nil {
+				return err
+			}
+			if b.tiers[row.CustomerID] == nil {
+				b.tiers[row.CustomerID] = map[string]string{}
+			}
+			b.tiers[row.CustomerID][currency] = tier
+		}
+	}
+	return nil
 }
 
 // pricedItem is an item's pricing: its period and lapse segment, and what
@@ -393,7 +440,12 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 			}
 			units, err := limits.Units(def, meters, usage)
 			if err != nil {
-				if def.Tier == "" && !granted[it.Customer.UUID()][def.Key] {
+				customer := it.Customer.UUID()
+				hasGrant := granted[customer][def.Key]
+				if def.Tier != "" {
+					hasGrant = cmp.Or(b.tiers[customer][it.Currency], merchantconfig.DefaultTrustLevel) == def.Tier
+				}
+				if !hasGrant {
 					continue
 				}
 				b.Results[i].Err = settleRefusal(err)
@@ -619,6 +671,7 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, priced []pricedItem, only map[uuid.UUID]bool) error {
 	type located struct {
 		customer uuid.UUID
+		currency string
 		at       time.Time
 	}
 	type quota struct {
@@ -692,11 +745,17 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		if b.now.Before(readAt) {
 			readAt = b.now
 		}
-		k := located{customer, readAt}
+		k := located{customer, it.Currency, readAt}
 		current, ok := windows[k]
 		if !ok {
 			var err error
+			currencyTiers := b.tiers[customer]
+			if currencyTiers == nil {
+				currencyTiers = map[string]string{}
+			}
+			eligibleTiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
 			reader := limits.Customer{Q: q, Events: b.settled.store, MerchantID: b.merchant, CustomerID: customer, Now: readAt,
+				Tiers: eligibleTiers, CurrencyTiers: currencyTiers, RequestCurrency: it.Currency,
 				Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
 				}}

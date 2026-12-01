@@ -394,6 +394,7 @@ func TestLeaseSyncs(t *testing.T) {
 		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
 		require.Error(t, err, "the missing conversion leaves capture retryable")
 		balance(t, w.alpha, gold, 1000, 0, 1000)
+		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(plain, "plain", 1))...)
 
 		btc := computeView(plain)
 		btc.Currency = "BTC"
@@ -419,6 +420,7 @@ func TestLeaseSyncs(t *testing.T) {
 		settleUsage(t, w.alpha, lease, items...)
 		settleUsage(t, w.alpha, lease, items...)
 		balance(t, w.alpha, gold, 800, 200, 1000)
+		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one USD capture at unit rate in JPY native amounts")
 	})
 
 	t.Run("OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset", func(t *testing.T) {

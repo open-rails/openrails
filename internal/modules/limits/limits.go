@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -112,16 +113,17 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // already read), the rest from PostgreSQL. ExceptLease leaves one lease's
 // in-flight report out of what it reads as held.
 type Customer struct {
-	Q             *gen.Queries
-	Events        *eventstore.Store
-	Loaded        []eventstore.LimitRow
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	Tiers         []string
-	CurrencyTiers map[string]string
-	Period        PeriodFunc
-	Now           time.Time
-	ExceptLease   *uuid.UUID
+	Q               *gen.Queries
+	Events          *eventstore.Store
+	Loaded          []eventstore.LimitRow
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Tiers           []string
+	CurrencyTiers   map[string]string
+	RequestCurrency string
+	Period          PeriodFunc
+	Now             time.Time
+	ExceptLease     *uuid.UUID
 }
 
 // capacities are the customer's allowances from live products.
@@ -137,8 +139,24 @@ func (c Customer) capacities(ctx context.Context) (map[string]int64, error) {
 	return out, nil
 }
 
-// Granted are the limits some live product gives the customer
-// capacity in: the ones it is subject to.
+// allowance chooses the tier in the metered currency for rated spend.
+// Named-unit limits use the request's tier when a request currency is known.
+func (c Customer) allowance(def Definition, capacities map[string]int64) (int64, bool) {
+	capacity, granted := capacities[def.Key]
+	if !granted || def.Tier == "" || c.CurrencyTiers == nil {
+		return capacity, granted
+	}
+	currency := c.RequestCurrency
+	if def.Meter == catalog.RatedSpendMeter {
+		currency = def.Unit
+	}
+	if currency != "" && cmp.Or(c.CurrencyTiers[currency], merchantconfig.DefaultTrustLevel) != def.Tier {
+		return 0, false
+	}
+	return capacity, granted
+}
+
+// Granted are the limits a live product or a tier grants the customer.
 func (c Customer) Granted(ctx context.Context) (map[string]bool, error) {
 	capacities, err := c.capacities(ctx)
 	if err != nil {
@@ -198,16 +216,7 @@ func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]
 	}
 	out := make([]billing.CustomerLimit, 0, len(defs))
 	for _, def := range defs {
-		capacity, granted := capacities[def.Key]
-		if def.Tier != "" && def.Meter == catalog.RatedSpendMeter && c.CurrencyTiers != nil {
-			tier := c.CurrencyTiers[def.Unit]
-			if tier == "" {
-				tier = merchantconfig.DefaultTrustLevel
-			}
-			if tier != def.Tier {
-				capacity, granted = 0, false
-			}
-		}
+		capacity, granted := c.allowance(def, capacities)
 		if subject && !granted {
 			continue
 		}
@@ -362,7 +371,7 @@ func (c Customer) windows(ctx context.Context, defs []Definition, applyCalendarR
 	}
 	out := make(map[string]Claim, len(defs))
 	for _, def := range defs {
-		capacity, granted := capacities[def.Key]
+		capacity, granted := c.allowance(def, capacities)
 		var newest *Stored
 		if s, ok := latest[def.Key]; ok {
 			newest = &s
