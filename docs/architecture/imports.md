@@ -17,9 +17,9 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 `internal/billingimport`, through `Client.ImportBilling` or `POST /v1/merchant/billing-import`. Card numbers in any reference refuse the book (`rejectDeclaredPANs`). Each post runs in one merchant transaction, holding the merchant's import lock, with its rows locked as they are decided.
 
 - **Customers, cards, PSP customers**: created when absent. A customer the book dates (`created_at`, its signup in the source) is created then: a later book only moves the date earlier, and no customer is created after its first record here (a subscription's start, a payment, a grant or access), which a provider read also enforces. A customer's `contact` (email, username, name) is kept in `customer_contacts` dated by the book's `as_of`, as the directory's own reports are: a newer report wins, an erased contact stays erased, and a username another customer holds is left out (`username_taken`). A card or PSP customer another customer holds is refused alone (`foreign_customer`), never reassigned.
-- **Subscriptions** (NMI, Stripe, CCBill): a new one lands `unverified` (`awaiting_provider`) with no start or period, or `canceled` when the book ends it, its `cancel_type` and `cancel_feedback` as the book states them (`unknown` and none when it does not). The book's transaction queues a read of each NMI subscription it created or ended (`psp_reads`, [provider reads](payment-providers.md#batched-reads)) and, for CCBill, its DataLink history (`openrails.ccbill_history`). The read states the start, period, terms, payments and card; Stripe's are read when it converges.
+- **Subscriptions** (NMI, Stripe, CCBill): a new one lands `unverified` (`awaiting_provider`) with no start or period, or `canceled` when the book ends it, its `cancel_type` and `cancel_feedback` as the book states them (`unknown` and none when it does not). A live one keeps its member's access until a read of its provider decides it: the landing opens an open-ended renewal-grace window of its product (`product_access`, source `grace`), which the read's paid period supersedes from its start and the read's end revokes; a read that cannot tell leaves it open. An ended one opens none. The book's transaction queues a read of each NMI subscription it created or ended (`psp_reads`, [provider reads](payment-providers.md#batched-reads)) and, for CCBill, its DataLink history (`openrails.ccbill_history`). The read states the start, period, terms, payments and card; Stripe's are read when it converges.
 - **A subscription named by a charge**: a source that lost an NMI schedule's id names one of its charges (`rail_transaction_id`). It lands as any other, with no provider id and its access held, its record `awaiting_schedule`, and a `resolve_schedule` read finds the schedule that charge billed (`reconcile.ResolveImportedSchedule`), or refuses it (`import.subscription.unreadable`, reported to the next book as `unresolved`).
-- **Later books**: a re-sent row updates what the book owns: why it ended, the feedback and when the cancel was decided; when it ended only while no read has settled it (`provider_read` otherwise). An end of a subscription a read holds live ends nothing: it is kept for when a read ends it, the subscription is read again and `import.subscription.conflict` is raised (`live_at_provider`).
+- **Later books**: a re-sent row updates what the book owns: why it ended, the feedback and when the cancel was decided; when it ended only while no read has settled it (`provider_read` otherwise). A live row no read has settled keeps one window however often it is posted, and a book that ends it ends its access then. An end of a subscription a read holds live ends nothing: it is kept for when a read ends it, the subscription is read again and `import.subscription.conflict` is raised (`live_at_provider`).
 - **Comps** (`AdminGrants`): a product window with no payment behind it. A later book may move or end it; a row naming only its source id and `ends_at` ends it.
 - **Purchases**: the access each line of a one-off sale grants from `paid_at`. Its money is the provider's.
 
@@ -61,9 +61,12 @@ Checks:
 
 A book states only what a provider cannot. Once a read of its provider settles a subscription, no book moves its end; a book's end of a live one is a finding, not a cancel.
 
+Until a read decides a live subscription, `unverified` keeps its member's access.
+
 Checks:
 - OR-J61-S02: a later book brings its new rows and reasons and keeps the end a read established.
 - OR-J61-S03: an end keeps why the member left and their words.
+- OR-J61-S11: an imported member keeps access from landing until a read decides it; the read's paid period or end replaces the window.
 
 ### 3. Re-runnable
 

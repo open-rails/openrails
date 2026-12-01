@@ -6,9 +6,10 @@
 //
 // A book writes local state only, in one merchant-scoped transaction, and
 // never money, a provider intent or a cancel. A new subscription lands
-// unverified (awaiting_provider) with no start or period, or canceled as its
-// source ended it; the verifier's read of its provider settles it and stamps
-// subscriptions.provider_read_at. A later book creates what is new and
+// unverified (awaiting_provider) with no start or period, its member keeping
+// its product from landing (an open-ended renewal-grace window), or canceled
+// as its source ended it; the verifier's read of its provider settles it and
+// stamps subscriptions.provider_read_at. A later book creates what is new and
 // updates what it owns: why a subscription ended, the customer's feedback
 // and the cancel's date, and when it ended while no read has settled it;
 // comps and card and customer links. It never changes a fact a read

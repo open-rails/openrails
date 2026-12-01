@@ -562,6 +562,110 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, billing.ImportReasonUsernameTaken, billing.ImportReasonOf(res.Reasons[bob.String()]), "%v", res.Reasons)
 		require.Equal(t, contact{Email: ptr("bob@example.com")}, kept(bob), "the rest of the contact lands without the username")
 	})
+
+	t.Run("OR-J61-S11/an-imported-member-keeps-access-until-a-read-decides", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Ann's and Bea's schedules are live at NMI, Cal's until his book ends
+		// it, Eve's known only by a charge; Dee left before the import.
+		ann := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		bea := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		cal := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		dee := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(-5*claimDay))
+		c.p.core.DeleteSchedule(dee.schedule)
+		eve := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		charge := c.p.core.AddScheduleSale(eve.schedule, eve.start)
+		book := billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", nil), c.subscription(bea, "sub-bea", nil),
+			c.subscription(cal, "sub-cal", nil), c.subscription(dee, "sub-dee", &billing.DeclaredEnd{At: c.now.Add(-5 * claimDay)}),
+			{SourceID: "sub-eve", Customer: eve.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID}}}
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Len(t, res.Imported, 5)
+		subOf := func(m claimed) uuid.UUID { return onlySubscription(t, c.a.alpha, m.customer).ID.UUID() }
+
+		// Before any read, each live member holds the product from the import,
+		// one open window each; the member who left holds nothing.
+		live := []claimed{ann, bea, cal, eve}
+		for _, m := range live {
+			require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a live import keeps access before its read")
+			n, open := graceWindows(t, c.a, subOf(m))
+			require.Equal(t, 1, n)
+			require.Len(t, open, 1)
+			require.WithinDuration(t, c.now, open[0], time.Millisecond, "from the import")
+		}
+		require.Nil(t, c.stored(t, ann).Read)
+		require.False(t, entitled(t, c.a.alpha, dee.customer, "nmi:member"), "an ended import grants nothing")
+		n, _ := graceWindows(t, c.a, subOf(dee))
+		require.Zero(t, n)
+
+		// The same book an hour later opens no second window.
+		c.a.clock.Advance(time.Hour)
+		res = c.post(t, book)
+		require.Empty(t, res.Imported)
+		for _, m := range live {
+			n, open := graceWindows(t, c.a, subOf(m))
+			require.Equal(t, 1, n, "a book posted again keeps the one window")
+			require.Len(t, open, 1)
+		}
+
+		// A book that ends an unread member ends the access it kept.
+		c.p.core.DeleteSchedule(cal.schedule)
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(cal, "sub-cal", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser})}})
+		require.Equal(t, []string{"sub-cal"}, res.Updated, "%v", res.Reasons)
+		require.Equal(t, "canceled", c.stored(t, cal).Status)
+		require.False(t, entitled(t, c.a.alpha, cal.customer, "nmi:member"), "the book's end ends it")
+		n, open := graceWindows(t, c.a, subOf(cal))
+		require.Equal(t, 1, n)
+		require.Empty(t, open)
+
+		// A read that ends a member ends its access; one that cannot tell
+		// leaves the member unverified, the window kept. Eve's schedule is
+		// found first, as a read finds it.
+		database := embedded.Graph(c.a.engine).Runtime.DB
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			return reconcile.ResolveImportedSchedule(ctx, database.NewWithPgxTx(tx), c.a.alpha.MerchantID().UUID(), subOf(eve), eve.schedule, c.a.clock.Now())
+		}))
+		c.p.core.DeleteSchedule(bea.schedule)
+		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
+		armDestructive(t, c.a, true)
+		c.readAll(t, ann, bea, eve)
+		require.Eventually(t, func() bool { return c.stored(t, bea).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted Bea's schedule")
+		require.False(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "the read's end ends the access")
+		_, open = graceWindows(t, c.a, subOf(bea))
+		require.Empty(t, open)
+		kept := c.stored(t, ann)
+		require.Equal(t, "unverified", kept.Status, "NMI states no paid period of Ann's")
+		require.NotNil(t, kept.Read)
+		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "unverified keeps access")
+		_, open = graceWindows(t, c.a, subOf(ann))
+		require.Len(t, open, 1)
+		require.True(t, entitled(t, c.a.alpha, eve.customer, "nmi:member"))
+
+		// A read that finds a member live with a paid period supersedes the
+		// window from that period: paid access, then renewal grace from its
+		// end, with no gap.
+		a, _, paid := nmiMembership(t)
+		n, open = graceWindows(t, a, paid.ID.UUID())
+		require.GreaterOrEqual(t, n, 2, "the import's window and the renewal grace")
+		require.Len(t, open, 1, "the import's window is superseded")
+		require.WithinDuration(t, *paid.CurrentPeriodEndsAt, open[0], time.Millisecond, "grace runs from the paid period's end")
+		for _, at := range []time.Time{*paid.CurrentPeriodStartsAt, paid.CurrentPeriodEndsAt.Add(-time.Minute), paid.CurrentPeriodEndsAt.Add(time.Hour)} {
+			got, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
+			require.NoError(t, err)
+			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
+		}
+	})
+}
+
+// graceWindows is a subscription's renewal-grace windows: how many it has
+// had, and when each one still open starts.
+func graceWindows(t *testing.T, a *authorityWorld, subscription uuid.UUID) (int, []time.Time) {
+	t.Helper()
+	var n int
+	var open []time.Time
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(array_agg(starts_at ORDER BY starts_at) FILTER (WHERE revoked_at IS NULL AND deleted_at IS NULL AND ends_at IS NULL), '{}') FROM "+
+		pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND source_type = 'grace' AND source_id = $2",
+		a.alpha.MerchantID().UUID(), subscription.String()).Scan(&n, &open))
+	return n, open
 }
 
 // movementKinds is the customer's MRR movements as kind@instant.
