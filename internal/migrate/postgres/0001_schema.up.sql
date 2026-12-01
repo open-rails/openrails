@@ -228,10 +228,10 @@ CREATE TABLE billing.merchants (
     CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text))
 );
 COMMENT ON TABLE billing.merchants IS 'Merchant directory: whose books a row goes on; global, every other table is scoped by merchant_id.';
-COMMENT ON COLUMN billing.merchants.slug IS 'The merchant''s public name: unique among live rows and never equal to another merchant''s unexpired former name (merchant_slug_aliases). OpenRails owns it; AuthKit groups carry no name.';
-COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s own AuthKit permission-group id: a merchant IS a top-level `merchant` group, child of `root`. Bare `text`, NO FK into the auth schema. NULL for a host-owned merchant without a control plane.';
-COMMENT ON COLUMN billing.merchants.slug_changed_at IS 'When the merchant was last renamed; NULL if never. The rename interval counts from here.';
-COMMENT ON COLUMN billing.merchants.tenant_id IS 'Explicit immutable business tenant associated one-to-one with this billing identity. NULL is the legacy unbound mode; never inferred from an issuer, name, default account tenant or request. The matching permission group has this merchant ID.';
+COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merchants and unexpired former names (merchant_slug_aliases).';
+COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
+COMMENT ON COLUMN billing.merchants.slug_changed_at IS 'Last rename; the rename interval counts from it.';
+COMMENT ON COLUMN billing.merchants.tenant_id IS 'The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)
     WHERE permission_group_id IS NOT NULL;
@@ -379,11 +379,10 @@ CREATE TABLE billing.merchant_controls (
     CONSTRAINT merchant_controls_change_check CHECK ((changed_by IS NULL) = (reason IS NULL) AND (reason IS NULL) = (changed_at IS NULL))
 );
 COMMENT ON TABLE billing.merchant_controls IS 'A merchant''s operator controls (writes, rebills held, destructive armed); no row is all off.';
-COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: full, limited (what the system initiates waits) or readonly (nothing reaches a provider).';
-COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'The rebill brake: merchant-initiated charges (renewals and rebills OpenRails charges, dunning retries, scheduled usage collection) wait until it is released; customer-initiated charges never wait.';
-COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only when armed; arm once the merchant''s first pull has been reviewed.';
-COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant, so its findings are ready to review; a destructive decision rests on no older evidence. Stamped once, never a control.';
-COMMENT ON COLUMN billing.merchant_controls.changed_by IS 'Who made the last change, with its reason and instant; NULL until a control changes.';
+COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: limited holds what the system initiates; readonly sends nothing.';
+COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
+COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
+COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
 
 -- Exclusive work holds a lease row its holder renews while it runs, not a
 -- session's advisory lock: no connection is held for it, and a holder that
@@ -397,9 +396,6 @@ CREATE TABLE billing.merchant_leases (
     PRIMARY KEY (merchant_id, kind)
 );
 COMMENT ON TABLE billing.merchant_leases IS 'A merchant''s exclusive running work, one row per kind, renewed by its holder until expires_at.';
-COMMENT ON COLUMN billing.merchant_leases.holder IS 'The run holding it: a token each claim draws.';
-COMMENT ON COLUMN billing.merchant_leases.expires_at IS 'When another run may take it over unless its holder renews it first.';
-COMMENT ON COLUMN billing.merchant_leases.claimed_at IS 'When its holder took it.';
 
 CREATE TABLE billing.change_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -417,10 +413,9 @@ CREATE TABLE billing.change_log (
     PRIMARY KEY (merchant_id, id)
 );
 COMMENT ON TABLE billing.change_log IS 'Configuration history: each change to a catalog object or configuration document, by whom and how. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.change_log.actor IS 'staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault where no person acted.';
-COMMENT ON COLUMN billing.change_log.object_id IS 'The object''s key: product:price for a price, the merchant id for the merchant and messages documents.';
-COMMENT ON COLUMN billing.change_log.changes IS 'The changed fields'' values before and after, versioned per action; a credential reads "changed".';
-COMMENT ON COLUMN billing.change_log.operation_id IS 'The operation the change belongs to, when one names it.';
+COMMENT ON COLUMN billing.change_log.actor IS 'staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.';
+COMMENT ON COLUMN billing.change_log.object_id IS 'The object''s key: product:price for a price, the merchant id for the merchant and messages.';
+COMMENT ON COLUMN billing.change_log.changes IS 'The changed fields before and after, versioned; a credential reads "changed".';
 
 CREATE INDEX change_log_object_idx ON billing.change_log (merchant_id, object_type, object_id, occurred_at);
 CREATE INDEX change_log_occurred_at_idx ON billing.change_log (merchant_id, occurred_at);
@@ -437,16 +432,15 @@ CREATE TRIGGER immutable_change_log_truncate BEFORE TRUNCATE ON billing.change_l
 CREATE TABLE billing.provisioning_tokens (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
-    name text NOT NULL,
+    name text NOT NULL CHECK (name = btrim(name) AND name <> '' AND octet_length(name) <= 128),
     declared boolean NOT NULL,
     token_sha256 bytea NOT NULL CHECK (octet_length(token_sha256) = 32),
     last_used_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CHECK (name = btrim(name) AND name <> '' AND octet_length(name) <= 128)
+    PRIMARY KEY (merchant_id, id)
 );
 COMMENT ON TABLE billing.provisioning_tokens IS 'Bearer tokens a merchant''s directory presents at /scim/v2, stored as their SHA-256. Revoking deletes the row.';
-COMMENT ON COLUMN billing.provisioning_tokens.declared IS 'The merchant declaration''s secrets.scim_token: at most one per merchant, replaced when the declaration changes it.';
+COMMENT ON COLUMN billing.provisioning_tokens.declared IS 'Declared as the merchant''s secrets.scim_token; at most one per merchant.';
 
 CREATE UNIQUE INDEX provisioning_tokens_declared_key ON billing.provisioning_tokens (merchant_id)
     WHERE declared;
@@ -460,7 +454,6 @@ CREATE TABLE billing.dashboard_configs (
     PRIMARY KEY (merchant_id)
 );
 COMMENT ON TABLE billing.dashboard_configs IS 'A merchant''s dashboard widget layout; no row is the built-in overview.';
-COMMENT ON COLUMN billing.dashboard_configs.updated_by IS 'Acting principal (user id) of the last PUT; informational.';
 
 CREATE TABLE billing.idempotency_keys (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -500,8 +493,8 @@ CREATE TABLE billing.book_identity (
     PRIMARY KEY (singleton)
 );
 COMMENT ON TABLE billing.book_identity IS 'The one cluster, database and schema this billing book was armed in; anywhere else the book is a readonly copy.';
-COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s logical identity, written into every provider object OpenRails creates; kept by arm_book and by a dump and restore of the database.';
-COMMENT ON COLUMN billing.book_identity.tagging_started_at IS 'When the book began tagging provider objects with book_id; an untagged object created before it predates the tag.';
+COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s identity, tagged on every provider object OpenRails creates; survives a dump and restore.';
+COMMENT ON COLUMN billing.book_identity.tagging_started_at IS 'When tagging began; an untagged object created earlier predates it.';
 
 CREATE FUNCTION billing.arm_book(p_armed_by text, p_armed_at timestamptz) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -539,9 +532,8 @@ CREATE TABLE billing.periodic_leases (
     PRIMARY KEY (kind)
 );
 COMMENT ON TABLE billing.periodic_leases IS 'Which fleet runs each periodic kind, and which run of it is running.';
-COMMENT ON COLUMN billing.periodic_leases.kind IS 'The periodic job''s id: its job kind, or the name its schedule gave; a running pass''s is its kind with .run.';
-COMMENT ON COLUMN billing.periodic_leases.holder IS 'The holding fleet''s River schema, which renews its own lease; or a running pass''s token.';
-COMMENT ON COLUMN billing.periodic_leases.expires_at IS 'When another fleet may take the kind over: a fraction of the period after the claim.';
+COMMENT ON COLUMN billing.periodic_leases.kind IS 'The job kind or schedule name; a running pass''s adds .run.';
+COMMENT ON COLUMN billing.periodic_leases.holder IS 'The holding fleet''s River schema, or a running pass''s token.';
 
 CREATE TABLE billing.solana_crankers (
     name text NOT NULL CHECK (btrim(name) <> ''),
@@ -550,8 +542,8 @@ CREATE TABLE billing.solana_crankers (
     PRIMARY KEY (name)
 );
 COMMENT ON TABLE billing.solana_crankers IS 'The deployment''s Solana crankers, each pinned to the public key it first had.';
-COMMENT ON COLUMN billing.solana_crankers.name IS 'The listed cranker without its secret: vault_transit:<key> or local_keypair:<public key>.';
-COMMENT ON COLUMN billing.solana_crankers.public_key IS 'The public key the cranker had on its first use.';
+COMMENT ON COLUMN billing.solana_crankers.name IS 'vault_transit:<key> or local_keypair:<public key>.';
+COMMENT ON COLUMN billing.solana_crankers.public_key IS 'The cranker''s public key at its first use.';
 
 -- The event store attached to this database (Deps.ClickHouse): its identity,
 -- recorded when one first attaches, so New refuses an empty or different
@@ -582,9 +574,9 @@ CREATE TABLE billing.custodians (
     CONSTRAINT custodians_nonempty_check CHECK (btrim(key) <> '' AND btrim(account_id) <> '')
 );
 COMMENT ON TABLE billing.custodians IS 'A merchant''s account with a card custodian (or its partition of the platform vault): who holds a card.';
-COMMENT ON COLUMN billing.custodians.key IS 'The custodian''s manifest key (merchants.<slug>.custodians.<key>) — the name a PSP entry references.';
-COMMENT ON COLUMN billing.custodians.kind IS 'The custodian: basis_theory or hyperswitch (a merchant''s vendor account), or platform (the deployment''s platform vault). Same vocabulary as payment_methods.custodian, minus ''psp'' (which is the absence of a third-party custodian, not an account).';
-COMMENT ON COLUMN billing.custodians.account_id IS 'The custodian-native identity: the vendor''s tenant id, operator-declared (there is no runtime whoami); for platform, <tenant id>/<merchant id>.';
+COMMENT ON COLUMN billing.custodians.key IS 'Manifest key (merchants.<slug>.custodians.<key>) that PSP entries reference.';
+COMMENT ON COLUMN billing.custodians.kind IS 'platform is the deployment''s own vault; the others are the merchant''s vendor accounts.';
+COMMENT ON COLUMN billing.custodians.account_id IS 'The vendor''s declared tenant id; <tenant id>/<merchant id> for platform.';
 
 CREATE UNIQUE INDEX custodians_key_key ON billing.custodians (merchant_id, lower(key));
 CREATE UNIQUE INDEX custodians_kind_environment_account_id_key ON billing.custodians (kind, environment, account_id);
@@ -608,19 +600,16 @@ CREATE TABLE billing.psps (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT psps_id_rail_key UNIQUE (merchant_id, id, rail),
     CONSTRAINT psps_nonempty_check CHECK (btrim(key) <> '' AND btrim(account_id) <> ''),
-    CONSTRAINT psps_environment_check CHECK (CASE WHEN (rail = 'solana') THEN (environment IN ('mainnet', 'devnet', 'testnet')) ELSE (environment IN ('live', 'test', 'sandbox')) END)
+    CONSTRAINT psps_environment_check CHECK (CASE WHEN rail = 'solana' THEN environment IN ('mainnet', 'devnet', 'testnet') ELSE environment IN ('live', 'test', 'sandbox') END)
 );
 COMMENT ON TABLE billing.psps IS 'A merchant''s account on one rail: who charges a payment, subscription or card; configured in its PSP document.';
-COMMENT ON COLUMN billing.psps.key IS 'The merchant''s name for the PSP (e.g. mobius): the key of its document. One current PSP holds a key.';
-COMMENT ON COLUMN billing.psps.environment IS 'The PSP''s declared environment, its rail''s own: nmi live, test or sandbox; stripe live or test; ccbill live or sandbox; solana mainnet, devnet or testnet.';
-COMMENT ON COLUMN billing.psps.account_id IS 'Operator-declared account identity on the rail (Stripe acct_, NMI gateway id, CCBill account-subaccount, Solana signer address).';
-COMMENT ON COLUMN billing.psps.credentials_validated_at IS 'When the provider last accepted the stored credentials; NULL when never checked.';
-COMMENT ON COLUMN billing.psps.webhook_endpoint_id IS 'The provider webhook endpoint OpenRails manages for this PSP.';
-COMMENT ON COLUMN billing.psps.credential_fingerprint IS 'HMAC-SHA256, under a key held in Vault, of the credential naming the gateway account (NMI security_key, Stripe secret_key). Cleared when the PSP archives.';
-COMMENT ON COLUMN billing.psps.credential_duplicate_at IS 'When this PSP was found to declare a gateway account another live PSP on its rail already declares. Its credentials are not read, so it stays disarmed, until it is archived or given its own.';
-COMMENT ON COLUMN billing.psps.superseded_at IS 'When OpenRails found the PSP''s key naming another account. A superseded PSP takes no new work and drains, as an archived one does.';
-COMMENT ON COLUMN billing.psps.live IS 'The PSP''s money class: whether its environment moves real money (live, mainnet). A PSP''s identity is (rail, live, account_id); a sandbox merchant''s PSPs are non-live, a live merchant''s live.';
-COMMENT ON COLUMN billing.psps.webhook_digest IS 'SHA-256 of the pinned Stripe API version, the handled event types and the webhook URL the PSP''s managed endpoint was last settled at; NULL until one is.';
+COMMENT ON COLUMN billing.psps.key IS 'The merchant''s name for the PSP, its document key; one current PSP holds a key.';
+COMMENT ON COLUMN billing.psps.account_id IS 'Declared account on the rail (Stripe acct_, NMI gateway id, CCBill account-subaccount, Solana signer address).';
+COMMENT ON COLUMN billing.psps.credential_fingerprint IS 'HMAC-SHA256, under a Vault-held key, of the credential naming the account; cleared on archive.';
+COMMENT ON COLUMN billing.psps.credential_duplicate_at IS 'When another live PSP on the rail was found declaring the same account; the PSP stays disarmed until archived or given its own.';
+COMMENT ON COLUMN billing.psps.superseded_at IS 'When the key was found naming another account; the PSP then drains like an archived one.';
+COMMENT ON COLUMN billing.psps.live IS 'Moves real money; a PSP''s identity is (rail, live, account_id).';
+COMMENT ON COLUMN billing.psps.webhook_digest IS 'SHA-256 of the Stripe API version, event types and URL the managed endpoint was last settled at.';
 
 CREATE INDEX psps_environment_rail_created_at_id_idx ON billing.psps (merchant_id, environment, rail, created_at DESC, id DESC);
 CREATE UNIQUE INDEX psps_key_key ON billing.psps (merchant_id, lower(key)) WHERE superseded_at IS NULL;
@@ -631,20 +620,19 @@ CREATE UNIQUE INDEX psps_rail_live_account_id_key ON billing.psps (rail, live, a
 CREATE TABLE billing.psp_refresh_watermarks (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     psp_id uuid NOT NULL,
-    event_domain text NOT NULL,
+    event_domain text NOT NULL CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions', 'bulk_verify')),
     watermark_at timestamptz NOT NULL,
-    rows_read integer CHECK (rows_read IS NULL OR rows_read >= 0),
+    rows_read integer CHECK (rows_read >= 0),
     page integer CHECK (page >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, psp_id, event_domain),
     CONSTRAINT psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions', 'bulk_verify')),
     CONSTRAINT psp_refresh_watermarks_cursor_check CHECK ((page IS NOT NULL) = (event_domain = 'bulk_verify'))
 );
 COMMENT ON TABLE billing.psp_refresh_watermarks IS 'Per-PSP read cursors, one per domain; a failed or partial read never moves one.';
-COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider''s history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider''s new transactions; bulk_verify is an interrupted bulk verification read: its window start and the next page.';
-COMMENT ON COLUMN billing.psp_refresh_watermarks.rows_read IS 'transactions: how many transactions the latest daily read answered; null for every other domain and before a daily read has read any window.';
+COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or an interrupted bulk verification.';
+COMMENT ON COLUMN billing.psp_refresh_watermarks.rows_read IS 'Transactions the latest daily read answered (transactions only).';
 
 CREATE TABLE billing.psp_sync_state (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -674,9 +662,9 @@ CREATE TABLE billing.psp_sync_state (
     CONSTRAINT psp_sync_state_caught_up_check CHECK ((caught_up_at IS NULL) = (catch_up IS NULL))
 );
 COMMENT ON TABLE billing.psp_sync_state IS 'What OpenRails has heard from each event source (a PSP or a custodian): its last read and the failures since, the stale episode during which nothing infers from its silence, and its last webhook and pull.';
-COMMENT ON COLUMN billing.psp_sync_state.stale_since IS 'When the PSP''s record stopped being complete through now; NULL while current.';
+COMMENT ON COLUMN billing.psp_sync_state.stale_since IS 'When the PSP''s record stopped being complete through now.';
 COMMENT ON COLUMN billing.psp_sync_state.last_webhook_at IS 'The last verified webhook; silence is measured from it, else from created_at.';
-COMMENT ON COLUMN billing.psp_sync_state.last_pull_at IS 'The last completed refresh pass: the drift gate''s previous pull.';
+COMMENT ON COLUMN billing.psp_sync_state.last_pull_at IS 'The last completed refresh pass, the drift gate''s previous pull.';
 
 CREATE INDEX psp_sync_state_stale_idx ON billing.psp_sync_state (merchant_id, psp_id)
     WHERE stale_since IS NOT NULL;
@@ -690,8 +678,8 @@ CREATE TABLE billing.provider_catalog_objects (
     name text,
     active boolean NOT NULL,
     deleted_at timestamptz,
-    amount text CHECK (amount IS NULL OR amount ~ '^[0-9]+(\.[0-9]+)?$'),
-    currency text CHECK (currency IS NULL OR currency ~ '^[A-Z][A-Z0-9]{2,9}$'),
+    amount text CHECK (amount ~ '^[0-9]+(\.[0-9]+)?$'),
+    currency text CHECK (currency ~ '^[A-Z][A-Z0-9]{2,9}$'),
     billing_interval_hours integer,
     billing_interval_months integer,
     observed_at timestamptz NOT NULL,
@@ -704,7 +692,7 @@ CREATE TABLE billing.provider_catalog_objects (
         kind = 'price'
         OR (product_ref IS NULL AND amount IS NULL AND currency IS NULL AND billing_interval_hours IS NULL AND billing_interval_months IS NULL)
     ),
-    CONSTRAINT provider_catalog_objects_text_check CHECK ((product_ref IS NULL OR product_ref <> '') AND (name IS NULL OR name <> '')),
+    CONSTRAINT provider_catalog_objects_text_check CHECK (product_ref <> '' AND name <> ''),
     CONSTRAINT provider_catalog_objects_interval_check CHECK (billing_interval_hours IS NULL OR billing_interval_months IS NULL),
     CONSTRAINT provider_catalog_objects_interval_positive_check CHECK (
         (billing_interval_hours IS NULL OR billing_interval_hours > 0)
@@ -736,13 +724,10 @@ CREATE TABLE billing.operation_log (
     CONSTRAINT operation_log_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL)
 );
 COMMENT ON TABLE billing.operation_log IS 'Append-only record of each provider operation''s phases, written ahead of the call. Retention: rows are deleted 25 months (761 days) after occurred_at.';
-COMMENT ON COLUMN billing.operation_log.actor IS 'Who wanted the operation: staff:<invoker>, customer:<invoker>, provider:<rail>, or system.';
+COMMENT ON COLUMN billing.operation_log.actor IS 'Who wanted the operation: staff:<invoker>, customer:<invoker>, provider:<rail> or system.';
 COMMENT ON COLUMN billing.operation_log.object_id IS 'The provider intent''s id; an entry whose intent was never recorded names itself.';
-COMMENT ON COLUMN billing.operation_log.changes IS 'Version 1: the intent type (kind), attempt, origin, executor, idempotency key, the outcome''s scrubbed reason, a hold''s reason_code and scrubbed evidence. Never credentials, card data or provider bodies.';
+COMMENT ON COLUMN billing.operation_log.changes IS 'The intent''s kind, attempt, origin, executor, idempotency key and scrubbed outcome; never credentials, card data or provider bodies.';
 COMMENT ON COLUMN billing.operation_log.operation_id IS 'The provider intent the entry belongs to; kept after retention deletes the intent.';
-COMMENT ON COLUMN billing.operation_log.psp_id IS 'The PSP the operation was sent to. Required unless it was sent to a custodian (operation_log_addressed_check).';
-COMMENT ON COLUMN billing.operation_log.custodian_id IS 'The custodian the operation was sent to, for custodian-addressed intents.';
-COMMENT ON COLUMN billing.operation_log.subscription_id IS 'The subscription the operation acted on, for a subscription''s history.';
 
 CREATE INDEX operation_log_occurred_at_idx ON billing.operation_log (merchant_id, occurred_at);
 CREATE INDEX operation_log_operation_id_idx ON billing.operation_log (merchant_id, operation_id, occurred_at DESC, id DESC);
@@ -796,7 +781,7 @@ CREATE TABLE billing.maintenance_runs (
     finished_at timestamptz,
     status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'completed', 'failed', 'reversed')),
     coverage jsonb,
-    expected_rows bigint CHECK (expected_rows IS NULL OR expected_rows >= 0),
+    expected_rows bigint CHECK (expected_rows >= 0),
     affected jsonb,
     reversed_at timestamptz,
     reversed_by text,
@@ -829,10 +814,9 @@ CREATE TABLE billing.maintenance_runs (
     ) IS TRUE)
 );
 COMMENT ON TABLE billing.maintenance_runs IS 'Headers of destructive runs, billing restores and purge inventories. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.maintenance_runs.coverage IS 'The coverage proof authorizing a destructive run, retained unchanged for audit and undo.';
-COMMENT ON COLUMN billing.maintenance_runs.expected_rows IS 'The operator-confirmed or planned affected row count.';
-COMMENT ON COLUMN billing.maintenance_runs.inventory_manifest IS 'Purge row counts, secret names, and omitted resources. Not a backup and never an undo image.';
-COMMENT ON COLUMN billing.maintenance_runs.run_class IS 'Derived from the immutable kind. Child foreign keys include it, so stamped rows, intents and before-images reference only destructive runs.';
+COMMENT ON COLUMN billing.maintenance_runs.coverage IS 'The coverage proof that authorized a destructive run.';
+COMMENT ON COLUMN billing.maintenance_runs.inventory_manifest IS 'A purge''s row counts, secret names and omitted resources; not a backup.';
+COMMENT ON COLUMN billing.maintenance_runs.run_class IS 'Child foreign keys include it so they reference only destructive runs.';
 
 CREATE INDEX maintenance_runs_kind_started_at_idx ON billing.maintenance_runs (merchant_id, kind, started_at DESC);
 -- One receipt, on the maintenance ledger, protects the narrow
@@ -1091,12 +1075,12 @@ CREATE TABLE billing.destructive_run_before_images (
     CONSTRAINT destructive_run_before_images_table_check CHECK (table_name IN ('subscriptions', 'entitlements', 'product_access'))
 );
 COMMENT ON TABLE billing.destructive_run_before_images IS 'Each row a destructive run updated, as it stood before, so the run can be reversed. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_run_before_images.before IS 'to_jsonb(row) verbatim, captured server-side inside the run. Complete evidence; the restore reads an explicit typed column projection out of it rather than rewriting the whole row.';
-COMMENT ON COLUMN billing.destructive_run_before_images.restored_at IS 'When the reverse replayed this image. NULL after a completed reversal means the image was captured as evidence but deliberately never replayed: entitlement rows are RECOMPUTED from the append-only grant log by Converge, never restored. Restoring one directly could make it disagree with its grant, which recomputation cannot.';
-COMMENT ON COLUMN billing.destructive_run_before_images.after_lifecycle_rev IS 'The subscription''s lifecycle_rev right after the run''s write. The reverse restores the row only while lifecycle_rev still equals it; NULL (an access image, or a write the run never sealed) is never restored.';
+COMMENT ON COLUMN billing.destructive_run_before_images.before IS 'to_jsonb(row) captured inside the run; the restore reads typed columns from it.';
+COMMENT ON COLUMN billing.destructive_run_before_images.restored_at IS 'When the reverse replayed the image; entitlement and access images are evidence only and never replayed.';
+COMMENT ON COLUMN billing.destructive_run_before_images.after_lifecycle_rev IS 'The subscription''s lifecycle_rev after the run''s write; the reverse restores the row only while it still matches, never when NULL.';
 
 CREATE UNIQUE INDEX destructive_run_before_images_identity_key ON billing.destructive_run_before_images (merchant_id, destructive_run_id, table_name, row_id);
-COMMENT ON INDEX billing.destructive_run_before_images_identity_key IS 'Merchant-led. One image per (run, table, row) WITHIN a merchant — the second capture inside a run is the run''s own later write, not the state it inherited, and must never displace the first (the capture is ON CONFLICT DO NOTHING for that reason). Also serves the by-run reads of the reverse, so no separate (merchant_id, destructive_run_id) index is kept.';
+COMMENT ON INDEX billing.destructive_run_before_images_identity_key IS 'One image per run, table and row: the first capture wins.';
 
 CREATE FUNCTION billing.guard_before_image() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -1118,7 +1102,7 @@ CREATE TABLE billing.destructive_actions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     admission_sequence bigint NOT NULL GENERATED ALWAYS AS IDENTITY,
-    kind text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_credit', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
     target text NOT NULL CHECK (btrim(target) <> '' AND octet_length(target) <= 2048),
     action_key text NOT NULL CHECK (btrim(action_key) <> '' AND octet_length(action_key) <= 2048),
     request_digest text NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),
@@ -1129,24 +1113,22 @@ CREATE TABLE billing.destructive_actions (
     credential text CHECK (credential <> ''),
     units bigint NOT NULL CHECK (units > 0 AND units <= 1000000000),
     admitted_at timestamptz NOT NULL,
-    state text NOT NULL,
+    state text NOT NULL CHECK (state IN ('reserved', 'started', 'succeeded', 'no_effect', 'uncertain')),
     started_at timestamptz,
     finished_at timestamptz,
     completion_sequence bigint,
     result text CHECK (result <> '' AND octet_length(result) <= 2048),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_actions_admission_sequence_key UNIQUE (admission_sequence),
-    CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_credit', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
     CONSTRAINT destructive_actions_lifecycle_check CHECK (
         (state = 'reserved' AND started_at IS NULL AND finished_at IS NULL)
         OR (state IN ('started', 'uncertain') AND started_at IS NOT NULL AND finished_at IS NULL)
         OR (state = 'succeeded' AND started_at IS NOT NULL AND finished_at IS NOT NULL AND completion_sequence IS NOT NULL)
         OR (state = 'no_effect' AND finished_at IS NOT NULL)
-    ),
-    CHECK (state IN ('reserved', 'started', 'succeeded', 'no_effect', 'uncertain'))
+    )
 );
 COMMENT ON TABLE billing.destructive_actions IS 'Immutable admissions and outcomes of destructive commands. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_actions.origin IS 'staff: a staff or application actor, counted and held. host: the embedded host''s own in-process work, audited but never counted or held. automation: named autonomous work on its own budget.';
+COMMENT ON COLUMN billing.destructive_actions.origin IS 'staff is counted and held; host (in-process work) is audited only; automation runs on its own budget.';
 
 CREATE INDEX destructive_actions_actor_recent_idx ON billing.destructive_actions (actor_key, GREATEST(admitted_at, finished_at)) INCLUDE (units)
     WHERE state = 'succeeded' AND origin = 'staff';
@@ -1248,11 +1230,11 @@ CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_
 
 -- The NOT NULL constraints keep the names of the table's first spelling.
 CREATE TABLE billing.customer_destructive_reservations (
-    merchant_id uuid CONSTRAINT user_destructive_reservations_merchant_id_not_null NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    customer_id uuid CONSTRAINT user_destructive_reservations_customer_id_not_null NOT NULL,
-    action_key text CONSTRAINT user_destructive_reservations_action_key_not_null NOT NULL CHECK (action_key <> '' AND octet_length(action_key) <= 512),
-    kind text CONSTRAINT user_destructive_reservations_kind_not_null NOT NULL CHECK (kind IN ('delete_payment_method', 'cancel_subscription')),
-    reserved_at timestamptz CONSTRAINT user_destructive_reservations_reserved_at_not_null NOT NULL,
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
+    customer_id uuid NOT NULL,
+    action_key text NOT NULL CHECK (action_key <> '' AND octet_length(action_key) <= 512),
+    kind text NOT NULL CHECK (kind IN ('delete_payment_method', 'cancel_subscription')),
+    reserved_at timestamptz NOT NULL,
     PRIMARY KEY (merchant_id, action_key)
 );
 COMMENT ON TABLE billing.customer_destructive_reservations IS 'Rolling-window reservations that rate-limit a customer''s card deletes and cancels. Retention: rows are deleted 24 hours after reserved_at.';
@@ -1267,7 +1249,7 @@ CREATE INDEX customer_destructive_reservations_window_idx ON billing.customer_de
 CREATE TABLE billing.customers (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    issuer text CHECK (issuer IS NULL OR (issuer = btrim(issuer) AND issuer <> '')),
+    issuer text CHECK (issuer = btrim(issuer) AND issuer <> ''),
     created_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now(),
     billing_policy text CHECK (billing_policy <> ''),
@@ -1275,9 +1257,9 @@ CREATE TABLE billing.customers (
     PRIMARY KEY (merchant_id, id)
 );
 COMMENT ON TABLE billing.customers IS 'A customer: (merchant_id, issuer, id), id being the issuer''s stable subject.';
-COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer whose subject id is, fixed when the row is created; NULL is the host''s own users (its native issuer).';
-COMMENT ON COLUMN billing.customers.billing_policy IS 'The billing policy staff assigned this customer, by its name in the merchant''s settings; NULL follows the tier, then the default.';
-COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in here with a credential its issuer gave it: never a merchant''s assertion, a pay URL or a host''s mapping. NULL until then. A standalone server names a customer from its own accounts only once it is set. An archive never carries it.';
+COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
+COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
+COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 
 CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
     WHERE billing_policy IS NOT NULL;
@@ -1286,28 +1268,22 @@ CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 CREATE TABLE billing.customer_contacts (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    email text,
-    display_name text,
-    user_name text,
+    email text CHECK (email = btrim(email) AND email <> '' AND octet_length(email) <= 320),
+    display_name text CHECK (display_name = btrim(display_name) AND display_name <> '' AND octet_length(display_name) <= 256),
+    user_name text CHECK (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256),
     active boolean,
     provisioned_at timestamptz,
     directory_updated_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT customer_contacts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CHECK (email IS NULL OR (email = btrim(email) AND email <> '' AND octet_length(email) <= 320)),
-    CHECK (
-        display_name IS NULL
-        OR (display_name = btrim(display_name) AND display_name <> '' AND octet_length(display_name) <= 256)
-    ),
-    CHECK (user_name IS NULL OR (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256))
+    CONSTRAINT customer_contacts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.customer_contacts IS 'A customer''s contact as the merchant''s directory last reported it.';
-COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown and never enforced: the host''s auth decides who signs in. NULL when no SCIM client reported it.';
-COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'When a SCIM client created this User (its meta.created); NULL when no SCIM client holds it: claims alone recorded it, or it was deleted.';
-COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values, as it reported (a SCIM resource''s meta.lastModified, a token''s updated_at claim), else when OpenRails received a SCIM write. NULL when claims without updated_at recorded it: any dated report replaces it. An older report is ignored.';
-COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'When OpenRails last wrote the contact: its SCIM meta.lastModified, the customer read''s synced_at.';
+COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown but never enforced.';
+COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'The User''s SCIM meta.created; NULL when no SCIM client holds it.';
+COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values, as it reported (SCIM meta.lastModified, a token''s updated_at); older reports are ignored.';
+COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'Last write here, served as SCIM meta.lastModified.';
 
 CREATE INDEX customer_contacts_email_idx ON billing.customer_contacts (merchant_id, lower(email))
     WHERE email IS NOT NULL;
@@ -1319,8 +1295,8 @@ CREATE UNIQUE INDEX customer_contacts_user_name_key ON billing.customer_contacts
 CREATE TABLE billing.customer_invoice_profiles (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
-    net_terms_days integer NOT NULL,
-    collection_method text NOT NULL,
+    net_terms_days integer NOT NULL CHECK (net_terms_days >= 0),
+    collection_method text NOT NULL CHECK (collection_method IN ('charge_automatically', 'send_invoice')),
     po_number text,
     tax jsonb NOT NULL,
     billing_contacts jsonb NOT NULL,
@@ -1328,9 +1304,7 @@ CREATE TABLE billing.customer_invoice_profiles (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT customer_invoice_profiles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_invoice_profiles_net_terms_check CHECK (net_terms_days >= 0),
-    CHECK (collection_method IN ('charge_automatically', 'send_invoice'))
+    CONSTRAINT customer_invoice_profiles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.customer_invoice_profiles IS 'A customer''s invoicing terms and document fields, copied onto its invoices.';
 
@@ -1350,16 +1324,13 @@ CREATE TABLE billing.customer_delinquency (
     next_evaluation_at timestamptz,
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT customer_delinquency_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_delinquency_overdue_started_at_check CHECK (
-        (state = 'current' AND overdue_started_at IS NULL)
-        OR (state <> 'current' AND overdue_started_at IS NOT NULL)
-    ),
+    CONSTRAINT customer_delinquency_overdue_started_at_check CHECK ((state = 'current') = (overdue_started_at IS NULL)),
     CONSTRAINT customer_delinquency_amount_check CHECK (overdue_amount >= 0 AND overdue_invoices >= 0)
 );
 COMMENT ON TABLE billing.customer_delinquency IS 'A customer''s arrears state per currency, derived from its overdue usage invoices.';
-COMMENT ON COLUMN billing.customer_delinquency.overdue_started_at IS 'The oldest overdue due_at behind this state — the clock the grace window is measured on, not the moment we noticed.';
-COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped only when state changes; the idempotency coordinate of the emitted host_outbox row.';
-COMMENT ON COLUMN billing.customer_delinquency.next_evaluation_at IS 'The next instant time alone changes this payer''s delinquency in the currency: a usage invoice falling due or its grace window running out. Null: only a change to its usage invoices or policy does.';
+COMMENT ON COLUMN billing.customer_delinquency.overdue_started_at IS 'The oldest overdue due_at; the grace window counts from it.';
+COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host_outbox row.';
+COMMENT ON COLUMN billing.customer_delinquency.next_evaluation_at IS 'When time alone next changes the state (a usage invoice falling due or grace ending); NULL when only a change can.';
 
 CREATE INDEX customer_delinquency_customer_id_currency_idx ON billing.customer_delinquency (merchant_id, customer_id, currency)
     WHERE state <> 'current';
@@ -1379,7 +1350,7 @@ CREATE TABLE billing.psp_customers (
     CONSTRAINT psp_customers_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.psp_customers IS 'A customer''s customer object at one PSP. Two PSPs on one rail hold independent mappings.';
-COMMENT ON COLUMN billing.psp_customers.remote_customer_ref IS 'The PSP''s own customer id (Stripe cus_). Unique only within the PSP that minted it.';
+COMMENT ON COLUMN billing.psp_customers.remote_customer_ref IS 'The PSP''s customer id (Stripe cus_), unique only within that PSP.';
 
 CREATE UNIQUE INDEX psp_customers_customer_id_psp_id_key ON billing.psp_customers (merchant_id, customer_id, psp_id);
 CREATE UNIQUE INDEX psp_customers_psp_id_remote_customer_ref_key ON billing.psp_customers (merchant_id, psp_id, remote_customer_ref);
@@ -1439,27 +1410,28 @@ CREATE TABLE billing.products (
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     revision bigint NOT NULL CHECK (revision >= 1),
-    credit_grant jsonb,
+    credit_grant jsonb CHECK (credit_grant IS NULL OR (
+        jsonb_typeof(credit_grant) = 'object'
+        AND COALESCE((credit_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$', false)
+        AND COALESCE((credit_grant ->> 'expires_after_days')::integer BETWEEN 1 AND 36500, false)
+        AND ((COALESCE((credit_grant ->> 'amount')::bigint > 0, false) AND NOT COALESCE((credit_grant ->> 'from_payment')::boolean, false))
+            OR (NOT (credit_grant ? 'amount') AND COALESCE((credit_grant ->> 'from_payment')::boolean, false)))
+    )),
     ownership text CHECK (ownership IN ('unique', 'consumable', 'extend')),
     deleted_at timestamptz,
-    required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}',
+    required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}' CHECK (cardinality(required_entitlements) <= 100 AND array_position(required_entitlements, NULL::text) IS NULL),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT products_key_key UNIQUE (merchant_id, key),
-    CONSTRAINT products_deleted_archived_check CHECK (deleted_at IS NULL OR archived),
-    CONSTRAINT products_credit_grant_object CHECK (
-        credit_grant IS NULL
-        OR (jsonb_typeof(credit_grant) = 'object' AND COALESCE(((credit_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$'), false) AND COALESCE((((credit_grant ->> 'expires_after_days'))::integer BETWEEN 1 AND 36500), false) AND ((COALESCE((((credit_grant ->> 'amount'))::bigint > 0), false) AND NOT (COALESCE(((credit_grant ->> 'from_payment'))::boolean, false))) OR (NOT (credit_grant ? 'amount') AND COALESCE(((credit_grant ->> 'from_payment'))::boolean, false))))
-    ),
-    CHECK (cardinality(required_entitlements) <= 100 AND array_position(required_entitlements, NULL::text) IS NULL)
+    CONSTRAINT products_deleted_archived_check CHECK (deleted_at IS NULL OR archived)
 );
 COMMENT ON TABLE billing.products IS 'Catalog products; retire with archived, never delete. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.products.tier_group IS 'Semantic group name for mutually-exclusive products (e.g., "premium"). NULL: in no group (an empty name is stored as NULL). Products in same group require upgrade/downgrade, not parallel ownership.';
-COMMENT ON COLUMN billing.products.tier_rank IS 'Tier ranking within group. Higher = more premium. Used to determine upgrade (higher rank) vs downgrade (lower rank) direction.';
-COMMENT ON COLUMN billing.products.revision IS 'Advances on every change to the product, its keys or its rate cards; never on a change to its prices.';
-COMMENT ON COLUMN billing.products.credit_grant IS 'Purchased currency credit policy; accepted purchases freeze amount and expiry duration.';
-COMMENT ON COLUMN billing.products.ownership IS 'unique (one live holding per customer, per tier group when set), consumable (units stack, quantity counts them) or extend (a later purchase starts when the current window ends). NULL derives it: consumable for a credit product, extend when every price is one-time with an access duration, unique otherwise.';
-COMMENT ON COLUMN billing.products.deleted_at IS 'When the product was deleted: nothing referenced it. Reads leave it out; declaring its key again revives it.';
-COMMENT ON COLUMN billing.products.required_entitlements IS 'Entitlement keys a customer must hold when ordering the product, in byte order; empty: anyone may buy it.';
+COMMENT ON COLUMN billing.products.tier_group IS 'Products in one group are mutually exclusive: moving between them is an upgrade or downgrade.';
+COMMENT ON COLUMN billing.products.tier_rank IS 'Higher is more premium; orders upgrades and downgrades within tier_group.';
+COMMENT ON COLUMN billing.products.revision IS 'Advances on every change to the product, its keys or its rate cards, not its prices.';
+COMMENT ON COLUMN billing.products.credit_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
+COMMENT ON COLUMN billing.products.ownership IS 'How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.';
+COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revives a deleted product.';
+COMMENT ON COLUMN billing.products.required_entitlements IS 'Keys a customer must hold to order the product, in byte order.';
 
 CREATE INDEX products_archived_idx ON billing.products (archived);
 CREATE INDEX products_created_at_id_idx ON billing.products (merchant_id, created_at DESC, id DESC);
@@ -1534,26 +1506,21 @@ CREATE TABLE billing.product_entitlements (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     product_id uuid NOT NULL,
-    entitlement text COLLATE "C" NOT NULL,
+    entitlement text COLLATE "C" NOT NULL CHECK (octet_length(entitlement) BETWEEN 1 AND 256 AND btrim(entitlement) <> ''),
     added_at timestamptz NOT NULL,
     removed_at timestamptz,
     added_by text NOT NULL CHECK (octet_length(added_by) BETWEEN 1 AND 255),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT product_entitlements_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CHECK (octet_length(entitlement) BETWEEN 1 AND 256 AND btrim(entitlement) <> ''),
     CONSTRAINT product_entitlements_window_check CHECK (removed_at IS NULL OR removed_at >= added_at)
 );
 COMMENT ON TABLE billing.product_entitlements IS 'The entitlement keys each product grants, each for [added_at, removed_at). Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.product_entitlements.added_at IS 'When the key started being granted. Keys that predate this history (migrated or restored from older archives) hold from 0001-01-01.';
-COMMENT ON COLUMN billing.product_entitlements.removed_at IS 'When the key stopped being granted; equal to added_at for a key added and removed at the same instant.';
-COMMENT ON COLUMN billing.product_entitlements.added_by IS 'Who added the key: a catalog application id (sha256:...), an operator, or migration.';
+COMMENT ON COLUMN billing.product_entitlements.added_by IS 'A catalog application id (sha256:...), an operator, or migration.';
 
 CREATE INDEX product_entitlements_entitlement_idx ON billing.product_entitlements (merchant_id, entitlement) INCLUDE (product_id, added_at, removed_at);
-COMMENT ON INDEX billing.product_entitlements_entitlement_idx IS 'The products granting a key: exact checks, reverse lookups and ReplaceEntitlements.';
 CREATE UNIQUE INDEX product_entitlements_live_key ON billing.product_entitlements (merchant_id, product_id, entitlement)
     WHERE removed_at IS NULL;
 CREATE INDEX product_entitlements_product_idx ON billing.product_entitlements (merchant_id, product_id, entitlement, added_at) INCLUDE (removed_at);
-COMMENT ON INDEX billing.product_entitlements_product_idx IS 'One product''s keys in byte order: prefix reads probe it once per held product.';
 
 CREATE FUNCTION billing.catalog_authored_entitlements() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -1618,19 +1585,19 @@ $$;
 CREATE TABLE billing.prices (
     id uuid NOT NULL DEFAULT uuidv7(),
     product_id uuid NOT NULL,
-    amount bigint NOT NULL,
+    amount bigint NOT NULL CHECK (amount >= 0),
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     archived boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    access_duration_hours integer,
-    trial_unit_amount bigint,
-    trial_duration_hours integer,
-    key text NOT NULL,
-    revision bigint NOT NULL,
+    access_duration_hours integer CHECK (access_duration_hours > 0),
+    trial_unit_amount bigint CHECK (trial_unit_amount >= 0),
+    trial_duration_hours integer CHECK (trial_duration_hours > 0),
+    key text NOT NULL CHECK (btrim(key) <> ''),
+    revision bigint NOT NULL CHECK (revision >= 0),
     customer_amount jsonb,
-    billing_interval_hours integer,
+    billing_interval_hours integer CHECK (billing_interval_hours > 0),
     quantity jsonb,
     deleted_at timestamptz,
     public_id text NOT NULL,
@@ -1646,32 +1613,30 @@ CREATE TABLE billing.prices (
     CONSTRAINT prices_product_key_revision_key UNIQUE (merchant_id, product_id, key, revision),
     CONSTRAINT prices_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT prices_provider_psp_fkey FOREIGN KEY (merchant_id, provider_psp_id) REFERENCES billing.psps (merchant_id, id),
-    CONSTRAINT prices_amount_nonneg_check CHECK (amount >= 0),
-    CONSTRAINT prices_customer_amount_terms CHECK (
-        customer_amount IS NULL
-        OR (jsonb_typeof(customer_amount) = 'object' AND amount = 0 AND billing_interval_hours IS NULL AND access_duration_hours IS NULL AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL AND customer_amount ? 'min_amount' AND customer_amount ? 'max_amount' AND COALESCE((((customer_amount ->> 'min_amount'))::bigint > 0), false) AND COALESCE((((customer_amount ->> 'max_amount'))::bigint >= ((customer_amount ->> 'min_amount'))::bigint), false))
-    ),
+    CONSTRAINT prices_customer_amount_terms_check CHECK (customer_amount IS NULL OR (
+        jsonb_typeof(customer_amount) = 'object' AND amount = 0
+        AND billing_interval_hours IS NULL AND access_duration_hours IS NULL AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL
+        AND customer_amount ? 'min_amount' AND customer_amount ? 'max_amount'
+        AND COALESCE((customer_amount ->> 'min_amount')::bigint > 0, false)
+        AND COALESCE((customer_amount ->> 'max_amount')::bigint >= (customer_amount ->> 'min_amount')::bigint, false)
+    )),
     CONSTRAINT prices_deleted_archived_check CHECK (deleted_at IS NULL OR archived),
-    CONSTRAINT prices_access_duration_positive_check CHECK (access_duration_hours IS NULL OR access_duration_hours > 0),
     CONSTRAINT prices_provider_access_default_check CHECK (NOT provider_access_default OR (provider_owned AND access_duration_hours IS NULL)),
-    CONSTRAINT prices_trial_amount_nonneg_check CHECK (trial_unit_amount IS NULL OR trial_unit_amount >= 0),
     CONSTRAINT prices_trial_both_or_neither_check CHECK ((trial_unit_amount IS NULL) = (trial_duration_hours IS NULL)),
     CONSTRAINT prices_trial_needs_billing_interval_check CHECK (trial_unit_amount IS NULL OR billing_interval_hours IS NOT NULL),
-    CONSTRAINT prices_trial_period_positive_check CHECK (trial_duration_hours IS NULL OR trial_duration_hours > 0),
-    CONSTRAINT prices_key_nonempty_check CHECK (btrim(key) <> ''),
-    CONSTRAINT prices_revision_nonnegative CHECK (revision >= 0),
-    CONSTRAINT prices_quantity_terms CHECK (
-        quantity IS NULL
-        OR (jsonb_typeof(quantity) = 'object' AND billing_interval_hours IS NOT NULL AND customer_amount IS NULL AND quantity ? 'min' AND quantity ? 'max' AND COALESCE((((quantity ->> 'min'))::integer >= 1), false) AND COALESCE((((quantity ->> 'max'))::integer >= ((quantity ->> 'min'))::integer AND ((quantity ->> 'max'))::integer <= 10000), false))
-    ),
-    CONSTRAINT prices_billing_interval_positive_check CHECK (billing_interval_hours IS NULL OR billing_interval_hours > 0),
+    CONSTRAINT prices_quantity_terms_check CHECK (quantity IS NULL OR (
+        jsonb_typeof(quantity) = 'object' AND billing_interval_hours IS NOT NULL AND customer_amount IS NULL
+        AND quantity ? 'min' AND quantity ? 'max'
+        AND COALESCE((quantity ->> 'min')::integer >= 1, false)
+        AND COALESCE((quantity ->> 'max')::integer >= (quantity ->> 'min')::integer AND (quantity ->> 'max')::integer <= 10000, false)
+    )),
     CONSTRAINT prices_calendar_cadence_check CHECK (
         billing_interval_months IS NULL
         OR (billing_interval_hours IS NULL AND customer_amount IS NULL AND billing_interval_months BETWEEN 1 AND 1200)
     ),
     CONSTRAINT prices_provider_snapshot_check CHECK (
         (provider_psp_id IS NULL AND provider_snapshot IS NULL AND NOT provider_owned)
-        OR (provider_owned AND provider_psp_id IS NOT NULL AND provider_snapshot IS NOT NULL AND jsonb_typeof(provider_snapshot) = 'object' AND COALESCE(((provider_snapshot ->> 'psp_id') = provider_psp_id::text), false))
+        OR (provider_owned AND provider_psp_id IS NOT NULL AND provider_snapshot IS NOT NULL AND jsonb_typeof(provider_snapshot) = 'object' AND COALESCE((provider_snapshot ->> 'psp_id') = provider_psp_id::text, false))
     ),
     CONSTRAINT prices_sell_via_check CHECK (
         sell_via IS NULL
@@ -1679,21 +1644,18 @@ CREATE TABLE billing.prices (
     )
 );
 COMMENT ON TABLE billing.prices IS 'Immutable financial price versions; retire with archived, never delete. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.prices.amount IS 'Price amount in row currency micros (1 major unit = 1,000,000).';
-COMMENT ON COLUMN billing.prices.access_duration_hours IS 'Access granted by each purchase in hours; NULL means no scheduled expiry, independently of billing cadence.';
-COMMENT ON COLUMN billing.prices.trial_unit_amount IS 'Optional first-phase price (micros); 0 = free trial; NULL = no trial.';
-COMMENT ON COLUMN billing.prices.trial_duration_hours IS 'Optional trial first-phase length in HOURS; NULL = no trial.';
-COMMENT ON COLUMN billing.prices.key IS 'Product-local handle for an immutable price version chain. One live row per (merchant_id, product_id, key); archived versions retain their key and product.';
-COMMENT ON COLUMN billing.prices.customer_amount IS 'Immutable inclusive customer-selected deposit bounds in currency micros; NULL means fixed amount.';
-COMMENT ON COLUMN billing.prices.billing_interval_hours IS 'Recurring billing cadence in hours; NULL means one-time. Recurring subscriptions bill until canceled.';
-COMMENT ON COLUMN billing.prices.quantity IS 'Seat bounds {min, max} of a recurring price sold per seat; amount is per seat. NULL: the price has no quantity.';
-COMMENT ON COLUMN billing.prices.deleted_at IS 'When the price was deleted, with its product or its key: nothing referenced it. Reads leave it out; declaring the same terms again revives it.';
-COMMENT ON COLUMN billing.prices.public_id IS 'Public immutable ID product-key:price-key:v1. Percent-encoded keys; financial versions start at one. UUID id remains a private foreign key.';
-COMMENT ON COLUMN billing.prices.provider_owned IS 'A provider owns and runs the price: its one price_psp_bindings row names the PSP and the provider object, whose terms this row caches. False: ours, bound only to the Solana plans OpenRails published for it.';
-COMMENT ON COLUMN billing.prices.provider_snapshot IS 'Immutable provider object and native cadence accepted for this price version; retained even when its normalized lookup binding moves to a newer version.';
-COMMENT ON COLUMN billing.prices.billing_interval_months IS 'Calendar-month cadence, independent of fixed hours. Own subscriptions retain their original UTC calendar anchor in accepted agreements; provider-owned subscriptions retain provider-observed periods.';
-COMMENT ON COLUMN billing.prices.provider_access_default IS 'Access ends at the verified provider service-period end. False retains the explicit hourly access duration, including all pre-split accepted terms.';
-COMMENT ON COLUMN billing.prices.sell_via IS 'The methods one of our prices sells through: card (the merchant''s card vault and charge PSPs) and solana. NULL: every method the merchant has. Settable like archived; it is not a term.';
+COMMENT ON COLUMN billing.prices.access_duration_hours IS 'Access each purchase grants; NULL: no expiry, whatever the billing cadence.';
+COMMENT ON COLUMN billing.prices.trial_unit_amount IS 'The trial price; 0 is a free trial.';
+COMMENT ON COLUMN billing.prices.key IS 'Product-local handle of the price''s version chain; one live version per key.';
+COMMENT ON COLUMN billing.prices.customer_amount IS 'Inclusive bounds of a customer-chosen amount; NULL: a fixed amount.';
+COMMENT ON COLUMN billing.prices.billing_interval_hours IS 'Fixed-hour billing cadence; one-time when this and billing_interval_months are NULL.';
+COMMENT ON COLUMN billing.prices.quantity IS 'Seat bounds {min, max} of a per-seat price; amount is per seat.';
+COMMENT ON COLUMN billing.prices.deleted_at IS 'Declaring the same terms again revives a deleted price.';
+COMMENT ON COLUMN billing.prices.public_id IS 'Immutable public id, product-key:price-key:v1 with percent-encoded keys.';
+COMMENT ON COLUMN billing.prices.provider_owned IS 'A provider runs the price; its price_psp_bindings row names the provider object whose terms this row caches.';
+COMMENT ON COLUMN billing.prices.provider_snapshot IS 'The provider object and cadence accepted for this version, kept when the binding moves to a newer one.';
+COMMENT ON COLUMN billing.prices.provider_access_default IS 'Access ends at the verified provider service-period end, not after access_duration_hours.';
+COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; NULL: every method the merchant has. Not a term.';
 
 CREATE INDEX prices_archived_created_at_id_idx ON billing.prices (merchant_id, archived, created_at DESC, id DESC);
 CREATE INDEX prices_created_at_id_idx ON billing.prices (merchant_id, created_at DESC, id DESC);
@@ -1766,8 +1728,8 @@ CREATE TABLE billing.price_psp_bindings (
     merchant_id uuid NOT NULL,
     price_id uuid NOT NULL,
     psp_id uuid NOT NULL,
-    plan_id text,
-    price_ref text,
+    plan_id text CHECK (btrim(plan_id) <> ''),
+    price_ref text CHECK (btrim(price_ref) <> ''),
     recurring_billing_option_id text,
     plan_pda text,
     flex_id text,
@@ -1775,8 +1737,6 @@ CREATE TABLE billing.price_psp_bindings (
     PRIMARY KEY (merchant_id, price_id, psp_id),
     CONSTRAINT price_psp_bindings_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT price_psp_bindings_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT price_psp_bindings_plan_ref_nonempty_check CHECK (plan_id IS NULL OR btrim(plan_id) <> ''),
-    CONSTRAINT price_psp_bindings_price_ref_nonempty_check CHECK (price_ref IS NULL OR btrim(price_ref) <> ''),
     CONSTRAINT price_psp_bindings_configuration_identity_check CHECK (NOT (configuration ?| ARRAY['psp_id', 'rail', 'plan_id', 'price_id', 'recurring_billing_option_id', 'plan_pda', 'flex_id'])),
     CONSTRAINT price_psp_bindings_configuration_object_check CHECK (jsonb_typeof(configuration) = 'object')
 );
@@ -1847,7 +1807,7 @@ CREATE TABLE billing.price_migrations (
     from_price_key text CHECK (from_price_key <> ''),
     to_price_id uuid NOT NULL,
     effective_at timestamptz NOT NULL,
-    fallback_policy text NOT NULL,
+    fallback_policy text NOT NULL CHECK (fallback_policy IN ('keep_grandfathered', 'cancel_at_period_end')),
     subscriptions_matched integer NOT NULL,
     subscriptions_skipped integer NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -1862,13 +1822,12 @@ CREATE TABLE billing.price_migrations (
         (from_price_id IS NULL) = (from_price_key IS NOT NULL)
         AND (from_product_id IS NULL) = (from_price_key IS NULL)
     ),
-    CHECK (fallback_policy IN ('keep_grandfathered', 'cancel_at_period_end')),
     CONSTRAINT price_migrations_counts_check CHECK (subscriptions_matched >= 0 AND subscriptions_skipped BETWEEN 0 AND subscriptions_matched)
 );
 COMMENT ON TABLE billing.price_migrations IS 'One move of subscribers to to_price_id at each subscription''s first renewal on or after effective_at. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.price_migrations.fallback_policy IS 'The operator''s choice for subscriptions whose provider cannot be moved from OpenRails (CCBill, Solana, an unreachable NMI schedule): keep_grandfathered leaves them on the old price; cancel_at_period_end records that they should end, which OpenRails does not do.';
+COMMENT ON COLUMN billing.price_migrations.fallback_policy IS 'For subscriptions OpenRails cannot move (CCBill, Solana, an unreachable NMI schedule): keep them on the old price, or record that they should end, which OpenRails does not do.';
 COMMENT ON COLUMN billing.price_migrations.canceled_at IS 'When its still-scheduled changes were canceled; a canceled migration is never re-driven.';
-COMMENT ON COLUMN billing.price_migrations.destructive_action_id IS 'Original admitted cohort action; unresolved scheduled or blocked changes retain its reservation.';
+COMMENT ON COLUMN billing.price_migrations.destructive_action_id IS 'The admitted action; unresolved changes keep its reservation.';
 
 CREATE INDEX price_migrations_created_at_id_idx ON billing.price_migrations (merchant_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX price_migrations_destructive_action_key ON billing.price_migrations (merchant_id, destructive_action_id)
@@ -1881,24 +1840,21 @@ CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merch
 
 CREATE TABLE billing.catalog_meters (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    key text NOT NULL,
+    key text NOT NULL CHECK (btrim(key) <> ''),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     event_type text,
     value_property text,
-    aggregation text,
+    aggregation text CHECK (aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest')),
     unit text,
     group_by jsonb NOT NULL,
     revision bigint NOT NULL CHECK (revision >= 1),
-    PRIMARY KEY (merchant_id, key),
-    CONSTRAINT catalog_meters_key_nonempty_check CHECK (btrim(key) <> ''),
-    CHECK (aggregation IS NULL OR aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest'))
+    PRIMARY KEY (merchant_id, key)
 );
 COMMENT ON TABLE billing.catalog_meters IS 'Billing meter registry. Meters are billed-later usage streams, distinct from usage limits.';
-COMMENT ON COLUMN billing.catalog_meters.event_type IS 'Usage event type for rate-card meters; defaults to key when omitted.';
-COMMENT ON COLUMN billing.catalog_meters.value_property IS 'JSON/dimension property carrying the numeric quantity to aggregate.';
-COMMENT ON COLUMN billing.catalog_meters.aggregation IS 'Aggregation mode for rate-card meters.';
-COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name -> event metadata/dimension property mapping for matrix pricing.';
+COMMENT ON COLUMN billing.catalog_meters.event_type IS 'The usage event type; defaults to key.';
+COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate.';
+COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name to event property, for matrix pricing.';
 COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter or its rate card.';
 
 CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));
@@ -1912,7 +1868,7 @@ CREATE TABLE billing.catalog_rate_cards (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     product_id uuid NOT NULL,
-    ordinal integer NOT NULL,
+    ordinal integer NOT NULL CHECK (ordinal >= 1),
     meter_key text,
     payment_term text CHECK (payment_term IN ('in_advance', 'in_arrears')),
     filter jsonb NOT NULL,
@@ -1923,11 +1879,10 @@ CREATE TABLE billing.catalog_rate_cards (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT catalog_rate_cards_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
     CONSTRAINT catalog_rate_cards_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT catalog_rate_cards_ordinal_positive_check CHECK (ordinal >= 1),
     CONSTRAINT catalog_rate_cards_payment_term_metered_check CHECK ((meter_key IS NULL) = (payment_term IS NOT NULL))
 );
 COMMENT ON TABLE billing.catalog_rate_cards IS 'Rate cards: product usage and flat prices expressed as charge-model JSON. The only metered-pricing engine.';
-COMMENT ON COLUMN billing.catalog_rate_cards.payment_term IS 'When a flat fee is collected; null for a metered card, whose charges are posted when usage is recorded.';
+COMMENT ON COLUMN billing.catalog_rate_cards.payment_term IS 'When a flat fee is collected; NULL on a metered card.';
 
 CREATE UNIQUE INDEX catalog_rate_cards_meter_key_key ON billing.catalog_rate_cards (merchant_id, meter_key)
     WHERE meter_key IS NOT NULL;
@@ -1947,19 +1902,16 @@ CREATE TABLE billing.catalog_limits (
     revision bigint NOT NULL CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    counts jsonb NOT NULL,
+    counts jsonb NOT NULL CHECK (jsonb_typeof(counts) = 'array'),
     PRIMARY KEY (merchant_id, key),
     CONSTRAINT catalog_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
     CONSTRAINT catalog_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
-    CONSTRAINT catalog_limits_counts_check CHECK (jsonb_typeof(counts) = 'array'),
     CONSTRAINT catalog_limits_currency_counts_check CHECK (unit ~ '^[a-z]' OR counts = '[]'::jsonb)
 );
 COMMENT ON TABLE billing.catalog_limits IS 'Usage limits the merchant declares: what a limit counts, when it resets and how it admits.';
-COMMENT ON COLUMN billing.catalog_limits.unit IS 'A named unit (lowercase) or a currency code. A currency limit counts the rated amount and has no counts.';
-COMMENT ON COLUMN billing.catalog_limits.window_seconds IS 'The window of a fixed, session, rolling or rate limit; null for billing_period and lifetime.';
-COMMENT ON COLUMN billing.catalog_limits.reset_anchor IS 'What a fixed window tiles from: the customer''s subscription or its first use; null for every other reset.';
-COMMENT ON COLUMN billing.catalog_limits.revision IS 'Advances on every change to the limit.';
-COMMENT ON COLUMN billing.catalog_limits.counts IS 'How usage counts toward the limit: each count (meter, weight, per, filter) adds an event''s quantity × weight ÷ per, rounded half up, in declaration order.';
+COMMENT ON COLUMN billing.catalog_limits.unit IS 'A currency unit counts the rated amount.';
+COMMENT ON COLUMN billing.catalog_limits.reset_anchor IS 'What a fixed window tiles from.';
+COMMENT ON COLUMN billing.catalog_limits.counts IS 'Each {meter, weight, per, filter} adds quantity × weight ÷ per, rounded half up.';
 
 CREATE TRIGGER catalog_authored_limit BEFORE INSERT OR DELETE OR UPDATE ON billing.catalog_limits
     FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
@@ -2029,7 +1981,6 @@ CREATE TABLE billing.catalog_field_owners (
 );
 COMMENT ON TABLE billing.catalog_field_owners IS 'Which manager (a document or an edit) last set each catalog field.';
 COMMENT ON COLUMN billing.catalog_field_owners.key IS 'The product, meter or limit key; a price''s product key.';
-COMMENT ON COLUMN billing.catalog_field_owners.price_key IS 'A price''s key; empty for a product, meter or limit.';
 COMMENT ON COLUMN billing.catalog_field_owners.actor IS 'apply: the document''s application id; edit: the signed-in user, or api.';
 
 -- ---------------------------------------------------------------------------
@@ -2042,7 +1993,7 @@ CREATE TABLE billing.payment_methods (
     customer_id uuid NOT NULL,
     rail text NOT NULL,
     psp_id uuid,
-    custodian text NOT NULL,
+    custodian text NOT NULL CHECK (custodian IN ('psp', 'basis_theory', 'hyperswitch', 'platform')),
     custodian_id uuid,
     rail_customer_ref text CHECK (rail_customer_ref <> ''),
     rail_method_ref text CHECK (rail_method_ref <> ''),
@@ -2053,7 +2004,7 @@ CREATE TABLE billing.payment_methods (
     metadata jsonb,
     fingerprint text CHECK (fingerprint <> ''),
     network_token_id text CHECK (network_token_id <> ''),
-    network_token_status text,
+    network_token_status text CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted')),
     network_token_par text CHECK (network_token_par <> ''),
     charge_via text NOT NULL CHECK (charge_via IN ('pan_proxy', 'network_token')),
     park_reason text CHECK (park_reason <> ''),
@@ -2061,7 +2012,7 @@ CREATE TABLE billing.payment_methods (
     account_updater_checked_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('requires_action', 'active', 'closed', 'replaced', 'removed', 'disputed')),
     replaced_by_id uuid,
     contact_cardholder_at timestamptz,
     setup_ref text,
@@ -2078,37 +2029,26 @@ CREATE TABLE billing.payment_methods (
         capture IS NULL
         OR (custodian = 'hyperswitch' AND jsonb_typeof(capture) = 'object' AND octet_length(capture::text) <= 16384)
     ),
-    CHECK (custodian IN ('psp', 'basis_theory', 'hyperswitch', 'platform')),
     CONSTRAINT payment_methods_custodian_identity_check CHECK ((custodian = 'psp') = (custodian_id IS NULL)),
     CONSTRAINT payment_methods_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL)),
-    CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted')),
-    CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> ''),
-    CHECK (status IN ('requires_action', 'active', 'closed', 'replaced', 'removed', 'disputed'))
+    CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> '')
 );
 COMMENT ON TABLE billing.payment_methods IS 'The card account a customer chose, held at one PSP or custodian.';
-COMMENT ON COLUMN billing.payment_methods.rail IS 'Rail the instrument is charged on: nmi or stripe.';
-COMMENT ON COLUMN billing.payment_methods.psp_id IS 'The PSP that holds the instrument when custodian = psp. NULL for a card a third-party custodian holds: routing picks the PSP for each charge.';
-COMMENT ON COLUMN billing.payment_methods.custodian IS 'Who holds the instrument: psp (the processor itself), basis_theory or hyperswitch (the merchant''s third-party vault), or platform (the deployment''s platform vault, in the merchant''s partition); a vault proxies the card to the processor at charge time.';
-COMMENT ON COLUMN billing.payment_methods.rail_customer_ref IS 'Customer-scope rail handle (NMI customer_vault_id, one per card); empty when the customer scope lives in psp_customers (Stripe).';
-COMMENT ON COLUMN billing.payment_methods.rail_method_ref IS 'Instrument-scope handle: NMI billing_id, Stripe pm_, or the custodian token.';
-COMMENT ON COLUMN billing.payment_methods.card_brand IS 'Card brand as the provider or custodian reports it.';
-COMMENT ON COLUMN billing.payment_methods.card_last4 IS 'Last four digits of the card number.';
-COMMENT ON COLUMN billing.payment_methods.card_exp_month IS 'Expiry month, 1-12; the card is valid through the end of that month.';
-COMMENT ON COLUMN billing.payment_methods.card_exp_year IS 'Four-digit expiry year.';
+COMMENT ON COLUMN billing.payment_methods.rail IS 'nmi or stripe.';
+COMMENT ON COLUMN billing.payment_methods.psp_id IS 'NULL for a custodian-held card: each charge picks its PSP.';
+COMMENT ON COLUMN billing.payment_methods.custodian IS 'A vault custodian proxies the card to the processor at charge time; psp is the processor itself.';
+COMMENT ON COLUMN billing.payment_methods.rail_customer_ref IS 'NMI customer_vault_id (one per card); NULL where psp_customers holds the customer (Stripe).';
+COMMENT ON COLUMN billing.payment_methods.rail_method_ref IS 'NMI billing_id, Stripe pm_, or the custodian token.';
 COMMENT ON COLUMN billing.payment_methods.metadata IS 'Billing details the customer entered with the card.';
-COMMENT ON COLUMN billing.payment_methods.fingerprint IS 'The holder''s fingerprint of the card''s current number; earlier numbers'' are in payment_method_versions.';
-COMMENT ON COLUMN billing.payment_methods.network_token_id IS 'Custodian network token id; empty when none is provisioned.';
-COMMENT ON COLUMN billing.payment_methods.network_token_status IS 'Network token lifecycle status; empty when none is provisioned.';
-COMMENT ON COLUMN billing.payment_methods.network_token_par IS 'Payment account reference from network token provisioning.';
-COMMENT ON COLUMN billing.payment_methods.charge_via IS 'How a custodian card reaches the processor: pan_proxy or network_token.';
-COMMENT ON COLUMN billing.payment_methods.park_reason IS 'Non-empty while the method cannot be charged for a holder-side reason (a deletion in flight, a custody token gone): charges fail loudly and nothing is canceled because of it.';
-COMMENT ON COLUMN billing.payment_methods.parked_at IS 'When the instrument was parked; NULL when it is not.';
-COMMENT ON COLUMN billing.payment_methods.account_updater_checked_at IS 'When the card''s vault last answered an account-updater request for it; NULL when never.';
-COMMENT ON COLUMN billing.payment_methods.status IS 'requires_action (being saved: the customer completes the bank''s authentication, setup_ref); active; closed (the bank closed the account); replaced (another method took its place, replaced_by_id); removed; disputed (a charge to it was charged back: it is never charged again). The last four are final.';
-COMMENT ON COLUMN billing.payment_methods.replaced_by_id IS 'The method that replaced this one, when status is replaced.';
+COMMENT ON COLUMN billing.payment_methods.fingerprint IS 'The holder''s fingerprint of the current card number.';
+COMMENT ON COLUMN billing.payment_methods.network_token_par IS 'Payment account reference (PAR).';
+COMMENT ON COLUMN billing.payment_methods.charge_via IS 'How a custodian card reaches the processor.';
+COMMENT ON COLUMN billing.payment_methods.park_reason IS 'Why a holder-side problem stops charges; they fail loudly and nothing is canceled for it.';
+COMMENT ON COLUMN billing.payment_methods.account_updater_checked_at IS 'When the vault last answered an account-updater request.';
+COMMENT ON COLUMN billing.payment_methods.status IS 'requires_action awaits the bank''s authentication; closed, replaced, removed and disputed (charged back) are final.';
 COMMENT ON COLUMN billing.payment_methods.contact_cardholder_at IS 'When the issuer last asked for the cardholder to be contacted; cleared by the next change to the card.';
-COMMENT ON COLUMN billing.payment_methods.setup_ref IS 'The provider''s setup awaiting the customer (a Stripe SetupIntent) while status is requires_action.';
-COMMENT ON COLUMN billing.payment_methods.capture IS 'Private accepted custodian card-save binding, encrypted SDK authorization until completion, then token hash and canonical method identity. Never payment authority.';
+COMMENT ON COLUMN billing.payment_methods.setup_ref IS 'The provider setup awaiting the customer (a Stripe SetupIntent).';
+COMMENT ON COLUMN billing.payment_methods.capture IS 'Custodian card-save binding: the encrypted SDK authorization until completion, then the token hash and method identity; never payment authority.';
 
 CREATE INDEX payment_methods_custodian_id_network_token_id_idx ON billing.payment_methods (merchant_id, custodian_id, network_token_id)
     WHERE custodian <> 'psp' AND network_token_id IS NOT NULL;
@@ -2164,8 +2104,8 @@ CREATE TABLE billing.payment_method_versions (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     payment_method_id uuid NOT NULL,
-    source text NOT NULL,
-    kind text NOT NULL,
+    source text NOT NULL CHECK (source IN ('customer_save', 'customer_edit', 'stripe_updater', 'nmi_acu', 'basis_theory_updater', 'hyperswitch_updater', 'network_token', 'provider_read')),
+    kind text NOT NULL CHECK (kind IN ('saved', 'updated', 'brand_changed', 'closed', 'contact_cardholder')),
     event_ref text NOT NULL CHECK (event_ref <> ''),
     psp_id uuid,
     custodian_id uuid,
@@ -2177,7 +2117,7 @@ CREATE TABLE billing.payment_method_versions (
     card_exp_year smallint CHECK (card_exp_year BETWEEN 2000 AND 2199),
     fingerprint text CHECK (fingerprint <> ''),
     network_token_id text CHECK (network_token_id <> ''),
-    network_token_status text,
+    network_token_status text CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted')),
     network_token_par text CHECK (network_token_par <> ''),
     effective_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -2186,20 +2126,15 @@ CREATE TABLE billing.payment_method_versions (
     CONSTRAINT payment_method_versions_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT payment_method_versions_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE RESTRICT,
     CONSTRAINT payment_method_versions_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (source IN ('customer_save', 'customer_edit', 'stripe_updater', 'nmi_acu', 'basis_theory_updater', 'hyperswitch_updater', 'network_token', 'provider_read')),
-    CHECK (kind IN ('saved', 'updated', 'brand_changed', 'closed', 'contact_cardholder')),
     CONSTRAINT payment_method_versions_holder_check CHECK ((psp_id IS NULL) <> (custodian_id IS NULL)),
-    CONSTRAINT payment_method_versions_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL)),
-    CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted'))
+    CONSTRAINT payment_method_versions_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL))
 );
 COMMENT ON TABLE billing.payment_method_versions IS 'Append-only history of the card behind a payment method. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.payment_method_versions.source IS 'Who reported the change: customer_save, customer_edit, stripe_updater, nmi_acu, basis_theory_updater, hyperswitch_updater, network_token or provider_read (OpenRails read the holder).';
-COMMENT ON COLUMN billing.payment_method_versions.kind IS 'saved; updated (a new number, expiry, holder handle or network token, under the same brand); brand_changed; closed; contact_cardholder.';
-COMMENT ON COLUMN billing.payment_method_versions.event_ref IS 'The source''s event, notice or operation; one row per method, source and event.';
-COMMENT ON COLUMN billing.payment_method_versions.psp_id IS 'The PSP holding the card at this version, for a PSP-held card; with custodian_id, the scope of its fingerprint.';
-COMMENT ON COLUMN billing.payment_method_versions.custodian_id IS 'The custodian holding the card at this version, for a custodian-held card.';
-COMMENT ON COLUMN billing.payment_method_versions.fingerprint IS 'The holder''s fingerprint of the card number at this version; a reissued number has a new one.';
-COMMENT ON COLUMN billing.payment_method_versions.network_token_par IS 'Payment account reference, where the holder reports one.';
+COMMENT ON COLUMN billing.payment_method_versions.source IS 'Who reported the change; provider_read is OpenRails reading the holder.';
+COMMENT ON COLUMN billing.payment_method_versions.kind IS 'updated: a new number, expiry, holder handle or network token under the same brand.';
+COMMENT ON COLUMN billing.payment_method_versions.event_ref IS 'The source''s event, notice or operation.';
+COMMENT ON COLUMN billing.payment_method_versions.psp_id IS 'With custodian_id, the holder at this version and the scope of its fingerprint.';
+COMMENT ON COLUMN billing.payment_method_versions.fingerprint IS 'The holder''s fingerprint of the number at this version.';
 COMMENT ON COLUMN billing.payment_method_versions.effective_at IS 'When the change was learned.';
 
 CREATE INDEX payment_method_versions_custodian_id_idx ON billing.payment_method_versions (merchant_id, custodian_id)
@@ -2268,7 +2203,7 @@ CREATE TABLE billing.money_settings (
     updated_at timestamptz NOT NULL DEFAULT now(),
     tier text,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    credit_limit_amount bigint NOT NULL DEFAULT 0,
+    credit_limit_amount bigint NOT NULL DEFAULT 0 CHECK (credit_limit_amount >= 0),
     default_payment_method_id uuid,
     collection_revoked_at timestamptz,
     credit_limit_override boolean NOT NULL DEFAULT false,
@@ -2279,18 +2214,16 @@ CREATE TABLE billing.money_settings (
     usage_due_at timestamptz,
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT money_settings_customer_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, default_payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id),
-    CONSTRAINT money_settings_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT money_settings_credit_limit_amount_nonneg_check CHECK (credit_limit_amount >= 0)
+    CONSTRAINT money_settings_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
 COMMENT ON TABLE billing.money_settings IS 'A customer''s spend policy and money-in settings per currency.';
-COMMENT ON COLUMN billing.money_settings.currency IS 'System currency code (USD/EUR/JPY); the Go registry is the authority. Stablecoins and crypto tokens are payment assets, not account currencies.';
-COMMENT ON COLUMN billing.money_settings.credit_limit_amount IS 'Admin-set arrears credit line in the row currency internal precision. 0 = no arrears capacity; prepaid balance may still be spent.';
-COMMENT ON COLUMN billing.money_settings.default_payment_method_id IS 'The customer''s default card in this currency: it collects their invoices and pays every card subscription in the currency without a card of its own.';
-COMMENT ON COLUMN billing.money_settings.collection_revoked_at IS 'When the customer revoked its collection agreement in the currency: from then admission spends only its balance, whatever billing_mode, until a new default card gives another.';
-COMMENT ON COLUMN billing.money_settings.credit_limit_override IS 'False inherits the merchant usage-billing limit; true honors credit_limit_amount including zero.';
-COMMENT ON COLUMN billing.money_settings.usage_billing_anchor IS 'Fixed monthly UTC anchor used for usage pricing and invoicing; threshold payments never alter it.';
-COMMENT ON COLUMN billing.money_settings.usage_next_bill_at IS 'Next monthly usage bill date; null while nothing is pending, set again from the next accrual. A below-minimum balance advances it while its unbilled accruals carry forward.';
-COMMENT ON COLUMN billing.money_settings.usage_due_at IS 'When the usage account is next checked: its next bill date, or now once spending crossed its threshold, an admission asked to collect or the merchant''s usage terms changed. Null: nothing is pending.';
+COMMENT ON COLUMN billing.money_settings.credit_limit_amount IS 'The arrears credit line; 0 allows no arrears.';
+COMMENT ON COLUMN billing.money_settings.default_payment_method_id IS 'Collects the customer''s invoices and pays its card subscriptions in this currency that have no card of their own.';
+COMMENT ON COLUMN billing.money_settings.collection_revoked_at IS 'When the customer revoked collection in this currency; admission then spends only the balance until a new default card.';
+COMMENT ON COLUMN billing.money_settings.credit_limit_override IS 'False inherits the merchant''s usage-billing limit; true uses credit_limit_amount, even zero.';
+COMMENT ON COLUMN billing.money_settings.usage_billing_anchor IS 'Monthly UTC anchor of usage pricing and invoicing; threshold payments never move it.';
+COMMENT ON COLUMN billing.money_settings.usage_next_bill_at IS 'The next monthly usage bill; NULL while nothing is pending.';
+COMMENT ON COLUMN billing.money_settings.usage_due_at IS 'When the usage account is next checked; NULL while nothing is pending.';
 
 CREATE INDEX money_settings_usage_due_at_idx ON billing.money_settings (usage_due_at, merchant_id, customer_id, currency)
     WHERE usage_due_at IS NOT NULL;
@@ -2828,7 +2761,7 @@ CREATE TABLE billing.psp_reads (
     merchant_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
     psp_id uuid NOT NULL,
-    reason text NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('import', 'resolve_schedule', 'requested')),
     due_at timestamptz NOT NULL,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_error text CHECK (last_error <> ''),
@@ -2836,12 +2769,11 @@ CREATE TABLE billing.psp_reads (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, subscription_id, reason),
     CONSTRAINT psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT psp_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT psp_reads_reason_check CHECK (reason IN ('import', 'resolve_schedule', 'requested'))
+    CONSTRAINT psp_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.psp_reads IS 'A subscription waiting for a read of its PSP, by reason; deleted once read.';
 COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: at once, or after a failed read''s backoff.';
-COMMENT ON COLUMN billing.psp_reads.attempts IS 'Reads that failed; the backoff grows with it.';
+COMMENT ON COLUMN billing.psp_reads.attempts IS 'Failed reads; the backoff grows with it.';
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
 
 CREATE TABLE billing.subscription_billing_changes (
@@ -2888,11 +2820,11 @@ CREATE TABLE billing.scheduled_changes (
     subscription_id uuid NOT NULL,
     from_price_id uuid NOT NULL,
     price_id uuid NOT NULL,
-    quantity integer CHECK (quantity IS NULL OR quantity >= 1),
+    quantity integer CHECK (quantity >= 1),
     effective_at timestamptz NOT NULL,
     source text NOT NULL,
     price_migration_id uuid,
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('scheduled', 'applied', 'canceled', 'blocked', 'skipped')),
     blocked_reason text,
     acknowledged_short_notice boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -2914,14 +2846,12 @@ CREATE TABLE billing.scheduled_changes (
     CONSTRAINT scheduled_changes_staff_check CHECK ((invoker IS NULL) = (reason IS NULL) AND (invoker IS NULL OR source = 'change')),
     CONSTRAINT scheduled_changes_applied_check CHECK ((status = 'applied') = (applied_at IS NOT NULL)),
     CONSTRAINT scheduled_changes_canceled_check CHECK ((status = 'canceled') = (canceled_at IS NOT NULL)),
-    CHECK (status IN ('scheduled', 'applied', 'canceled', 'blocked', 'skipped')),
     CONSTRAINT scheduled_changes_quantity_max_check CHECK (quantity <= 10000)
 );
 COMMENT ON TABLE billing.scheduled_changes IS 'A subscription''s price or seat change waiting for its next renewal. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.scheduled_changes.from_price_id IS 'The price the subscription billed when the change was scheduled; the change applies only while it still does.';
-COMMENT ON COLUMN billing.scheduled_changes.blocked_reason IS 'Why a blocked or skipped move did not happen; NULL otherwise.';
-COMMENT ON COLUMN billing.scheduled_changes.acknowledged_short_notice IS 'A price increase scheduled inside the merchant''s notice window under the request''s acknowledge_short_notice.';
-COMMENT ON COLUMN billing.scheduled_changes.invoker IS 'The staff member who scheduled the change at the customer''s request, with reason; NULL for the customer''s own change and a migration.';
+COMMENT ON COLUMN billing.scheduled_changes.from_price_id IS 'The price billed when scheduled; the change applies only while it still is.';
+COMMENT ON COLUMN billing.scheduled_changes.acknowledged_short_notice IS 'A price increase inside the merchant''s notice window, acknowledged by the request.';
+COMMENT ON COLUMN billing.scheduled_changes.invoker IS 'Staff who scheduled it for the customer; NULL for the customer''s own change and a migration.';
 
 CREATE INDEX scheduled_changes_from_price_id_idx ON billing.scheduled_changes (merchant_id, from_price_id);
 CREATE INDEX scheduled_changes_price_id_idx ON billing.scheduled_changes (merchant_id, price_id);
@@ -2955,7 +2885,7 @@ CREATE TABLE billing.solana_subscriptions (
 );
 COMMENT ON TABLE billing.solana_subscriptions IS 'On-chain mirror of one Solana subscription: its program accounts, mint and next pull.';
 COMMENT ON COLUMN billing.solana_subscriptions.merchant_address IS 'The plan''s owner: the deployment cranker that publishes it and pulls each renewal.';
-COMMENT ON COLUMN billing.solana_subscriptions.treasury IS 'The merchant''s treasury: the plan''s destination, where every pull lands.';
+COMMENT ON COLUMN billing.solana_subscriptions.treasury IS 'Where every pull lands.';
 
 CREATE INDEX solana_subscriptions_next_pull_at_idx ON billing.solana_subscriptions (merchant_id, next_pull_at)
     WHERE status = 'active';
@@ -3931,9 +3861,9 @@ ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
 CREATE TABLE billing.invoice_attempts (
     id uuid NOT NULL DEFAULT uuidv7(),
     rail text NOT NULL,
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('created', 'requires_action', 'processing', 'succeeded', 'failed', 'expired', 'canceled')),
     amount bigint,
-    currency text CHECK (currency IS NULL OR currency ~ '^[A-Z0-9]{3,12}$'),
+    currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     expires_at timestamptz,
     reference text,
     transaction_id text,
@@ -3957,13 +3887,10 @@ CREATE TABLE billing.invoice_attempts (
     CONSTRAINT invoice_attempts_customer_id_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id),
     CONSTRAINT invoice_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT invoice_attempts_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
-    CONSTRAINT invoice_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
-    CHECK (status IN ('created', 'requires_action', 'processing', 'succeeded', 'failed', 'expired', 'canceled'))
+    CONSTRAINT invoice_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id)
 );
 COMMENT ON TABLE billing.invoice_attempts IS 'One payment attempt of an invoice. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.';
-COMMENT ON COLUMN billing.invoice_attempts.psp_id IS 'PSP selected for this attempt. Required.';
-COMMENT ON COLUMN billing.invoice_attempts.deleted_at IS 'Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.';
-COMMENT ON COLUMN billing.invoice_attempts.invoice_id IS 'The invoice this payment attempt pays.';
+COMMENT ON COLUMN billing.invoice_attempts.deleted_at IS 'Set only by openrails prune; undo-run clears it.';
 
 CREATE INDEX invoice_attempts_customer_id_idx ON billing.invoice_attempts (merchant_id, customer_id);
 CREATE INDEX invoice_attempts_destructive_run_id_idx ON billing.invoice_attempts (merchant_id, destructive_run_id)
@@ -4073,7 +4000,7 @@ CREATE TABLE billing.product_access (
     customer_id uuid NOT NULL,
     product_id uuid NOT NULL,
     grant_id uuid NOT NULL,
-    source_type text NOT NULL,
+    source_type text NOT NULL CHECK (source_type IN ('purchase', 'subscription', 'grace', 'grant')),
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
     payment_id uuid,
     starts_at timestamptz NOT NULL,
@@ -4085,29 +4012,27 @@ CREATE TABLE billing.product_access (
     destructive_run_class text GENERATED ALWAYS AS (CASE WHEN destructive_run_id IS NOT NULL THEN 'destructive' ELSE NULL END) STORED,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    quantity integer CHECK (quantity IS NULL OR quantity >= 1),
+    quantity integer CHECK (quantity >= 1),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT product_access_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT product_access_destructive_run_id_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
     CONSTRAINT product_access_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, grant_id) REFERENCES billing.grants (merchant_id, customer_id, id),
     CONSTRAINT product_access_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT product_access_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CHECK (source_type IN ('purchase', 'subscription', 'grace', 'grant')),
     CONSTRAINT product_access_valid_time_window_check CHECK (ends_at IS NULL OR starts_at < ends_at),
     CONSTRAINT product_access_revoke_fields_together_check CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL))
 );
 COMMENT ON TABLE billing.product_access IS 'Product access windows projected from access grants; rebuildable from the grant ledger.';
-COMMENT ON COLUMN billing.product_access.source_id IS 'The source''s own id: the payment of a purchase, the subscription of a period or grace allowance, the idempotency key of a free grant.';
-COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started (a canceled future period or a refunded future rental): it never granted access.';
+COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
+COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started; it never granted access.';
 COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives, from its grant; NULL unless per seat.';
-COMMENT ON COLUMN billing.product_access.starts_at IS 'When the window is known held from: its grant''s start, or for a grant whose start no source recorded, its grant''s first_seen_at. Readers of the start itself read the grant.';
+COMMENT ON COLUMN billing.product_access.starts_at IS 'Its grant''s start, or the grant''s first_seen_at when no source recorded one.';
 
 CREATE INDEX product_access_closed_at_idx ON billing.product_access (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone)))
     WHERE (ends_at IS NOT NULL OR revoked_at IS NOT NULL) AND deleted_at IS NULL;
 CREATE INDEX product_access_customer_created_idx ON billing.product_access (merchant_id, customer_id, id);
 CREATE INDEX product_access_customer_idx ON billing.product_access (merchant_id, customer_id, product_id) INCLUDE (starts_at, ends_at, quantity)
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
-COMMENT ON INDEX billing.product_access_customer_idx IS 'A customer''s live products, windows and seats: exact checks probe it per product granting a key; prefix reads walk it once.';
 CREATE INDEX product_access_destructive_run_id_idx ON billing.product_access (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
 CREATE UNIQUE INDEX product_access_grant_key ON billing.product_access (merchant_id, grant_id)
@@ -4116,12 +4041,10 @@ CREATE UNIQUE INDEX product_access_grant_key ON billing.product_access (merchant
 -- indefinitely) without scanning every window.
 CREATE INDEX product_access_open_idx ON billing.product_access (merchant_id, starts_at)
     WHERE ends_at IS NULL AND revoked_at IS NULL AND deleted_at IS NULL;
-COMMENT ON INDEX billing.product_access_open_idx IS 'Windows with no end and not revoked: the members read takes them with the windows closing in its range (product_access_closed_at_idx).';
 CREATE INDEX product_access_payment_idx ON billing.product_access (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE INDEX product_access_product_idx ON billing.product_access (merchant_id, product_id, customer_id) INCLUDE (starts_at, ends_at)
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
-COMMENT ON INDEX billing.product_access_product_idx IS 'A product''s live holders in customer order: reverse lookups and affected-holder counts.';
 CREATE INDEX product_access_source_idx ON billing.product_access (merchant_id, source_type, source_id);
 
 CREATE TRIGGER product_access_release_ownership_claims AFTER UPDATE OF revoked_at, deleted_at ON billing.product_access
@@ -4174,12 +4097,12 @@ CREATE TABLE billing.invoice_lines (
     CONSTRAINT invoice_lines_calendar_cadence_check CHECK (billing_interval_months IS NULL OR (billing_interval_hours IS NULL AND billing_interval_months BETWEEN 1 AND 1200))
 );
 COMMENT ON TABLE billing.invoice_lines IS 'One frozen line of an invoice and what paying it produced. Retention: deleted with their invoice.';
-COMMENT ON COLUMN billing.invoice_lines.claim_key IS 'product:<id> or tier_group:<group>: the ownership a unique line claims while its invoice is live.';
+COMMENT ON COLUMN billing.invoice_lines.claim_key IS 'The ownership a unique line claims while its invoice is live.';
 COMMENT ON COLUMN billing.invoice_lines.source IS 'A usage line''s accrual source (e.g. metered:<meter>); NULL on a priced line.';
-COMMENT ON COLUMN billing.invoice_lines.provider_amount IS 'The finalized provider amount is authoritative, including exact seat rounding and explicit signed provider adjustments; quantity and unit amount remain the accepted snapshot.';
-COMMENT ON COLUMN billing.invoice_lines.provider_access_default IS 'Frozen access choice accepted on a provider bill: use its verified service-period end, otherwise the explicit hourly duration.';
-COMMENT ON COLUMN billing.invoice_lines.billing_interval_months IS 'Accepted calendar-month cadence. NULL preserves historical fixed-hour and one-time lines. The initial completed invoice fixes the UTC calendar anchor.';
-COMMENT ON COLUMN billing.invoice_lines.price_id IS 'The price the line was sold at. NULL on a source line, and on an imported sale whose source recorded no price (it names its product).';
+COMMENT ON COLUMN billing.invoice_lines.provider_amount IS 'The provider''s amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.';
+COMMENT ON COLUMN billing.invoice_lines.provider_access_default IS 'Access ends at the provider''s verified service-period end, not after access_duration_hours.';
+COMMENT ON COLUMN billing.invoice_lines.billing_interval_months IS 'Calendar-month cadence; the first completed invoice fixes the UTC anchor.';
+COMMENT ON COLUMN billing.invoice_lines.price_id IS 'NULL on a source line and on an imported sale with no recorded price.';
 
 CREATE INDEX invoice_lines_price_id_idx ON billing.invoice_lines (merchant_id, price_id);
 CREATE INDEX invoice_lines_subscription_id_idx ON billing.invoice_lines (merchant_id, subscription_id)
@@ -4414,7 +4337,7 @@ CREATE TABLE billing.credit_reversal_shares (
 COMMENT ON TABLE billing.credit_reversal_shares IS 'Each settled reversal''s share of the paid credit lot its payment bought. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.credit_reversal_shares.origin_id IS 'The reversal whose share this is: the row''s own, or the chargeback a recovery restored.';
 COMMENT ON COLUMN billing.credit_reversal_shares.cash IS 'The lot''s money it took, or restored of origin_id''s, in the lot''s paid_currency.';
-COMMENT ON COLUMN billing.credit_reversal_shares.units IS 'The lot''s units it took, or restored of origin_id''s, in the lot''s unit.';
+COMMENT ON COLUMN billing.credit_reversal_shares.units IS 'The lot''s units it took, or restored of origin_id''s.';
 
 CREATE INDEX credit_reversal_shares_credit_grant_id_idx ON billing.credit_reversal_shares (merchant_id, credit_grant_id, origin_id);
 
@@ -4588,15 +4511,14 @@ CREATE TRIGGER product_access_end_revenue_schedules AFTER UPDATE OF revoked_at, 
 CREATE TABLE billing.carts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
-    lines jsonb NOT NULL,
+    lines jsonb NOT NULL CHECK (jsonb_typeof(lines) = 'array' AND jsonb_array_length(lines) <= 100),
     last_changed_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT carts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CHECK (jsonb_typeof(lines) = 'array' AND jsonb_array_length(lines) <= 100)
+    CONSTRAINT carts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
 COMMENT ON TABLE billing.carts IS 'A customer''s cart, priced live as an invoice preview. Retention: carts are deleted 30 days after last_changed_at.';
-COMMENT ON COLUMN billing.carts.lines IS 'JSON array of {price_id, quantity, amount}: quantity and amount as on an invoice line, absent when not given.';
+COMMENT ON COLUMN billing.carts.lines IS '[{price_id, quantity, amount}]; quantity and amount are optional.';
 
 CREATE INDEX carts_last_changed_at_idx ON billing.carts (last_changed_at);
 
@@ -4739,7 +4661,7 @@ CREATE TABLE billing.provider_intents (
     price_id uuid,
     payload jsonb,
     idempotency_key text NOT NULL CHECK (octet_length(idempotency_key) BETWEEN 1 AND 512),
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('pending', 'in_flight', 'succeeded', 'unknown_needs_verify', 'failed_retryable', 'failed_terminal', 'superseded', 'expired')),
     attempts integer NOT NULL DEFAULT 0,
     next_attempt_at timestamptz NOT NULL,
     lease_expires_at timestamptz,
@@ -4771,31 +4693,27 @@ CREATE TABLE billing.provider_intents (
     CONSTRAINT provider_intents_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT provider_intents_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE SET NULL (subscription_id),
     CONSTRAINT provider_intents_executed_check CHECK (status <> 'succeeded' OR executed_at IS NOT NULL),
-    CHECK (status IN ('pending', 'in_flight', 'succeeded', 'unknown_needs_verify', 'failed_retryable', 'failed_terminal', 'superseded', 'expired')),
     CONSTRAINT provider_intents_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL),
     -- A person's approval of a waiting system-initiated operation: it then
     -- runs as that person's request once writes allow it.
     CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL OR origin = 'system'))
 );
 COMMENT ON TABLE billing.provider_intents IS 'Effectively-once outbox of outbound provider mutations, one per idempotency key. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.';
-COMMENT ON COLUMN billing.provider_intents.rail IS 'Rail the mutation targets (e.g. ''nmi'', ''stripe'').';
-COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key selecting the per-type semantics (executor, verifier, relevance, backoff), for example nmi_delete_subscription or manual_rebill.';
-COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'Deterministic identity of the logical intent within the merchant. Re-enqueues conflict here: a pending intent is refreshed, a superseded/expired one revived (relevance returned), anything else untouched — effectively-once per logical intent.';
-COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'The running attempt''s claim. An in_flight row whose lease elapsed lost its attempt and becomes unknown_needs_verify: a provider read settles it before any retry.';
-COMMENT ON COLUMN billing.provider_intents.origin IS 'Who wanted this mutation: user/admin-origin intents execute under a limited write posture (reactive completion), system-origin intents require full. Nothing executes under readonly.';
-COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker that produced a user/admin-origin intent: the party that acted, the subject itself when it acted itself. NULL for system-origin. Keys the anti-credential-compromise rate ceiling (per-invoker + per-merchant rolling-hour count of destructive ops).';
-COMMENT ON COLUMN billing.provider_intents.last_failure_reason IS 'Why the most recent attempt did not succeed (mode parked, kill switch, provider down, declined...). Recorded on the intent, never surfaced as an error.';
-COMMENT ON COLUMN billing.provider_intents.expires_at IS 'End of the relevance window: past this instant the intent expires with a finding instead of firing stale (NULL = relevance governed solely by the type''s relevance check).';
-COMMENT ON COLUMN billing.provider_intents.result_evidence IS 'How the terminal status was established (e.g. {"verified_absent": true} for a delete confirmed by a provider read).';
-COMMENT ON COLUMN billing.provider_intents.psp_id IS 'PSP the outbound intent was enqueued against. Required unless the intent is custodian-addressed (provider_intents_addressed_check).';
-COMMENT ON COLUMN billing.provider_intents.destructive_run_id IS 'The destructive run whose pass enqueued this intent. The reverse of that run supersedes the ones still pending/failed_retryable and reports the rest — succeeded ones as irreversible provider-side divergence, in_flight/unknown_needs_verify ones as ambiguous. Attribution only: never cleared, never used to delete a row.';
-COMMENT ON COLUMN billing.provider_intents.custodian_id IS 'The custodian this outbound write is addressed to, for intents that target a custodian rather than a gateway account (the batch account updater). NULL for the ordinary PSP-addressed intent. Composite FK: an intent can only reference ITS OWN merchant''s custodian.';
-COMMENT ON COLUMN billing.provider_intents.subject IS 'The subject whose authority produced a user/admin-origin intent: the staff member, application or customer. NULL for system-origin.';
-COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself for a user/admin-origin intent, as kind:id (session:…, api_key:…). NULL for system-origin.';
-COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'Original admitted command; recovery and necessary consequences reuse its authority and never spend another unit.';
-COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted to the provider, set under its lock before the call. An in_flight intent counts against the breaker''s budget only while this is its current attempt: a claim alone sends nothing.';
-COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system-origin operation; it then executes as a person''s request (under a limited write posture, and not held by held rebills). NULL until approved. The approval and its reason are an operations-history entry.';
-COMMENT ON COLUMN billing.provider_intents.approved_by IS 'Who approved this system-origin operation, as the operations history names a staff actor. NULL until approved.';
+COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the type''s executor, verifier, relevance and backoff.';
+COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.';
+COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'An in_flight intent past its lease becomes unknown_needs_verify; a provider read settles it before any retry.';
+COMMENT ON COLUMN billing.provider_intents.origin IS 'user and admin intents run under limited writes; system intents need full.';
+COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.';
+COMMENT ON COLUMN billing.provider_intents.last_failure_reason IS 'Why the latest attempt did not succeed.';
+COMMENT ON COLUMN billing.provider_intents.expires_at IS 'Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.';
+COMMENT ON COLUMN billing.provider_intents.result_evidence IS 'How the terminal status was established.';
+COMMENT ON COLUMN billing.provider_intents.destructive_run_id IS 'The destructive run that enqueued it; its reverse supersedes what is still pending. Never cleared.';
+COMMENT ON COLUMN billing.provider_intents.custodian_id IS 'Set for a custodian-addressed intent (the batch account updater).';
+COMMENT ON COLUMN billing.provider_intents.subject IS 'Whose authority produced a user or admin intent.';
+COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself, as kind:id (session:…, api_key:…).';
+COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The admitted command; follow-ups reuse its authority without spending another unit.';
+COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.';
+COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system operation; it then runs as that person''s request.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
     WHERE origin IN ('user', 'admin');
@@ -4849,7 +4767,7 @@ CREATE TABLE billing.provider_bills (
     source_key text NOT NULL,
     invoice_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    snapshot jsonb NOT NULL,
+    snapshot jsonb NOT NULL CHECK (jsonb_typeof(snapshot) = 'object' AND octet_length(snapshot::text) <= 262144),
     provider_reference text NOT NULL,
     settlement_source text,
     non_cash_amount bigint NOT NULL DEFAULT 0,
@@ -4863,7 +4781,6 @@ CREATE TABLE billing.provider_bills (
         AND octet_length(source_key) BETWEEN 1 AND 512
         AND octet_length(provider_reference) <= 512
     ),
-    CHECK (jsonb_typeof(snapshot) = 'object' AND octet_length(snapshot::text) <= 262144),
     CONSTRAINT provider_bills_settlement_check CHECK (
         non_cash_amount >= 0
         AND (settled_at IS NULL) = (settlement_source IS NULL)
@@ -4987,7 +4904,7 @@ CREATE TABLE billing.mandates (
     kind text NOT NULL CHECK (kind IN ('recurring', 'unscheduled', 'card_on_file')),
     subscription_id uuid,
     currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('active', 'requires_reconsent', 'revoked', 'ended')),
     end_reason text,
     ended_at timestamptz,
     card_brand text CHECK (card_brand <> ''),
@@ -5009,23 +4926,19 @@ CREATE TABLE billing.mandates (
     CONSTRAINT mandates_end_reason_check CHECK (
         end_reason IN ('replaced', 'brand_changed', 'closed', 'customer_revoked', 'subscription_ended', 'payment_method_removed', 'disputed')
         AND (status = 'revoked') = (end_reason = 'customer_revoked')
-    ),
-    CHECK (status IN ('active', 'requires_reconsent', 'revoked', 'ended'))
+    )
 );
 COMMENT ON TABLE billing.mandates IS 'A customer''s consent to stored-credential use of one saved card, and its network lineage. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mandates.payment_method_id IS 'The card the agreement is on. NULL only after an ended or revoked mandate''s card was deleted.';
-COMMENT ON COLUMN billing.mandates.psp_id IS 'The gateway account its provider references belong to; a charge through another account never cites them.';
-COMMENT ON COLUMN billing.mandates.kind IS 'recurring (one subscription), unscheduled (collection in one currency) or card_on_file (reuse for one-click buys).';
-COMMENT ON COLUMN billing.mandates.subscription_id IS 'The subscription a recurring mandate covers.';
-COMMENT ON COLUMN billing.mandates.currency IS 'The collection currency an unscheduled mandate covers.';
-COMMENT ON COLUMN billing.mandates.status IS 'active; requires_reconsent (merchant-initiated charges wait for fresh consent); revoked (the customer withdrew); ended.';
-COMMENT ON COLUMN billing.mandates.end_reason IS 'Why a revoked or ended mandate stopped: replaced, brand_changed, closed, customer_revoked, subscription_ended, payment_method_removed or disputed (a charge on the card was charged back).';
+COMMENT ON COLUMN billing.mandates.payment_method_id IS 'NULL only after an ended or revoked mandate''s card was deleted.';
+COMMENT ON COLUMN billing.mandates.psp_id IS 'The gateway account its references belong to; a charge through another account never cites them.';
+COMMENT ON COLUMN billing.mandates.kind IS 'recurring covers one subscription, unscheduled collection in one currency, card_on_file one-click reuse.';
+COMMENT ON COLUMN billing.mandates.status IS 'requires_reconsent: merchant-initiated charges wait for fresh consent.';
 COMMENT ON COLUMN billing.mandates.card_brand IS 'The card brand the agreement was established on.';
-COMMENT ON COLUMN billing.mandates.initial_transaction_id IS 'The provider''s id of the storing transaction (NMI transactionid, Stripe pi_ or seti_). NULL until one is approved; written once.';
-COMMENT ON COLUMN billing.mandates.network_transaction_id IS 'The scheme transaction id (Visa TID, Mastercard Trace ID) of the storing transaction, where the provider returns it; written once.';
-COMMENT ON COLUMN billing.mandates.transaction_link_id IS 'The Mastercard Transaction Link ID of the storing transaction, where the provider returns it; written once.';
+COMMENT ON COLUMN billing.mandates.initial_transaction_id IS 'The provider''s id of the storing transaction (NMI transactionid, Stripe pi_ or seti_); written once.';
+COMMENT ON COLUMN billing.mandates.network_transaction_id IS 'The scheme transaction id (Visa TID, Mastercard Trace ID) of the storing transaction; written once.';
+COMMENT ON COLUMN billing.mandates.transaction_link_id IS 'The Mastercard Transaction Link ID of the storing transaction; written once.';
 COMMENT ON COLUMN billing.mandates.storing_attempt_id IS 'The payment attempt of the storing transaction, while it is retained.';
-COMMENT ON COLUMN billing.mandates.accepted_at IS 'When the customer gave the consent; NULL when no source recorded it (an imported agreement).';
+COMMENT ON COLUMN billing.mandates.accepted_at IS 'When the customer consented; NULL when unrecorded (an imported agreement).';
 
 CREATE UNIQUE INDEX mandates_card_on_file_live_key ON billing.mandates (merchant_id, payment_method_id, psp_id)
     WHERE kind = 'card_on_file' AND status IN ('active', 'requires_reconsent');
@@ -5223,28 +5136,27 @@ CREATE TABLE billing.disputes (
     CONSTRAINT disputes_customer_id_reversal_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, reversal_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT disputes_customer_id_recovery_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, recovery_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT disputes_payment_check CHECK ((payment_id IS NULL) = (customer_id IS NULL)),
-    CONSTRAINT disputes_money_check CHECK ((payment_id IS NOT NULL) OR ((reversal_payment_id IS NULL) AND (recovery_payment_id IS NULL))),
+    CONSTRAINT disputes_money_check CHECK (payment_id IS NOT NULL OR (reversal_payment_id IS NULL AND recovery_payment_id IS NULL)),
     CONSTRAINT disputes_amount_currency_check CHECK ((amount IS NULL) = (currency IS NULL)),
     CONSTRAINT disputes_chargeback_check CHECK ((kind = 'chargeback') = (chargeback_at IS NOT NULL)),
-    CONSTRAINT disputes_outcome_check CHECK ((status IN ('open', 'closed')) OR (kind = 'chargeback')),
+    CONSTRAINT disputes_outcome_check CHECK (status IN ('open', 'closed') OR kind = 'chargeback'),
     CONSTRAINT disputes_closed_check CHECK ((closed_at IS NOT NULL) = (status IN ('won', 'lost', 'closed')))
 );
 COMMENT ON TABLE billing.disputes IS 'One provider dispute case (inquiry, chargeback or early resolution). Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.disputes.provider_ref IS 'The case as its rail names it: a Stripe dispute id, an NMI chargeback id (else the charge''s transaction id) or a CCBill transaction id (else the subscription id); its reversal''s transaction id is chargeback:<provider_ref> on NMI and CCBill.';
-COMMENT ON COLUMN billing.disputes.payment_id IS 'The disputed charge; NULL when the rail''s report matched no single charge (customer_id is NULL with it).';
-COMMENT ON COLUMN billing.disputes.kind IS 'inquiry (the issuer asked; nothing was withdrawn), chargeback, prevented (resolved before it was filed: an RDR refund or a Compelling Evidence 3.0 block), or unknown (a status the rail had not reported before: nothing is booked). Only a chargeback counts in a network ratio.';
-COMMENT ON COLUMN billing.disputes.network IS 'The card network, as billing.card_network names it.';
-COMMENT ON COLUMN billing.disputes.reason IS 'The reason family the network code or the provider''s reason belongs to.';
+COMMENT ON COLUMN billing.disputes.provider_ref IS 'The rail''s case id: a Stripe dispute, an NMI chargeback (else the charge''s transaction) or a CCBill transaction (else the subscription).';
+COMMENT ON COLUMN billing.disputes.payment_id IS 'NULL when the report matched no single charge.';
+COMMENT ON COLUMN billing.disputes.kind IS 'prevented: resolved before filing (an RDR refund or a Compelling Evidence 3.0 block); unknown: nothing is booked. Only a chargeback counts in network ratios.';
+COMMENT ON COLUMN billing.disputes.reason IS 'The reason family of reason_code or provider_reason.';
 COMMENT ON COLUMN billing.disputes.reason_code IS 'The network''s reason code (Visa 10.4, Mastercard 4853), verbatim.';
 COMMENT ON COLUMN billing.disputes.provider_reason IS 'The provider''s reason, verbatim.';
-COMMENT ON COLUMN billing.disputes.amount IS 'The disputed amount in native units of currency; both are NULL when the report named no currency it could be matched in.';
-COMMENT ON COLUMN billing.disputes.status IS 'open (awaiting the decision), won, lost, closed (an inquiry or prevention that never became a chargeback), or unreported (the rail reports chargebacks but never their outcome).';
-COMMENT ON COLUMN billing.disputes.chargeback_at IS 'When the case became a chargeback: when it opened, or when the issuer escalated its inquiry. It dates the chargeback in the network ratios.';
+COMMENT ON COLUMN billing.disputes.amount IS 'NULL, with currency, when the report named no currency it could be matched in.';
+COMMENT ON COLUMN billing.disputes.status IS 'closed: an inquiry or prevention that never became a chargeback; unreported: the rail never reports outcomes.';
+COMMENT ON COLUMN billing.disputes.chargeback_at IS 'When the case became a chargeback; it dates the chargeback in network ratios.';
 COMMENT ON COLUMN billing.disputes.reversal_payment_id IS 'The negative payments row that reversed the charge.';
-COMMENT ON COLUMN billing.disputes.recovery_payment_id IS 'The positive payments row that returned the money of a won dispute.';
-COMMENT ON COLUMN billing.disputes.absorbed_refund_ref IS 'The provider refund an RDR resolution took as its own (Stripe''s re_ id), so each refund is booked once.';
-COMMENT ON COLUMN billing.disputes.observed_via IS 'How OpenRails first learned of the case: notice (a provider''s notice) or pull (a reconcile pull); a case a pull found is acted on only once the merchant is armed.';
-COMMENT ON COLUMN billing.disputes.responded_at IS 'When the chargeback''s automatic response finished: the charged card blocked and the customer''s other provider-billed subscriptions on it canceled at period end. NULL while it waits.';
+COMMENT ON COLUMN billing.disputes.recovery_payment_id IS 'The positive payments row that returned a won dispute''s money.';
+COMMENT ON COLUMN billing.disputes.absorbed_refund_ref IS 'The provider refund an RDR resolution absorbed (Stripe re_), so it is booked once.';
+COMMENT ON COLUMN billing.disputes.observed_via IS 'A case a pull found is acted on only once the merchant is armed.';
+COMMENT ON COLUMN billing.disputes.responded_at IS 'When the automatic response (card blocked, its other provider-billed subscriptions canceled at period end) finished.';
 
 CREATE INDEX disputes_disputed_at_id_idx ON billing.disputes (merchant_id, disputed_at DESC, id DESC);
 CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes (merchant_id, customer_id, disputed_at DESC)
@@ -5283,13 +5195,11 @@ CREATE TABLE billing.fraud_reports (
     CONSTRAINT fraud_reports_refund_check CHECK ((action = 'refunded') = (refund_payment_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.fraud_reports IS 'An issuer''s fraud report (TC40, SAFE) as its rail passes it on. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.fraud_reports.provider_ref IS 'The report as its rail names it: a Stripe early fraud warning id.';
-COMMENT ON COLUMN billing.fraud_reports.fraud_type IS 'The kind of fraud the issuer reported, as Stripe names it.';
+COMMENT ON COLUMN billing.fraud_reports.provider_ref IS 'A Stripe early fraud warning id.';
 COMMENT ON COLUMN billing.fraud_reports.actionable IS 'Whether the charge could still be refunded to head off a dispute when the report arrived.';
-COMMENT ON COLUMN billing.fraud_reports.amount IS 'The reported charge''s amount, in native units of currency.';
-COMMENT ON COLUMN billing.fraud_reports.action IS 'What OpenRails decided: pending (an actionable report the merchant refunds, not yet answered), recorded (the report only: unactionable, or received while the merchant recorded reports only), refunded (the charge in full, refund_payment_id), nothing_to_refund (no refund remained possible) or disputed (an open dispute or an unbooked chargeback decides the charge).';
-COMMENT ON COLUMN billing.fraud_reports.ended_at IS 'When the charge was refunded, what it paid for ended and its card blocked; NULL until then.';
-COMMENT ON COLUMN billing.fraud_reports.responded_at IS 'When the response finished: with the end, the customer''s other provider-billed subscriptions on the card canceled at period end. NULL while it waits.';
+COMMENT ON COLUMN billing.fraud_reports.action IS 'pending: an actionable report awaiting the merchant''s refund; recorded: the report only; disputed: a dispute or chargeback decides the charge.';
+COMMENT ON COLUMN billing.fraud_reports.ended_at IS 'When the charge was refunded, what it paid for ended and its card blocked.';
+COMMENT ON COLUMN billing.fraud_reports.responded_at IS 'When the response, canceling the card''s other provider-billed subscriptions at period end, finished.';
 
 CREATE INDEX fraud_reports_payment_id_idx ON billing.fraud_reports (merchant_id, payment_id);
 CREATE INDEX fraud_reports_reported_at_idx ON billing.fraud_reports (merchant_id, reported_at);
@@ -5443,8 +5353,8 @@ CREATE TABLE billing.stripe_fee_reads (
     CONSTRAINT stripe_fee_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.stripe_fee_reads IS 'A Stripe charge, refund or dispute whose fees the general ledger has yet to read.';
-COMMENT ON COLUMN billing.stripe_fee_reads.ref IS 'The Stripe object as the payment or dispute names it: a charge, payment intent or invoice for a payment, a refund, or a dispute.';
-COMMENT ON COLUMN billing.stripe_fee_reads.due_at IS 'When it is read next; a failed read waits longer each time, and after eight failures waits (infinity) until its books.fee.unread finding is fixed; a dispute whose status changes is read again at once.';
+COMMENT ON COLUMN billing.stripe_fee_reads.ref IS 'A charge, payment intent or invoice, a refund, or a dispute.';
+COMMENT ON COLUMN billing.stripe_fee_reads.due_at IS 'Next read; backs off on failure and after eight waits (infinity) until books.fee.unread is fixed.';
 
 CREATE INDEX stripe_fee_reads_due_at_idx ON billing.stripe_fee_reads (due_at, merchant_id, psp_id, ref);
 
@@ -5463,7 +5373,7 @@ CREATE TABLE billing.stripe_payout_reads (
     CONSTRAINT stripe_payout_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.stripe_payout_reads IS 'A Stripe payout the general ledger has yet to read to its end.';
-COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'When it is read next: a payout not yet paid at its arrival date and each hour after; a failed read waits longer each time, and after eight failures waits (infinity) until its books.payout.unread finding is fixed. A notice reads it at once.';
+COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'Next read: hourly from the arrival date until paid; backs off on failure and after eight waits (infinity) until books.payout.unread is fixed.';
 
 CREATE INDEX stripe_payout_reads_due_at_idx ON billing.stripe_payout_reads (due_at, merchant_id, psp_id, payout_id);
 
@@ -5527,11 +5437,11 @@ CREATE TABLE billing.imports (
     updated integer NOT NULL CHECK (updated >= 0),
     skipped integer NOT NULL CHECK (skipped >= 0),
     blocked integer NOT NULL CHECK (blocked >= 0),
-    rules jsonb CHECK (rules IS NULL OR jsonb_typeof(rules) = 'array'),
+    rules jsonb CHECK (jsonb_typeof(rules) = 'array'),
     history_since timestamptz,
     history_through timestamptz,
     applied_at timestamptz,
-    apply_requested_by text CHECK (apply_requested_by IS NULL OR apply_requested_by <> ''),
+    apply_requested_by text CHECK (apply_requested_by <> ''),
     error text,
     error_code text,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -5549,8 +5459,7 @@ CREATE TABLE billing.imports (
     )
 );
 COMMENT ON TABLE billing.imports IS 'A merchant''s imports: its book and each PSP roster read.';
-COMMENT ON COLUMN billing.imports.error_code IS 'Why a failed roster stopped when pulling it again would stop the same way: psp_credentials_rejected, psp_not_readable or pull_roster_implausible (the NMI roster listed under a tenth of the PSP''s live subscriptions).';
-COMMENT ON COLUMN billing.imports.apply_requested_by IS 'The person who last asked to apply the roster.';
+COMMENT ON COLUMN billing.imports.error_code IS 'Set when pulling again would fail the same way; pull_roster_implausible: the roster listed under a tenth of the PSP''s live subscriptions.';
 CREATE UNIQUE INDEX imports_book_key ON billing.imports (merchant_id) WHERE kind = 'book';
 CREATE INDEX imports_created_at_id_idx ON billing.imports (merchant_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX imports_in_flight_key ON billing.imports (merchant_id, psp_id)
@@ -5573,12 +5482,12 @@ CREATE TABLE billing.import_records (
     customer_ref text CHECK (customer_ref <> ''),
     subscription_ref text CHECK (subscription_ref <> ''),
     occurred_at timestamptz,
-    facts jsonb CHECK (facts IS NULL OR jsonb_typeof(facts) = 'object'),
-    data jsonb CHECK (data IS NULL OR jsonb_typeof(data) = 'object'),
+    facts jsonb CHECK (jsonb_typeof(facts) = 'object'),
+    data jsonb CHECK (jsonb_typeof(data) = 'object'),
     linked_via text CHECK (linked_via <> ''),
     manual_customer_id uuid,
     manual_price_id uuid,
-    pending_end jsonb CHECK (pending_end IS NULL OR jsonb_typeof(pending_end) = 'object'),
+    pending_end jsonb CHECK (jsonb_typeof(pending_end) = 'object'),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
@@ -5594,14 +5503,14 @@ CREATE TABLE billing.import_records (
         WHEN 'blocked' THEN object_id IS NULL
         ELSE customer_id IS NOT NULL AND object_id IS NOT NULL END),
     CONSTRAINT import_records_read_check CHECK (state NOT IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved') OR kind = 'subscription'),
-    CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR kind = 'subscription' AND object_id IS NOT NULL)
+    CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR (kind = 'subscription' AND object_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.import_records IS 'One source id of an import and what it landed as.';
-COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: the subscription, the payment method, the comp''s current grant, the purchase''s first grant, or the customer.';
+COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: a subscription, payment method, grant or customer.';
 COMMENT ON COLUMN billing.import_records.facts IS 'A roster record''s identity facts (email, username, order id, vault ids), read by its rules.';
 COMMENT ON COLUMN billing.import_records.manual_customer_id IS 'The customer the merchant linked a roster record to by hand; it wins over every rule.';
-COMMENT ON COLUMN billing.import_records.pending_end IS 'Why a subscription ended and the customer''s feedback, as a book recorded them while a read of its provider held it live: applied when a read ends it (cancel_type, cancel_feedback, canceled_at).';
-COMMENT ON COLUMN billing.import_records.manual_price_id IS 'The provider price the merchant picked by hand for a roster subscription whose provider names no plan (CCBill).';
+COMMENT ON COLUMN billing.import_records.pending_end IS 'A book''s end reason and feedback, held while a provider read keeps the subscription live; applied when a read ends it.';
+COMMENT ON COLUMN billing.import_records.manual_price_id IS 'The provider price the merchant picked for a roster subscription whose provider names no plan (CCBill).';
 -- An import finding's cause counts its subscriptions on one PSP.
 CREATE INDEX import_records_cause_idx ON billing.import_records (merchant_id, psp_id, state, reason)
     WHERE kind = 'subscription' AND state IN ('unresolved', 'conflict');
@@ -5618,7 +5527,7 @@ CREATE TABLE billing.parked_provider_subscriptions (
     psp_id uuid NOT NULL,
     rail text NOT NULL,
     subscription_ref text NOT NULL,
-    reason text NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('price_unmapped', 'customer_unlinked', 'product_held')),
     price_ref text,
     customer_ref text,
     import_owned boolean NOT NULL,
@@ -5630,21 +5539,13 @@ CREATE TABLE billing.parked_provider_subscriptions (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT parked_provider_subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT parked_provider_subscriptions_ref_check CHECK (subscription_ref <> '' AND octet_length(subscription_ref) <= 256),
-    CONSTRAINT parked_provider_subscriptions_cause_check CHECK (
-        (price_ref IS NULL OR price_ref <> '')
-        AND (customer_ref IS NULL OR customer_ref <> '')
-        AND (reason <> 'price_unmapped' OR price_ref IS NOT NULL)
-    ),
-    CHECK (reason IN ('price_unmapped', 'customer_unlinked', 'product_held')),
-    CONSTRAINT parked_provider_subscriptions_released_check CHECK (
-        (released_at IS NULL) = (released_by IS NULL)
-        AND (released_by IS NULL OR released_by IN ('landed', 'converged', 'gone'))
-    )
+    CONSTRAINT parked_provider_subscriptions_cause_check CHECK (price_ref <> '' AND customer_ref <> '' AND (reason <> 'price_unmapped' OR price_ref IS NOT NULL)),
+    CONSTRAINT parked_provider_subscriptions_released_check CHECK ((released_at IS NULL) = (released_by IS NULL) AND released_by IN ('landed', 'converged', 'gone'))
 );
 COMMENT ON TABLE billing.parked_provider_subscriptions IS 'A live provider subscription converge cannot land, and why. Retention: released parks are deleted 90 days after released_at.';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.price_ref IS 'The provider price or plan the subscription bills; set on every park whose provider names one.';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.customer_ref IS 'The provider customer the subscription bills: a Stripe customer, an NMI vault.';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.import_owned IS 'The PSP''s import owns the subscription (no pull yet, a pull pending, or staged unlanded): the park raises no finding, and the import lands it on Apply.';
+COMMENT ON COLUMN billing.parked_provider_subscriptions.price_ref IS 'The provider price or plan the subscription bills.';
+COMMENT ON COLUMN billing.parked_provider_subscriptions.customer_ref IS 'The provider customer the subscription bills (a Stripe customer, an NMI vault).';
+COMMENT ON COLUMN billing.parked_provider_subscriptions.import_owned IS 'The PSP''s import owns it: the park raises no finding and Apply lands it.';
 
 CREATE INDEX parked_provider_subscriptions_customer_ref_idx ON billing.parked_provider_subscriptions (merchant_id, psp_id, reason, customer_ref)
     WHERE released_at IS NULL;
@@ -5663,10 +5564,10 @@ CREATE INDEX parked_provider_subscriptions_released_at_idx ON billing.parked_pro
 CREATE TABLE billing.running_charges (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    reference text NOT NULL,
+    reference text NOT NULL CHECK (reference <> '' AND reference = btrim(reference) AND octet_length(reference) <= 255),
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    rate_per_hour bigint NOT NULL,
+    rate_per_hour bigint NOT NULL CHECK (rate_per_hour > 0 AND rate_per_hour <= 1000000000000),
     overdraft_amount bigint NOT NULL CHECK (overdraft_amount >= 0),
     resource text CHECK (resource <> '' AND octet_length(resource) <= 255),
     started_at timestamptz NOT NULL,
@@ -5678,19 +5579,16 @@ CREATE TABLE billing.running_charges (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT running_charges_reference_key UNIQUE (merchant_id, reference),
     CONSTRAINT running_charges_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (reference <> '' AND reference = btrim(reference) AND octet_length(reference) <= 255),
     CONSTRAINT running_charges_posted_check CHECK (
         posted_through_at >= started_at
         AND posted_amount = billing.running_charge_total(rate_per_hour, started_at, posted_through_at)
     ),
-    CHECK (rate_per_hour > 0 AND rate_per_hour <= '1000000000000'::bigint),
     -- A stop posts nothing: a stopped charge is posted through its stop later.
     CONSTRAINT running_charges_stopped_at_check CHECK (stopped_at IS NULL OR posted_through_at <= stopped_at)
 );
 COMMENT ON TABLE billing.running_charges IS 'A running charge: rate_per_hour from started_at until stopped_at. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.running_charges.reference IS 'The host''s name for what it charges for: unique per merchant, and the identity a repeated start or stop is matched on.';
-COMMENT ON COLUMN billing.running_charges.overdraft_amount IS 'How far below zero this charge lets a prepaid customer''s capacity reach; the smallest among a customer''s running charges applies.';
-COMMENT ON COLUMN billing.running_charges.posted_amount IS 'What the ledger has been posted: running_charge_total through posted_through_at.';
+COMMENT ON COLUMN billing.running_charges.reference IS 'The host''s name for the charge; a repeated start or stop matches on it.';
+COMMENT ON COLUMN billing.running_charges.overdraft_amount IS 'How far below zero a prepaid customer''s capacity may reach; the smallest across its running charges applies.';
 
 CREATE INDEX running_charges_customer_id_currency_idx ON billing.running_charges (merchant_id, customer_id, currency)
     WHERE stopped_at IS NULL;
@@ -5717,14 +5615,14 @@ CREATE TABLE billing.balance_watches (
     CONSTRAINT balance_watches_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.balance_watches IS 'When a customer''s balance is next looked at and what the last look found.';
-COMMENT ON COLUMN billing.balance_watches.next_check_at IS 'When the balance is next looked at; to_timestamp(0) once a change marks it due (updated_at is then when), null with nothing scheduled.';
-COMMENT ON COLUMN billing.balance_watches.depletes_at IS 'When the customer''s capacity reaches zero at the rate of its running charges and the lapse of its credit lots, as last computed; in the past while it is at zero, null when nothing exact moves it.';
-COMMENT ON COLUMN billing.balance_watches.low_notified_at IS 'When balance.low was sent for the current crossing; cleared by a look that finds the balance above its line after a funding.';
-COMMENT ON COLUMN billing.balance_watches.depleted_at IS 'When balance.depleted was sent for the current crossing; cleared by a look that finds capacity above zero after a funding.';
-COMMENT ON COLUMN billing.balance_watches.funded_at IS 'When the customer was funded (a deposit, a credit grant, a reinstatement or a payment of what it owes) since its last notice; only funding re-arms a notice, and a notice clears it.';
-COMMENT ON COLUMN billing.balance_watches.low_line_amount IS 'The available amount (balance less held) at or under which the balance is low, as the last look found the line; null with no line.';
-COMMENT ON COLUMN billing.balance_watches.floor_amount IS 'The available amount at or under which the balance is depleted, as the last look found it; null before a look.';
-COMMENT ON COLUMN billing.balance_watches.look_each_change IS 'Every change is looked at: a running charge or a lot that lapses moves the run-out, or no look has stored the lines yet.';
+COMMENT ON COLUMN billing.balance_watches.next_check_at IS 'to_timestamp(0) once a change marks it due; NULL with nothing scheduled.';
+COMMENT ON COLUMN billing.balance_watches.depletes_at IS 'When capacity reaches zero at the current running charges and lot lapses, as last computed; NULL when nothing exact moves it.';
+COMMENT ON COLUMN billing.balance_watches.low_notified_at IS 'balance.low for the current crossing; a look above the line after a funding clears it.';
+COMMENT ON COLUMN billing.balance_watches.depleted_at IS 'balance.depleted for the current crossing; a look above zero after a funding clears it.';
+COMMENT ON COLUMN billing.balance_watches.funded_at IS 'A funding since the last notice; only funding re-arms a notice, and a notice clears it.';
+COMMENT ON COLUMN billing.balance_watches.low_line_amount IS 'The available amount (balance less held) at or under which the balance is low, as last found; NULL with no line.';
+COMMENT ON COLUMN billing.balance_watches.floor_amount IS 'The available amount at or under which the balance is depleted, as last found.';
+COMMENT ON COLUMN billing.balance_watches.look_each_change IS 'Every change is looked at: a running charge or lapsing lot moves the run-out, or no look has stored the lines yet.';
 
 CREATE INDEX balance_watches_depletes_at_idx ON billing.balance_watches (merchant_id, depletes_at);
 CREATE INDEX balance_watches_next_check_at_idx ON billing.balance_watches (next_check_at, merchant_id, customer_id, currency)
@@ -5773,12 +5671,12 @@ CREATE TABLE billing.limit_windows (
     CONSTRAINT limit_windows_window_check CHECK (window_ends_at IS NULL OR window_ends_at > window_starts_at)
 );
 COMMENT ON TABLE billing.limit_windows IS 'One customer''s window of one limit. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.';
-COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A declared limit''s key, or spend: and the hashed identity of a billing policy''s spend window, which is a fixed window in the request currency on its hashed anchor.';
-COMMENT ON COLUMN billing.limit_windows.window_starts_at IS 'The window''s start; 1970-01-01 for the one row of a lifetime or rate limit.';
-COMMENT ON COLUMN billing.limit_windows.window_ends_at IS 'The window''s end; null for a lifetime or rate limit.';
-COMMENT ON COLUMN billing.limit_windows.capacity IS 'The capacity products or an override gave the limit at the row''s last write, without adjustments. Reads take the live capacity.';
+COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A declared limit''s key, or spend:<hash> for a billing policy''s spend window.';
+COMMENT ON COLUMN billing.limit_windows.window_starts_at IS '1970-01-01 for the one row of a lifetime or rate limit.';
+COMMENT ON COLUMN billing.limit_windows.window_ends_at IS 'NULL for a lifetime or rate limit.';
+COMMENT ON COLUMN billing.limit_windows.capacity IS 'Capacity at the last write, before adjustments; reads use the live capacity.';
 COMMENT ON COLUMN billing.limit_windows.adjusted IS 'Capacity staff added to this window only (negative takes it away).';
-COMMENT ON COLUMN billing.limit_windows.reached_at IS 'When a read first found usage and holds at the window''s capacity; a rate or lifetime limit''s one row keeps the first time.';
+COMMENT ON COLUMN billing.limit_windows.reached_at IS 'When usage and holds first reached capacity.';
 
 CREATE INDEX limit_windows_window_ends_at_idx ON billing.limit_windows (merchant_id, window_ends_at)
     WHERE window_ends_at IS NOT NULL;
@@ -5797,9 +5695,9 @@ CREATE TABLE billing.leases (
 );
 COMMENT ON TABLE billing.leases IS 'One gate''s lease or a batch job''s usage stream. Retention: rows are deleted 61 days after last_sync_at.';
 COMMENT ON COLUMN billing.leases.id IS 'The UUID the client chose; lse_ on the wire.';
-COMMENT ON COLUMN billing.leases.settled_through_n IS 'The highest usage item number settled. Items are numbered once per lease and settle in order.';
-COMMENT ON COLUMN billing.leases.closed_at IS 'When a sync with close ended the lease and cleared its in-flight report. Usage against it still settles.';
-COMMENT ON COLUMN billing.leases.receipts IS 'The receipts of the lease''s latest settlements, oldest first: each one''s from_n, through_n, the digest of its items and the numbers and codes of the items it refused.';
+COMMENT ON COLUMN billing.leases.settled_through_n IS 'The highest usage item number settled; items settle in order.';
+COMMENT ON COLUMN billing.leases.closed_at IS 'Usage against a closed lease still settles.';
+COMMENT ON COLUMN billing.leases.receipts IS 'The latest settlements'' receipts, oldest first.';
 
 CREATE INDEX leases_last_sync_at_idx ON billing.leases (merchant_id, last_sync_at);
 
@@ -5807,7 +5705,7 @@ CREATE TABLE billing.lease_in_flight (
     merchant_id uuid NOT NULL,
     lease_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance' OR limit_key ~ '^spend:[0-9a-f]{64}$'),
+    limit_key text NOT NULL CHECK ((limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance') OR limit_key ~ '^spend:[0-9a-f]{64}$'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
     amount bigint NOT NULL CHECK (amount > 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -5815,8 +5713,6 @@ CREATE TABLE billing.lease_in_flight (
     CONSTRAINT lease_in_flight_lease_id_fkey FOREIGN KEY (merchant_id, lease_id) REFERENCES billing.leases (merchant_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.lease_in_flight IS 'What a gate has in flight for one customer''s limit or spend window. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
-COMMENT ON COLUMN billing.lease_in_flight.limit_key IS 'A declared limit''s key, or a spend window''s spend:<identity>.';
-COMMENT ON COLUMN billing.lease_in_flight.unit IS 'The limit''s unit.';
 
 CREATE INDEX lease_in_flight_lease_id_idx ON billing.lease_in_flight (merchant_id, lease_id);
 
@@ -5849,16 +5745,16 @@ COMMENT ON TABLE billing.usage_card_prints IS 'A rate card''s terms as usage was
 -- The posting queue. Its NOT NULL constraints keep the names of the table's
 -- first spelling.
 CREATE TABLE billing.usage_pending (
-    merchant_id uuid CONSTRAINT usage_unposted_merchant_id_not_null NOT NULL,
-    customer_id uuid CONSTRAINT usage_unposted_customer_id_not_null NOT NULL,
-    currency text CONSTRAINT usage_unposted_currency_not_null NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    due_at timestamptz CONSTRAINT usage_unposted_due_at_not_null NOT NULL,
-    updated_at timestamptz CONSTRAINT usage_unposted_updated_at_not_null NOT NULL DEFAULT now(),
+    merchant_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    due_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT usage_pending_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.usage_pending IS 'The usage posting queue: a customer and currency with unposted usage or running charges.';
-COMMENT ON COLUMN billing.usage_pending.due_at IS 'When the daily posting takes it: the end of the merchant''s accounting-zone day its oldest unposted usage occurred in, or a running charge was last posted through.';
+COMMENT ON COLUMN billing.usage_pending.due_at IS 'The end of the accounting-zone day of its oldest unposted usage or running charge.';
 
 CREATE INDEX usage_pending_due_at_idx ON billing.usage_pending (due_at, merchant_id, customer_id, currency);
 
@@ -5888,10 +5784,10 @@ CREATE TABLE billing.usage_totals (
     CONSTRAINT usage_totals_posted_check CHECK (lease_id <> '00000000-0000-0000-0000-000000000000' OR amount = 0 AND lapse_at = period_starts_at)
 );
 COMMENT ON TABLE billing.usage_totals IS 'A customer''s settled usage of one meter cell under one card print in one period. Retention: rows are deleted a day after their period''s late usage window closes (36 days after period_ends_at), once none of the period''s rows is unposted.';
-COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty for a meter without one (part of the key).';
-COMMENT ON COLUMN billing.usage_totals.lapse_at IS 'The latest lapse at or before the usage occurred of a credit lot the customer held with units left, else the period''s start: a posting before a lot''s lapse takes the rows from before it.';
-COMMENT ON COLUMN billing.usage_totals.lease_id IS 'The lease whose syncs settled the usage, until a posting takes it; the nil UUID for what postings took.';
-COMMENT ON COLUMN billing.usage_totals.amount IS 'Pending: what the lease''s settled usage costs at the provisional prices intake gave it, never below zero; zero once posted.';
+COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty without one.';
+COMMENT ON COLUMN billing.usage_totals.lapse_at IS 'The latest lapse of a held credit lot at or before the usage, else the period''s start.';
+COMMENT ON COLUMN billing.usage_totals.lease_id IS 'The settling lease; the nil UUID once posted.';
+COMMENT ON COLUMN billing.usage_totals.amount IS 'Pending: the settled usage at intake''s provisional prices; zero once posted.';
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_ends_at)
     WHERE lease_id = '00000000-0000-0000-0000-000000000000';
@@ -5899,20 +5795,19 @@ CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, perio
 -- What each posting took. Its NOT NULL constraints keep the names of the
 -- table's first spelling.
 CREATE TABLE billing.usage_receipts (
-    merchant_id uuid CONSTRAINT usage_postings_merchant_id_not_null NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid CONSTRAINT usage_postings_id_not_null NOT NULL DEFAULT uuidv7(),
-    customer_id uuid CONSTRAINT usage_postings_customer_id_not_null NOT NULL,
-    currency text CONSTRAINT usage_postings_currency_not_null NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    cut_at timestamptz CONSTRAINT usage_postings_cut_at_not_null NOT NULL,
-    reason text CONSTRAINT usage_postings_reason_not_null NOT NULL,
-    amount bigint CONSTRAINT usage_postings_amount_not_null NOT NULL,
-    lines jsonb CONSTRAINT usage_postings_lines_not_null NOT NULL,
-    created_at timestamptz CONSTRAINT usage_postings_created_at_not_null NOT NULL DEFAULT now(),
-    forgiven bigint CONSTRAINT usage_postings_forgiven_not_null NOT NULL,
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    customer_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    cut_at timestamptz NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('daily', 'billing', 'credit', 'purge')),
+    amount bigint NOT NULL,
+    lines jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    forgiven bigint NOT NULL,
     charges jsonb NOT NULL,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT usage_receipts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT usage_receipts_reason_check CHECK (reason IN ('daily', 'billing', 'credit', 'purge')),
     -- A posting never fails for its size: lines and charges have no cap.
     CONSTRAINT usage_receipts_lines_check CHECK (jsonb_typeof(lines) = 'array'),
     CONSTRAINT usage_receipts_charges_check CHECK (jsonb_typeof(charges) = 'array'),
@@ -5923,12 +5818,12 @@ CREATE TABLE billing.usage_receipts (
         OR currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
 COMMENT ON TABLE billing.usage_receipts IS 'What one usage posting took of a customer''s metered spend; immutable. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.usage_receipts.cut_at IS 'The receipt took the settled usage that occurred before it: a credit lot''s lapse, else all of it (the posting''s instant plus the usage clock skew).';
-COMMENT ON COLUMN billing.usage_receipts.reason IS 'daily: once the accounting-zone day of the oldest pending usage or running charge ended; billing: before a usage invoice is billed; credit: before a credit lot''s expiry, revocation or refund, or an invoice paid from the balance; purge: before a merchant purge.';
-COMMENT ON COLUMN billing.usage_receipts.amount IS 'The sum of the lines and charges: what the posting took less what it credited.';
-COMMENT ON COLUMN billing.usage_receipts.lines IS 'Per pricing period, meter, cell and card print, what the posting added: [{period_starts_at, period_ends_at, meter_key, cell, print, requests, quantity, stated, amount, forgiven}]. A period''s receipts sum to the price of its settled usage; a period whose price fell has negative lines. forgiven is the line''s share of what a merchant''s unit could not take (positive) or took back (negative).';
-COMMENT ON COLUMN billing.usage_receipts.forgiven IS 'The sum of the lines'' forgiven: of amount, what the ledger did not take. Zero in a registry currency.';
-COMMENT ON COLUMN billing.usage_receipts.charges IS 'Each running charge the posting took, from its last posting to its end here: [{running_charge_id, starts_at, ends_at, amount}].';
+COMMENT ON COLUMN billing.usage_receipts.cut_at IS 'Usage before it was taken: a credit lot''s lapse, else the posting''s instant plus the clock skew.';
+COMMENT ON COLUMN billing.usage_receipts.reason IS 'What forced the posting: the daily cut, a usage invoice, a credit movement or a merchant purge.';
+COMMENT ON COLUMN billing.usage_receipts.amount IS 'Lines plus charges: what the posting took less what it credited.';
+COMMENT ON COLUMN billing.usage_receipts.lines IS '[{period_starts_at, period_ends_at, meter_key, cell, print, requests, quantity, stated, amount, forgiven}]; a period whose price fell has negative lines.';
+COMMENT ON COLUMN billing.usage_receipts.forgiven IS 'Of amount, what the ledger did not take.';
+COMMENT ON COLUMN billing.usage_receipts.charges IS '[{running_charge_id, starts_at, ends_at, amount}] per running charge taken.';
 
 -- A customer's receipts in time: where a period's forgiveness is read.
 CREATE INDEX usage_receipts_customer_idx ON billing.usage_receipts (merchant_id, customer_id, currency, cut_at);
@@ -6050,11 +5945,8 @@ CREATE TABLE billing.customer_messages (
     CONSTRAINT customer_messages_addressed_check CHECK (status NOT IN ('sending', 'sent') OR recipient IS NOT NULL)
 );
 COMMENT ON TABLE billing.customer_messages IS 'One message to a customer about one billing fact on one channel, and its delivery. Retention: rows are deleted two years (731 days) after created_at.';
-COMMENT ON COLUMN billing.customer_messages.event_id IS 'The notification_events id of the fact; kept after the event itself is pruned.';
-COMMENT ON COLUMN billing.customer_messages.status IS 'queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), readonly (the merchant''s provider writes were readonly: never sent, then or later), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer''s hourly cap) or failed.';
-COMMENT ON COLUMN billing.customer_messages.attempts IS 'Send attempts the job has made.';
-COMMENT ON COLUMN billing.customer_messages.last_error_code IS 'Why the last attempt did not send; NULL after a send.';
-COMMENT ON COLUMN billing.customer_messages.recipient IS 'The address the message was handed to.';
+COMMENT ON COLUMN billing.customer_messages.event_id IS 'The notification_events id of the fact; kept after the event is pruned.';
+COMMENT ON COLUMN billing.customer_messages.status IS 'Settled by the send job: sent, or why not; readonly is never sent later.';
 COMMENT ON COLUMN billing.customer_messages.sent_at IS 'When the sender accepted the message.';
 
 CREATE INDEX customer_messages_customer_idx ON billing.customer_messages (merchant_id, customer_id, created_at, id);
@@ -6096,7 +5988,7 @@ CREATE TABLE billing.host_outbox (
     CONSTRAINT host_outbox_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT host_outbox_currency_check CHECK (
         (currency IS NULL) = (event_type IN ('product.entitlements_changed', 'customer.network_linked', 'customer.network_unlinked', 'mandate.revoked', 'destructive.hold_opened', 'destructive.hold_cleared', 'psp.stale', 'psp.recovered'))
-        AND (currency IS NULL OR currency ~ '^[A-Z0-9]{3,12}$')
+        AND currency ~ '^[A-Z0-9]{3,12}$'
     ),
     CONSTRAINT host_outbox_payload_check CHECK (
         (event_type = 'payment.settled' AND subject_type = 'payment' AND payment_id IS NOT NULL AND subject_id = payment_id AND amount IS NOT NULL AND amount > 0 AND data = '{}'::jsonb)
@@ -6110,8 +6002,7 @@ CREATE TABLE billing.host_outbox (
     )
 );
 COMMENT ON TABLE billing.host_outbox IS 'Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.';
-COMMENT ON COLUMN billing.host_outbox.currency IS 'The transition''s currency; NULL only for a product''s key change, which has none.';
-COMMENT ON COLUMN billing.host_outbox.dedupe_key IS 'Deterministic per transition (delinquency:<customer>:<currency>:<transition_seq>) so a re-run collapses instead of instructing a second shutoff.';
+COMMENT ON COLUMN billing.host_outbox.dedupe_key IS 'Deterministic per transition, so a re-run collapses into the first.';
 
 CREATE UNIQUE INDEX host_outbox_dedupe_key_key ON billing.host_outbox (merchant_id, dedupe_key);
 CREATE UNIQUE INDEX host_outbox_payment_id_key ON billing.host_outbox (merchant_id, payment_id)
@@ -6269,18 +6160,18 @@ INSERT INTO billing.eventlog_migrations (version) VALUES (1), (2);
 CREATE TABLE billing.reconciliation_findings (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    finding_type text NOT NULL,
+    finding_type text NOT NULL CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|books|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
     rail text,
     psp_id uuid,
-    cause_key text CONSTRAINT reconciliation_findings_subject_key_not_null NOT NULL,
+    cause_key text NOT NULL,
     severity text NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low')),
-    status text NOT NULL,
+    status text NOT NULL CHECK (status IN ('auto_fixed', 'reconcile_required', 'requires_review', 'fixed', 'ignored')),
     recommended_action text,
     first_seen_run uuid,
     last_seen_run uuid,
     last_seen_at timestamptz NOT NULL DEFAULT now(),
     resolved_at timestamptz,
-    resolution text,
+    resolution text CHECK (resolution IN ('auto_vanished', 'enforced', 'admin_fixed', 'ignored', 'approved', 'dismissed', 'superseded', 'foreign')),
     operator_notes text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -6302,79 +6193,58 @@ CREATE TABLE billing.reconciliation_findings (
     notified_episode integer,
     acknowledged_episode integer,
     acknowledged_at timestamptz,
-    acknowledged_by text,
+    acknowledged_by text CHECK (acknowledged_by <> ''),
     snoozed_until timestamptz,
     snoozed_episode integer,
     snoozed_severity text,
-    snoozed_by text,
-    last_subject_key text,
+    snoozed_by text CHECK (snoozed_by <> ''),
+    last_subject_key text CHECK (last_subject_key <> ''),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT reconciliation_findings_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT reconciliation_findings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT reconciliation_findings_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
-    CONSTRAINT reconciliation_findings_change_check CHECK (
-        change IS NULL
-        OR (finding_type ~~ 'pull.%' AND jsonb_typeof(change) = 'object' AND (change ->> 'kind') = ANY (ARRAY['create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription']))
-    ),
-    CONSTRAINT reconciliation_findings_proposal_resolution_check CHECK (
-        resolution IS NULL
-        OR resolution NOT IN ('approved', 'dismissed', 'superseded', 'foreign')
-        OR finding_type ~~ 'pull.%'
-    ),
-    CONSTRAINT reconciliation_findings_source_check CHECK (
-        (finding_type ~~ 'pull.%') = (source IS NOT NULL)
-        AND (source IS NULL OR source IN ('pull', 'verification'))
-    ),
-    CONSTRAINT reconciliation_findings_type_check CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|books|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
+    CONSTRAINT reconciliation_findings_change_check CHECK (change IS NULL OR (
+        finding_type LIKE 'pull.%' AND jsonb_typeof(change) = 'object'
+        AND (change ->> 'kind') IN ('create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription')
+    )),
+    CONSTRAINT reconciliation_findings_proposal_resolution_check CHECK (resolution NOT IN ('approved', 'dismissed', 'superseded', 'foreign') OR finding_type LIKE 'pull.%'),
+    CONSTRAINT reconciliation_findings_source_check CHECK ((finding_type LIKE 'pull.%') = (source IS NOT NULL) AND source IN ('pull', 'verification')),
     CONSTRAINT reconciliation_findings_resolved_fields_check CHECK (
         (status IN ('auto_fixed', 'fixed', 'ignored') AND resolved_at IS NOT NULL AND resolution IS NOT NULL)
         OR (status IN ('reconcile_required', 'requires_review') AND resolved_at IS NULL AND resolution IS NULL)
     ),
-    CHECK (status IN ('auto_fixed', 'reconcile_required', 'requires_review', 'fixed', 'ignored')),
-    CONSTRAINT reconciliation_findings_approval_run_check CHECK ((NOT (resolution IS DISTINCT FROM 'approved')) = (approval_run_id IS NOT NULL)),
-    CHECK (
-        resolution IS NULL
-        OR resolution IN ('auto_vanished', 'enforced', 'admin_fixed', 'ignored', 'approved', 'dismissed', 'superseded', 'foreign')
-    ),
-    CONSTRAINT reconciliation_findings_evidence_digest_check CHECK (
-        (change IS NULL) = (evidence_digest IS NULL)
-        AND (evidence_digest IS NULL OR evidence_digest ~ '^[0-9a-f]{64}$')
-    ),
+    CONSTRAINT reconciliation_findings_approval_run_check CHECK ((resolution IS NOT DISTINCT FROM 'approved') = (approval_run_id IS NOT NULL)),
+    CONSTRAINT reconciliation_findings_evidence_digest_check CHECK ((change IS NULL) = (evidence_digest IS NULL) AND evidence_digest ~ '^[0-9a-f]{64}$'),
     CONSTRAINT reconciliation_findings_import_id_check CHECK (import_id IS NULL OR finding_type LIKE 'import.%'),
     CONSTRAINT reconciliation_findings_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL)),
     CONSTRAINT reconciliation_findings_ignored_check CHECK (status <> 'ignored' OR finding_type LIKE 'pull.%'),
     CONSTRAINT reconciliation_findings_episode_check CHECK (episode >= 1 AND subject_count >= 0),
     CONSTRAINT reconciliation_findings_acknowledged_check CHECK ((acknowledged_episode IS NULL) = (acknowledged_at IS NULL) AND (acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
     CONSTRAINT reconciliation_findings_snoozed_check CHECK ((snoozed_episode IS NULL) = (snoozed_by IS NULL) AND (snoozed_severity IS NULL) = (snoozed_episode IS NULL)
-        AND (snoozed_severity IS NULL OR snoozed_severity IN ('critical', 'high', 'medium', 'low'))),
-    CONSTRAINT reconciliation_findings_acknowledged_by_check CHECK (acknowledged_by <> ''),
-    CONSTRAINT reconciliation_findings_snoozed_by_check CHECK (snoozed_by <> ''),
-    CONSTRAINT reconciliation_findings_last_subject_key_check CHECK (last_subject_key <> '')
+        AND snoozed_severity IN ('critical', 'high', 'medium', 'low'))
 );
 COMMENT ON TABLE billing.reconciliation_findings IS 'Findings: one incident per cause, its records in finding_subjects. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.';
-COMMENT ON COLUMN billing.reconciliation_findings.psp_id IS 'The PSP the cause is on, when it is on one; part of the identity. A pull.* finding names the PSP whose read raised it: absence can be proven only by a complete read of this PSP.';
-COMMENT ON COLUMN billing.reconciliation_findings.cause_key IS 'What one finding stands for within (merchant, finding_type, psp_id): empty for one finding per type and PSP, else the named cause (a plan, a price, an import) or, for a finding of one record, the record.';
-COMMENT ON COLUMN billing.reconciliation_findings.first_seen_run IS 'The reconciliation pass that first saw this finding, an id naming no row; NULL when raised outside a pass (e.g. the intents volume breaker).';
-COMMENT ON COLUMN billing.reconciliation_findings.last_seen_run IS 'The reconciliation pass that last saw this finding; a pass resolves the findings it did not see again.';
-COMMENT ON COLUMN billing.reconciliation_findings.operator_notes IS 'Operator-entered notes attached when a finding is resolved manually, and the failures of an approve.';
-COMMENT ON COLUMN billing.reconciliation_findings.evidence IS 'Machine-readable finding evidence. Optional nested keys: provider, local, remote, intent, resolution.';
-COMMENT ON COLUMN billing.reconciliation_findings.resolved_by IS 'Authenticated admin identity stamped on manual resolution (approve or resolve via the findings queue, or a proposal''s approve or dismiss); NULL for automatic resolutions.';
-COMMENT ON COLUMN billing.reconciliation_findings.notified_at IS 'When the finding last alerted.';
-COMMENT ON COLUMN billing.reconciliation_findings.notified_severity IS 'The severity notified_episode alerted (or was claimed) at; a graver one alerts again.';
-COMMENT ON COLUMN billing.reconciliation_findings.change IS 'A pull.* proposal''s change: its kind, subject, from and to, effects, the basis it was computed against, when its evidence was observed, the provider evidence and what approving it executes. NULL on findings only dismissing resolves.';
-COMMENT ON COLUMN billing.reconciliation_findings.source IS 'What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification). Set exactly on pull.* findings.';
-COMMENT ON COLUMN billing.reconciliation_findings.evidence_digest IS 'sha256 of the change''s kind and provider evidence. A dismissed proposal is raised again only when a read yields another digest.';
-COMMENT ON COLUMN billing.reconciliation_findings.approval_run_id IS 'The approval run (maintenance_runs kind approval) that applied this proposal; undo-run reverses it. Set exactly when the resolution is approved.';
-COMMENT ON COLUMN billing.reconciliation_findings.import_id IS 'The import whose record an import.* finding names. NULL for any other finding, or once the import is deleted.';
-COMMENT ON COLUMN billing.reconciliation_findings.dismissed_at IS 'When a person last dismissed this proposal, kept when it reopens: an import''s Apply never approves a proposal once dismissed.';
-COMMENT ON COLUMN billing.reconciliation_findings.episode IS 'The finding''s episode: 1 when first opened, one more each time it opens again after closing.';
+COMMENT ON COLUMN billing.reconciliation_findings.psp_id IS 'Part of the identity; a pull.* finding''s absence is proven only by a complete read of this PSP.';
+COMMENT ON COLUMN billing.reconciliation_findings.cause_key IS 'What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.';
+COMMENT ON COLUMN billing.reconciliation_findings.first_seen_run IS 'The pass that first saw it (names no row); NULL when raised outside a pass.';
+COMMENT ON COLUMN billing.reconciliation_findings.last_seen_run IS 'A pass resolves the findings it did not see again.';
+COMMENT ON COLUMN billing.reconciliation_findings.operator_notes IS 'Notes from a manual resolution, and an approve''s failures.';
+COMMENT ON COLUMN billing.reconciliation_findings.evidence IS 'Optional keys: provider, local, remote, intent, resolution.';
+COMMENT ON COLUMN billing.reconciliation_findings.resolved_by IS 'Who resolved it by hand; NULL for an automatic resolution.';
+COMMENT ON COLUMN billing.reconciliation_findings.notified_severity IS 'The severity notified_episode alerted at; a graver one alerts again.';
+COMMENT ON COLUMN billing.reconciliation_findings.change IS 'A pull.* proposal''s change and what approving it executes; NULL on findings only dismissing resolves.';
+COMMENT ON COLUMN billing.reconciliation_findings.source IS 'What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).';
+COMMENT ON COLUMN billing.reconciliation_findings.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal returns only with another digest.';
+COMMENT ON COLUMN billing.reconciliation_findings.approval_run_id IS 'The approval run that applied the proposal; undo-run reverses it.';
+COMMENT ON COLUMN billing.reconciliation_findings.import_id IS 'The import an import.* finding names; NULL once it is deleted.';
+COMMENT ON COLUMN billing.reconciliation_findings.dismissed_at IS 'The last dismissal, kept on reopening: an import''s Apply never approves a dismissed proposal.';
+COMMENT ON COLUMN billing.reconciliation_findings.episode IS '1 when first opened, one more each time it reopens.';
 COMMENT ON COLUMN billing.reconciliation_findings.opened_at IS 'When the current episode opened.';
-COMMENT ON COLUMN billing.reconciliation_findings.previous_resolved_at IS 'When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).';
-COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.';
-COMMENT ON COLUMN billing.reconciliation_findings.alert_pending_at IS 'When this episode''s alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.';
-COMMENT ON COLUMN billing.reconciliation_findings.notified_episode IS 'The episode last alerted (or claimed silently); the episode is alerted while it equals episode.';
-COMMENT ON COLUMN billing.reconciliation_findings.acknowledged_episode IS 'The episode a person acknowledged; acknowledged while it equals episode.';
-COMMENT ON COLUMN billing.reconciliation_findings.snoozed_until IS 'A snooze hides the episode snoozed_episode from the bell and the queue until snoozed_until, unless it grows graver than snoozed_severity.';
+COMMENT ON COLUMN billing.reconciliation_findings.previous_resolved_at IS 'When the previous episode closed; reopening soon after one that alerted is a flap.';
+COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records in finding_subjects; the finding closes when the last clears.';
+COMMENT ON COLUMN billing.reconciliation_findings.alert_pending_at IS 'When this episode''s alert became pending; it is sent after the digest window.';
+COMMENT ON COLUMN billing.reconciliation_findings.notified_episode IS 'The episode last alerted, or claimed silently.';
+COMMENT ON COLUMN billing.reconciliation_findings.snoozed_until IS 'Hides snoozed_episode until then, unless it grows graver than snoozed_severity.';
 COMMENT ON COLUMN billing.reconciliation_findings.last_subject_key IS 'The record the finding last saw.';
 
 CREATE INDEX reconciliation_findings_alert_pending_idx ON billing.reconciliation_findings (alert_pending_at)
