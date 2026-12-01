@@ -3260,7 +3260,7 @@
     {
       "id": "OR-J22-S59",
       "journey": "J22",
-      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
+      "name": "A credit pack sells, its payment reads, and the merchant archive exports and restores it"
     },
     {
       "id": "OR-J39-S01",

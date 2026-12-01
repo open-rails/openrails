@@ -1571,7 +1571,7 @@
       "TestCreditLotCounters/OR-J22-S13/lapsed-lots-expire-only-what-they-hold"
     ],
     "OR-J22-S59": [
-      "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column"
+      "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive"
     ],
     "OR-J40-S04": [
       "TestCreditLotCounters/OR-J40-S04/unposted-deposit-is-not-spendable"
