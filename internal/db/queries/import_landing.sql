@@ -88,7 +88,10 @@ RETURNING s.id;
 
 -- name: ApplyPendingImportEnd :many
 -- A read ended a subscription a book had ended while its provider held it
--- live: the book's reason, feedback and decision date apply now.
+-- live. The book's reason, feedback and decision date apply only to an end
+-- that gives no reason of its own (provider, unknown): a cancel already
+-- decided, a chargeback's included, keeps its own. Either way the ended
+-- row's pending end is spent.
 WITH pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
      WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(id)::uuid AND r.kind = 'subscription'
@@ -104,6 +107,7 @@ SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM pending p
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
+  AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown'))
 RETURNING s.*;
 
 -- name: SetCancellationTypes :exec

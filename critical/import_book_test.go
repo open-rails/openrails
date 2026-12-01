@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -985,6 +986,62 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
 		}
 		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancel'"), "both charges precede the book's end even when canceled_at is absent")
+	})
+
+	t.Run("OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end", func(t *testing.T) {
+		c := newClaimWorld(t)
+		ann := c.schedule(t, c.now.Add(-4*claimDay), c.now.Add(3*claimDay))
+		sale := c.p.core.AddScheduleSale(ann.schedule, ann.start)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", nil)}})
+		require.Equal(t, []string{"sub-ann"}, res.Imported, "%v", res.Reasons)
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
+		require.Equal(t, "active", c.stored(t, ann).Status, "NMI states a paid period")
+		sub := onlySubscription(t, c.a.alpha, ann.customer)
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the read records her sale")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", sub.ID.UUID()), "the read links the card NMI bills")
+
+		// The book says she left; NMI still runs the schedule, so the book's
+		// end waits for a read to end it.
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser, Feedback: "too expensive"})}})
+		require.Equal(t, []string{"sub-ann"}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-ann"]))
+		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the book's end is pending")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the conflict's read settles")
+
+		// Her bank charges the sale back: a cancel that says why.
+		status, body := nmiSignedDelivery(t, c.a, map[string]any{"event_id": "ann-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": "cb-ann", "date": ann.start.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "ann-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, c.a)
+		canceled := subscriptionState(t, c.a, sub.ID, "canceled")
+		require.NotNil(t, canceled.CancelType)
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the chargeback drops the book's pending end")
+
+		// A read lands after it.
+		before := c.stored(t, ann).Read
+		c.a.clock.Advance(time.Hour)
+		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		require.NoError(t, err, "request a read after the chargeback")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			s := c.stored(t, ann)
+			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "true") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
+		s := c.stored(t, ann)
+		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
+		require.NotNil(t, s.Feedback)
+		require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
 	})
 }
 

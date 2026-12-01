@@ -524,7 +524,7 @@ type BillingImportRecord struct {
 	ManualCustomerID *uuid.UUID
 	// The provider price the merchant picked for a roster subscription whose provider names no plan (CCBill).
 	ManualPriceID *uuid.UUID
-	// A book's end reason and feedback, held while a provider read keeps the subscription live; applied when a read ends it.
+	// A book's end reason and feedback, held while a provider read keeps the subscription live: applied when a read ends it giving no reason (provider, unknown), dropped when any cancel that says why decides it.
 	PendingEnd []byte
 	CreatedAt  time.Time
 	UpdatedAt  time.Time

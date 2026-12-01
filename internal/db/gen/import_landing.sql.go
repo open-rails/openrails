@@ -28,6 +28,7 @@ SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM pending p
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
+  AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown'))
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
@@ -37,7 +38,10 @@ type ApplyPendingImportEndParams struct {
 }
 
 // A read ended a subscription a book had ended while its provider held it
-// live: the book's reason, feedback and decision date apply now.
+// live. The book's reason, feedback and decision date apply only to an end
+// that gives no reason of its own (provider, unknown): a cancel already
+// decided, a chargeback's included, keeps its own. Either way the ended
+// row's pending end is spent.
 func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImportEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, applyPendingImportEnd, arg.MerchantID, arg.ID)
 	if err != nil {

@@ -5478,6 +5478,11 @@
       "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
     },
     {
+      "id": "OR-J61-S21",
+      "journey": "J61",
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: a pending end applies only to an end a read gives no reason for"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"

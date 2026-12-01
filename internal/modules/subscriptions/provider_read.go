@@ -22,8 +22,9 @@ const findingImportAwaitingReads = "import.reads.awaiting"
 // subscription at readAt (subscriptions.provider_read_at): an import no
 // longer changes its end. Its import record is read, an unreadable finding
 // resolved, an end a book recorded while the row was live applies once the
-// read has ended it, and its customer's creation never follows what the read
-// recorded. Call it in the read's transaction, after its decision applied.
+// read has ended it giving no reason of its own, and its customer's creation
+// never follows what the read recorded. Call it in the read's transaction,
+// after its decision applied.
 func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
 	return db.Atomic(ctx, q, func(q *gen.Queries) error { return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt) })
 }
@@ -74,7 +75,8 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 }
 
 // applyPendingImportEnd applies the reason, feedback and decision date a book
-// recorded while the subscription was live, now that it has ended.
+// recorded while the subscription was live, now that it has ended, unless its
+// end says why (models.CancelType.Reasoned): that reason stands.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
 	ended, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})

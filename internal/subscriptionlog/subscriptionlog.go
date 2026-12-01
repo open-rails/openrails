@@ -1,10 +1,11 @@
 // Package subscriptionlog writes what a subscription write changed, in the
 // writer's transaction: its change log (status, card and retry changes), its
-// cancellations, its verification, the ownership claims it releases, the
-// stored-card check it needs, the park it closes, its MRR (mrrhistory), its
-// revenue schedules' end (books) and its ended renewals (renewals). Every
-// writer of billing.subscriptions goes through Write; a merchant archive
-// restore writes rows as archived and calls none of it.
+// cancellations and the pending import end a reasoned cancel supersedes, its
+// verification, the ownership claims it releases, the stored-card check it
+// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
+// (books) and its ended renewals (renewals). Every writer of
+// billing.subscriptions goes through Write; a merchant archive restore writes
+// rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
@@ -99,6 +101,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		return err
 	}
 	if err := cancellation(ctx, q, old, s); err != nil {
+		return err
+	}
+	if err := dropPendingImportEnd(ctx, q, old, s); err != nil {
 		return err
 	}
 	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
@@ -216,6 +221,23 @@ func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscr
 		if err := q.ReverseSubscriptionCancellation(ctx, gen.ReverseSubscriptionCancellationParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, ReversedAt: s.UpdatedAt}); err != nil {
 			return fmt.Errorf("reverse cancellation of %s: %w", s.ID, err)
 		}
+	}
+	return nil
+}
+
+// dropPendingImportEnd drops the end a book left pending on a subscription
+// once a cancel that says why decides it, whatever decided it: the book's end
+// is the weakest evidence and applies only to an end a read of its provider
+// gives no reason for (subscriptions.StampProviderRead).
+func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
+	if old == nil || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+		return nil
+	}
+	if old.Status == s.Status && sameText(old.CancelType, s.CancelType) {
+		return nil
+	}
+	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {
+		return fmt.Errorf("drop the pending import end of %s: %w", s.ID, err)
 	}
 	return nil
 }
