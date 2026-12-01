@@ -3108,7 +3108,7 @@
       "TestPSPImport/OR-J38-S98/nmi-plan-declared-terms-stand-in-until-nmi-answers"
     ],
     "OR-J34-S44": [
-      "TestDestructiveSafeguards/OR-J34-S44/a-second-live-subscription-of-a-held-product-blocks-its-row-not-the-book"
+      "TestDestructiveSafeguards/OR-J34-S44/a-provider-owned-subscription-of-a-held-product-lands-beside-it"
     ],
     "OR-J25-S45": [
       "TestDailyPosting/OR-J25-S45/a-running-charge-posts-at-the-accounting-zones-midnight-on-the-days-receipt"

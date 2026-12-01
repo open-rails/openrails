@@ -2,7 +2,6 @@ package webhooks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -124,7 +123,8 @@ func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub 
 // convergeUnheld converges a reference that resolves to nothing local: a
 // one-time sale or order id (the v5 GET answers E_NOT_FOUND or a tombstone)
 // is dropped; a live subscription OpenRails does not hold is adopted when its
-// plan is mapped and its vault has exactly one owner, and parked otherwise.
+// plan is mapped and its vault has exactly one owner, beside any subscription
+// of its product the owner holds, and parked otherwise.
 // One naming no plan raises a finding instead. Price is checked before
 // customer, and nothing is guessed.
 func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference string, now time.Time) (uuid.UUID, error) {
@@ -191,22 +191,13 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		s.Log.InfoContext(ctx, "nmi converge: unheld subscription is its PSP import's while it pulls or stages it", "rail", rail, "subscription_reference", reference)
 		return uuid.Nil, nil
 	}
-	if held, err := s.SubscriptionService.GetActiveOrPendingByUserIDAndProductID(ctx, owners[0].String(), price.ProductID); err == nil && held != nil {
-		subject.Reason, subject.HeldBy = billing.ParkProductHeld, &held.ID
-		subject.Evidence["customer_id"], subject.Evidence["held_by"] = owners[0], held.ID
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
-	} else if err != nil && !db.IsNotFound(err) {
-		return uuid.Nil, fmt.Errorf("nmi converge: held product of %s: %w", owners[0], err)
-	}
 	if s.Adopter == nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: adoption is not wired")
 	}
 	// It lands on the price converge resolved its plan to: one meaning of
-	// mapped for parking and adoption.
-	if err := s.Adopter.AdoptNMISubscription(ctx, pspID, remote, owners[0], price); errors.Is(err, pspimport.ErrProductHeld) {
-		subject.Reason, subject.Evidence["customer_id"] = billing.ParkProductHeld, owners[0]
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
-	} else if err != nil {
+	// mapped for parking and adoption. It lands beside any subscription of the
+	// product the customer holds: NMI bills it either way.
+	if err := s.Adopter.AdoptNMISubscription(ctx, pspID, remote, owners[0], price); err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: adopt %s: %w", reference, err)
 	}
 	s.Log.InfoContext(ctx, "nmi converge: adopted a live subscription; converging it as held", "rail", rail, "subscription_reference", reference, "customer_id", owners[0])

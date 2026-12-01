@@ -224,15 +224,6 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		_, err = subscriptions.RecordStripeBill(ctx, d, sub, invoice, now)
 		return err
 	})
-	if productHeld(err) {
-		subject.Reason, subject.Evidence["customer_id"] = billing.ParkProductHeld, userID
-		if price, perr := s.PriceService.GetByID(ctx, priceID); perr == nil {
-			if held, herr := s.SubscriptionService.GetActiveOrPendingByUserIDAndProductID(ctx, userID, price.ProductID); herr == nil && held != nil {
-				subject.HeldBy, subject.Evidence["held_by"] = &held.ID, held.ID
-			}
-		}
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
-	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: create membership %s: %w", railSubID, err)
 	}

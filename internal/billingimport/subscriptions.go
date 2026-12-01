@@ -372,8 +372,9 @@ func newEndRow(id uuid.UUID, e *billing.DeclaredEnd) endRow {
 	return r
 }
 
-// landFresh inserts the new rows; one a unique key refuses (the customer
-// already holds the product) is blocked alone.
+// landFresh inserts the new rows, each beside any subscription of its
+// product the customer holds: the provider bills it either way. One whose
+// schedule another landing took meanwhile is blocked alone.
 func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.UUID]subFact) error {
 	if len(rows) == 0 {
 		return nil
@@ -397,7 +398,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	for _, r := range rows {
 		f := facts[r.ID]
 		if !landed[r.ID] {
-			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonProductHeld, "the customer holds a live subscription of this product or its tier group")
+			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
 			continue
 		}
 		if r.Status == string(models.StatusCanceled) {

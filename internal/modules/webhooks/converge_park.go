@@ -2,7 +2,6 @@ package webhooks
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,22 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/parking"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
-
-// heldProductIndexes are the one-live-subscription indexes a customer who
-// already holds the product (or its tier group) trips.
-var heldProductIndexes = map[string]bool{"subscriptions_customer_id_product_id_key": true, "subscriptions_customer_id_tier_group_key": true}
-
-// productHeld reports whether a landing failed because the customer already
-// holds the product: the membership pre-check, or the index behind it.
-func productHeld(err error) bool {
-	if errors.Is(err, subscriptions.ErrMembershipSlotTaken) {
-		return true
-	}
-	constraint, ok := db.UniqueViolation(err)
-	return ok && heldProductIndexes[constraint]
-}
 
 // parkSubscription parks a live provider subscription converge cannot land;
 // its finding alerts once per episode. The job completes: the park waits for

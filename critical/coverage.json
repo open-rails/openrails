@@ -2110,7 +2110,7 @@
     {
       "id": "OR-J34-S44",
       "journey": "J34",
-      "name": "A second live subscription of a product the customer holds is blocked alone (product_held); the rest of the book lands"
+      "name": "A provider-owned subscription of a product the customer holds lands beside it, unverified until its read, with the rest of the book"
     },
     {
       "id": "OR-J34-S34",

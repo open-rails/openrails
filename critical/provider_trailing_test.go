@@ -362,16 +362,17 @@ func TestProviderTrailing(t *testing.T) {
 		require.Len(t, payments.Items, 1)
 		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), 1)
 
-		// A second subscription for the product she holds parks as held.
+		// A second subscription for the product she holds lands beside it:
+		// Stripe bills it either way.
 		second := tw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
 		tw.stripe.TagSubscription(second, "user_id", tw.alice.ID, start)
 		tw.invoicePaid(t, second)
 		completedOnce(t, tw.fleet, kindConverge)
-		held := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), second)
-		require.Equal(t, billing.ParkProductHeld, held.Reason)
-		require.Contains(t, string(held.Evidence), subs[0].ID.UUID().String(), "it names the subscription held")
-		require.Equal(t, "high", tw.findings(t, "life.subscription.unattributed")[second].Severity)
-		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
+		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "nothing parks")
+		require.NotContains(t, tw.findings(t, "life.subscription.unattributed"), second)
+		both := tw.subscriptions(t, customerOf(tw.alice))
+		require.Len(t, both, 2)
+		require.ElementsMatch(t, []string{sub, second}, []string{*both[0].RailSubscriptionID, *both[1].RailSubscriptionID})
 	})
 
 	t.Run("OR-J15-S10/stripe-unattributed-customer-parks-and-lands-on-link", func(t *testing.T) {
@@ -597,15 +598,16 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, reads, tw.nmi.Reads()["v5:plans/{id}"], "a plan the pull observed is not read again")
 		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 1, "only the import-owned park")
 
-		// A second schedule for a product the owner already holds parks.
+		// A second schedule for a product the owner already holds is adopted
+		// beside it: NMI bills it either way.
 		twice := tw.nmiSchedule(t, aliceVault, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_twice", "recurring.subscription.add", map[string]any{"subscription_id": twice})
 		completedOnce(t, tw.fleet, kindConverge)
-		held := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), twice)
-		require.Equal(t, billing.ParkProductHeld, held.Reason)
-		require.Contains(t, string(held.Evidence), subs[0].ID.UUID().String(), "it names the subscription held")
-		require.Equal(t, "high", tw.findings(t, "life.subscription.unattributed")[twice].Severity)
-		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
+		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 1, "only the import-owned park")
+		require.NotContains(t, tw.findings(t, "life.subscription.unattributed"), twice)
+		both := tw.subscriptions(t, customerOf(tw.alice))
+		require.Len(t, both, 2)
+		require.ElementsMatch(t, []string{adopted, twice}, []string{*both[0].RailSubscriptionID, *both[1].RailSubscriptionID})
 
 		// (b) A vault no one owns parks unlinked.
 		stranger := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})

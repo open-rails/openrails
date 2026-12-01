@@ -48,10 +48,10 @@ func List(ctx context.Context, d *db.DB, psps *merchants.Service, p billing.Park
 	}
 	switch p.Reason {
 	case "":
-	case billing.ParkPriceUnmapped, billing.ParkCustomerUnlinked, billing.ParkProductHeld:
+	case billing.ParkPriceUnmapped, billing.ParkCustomerUnlinked:
 		params.Reason = new(string(p.Reason))
 	default:
-		return out, apperr.Invalidf("reason is price_unmapped, customer_unlinked or product_held").WithParam("reason")
+		return out, apperr.Invalidf("reason is price_unmapped or customer_unlinked").WithParam("reason")
 	}
 	limit, err := pagination.Limit(p.PageRequest)
 	if err != nil {

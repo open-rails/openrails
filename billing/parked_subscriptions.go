@@ -37,8 +37,6 @@ const (
 	ParkPriceUnmapped ParkReason = "price_unmapped"
 	// ParkCustomerUnlinked: its provider customer is linked to no customer.
 	ParkCustomerUnlinked ParkReason = "customer_unlinked"
-	// ParkProductHeld: its customer already holds the product.
-	ParkProductHeld ParkReason = "product_held"
 )
 
 // ParkRelease is how a park closed.

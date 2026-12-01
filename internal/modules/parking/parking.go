@@ -1,6 +1,5 @@
 // Package parking keeps the live provider subscriptions converge cannot land:
-// an unmapped price, a customer linked to no one, a customer already holding
-// the product. A park moves no money and cancels nothing; it raises a finding
+// an unmapped price, a customer linked to no one. A park moves no money and cancels nothing; it raises a finding
 // and waits. Fixing the cause wakes converge in the fixing transaction, and the
 // park closes when the subscription lands by any path (a trigger on
 // billing.subscriptions), so it lands exactly once. Park and Wake take the
@@ -43,8 +42,6 @@ type Subject struct {
 	Reason          billing.ParkReason
 	PriceRef        string
 	CustomerRef     string
-	// HeldBy is the subscription a product_held customer already has.
-	HeldBy *uuid.UUID
 	// Unheld is a subscription no row holds: it parks only while none does,
 	// and the backlog rule applies. While the PSP's import owns it (pulling,
 	// or staging it unlanded) it parks without a finding, so a fix still
@@ -434,13 +431,9 @@ func parkOnPrice(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject, 
 	return err
 }
 
-// openUnattributed records a parked subscription on its reason's finding: one
-// for customers linked to no one, one for customers who hold its product.
+// openUnattributed records a parked subscription on its reason's finding.
 func openUnattributed(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject, evidence []byte) error {
 	action := "These provider subscriptions bill customers linked to no customer: link each (a PSP import's link, or the customer's checkout) and the subscription lands."
-	if s.Reason == billing.ParkProductHeld {
-		action = "These provider subscriptions bill customers who already hold their product through another subscription: cancel one of each pair at the provider; the next event converges it."
-	}
 	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: FindingUnattributed, CauseKey: string(s.Reason), SubjectKey: s.SubscriptionRef,
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &s.PSPID})
 	return err
