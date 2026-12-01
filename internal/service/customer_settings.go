@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -145,7 +147,7 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer identity.Custo
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		return money.SetLowBalanceLineTx(ctx, q, mid.UUID(), customer.UUID(), line, s.rt.Clock.Now().UTC())
+		return money.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), []billing.LowBalanceLine{line})
 	})
 	if err != nil {
 		return nil, err
@@ -339,10 +341,8 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 	}
-	for _, line := range c.lowBalanceLines {
-		if err := money.SetLowBalanceLineTx(ctx, q, mid, c.customer, line, now); err != nil {
-			return err
-		}
+	if err := money.SetLowBalanceLinesTx(ctx, q, mid, c.customer, c.lowBalanceLines); err != nil {
+		return err
 	}
 	for _, level := range c.trustLevels {
 		if level.TrustLevel != "" {
@@ -411,14 +411,20 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		doc.UsageBilling = append(doc.UsageBilling, billing.UsageBillingAccount{Currency: catalog.Currency(account.Currency), BillingAnchor: account.UsageBillingAnchor, NextBillAt: account.UsageNextBillAt, MinimumInvoiceAmount: account.UsageMinimumInvoiceAmount})
 		out[account.CustomerID] = doc
 	}
-	lines, err := q.ListCustomerLowBalanceLines(ctx, gen.ListCustomerLowBalanceLinesParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers) * len(catalog.Currencies()))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit), times the currency registry
+	lines, err := q.ListCustomerLowBalanceAmounts(ctx, gen.ListCustomerLowBalanceAmountsParams{MerchantID: mid, CustomerIds: customers})
 	if err != nil {
 		return nil, err
 	}
 	for _, l := range lines {
 		doc := out[l.CustomerID]
-		amount := l.Amount
-		doc.LowBalanceLines = append(doc.LowBalanceLines, billing.LowBalanceLine{Currency: catalog.Currency(l.Currency), Amount: &amount})
+		var amounts map[string]int64
+		if err := models.FromJSONB(l.LowBalanceAmounts, &amounts, "low_balance_amounts"); err != nil {
+			return nil, err
+		}
+		for _, currency := range slices.Sorted(maps.Keys(amounts)) {
+			amount := amounts[currency]
+			doc.LowBalanceLines = append(doc.LowBalanceLines, billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: &amount})
+		}
 		out[l.CustomerID] = doc
 	}
 	policies, err := q.ListCustomerBillingPolicyAssignments(ctx, gen.ListCustomerBillingPolicyAssignmentsParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit)

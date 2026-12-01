@@ -34,11 +34,10 @@ type lowBalanceLine struct {
 	source billing.LowBalanceLineSource
 }
 
-// resolveLowBalanceLine resolves the line: the customer's own (own, nil with
-// none), else the merchant's.
-func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own *gen.BillingCustomerLowBalanceLine, currency string) lowBalanceLine {
-	if own != nil {
-		return lowBalanceLine{amount: own.Amount, source: billing.LowBalanceLineCustomer}
+// resolveLowBalanceLine chooses the customer's amount when a currency is set.
+func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own map[string]int64, currency string) lowBalanceLine {
+	if amount, ok := own[currency]; ok {
+		return lowBalanceLine{amount: amount, source: billing.LowBalanceLineCustomer}
 	}
 	if amount, ok := cfg.LowAmounts[currency]; ok {
 		return lowBalanceLine{amount: amount, source: billing.LowBalanceLineMerchant}
@@ -46,16 +45,17 @@ func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own *gen.Billi
 	return lowBalanceLine{source: billing.LowBalanceLineNone}
 }
 
-// customerLine is the customer's own line in a currency; nil with none.
-func customerLine(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*gen.BillingCustomerLowBalanceLine, error) {
-	row, err := q.GetCustomerLowBalanceLine(ctx, gen.GetCustomerLowBalanceLineParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+func customerLowBalanceAmounts(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) (map[string]int64, error) {
+	raw, err := q.GetCustomerLowBalanceAmounts(ctx, gen.GetCustomerLowBalanceAmountsParams{MerchantID: merchantID, CustomerID: customer})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &row, nil
+	var amounts map[string]int64
+	err = models.FromJSONB(raw, &amounts, "low_balance_amounts")
+	return amounts, err
 }
 
 // effectiveLine is the line a balance is judged at.
@@ -64,7 +64,7 @@ func effectiveLine(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, cu
 	if err != nil {
 		return lowBalanceLine{}, err
 	}
-	own, err := customerLine(ctx, q, merchantID, customer, currency)
+	own, err := customerLowBalanceAmounts(ctx, q, merchantID, customer)
 	if err != nil {
 		return lowBalanceLine{}, err
 	}
@@ -340,56 +340,70 @@ func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.Cu
 	}
 	out := make([]billing.EffectiveLowBalanceLine, 0, len(currencies))
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		rows, err := s.db.Gen(ctx).ListCustomerLowBalanceLines(ctx, gen.ListCustomerLowBalanceLinesParams{
-			MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer.UUID()}, RowLimit: int32(len(catalog.Currencies())), // #nosec G115 -- the currency registry
-		})
+		amounts, err := customerLowBalanceAmounts(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
 		if err != nil {
 			return err
 		}
-		byCurrency := make(map[string]*gen.BillingCustomerLowBalanceLine, len(rows))
-		for i := range rows {
-			byCurrency[rows[i].Currency] = &rows[i]
-		}
 		for _, currency := range currencies {
-			out = append(out, resolveLowBalanceLine(cfg, byCurrency[currency], currency).effective(currency))
+			out = append(out, resolveLowBalanceLine(cfg, amounts, currency).effective(currency))
 		}
 		return nil
 	})
 	return out, err
 }
 
-// SetLowBalanceLineTx writes a customer's own low-balance line in a currency
-// (a nil amount inherits the merchant's) in the caller's transaction, under
-// the customer lock. It decides no billing mode. A changed line re-arms the
-// low notice in this transaction; the same line
-// again writes nothing.
-func SetLowBalanceLineTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, line billing.LowBalanceLine, now time.Time) error {
-	current, err := customerLine(ctx, q, merchantID, customer, string(line.Currency))
-	if err != nil {
-		return err
-	}
-	var curAmount *int64
-	if current != nil {
-		curAmount = &current.Amount
-	}
-	if equalPtr(curAmount, line.Amount) {
+// SetLowBalanceLinesTx updates a customer's alert settings under the caller's
+// customer lock. A nil amount inherits the merchant's. Only changed currencies
+// re-arm a low notice.
+func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, lines []billing.LowBalanceLine) error {
+	if len(lines) == 0 {
 		return nil
 	}
-	if line.Amount == nil {
-		err = q.DeleteCustomerLowBalanceLine(ctx, gen.DeleteCustomerLowBalanceLineParams{MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency)})
-	} else {
-		err = q.UpsertCustomerLowBalanceLine(ctx, gen.UpsertCustomerLowBalanceLineParams{
-			MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency), Amount: *line.Amount, Now: now,
-		})
-	}
+	amounts, err := customerLowBalanceAmounts(ctx, q, merchantID, customer)
 	if err != nil {
 		return err
 	}
-	return db.MarkBalanceChanged(ctx, q, merchantID, customer, string(line.Currency), false, true)
-}
-
-func equalPtr[T comparable](a, b *T) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+	var changed []string
+	for _, line := range lines {
+		currency := string(line.Currency)
+		current, exists := amounts[currency]
+		if line.Amount == nil {
+			if !exists {
+				continue
+			}
+			delete(amounts, currency)
+		} else {
+			if exists && current == *line.Amount {
+				continue
+			}
+			if amounts == nil {
+				amounts = make(map[string]int64)
+			}
+			amounts[currency] = *line.Amount
+		}
+		changed = append(changed, currency)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	if len(amounts) == 0 {
+		amounts = nil
+	}
+	raw, err := models.ToJSONB(amounts)
+	if err != nil {
+		return err
+	}
+	if err := q.SetCustomerLowBalanceAmounts(ctx, gen.SetCustomerLowBalanceAmountsParams{
+		MerchantID: merchantID, CustomerID: customer, LowBalanceAmounts: raw,
+	}); err != nil {
+		return err
+	}
+	for _, currency := range changed {
+		if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, false, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ValidateLowBalanceLine refuses a negative amount; param prefixes the

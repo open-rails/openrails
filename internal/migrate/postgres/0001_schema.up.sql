@@ -818,11 +818,29 @@ CREATE TABLE billing.customers (
     invoice_tax jsonb,
     invoice_billing_contacts jsonb,
     invoice_memo text CHECK (invoice_memo <> ''),
+    low_balance_amounts jsonb,
+    contact_email text CHECK (contact_email = btrim(contact_email) AND contact_email <> '' AND octet_length(contact_email) <= 320),
+    contact_display_name text CHECK (contact_display_name = btrim(contact_display_name) AND contact_display_name <> '' AND octet_length(contact_display_name) <= 256),
+    contact_user_name text CHECK (contact_user_name = btrim(contact_user_name) AND contact_user_name <> '' AND octet_length(contact_user_name) <= 256),
+    contact_active boolean,
+    contact_provisioned_at timestamptz,
+    contact_directory_updated_at timestamptz,
+    contact_updated_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT customers_invoice_profile_check CHECK (
         (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
         AND (invoice_collection_method IS NOT NULL
              OR (invoice_po_number IS NULL AND invoice_tax IS NULL AND invoice_billing_contacts IS NULL AND invoice_memo IS NULL))
+    ),
+    CONSTRAINT customers_low_balance_amounts_check CHECK (
+        jsonb_typeof(low_balance_amounts) = 'object'
+        AND NOT jsonb_path_exists(low_balance_amounts,
+            'strict $.keyvalue() ? (!(@.key like_regex "^[A-Z0-9]{3,12}$") || @.value.type() != "number" || !(@.value.string() like_regex "^[0-9]+$") || @.value > 9223372036854775807)')
+    ),
+    CONSTRAINT customers_contact_presence_check CHECK (
+        contact_updated_at IS NOT NULL
+        OR (contact_email IS NULL AND contact_display_name IS NULL AND contact_user_name IS NULL
+            AND contact_active IS NULL AND contact_provisioned_at IS NULL AND contact_directory_updated_at IS NULL)
     )
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
@@ -830,37 +848,23 @@ COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject
 COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
+COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
+COMMENT ON COLUMN billing.customers.contact_email IS 'The email from the merchant directory, its import or the customer''s sign-in.';
+COMMENT ON COLUMN billing.customers.contact_active IS 'SCIM active, shown but never enforced.';
+COMMENT ON COLUMN billing.customers.contact_provisioned_at IS 'The User''s SCIM meta.created. NULL when no SCIM client holds it.';
+COMMENT ON COLUMN billing.customers.contact_directory_updated_at IS 'The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.';
+COMMENT ON COLUMN billing.customers.contact_updated_at IS 'The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.';
 
 CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
     WHERE billing_policy IS NOT NULL;
 CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 
-CREATE TABLE billing.customer_contacts (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    email text CHECK (email = btrim(email) AND email <> '' AND octet_length(email) <= 320),
-    display_name text CHECK (display_name = btrim(display_name) AND display_name <> '' AND octet_length(display_name) <= 256),
-    user_name text CHECK (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256),
-    active boolean,
-    provisioned_at timestamptz,
-    directory_updated_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT customer_contacts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.customer_contacts IS 'A customer''s email, name and username as the merchant''s directory last reported them (SCIM, its import or the customer''s sign-in), used to address and show it.';
-COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown but never enforced.';
-COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'The User''s SCIM meta.created; NULL when no SCIM client holds it.';
-COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values: a SCIM write or erasure by OpenRails'' clock, an import by its as_of; NULL from a sign-in''s undated claims. An older write is ignored.';
-COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'Last write here, served as SCIM meta.lastModified.';
-
-CREATE INDEX customer_contacts_email_idx ON billing.customer_contacts (merchant_id, lower(email))
-    WHERE email IS NOT NULL;
-CREATE INDEX customer_contacts_provisioned_idx ON billing.customer_contacts (merchant_id, provisioned_at, customer_id)
-    WHERE provisioned_at IS NOT NULL;
-CREATE UNIQUE INDEX customer_contacts_user_name_key ON billing.customer_contacts (merchant_id, lower(user_name))
-    WHERE provisioned_at IS NOT NULL;
+CREATE INDEX customers_contact_email_idx ON billing.customers (merchant_id, lower(contact_email))
+    WHERE contact_email IS NOT NULL;
+CREATE INDEX customers_contact_provisioned_idx ON billing.customers (merchant_id, contact_provisioned_at, id)
+    WHERE contact_provisioned_at IS NOT NULL;
+CREATE UNIQUE INDEX customers_contact_user_name_key ON billing.customers (merchant_id, lower(contact_user_name))
+    WHERE contact_provisioned_at IS NOT NULL;
 
 CREATE TABLE billing.psp_customers (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -3793,17 +3797,6 @@ CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_i
 CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at');
 
-CREATE TABLE billing.customer_low_balance_lines (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint NOT NULL CHECK (amount >= 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_low_balance_lines_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance threshold per currency for balance notices; without a row the merchant''s default applies.';
 
 CREATE TABLE billing.limit_windows (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
