@@ -415,8 +415,7 @@ func TestRevenueReversals(t *testing.T) {
 		// reinstated, though 1.50 is more than 6.00 earned by then.
 		undone := revoked.Add(24 * time.Hour)
 		a.clock.Advance(undone.Sub(a.clock.Now()))
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "product_access")+" SET revoked_at=NULL, revoke_reason=NULL WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), access.UUID())
-		require.NoError(t, err)
+		writeAccess(t, a.world, access.UUID(), "revoked_at=NULL, revoke_reason=NULL")
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, undone.Add(time.Hour))
 		end := start.Add(720 * time.Hour)
@@ -674,8 +673,7 @@ func TestRevenueReversals(t *testing.T) {
 		// earned at the new price.
 		undone := revoked.Add(24 * time.Hour)
 		a.clock.Advance(undone.Sub(a.clock.Now()))
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "product_access")+" SET revoked_at=NULL, revoke_reason=NULL WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), access.UUID())
-		require.NoError(t, err)
+		writeAccess(t, a.world, access.UUID(), "revoked_at=NULL, revoke_reason=NULL")
 		passAt(t, a, fleet, undone.Add(time.Hour))
 		back := glQuery(t, a.world, "t.revenue_schedule_id=$2 AND t.operation='reinstatement'", sched.ID)
 		require.Len(t, back, 1)

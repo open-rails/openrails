@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/accesslog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -504,9 +506,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, &june, sched.Next)
 		accessRow := func(set string, args ...any) {
 			t.Helper()
-			_, err := a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2",
-				append([]any{a.alpha.MerchantID().UUID(), access.UUID()}, args...)...)
-			require.NoError(t, err)
+			writeAccess(t, a.world, access.UUID(), set, args...)
 		}
 
 		// Access cut short to 5 June and restored, as a destructive run and its
@@ -1253,6 +1253,20 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 			w.alpha.MerchantID().UUID(), customer, product, price, status, rail, policy, ref, psp, start, end, ended, cancel).Scan(&id)
 	}))
 	return id
+}
+
+// writeAccess sets an access window's columns as a writer with no product
+// path does (a destructive run, its undo): the statement, then what every
+// writer of access records in its transaction.
+func writeAccess(t *testing.T, w *world, access uuid.UUID, set string, args ...any) {
+	t.Helper()
+	mid := w.alpha.MerchantID().UUID()
+	require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
+		if _, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2", append([]any{mid, access}, args...)...); err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, mid, []uuid.UUID{access})
+	}))
 }
 
 // recordBill records a verified provider bill as each rail's observer does.
