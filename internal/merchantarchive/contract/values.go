@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -31,6 +32,16 @@ func ValidateValues(p Profile, values []*string) error {
 		invoice := value(p, values, "invoice_id")
 		if invoice == nil || strings.TrimSpace(*invoice) == "" {
 			return fmt.Errorf("payments without invoice identity are incompatible with this archive contract; historical invoices are not reconstructed")
+		}
+	}
+	if p.Name == "prices" {
+		publicID := value(p, values, "public_id")
+		if publicID == nil {
+			return fmt.Errorf("price requires its immutable public ID")
+		}
+		parsed, err := billing.ParsePriceID(*publicID)
+		if err != nil || parsed.IsZero() {
+			return fmt.Errorf("price has an invalid public ID")
 		}
 	}
 	if p.Name == "catalog_applications" {
