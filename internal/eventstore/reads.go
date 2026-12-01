@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"net/http"
 	"slices"
 	"strings"
@@ -83,7 +85,7 @@ func (s *Store) LimitUsage(ctx context.Context, customers []billing.CustomerID, 
 	}
 	slices.Sort(who)
 	who = slices.Compact(who)
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+clampedUnits+` FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+unitsSum+` FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id IN (%s) AND (window_ends_at IS NULL OR window_ends_at > %s)
 GROUP BY customer_id, limit_key, window_starts_at`, mid, strings.Join(who, ", "), timeLiteral(since))
 	return s.limitRows(ctx, sql)
@@ -96,25 +98,39 @@ func (s *Store) LimitUnits(ctx context.Context, customer billing.CustomerID, key
 	if err != nil {
 		return nil, err
 	}
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+clampedUnits+` FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+unitsSum+` FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id = %s AND limit_key = %s AND window_starts_at BETWEEN %s AND %s
 GROUP BY customer_id, limit_key, window_starts_at`, mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(key), timeLiteral(from), timeLiteral(to))
 	return s.limitRows(ctx, sql)
 }
 
-// clampedUnits sums a window's units without wrapping: Int64 sums wrap
-// silently, and a wrapped total would read as room under the limit.
-const clampedUnits = "toInt64(greatest(least(sum(toInt128(units)), toInt128(9223372036854775807)), toInt128(-9223372036854775808)))"
+// unitsSum is a window's units summed exactly; limitRows saturates it to
+// int64. An Int64 sum wraps silently and would read as room under the limit;
+// the clamp is in Go because ClickHouse's compiled expressions (any run after
+// the third) order Int128 in least/greatest as unsigned.
+const unitsSum = "sum(toInt128(units))"
+
+// saturate is n clamped to int64.
+func saturate(n *big.Int) int64 {
+	switch {
+	case n.IsInt64():
+		return n.Int64()
+	case n.Sign() > 0:
+		return math.MaxInt64
+	}
+	return math.MinInt64
+}
 
 func (s *Store) limitRows(ctx context.Context, sql string) ([]LimitRow, error) {
 	var out []LimitRow
 	err := s.query(ctx, "read limit usage", sql, func(rows interface{ Scan(...any) error }) error {
 		var r LimitRow
 		var customer uuid.UUID
-		if err := rows.Scan(&customer, &r.Key, &r.WindowStartsAt, &r.Units); err != nil {
+		var units big.Int
+		if err := rows.Scan(&customer, &r.Key, &r.WindowStartsAt, &units); err != nil {
 			return err
 		}
-		r.CustomerID, r.WindowStartsAt = billing.CustomerID(customer), r.WindowStartsAt.UTC()
+		r.CustomerID, r.WindowStartsAt, r.Units = billing.CustomerID(customer), r.WindowStartsAt.UTC(), saturate(&units)
 		out = append(out, r)
 		return nil
 	})
