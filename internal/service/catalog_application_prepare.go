@@ -132,10 +132,12 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err := scoped.refuseUsageCatalog(params); err != nil {
 			return nil, err
 		}
-		params = out.plan.document
+		// Check the complete submission. The plan can skip a stale parent
+		// while admitting a new child price.
 		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
 			return nil, err
 		}
+		params = out.plan.document
 		if accounts, err = merchants.Of(scoped.catalogDatabase()).PSPScopes(ctx, mid); err != nil {
 			return nil, err
 		}
