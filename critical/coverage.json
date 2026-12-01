@@ -1198,6 +1198,11 @@
       "name": "A restored archive's PSPs are stale from the restore until the destination reads them: known through nothing, and none of the source's reads move"
     },
     {
+      "id": "OR-J31-S17",
+      "journey": "J31",
+      "name": "A restore refuses a destination holding rows of any merchant table of the schema, a table added later included, and takes it once emptied"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"

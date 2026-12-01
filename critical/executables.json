@@ -795,6 +795,9 @@
     "OR-J31-S16": [
       "TestBillingArchive/OR-J31-S16/a-restored-psp-is-stale-from-the-restore-until-the-destination-reads-it"
     ],
+    "OR-J31-S17": [
+      "TestBillingArchive/OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],

@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 )
 
 // SourceType is the origin of a grant.
@@ -268,7 +268,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
 	}
 	if terminated && importTermination == nil {
 		access, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
@@ -277,7 +277,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
 	}
 	revoked, err := l.q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
 		MerchantID: l.merchant, CustomerID: g.CustomerID, SourceID: g.SourceID, PaymentID: g.PaymentID,
@@ -296,7 +296,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
 	}
 	if err := l.q.MaterializeProductAccess(ctx, gen.MaterializeProductAccessParams{
 		MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: g.ProductID, GrantID: g.ID,
@@ -312,7 +312,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		if err != nil {
 			return err
 		}
-		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
 	}
 	return nil
 }

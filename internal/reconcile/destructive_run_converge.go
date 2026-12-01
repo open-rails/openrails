@@ -11,11 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -285,7 +285,7 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 			return fmt.Errorf("invalidate derived entitlements: %w", e)
 		}
 		res.AccessInvalidated = int64(len(invalidated))
-		if e := books.SyncAccessEnds(ctx, tq, mid, invalidated); e != nil {
+		if e := accesslog.Changed(ctx, tq, mid, invalidated); e != nil {
 			return e
 		}
 

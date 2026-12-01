@@ -214,6 +214,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		var previousDigest *string
 		var previousRows *int64
+		var receipt uuid.UUID
 		var restoredCatalogRevision int64
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
@@ -227,15 +228,13 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if err := destructiveArchiveBarrier(ctx, tx, id, &undoSince); err != nil {
 				return err
 			}
-			receipt, err := q.BeginBillingRestore(ctx, id.UUID())
-			if err != nil {
+			var done *gen.GetCompletedBillingRestoreRow
+			if receipt, done, err = beginRestore(ctx, tx, q, id); err != nil {
 				return err
 			}
-			previous, err := q.GetBillingRestoreReceipt(ctx, gen.GetBillingRestoreReceiptParams{MerchantID: id.UUID(), ID: receipt})
-			if err != nil {
-				return err
+			if done != nil {
+				previousDigest, previousRows = done.Digest, &done.Rows
 			}
-			previousDigest, previousRows = previous.Digest, previous.Rows
 			return nil
 		}, func(p contract.Profile, values []*string) error {
 			if previousDigest != nil {
@@ -323,7 +322,7 @@ VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, i
 		if err := paymentlog.Rebuild(ctx, q, id.UUID()); err != nil {
 			return err
 		}
-		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {
+		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {
 			return err
 		}
 		return restartInvoiceNumbers(ctx, tx, q, id)

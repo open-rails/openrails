@@ -107,7 +107,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		}
 	}
 	if old != nil && (old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt)) && (s.Status == "canceled" || s.DeletedAt != nil) {
-		if err := q.ReleaseOwnershipClaims(ctx, gen.ReleaseOwnershipClaimsParams{MerchantID: s.MerchantID, HolderType: "subscription", HolderID: s.ID}); err != nil {
+		if err := q.ReleaseOwnershipClaims(ctx, gen.ReleaseOwnershipClaimsParams{MerchantID: s.MerchantID, HolderType: "subscription", HolderIds: []uuid.UUID{s.ID}}); err != nil {
 			return fmt.Errorf("release ownership claims of %s: %w", s.ID, err)
 		}
 	}

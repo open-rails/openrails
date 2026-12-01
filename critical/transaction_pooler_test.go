@@ -38,7 +38,7 @@ const poolerServers = 4
 // transaction-local, so none may be seen outside the transaction that set it.
 var openrailsSettings = []string{
 	db.MerchantGUC,
-	"openrails.retention_table", "openrails.billing_restore_id",
+	"openrails.retention_table",
 	"openrails.catalog_batch_merchant_id", "openrails.catalog_revision_merchant_ids",
 }
 
