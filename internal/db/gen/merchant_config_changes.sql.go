@@ -14,7 +14,7 @@ import (
 
 const countRecentConfigurationEdits = `-- name: CountRecentConfigurationEdits :one
 SELECT count(*) AS edits, COALESCE(min(occurred_at), $1::timestamptz)::timestamptz AS oldest_at
-FROM billing.change_log
+FROM billing.merchant_config_changes
 WHERE merchant_id = $2::uuid
   AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
   AND source IN ('api', 'console')

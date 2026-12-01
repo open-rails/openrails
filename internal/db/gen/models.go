@@ -87,25 +87,6 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
-type BillingChangeLog struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	OccurredAt time.Time
-	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
-	Actor      string
-	Source     string
-	ObjectType string
-	// The object's key: product:price for a price, the merchant id for the merchant and messages.
-	ObjectID string
-	Action   string
-	// The changed fields before and after, versioned; a credential reads "changed".
-	Changes     []byte
-	Reason      *string
-	RequestID   *string
-	OperationID *uuid.UUID
-}
-
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
 type BillingCreditLot struct {
 	MerchantID uuid.UUID
@@ -178,54 +159,20 @@ type BillingCustomer struct {
 	InvoiceTax              []byte
 	InvoiceBillingContacts  []byte
 	InvoiceMemo             *string
-}
-
-// A customer's email, name and username as the merchant's directory last reported them (SCIM, its import or the customer's sign-in), used to address and show it.
-type BillingCustomerContact struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Email       *string
-	DisplayName *string
-	UserName    *string
+	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
+	LowBalanceAmounts []byte
+	// The email from the merchant directory, its import or the customer's sign-in.
+	ContactEmail       *string
+	ContactDisplayName *string
+	ContactUserName    *string
 	// SCIM active, shown but never enforced.
-	Active *bool
-	// The User's SCIM meta.created; NULL when no SCIM client holds it.
-	ProvisionedAt *time.Time
-	// When the directory last changed these values: a SCIM write or erasure by OpenRails' clock, an import by its as_of; NULL from a sign-in's undated claims. An older write is ignored.
-	DirectoryUpdatedAt *time.Time
-	CreatedAt          time.Time
-	// Last write here, served as SCIM meta.lastModified.
-	UpdatedAt time.Time
-}
-
-// A customer's own low-balance threshold per currency for balance notices; without a row the merchant's default applies.
-type BillingCustomerLowBalanceLine struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Amount     int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// Each message to a customer about one billing fact on one channel (email today), and whether and when it was sent. Retention: rows are deleted two years (731 days) after created_at.
-type BillingCustomerMessage struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
-	EventID   uuid.UUID
-	EventType string
-	Channel   string
-	// Settled by the send job: sent, or why not; readonly is never sent later.
-	Status        string
-	Attempts      int32
-	LastErrorCode *string
-	Recipient     *string
-	// When the sender accepted the message.
-	SentAt    *time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ContactActive *bool
+	// The User's SCIM meta.created. NULL when no SCIM client holds it.
+	ContactProvisionedAt *time.Time
+	// The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.
+	ContactDirectoryUpdatedAt *time.Time
+	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
+	ContactUpdatedAt *time.Time
 }
 
 // The resolved earned trust tier and next evaluation per customer and currency.
@@ -883,6 +830,25 @@ type BillingMerchant struct {
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
 	TenantID *uuid.UUID
+}
+
+// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
+type BillingMerchantConfigChange struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	OccurredAt time.Time
+	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
+	Actor      string
+	Source     string
+	ObjectType string
+	// The object's key: product:price for a price, the merchant id for the merchant and messages.
+	ObjectID string
+	Action   string
+	// The changed fields before and after, versioned; a credential reads "changed".
+	Changes     []byte
+	Reason      *string
+	RequestID   *string
+	OperationID *uuid.UUID
 }
 
 // A merchant's three operator safety switches: how much OpenRails may write to its PSPs, whether its automatic charges are held, and whether destructive actions run. No row means all off: readonly, rebills held, destructive disarmed.
