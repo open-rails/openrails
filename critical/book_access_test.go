@@ -112,6 +112,10 @@ func TestBookAccess(t *testing.T) {
 		c.accessUntil(t, ann, bookEnd)
 		require.True(t, bookWindowOf(t, c.a.world, sub).Provisional, "the book's access waits for a read")
 		require.True(t, bookEnd.Equal(endedAt(t, c.a.world, sub)), "the book ends the subscription")
+		// The setup's provider price is a catalog change, the only
+		// destructive action so far.
+		require.Equal(t, 1, c.count(t, "destructive_actions", "kind = 'catalog_change'"))
+		admitted := c.count(t, "destructive_actions", "true")
 
 		fleet := quietFleet(t, c.a.world)
 		reads := func() {
@@ -136,7 +140,7 @@ func TestBookAccess(t *testing.T) {
 			sub, bookEnd, paid), "the subscription's change log records it")
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "one finding of the read batch lists the window")
 		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.access.shortened' AND alert_pending_at IS NULL"), "it never alerts")
-		require.Zero(t, c.count(t, "destructive_actions", "true"), "settling a book's access is no destructive action")
+		require.Equal(t, admitted, c.count(t, "destructive_actions", "true"), "settling a book's access is no destructive action")
 
 		// A later read dates it again and changes nothing.
 		settle(t, fleet, "openrails.psp_reads")

@@ -231,8 +231,8 @@ func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscr
 // dropPendingImportEnd drops the end a book left pending on a subscription
 // once a cancel that says why decides it by any path but its provider's
 // (a chargeback, a refund, a staff or member cancel, dunning): the book's end
-// is the weakest evidence. Its provider's own end keeps it, for the read's
-// stamp to fill what that end does not say (subscriptions.StampProviderRead).
+// is the weakest evidence. Its provider's own end takes it in the same write
+// (subscriptions.SubscriptionRepo.UpdateAt).
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil || by.ProviderEnd || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
 		return nil
