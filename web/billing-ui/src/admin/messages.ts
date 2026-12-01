@@ -67,7 +67,6 @@ export const billingAdminMessages = {
   '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.':
     '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.',
   ", an edit set": ", an edit set",
-  ", before another action.": ", before another action.",
   ", deleted: ": ", deleted: ",
   "; minimums not met": "; minimums not met",
   "Levels in force at the range's end: ":
@@ -88,8 +87,6 @@ export const billingAdminMessages = {
   ": yours ": ": yours ",
   "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.":
     "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.",
-  "A collection of this invoice is in progress. It must finish, or be resolved with ":
-    "A collection of this invoice is in progress. It must finish, or be resolved with ",
   "A manual link wins over every rule.": "A manual link wins over every rule.",
   "A newer import of this PSP supersedes this one: link and apply ":
     "A newer import of this PSP supersedes this one: link and apply ",
@@ -351,7 +348,6 @@ export const billingAdminMessages = {
   "Current period": "Current period",
   "Custom range": "Custom range",
   Customer: "Customer",
-  "Customer ID": "Customer ID",
   "Customer controls": "Customer controls",
   "Customer lookup": "Customer lookup",
   "Customer not found.": "Customer not found.",
@@ -819,8 +815,6 @@ export const billingAdminMessages = {
     "The keys of the products this customer holds now.",
   "The payment provider calculates the final prorated amount.":
     "The payment provider calculates the final prorated amount.",
-  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result, or when it is resolved with ":
-    "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result, or when it is resolved with ",
   "Their reference": "Their reference",
   "There were no providers to consider.":
     "There were no providers to consider.",
@@ -932,7 +926,6 @@ export const billingAdminMessages = {
   "no measure": "no measure",
   "of ": "of ",
   offered: "offered",
-  "openrails intents resolve": "openrails intents resolve",
   "pending ": "pending ",
   "premium, downloads": "premium, downloads",
   "premium-monthly": "premium-monthly",
@@ -1481,4 +1474,10 @@ export const billingAdminMessages = {
   "Advice": "Advice",
   "Transaction": "Transaction",
   "Open the charge": "Open the charge",
+  "Created by you": "Created by you",
+  "Usage": "Usage",
+  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result.":
+    "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result.",
+  "A collection of this invoice is in progress. Other actions wait until its provider answers.":
+    "A collection of this invoice is in progress. Other actions wait until its provider answers.",
 } as const
