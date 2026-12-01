@@ -1896,8 +1896,7 @@
       "type refusedEntry struct {\n\tN    int64             `json:\"n\"`\n\tCode billing.ErrorCode `json:\"code\"`\n}"
     ],
     "internal/modules/merchantconfig": [
-      "type TrustRule struct {\n\tTier          string `json:\"tier\"`\n\tNetPaidAmount int64  `json:\"net_paid_amount\"`\n\tDays          int    `json:\"days\"`\n}",
-      "type trustParam struct {\n\tDefault string                 `json:\"default\"`\n\tRules   map[string][]TrustRule `json:\"rules\"`\n}"
+      "type TrustRule struct {\n\tTier          string `json:\"tier\"`\n\tNetPaidAmount int64  `json:\"net_paid_amount\"`\n\tDays          int    `json:\"days\"`\n}"
     ],
     "internal/modules/metrics": [
       "func (c *MoneyCell) UnmarshalJSON(raw []byte) error {\n\tvar text string\n\tif err := json.Unmarshal(raw, \u0026text); err != nil {\n\t\treturn err\n\t}\n\tvalue, err := strconv.ParseInt(text, 10, 64)\n\tif err != nil {\n\t\treturn err\n\t}\n\t*c = MoneyCell(value)\n\treturn nil\n}",
@@ -3993,26 +3992,14 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
-    "internal/modules/merchantconfig/settings.go": {
-      "_": "time/tzdata",
-      "billing": "github.com/open-rails/openrails/billing",
-      "collection": "github.com/open-rails/openrails/internal/modules/collection",
-      "currency": "github.com/open-rails/openrails/internal/currency",
-      "fmt": "fmt",
-      "json": "encoding/json",
-      "mail": "net/mail",
-      "models": "github.com/open-rails/openrails/internal/db/models",
-      "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
-      "strings": "strings",
-      "time": "time",
-      "url": "net/url"
-    },
     "internal/modules/merchantconfig/trust_tiers.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "fmt": "fmt",
+      "models": "github.com/open-rails/openrails/internal/db/models",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
       "slices": "slices",
-      "strings": "strings"
+      "strings": "strings",
+      "time": "time"
     },
     "internal/modules/metrics/service.go": {
       "big": "math/big",
@@ -5102,8 +5089,8 @@
       "uuid": "github.com/google/uuid"
     },
     "internal/reconcile/converge/converge_passes.go": {
+      "accesslog": "github.com/open-rails/openrails/internal/accesslog",
       "billing": "github.com/open-rails/openrails/billing",
-      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "credits": "github.com/open-rails/openrails/internal/modules/money/credits",
@@ -5128,8 +5115,8 @@
       "v5": "github.com/jackc/pgx/v5"
     },
     "internal/reconcile/destructive_run_converge.go": {
+      "accesslog": "github.com/open-rails/openrails/internal/accesslog",
       "billing": "github.com/open-rails/openrails/billing",
-      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
