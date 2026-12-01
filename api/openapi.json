@@ -9502,6 +9502,11 @@
           "merchant": "merchant:customer:manage",
           "root": "root:customer:manage"
         },
+        "x-openrails-error-metadata": {
+          "removal": {
+            "$ref": "#/components/schemas/PaymentMethodRemoval"
+          }
+        },
         "x-openrails-errors": [
           "invalid_param",
           "payment_method_delete_failed",
@@ -9803,6 +9808,11 @@
           }
         ],
         "x-openrails-auth": "customer",
+        "x-openrails-error-metadata": {
+          "removal": {
+            "$ref": "#/components/schemas/PaymentMethodRemoval"
+          }
+        },
         "x-openrails-errors": [
           "invalid_param",
           "payment_method_delete_failed",
@@ -25591,6 +25601,25 @@
           "active"
         ]
       },
+      "PaymentMethodRemoval": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "needs_support",
+              "pending"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reference"
+        ]
+      },
       "PaymentMethodSubscription": {
         "type": "object",
         "properties": {
@@ -31476,7 +31505,8 @@
             "type": "string"
           },
           "metadata": {
-            "type": "object"
+            "type": "object",
+            "description": "An operation's typed members are its x-openrails-error-metadata."
           },
           "invoice": {
             "$ref": "#/components/schemas/Invoice",

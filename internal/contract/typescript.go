@@ -135,6 +135,8 @@ export type OpenRailsRoute = {
   mountedWhen: string | null
   // Only a person signed in, or the in-process host, may call it.
   person?: true
+  // wire.ts type names of the typed members of a refusal's error.metadata.
+  errorMetadata?: Readonly<Record<string, string>>
   // wire.ts type names: the JSON body, and each success by status.
   request: string | null
   responses: Readonly<Record<number, string | null>>
@@ -167,12 +169,19 @@ export const OPENRAILS_ROUTES = [
 			seen[reply.Status] = true
 			replies = append(replies, fmt.Sprintf("%d: %s", reply.Status, m.bodyTS(reply.Body)))
 		}
-		person := ""
+		optional := ""
 		if r.Person {
-			person = "person: true, "
+			optional = "person: true, "
+		}
+		if keys := errorMetadataKeys(r); len(keys) > 0 {
+			members := make([]string, len(keys))
+			for i, key := range keys {
+				members[i] = fmt.Sprintf("%s: %s", tsKey(key), m.bodyTS(r.ErrorMetadata[key]))
+			}
+			optional += "errorMetadata: { " + strings.Join(members, ", ") + " }, "
 		}
 		fmt.Fprintf(&b, "  { method: %q, path: %q, group: %q, auth: %q, permission: %s, sensitive: %t, mountedWhen: %s, %srequest: %s, responses: { %s }, errors: [%s], errorSets: [%s] },\n",
-			r.Method, r.Path, r.Group, r.Auth, perm, r.Sensitive, when, person, m.bodyTS(r.Request), strings.Join(replies, ", "), quoted(r.Errors), quoted(r.ErrorSets()))
+			r.Method, r.Path, r.Group, r.Auth, perm, r.Sensitive, when, optional, m.bodyTS(r.Request), strings.Join(replies, ", "), quoted(r.Errors), quoted(r.ErrorSets()))
 		for _, name := range r.ErrorSets() {
 			sets[name] = routes.ErrorSet(name)
 		}

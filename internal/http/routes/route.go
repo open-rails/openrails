@@ -252,6 +252,9 @@ type Route struct {
 	// Errors lists the codes the route's handler and the services it calls
 	// name; the codes every route of its kind answers are in ErrorSets.
 	Errors []billing.ErrorCode
+	// ErrorMetadata declares the typed members of a refusal's error.metadata:
+	// each key's zero value of its type. Undeclared metadata is untyped.
+	ErrorMetadata map[string]any
 
 	// Handler serves the route; Bind builds the handler from the assembly
 	// when it needs more than the request. Exactly one is set.
@@ -424,6 +427,11 @@ func (r Route) validate() error {
 	}
 	if (r.Handler == nil) == (r.Bind == nil) {
 		return fmt.Errorf("needs exactly one of Handler and Bind")
+	}
+	for key, v := range r.ErrorMetadata {
+		if key == "" || v == nil {
+			return fmt.Errorf("ErrorMetadata names each member and its type")
+		}
 	}
 	leveled := r.Group == Admin || r.Group == CatalogAdmin || r.Group == MerchantConfig
 	appRead := r.Group == App && r.Level == LevelRead && r.Method == POST

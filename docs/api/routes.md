@@ -8,7 +8,7 @@ Every route of the HTTP API (199), from the API root: a standalone server serves
 
 **Permission** is, for a staff or programmatic route, what its caller holds (`billing.Permissions`): the `merchant:` name in the scope of the merchant the request acts on, or the `root:` name in the Auth's root scope.
 
-**Notes**: `when` is the configuration that mounts the route; `sensitive` a customer operation that also needs a recent sign-in; `person` a merchant operation only a person signed in, or the in-process host, may take; `catalog update` a catalog edit or document application, which a document applied later skips where the edit set a field differently; `limit` the per-administrator operation limiter; `Idempotency-Key` a route that reads the header; `console only` optional assistance outside the merchant Go client; `event store` a route that answers `event_store_required` on a deployment without ClickHouse.
+**Notes**: `when` is the configuration that mounts the route; `sensitive` a customer operation that also needs a recent sign-in; `person` a merchant operation only a person signed in, or the in-process host, may take; `catalog update` a catalog edit or document application, which a document applied later skips where the edit set a field differently; `limit` the per-administrator operation limiter; `Idempotency-Key` a route that reads the header; `console only` optional assistance outside the merchant Go client; `event store` a route that answers `event_store_required` on a deployment without ClickHouse; `error metadata.x` a typed member a refusal's metadata may carry.
 
 ## Process
 
@@ -72,7 +72,7 @@ A customer acting on its own account.
 | GET | `/v1/me/payment-methods` | customer | — | — | 200 `ListPage<PaymentMethod>` |  |
 | POST | `/v1/me/payment-methods` | customer | — | `CreatePaymentMethodParams` | 201 `PaymentMethod` | `Idempotency-Key` |
 | PATCH | `/v1/me/payment-methods/{id}` | customer | — | `UpdatePaymentMethodParams` | 200 `PaymentMethod` |  |
-| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — |  |
+| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
 | POST | `/v1/me/payment-methods/{id}/confirm` | customer | — | `ConfirmPaymentMethodParams` | 200 `PaymentMethod` |  |
 | POST | `/v1/me/stripe/billing-portal-sessions` | customer | — | — | 200 `StripePortalSession` | when `stripe_portal` |
 | GET | `/v1/me/agreements` | customer | — | — | 200 `ListPage<Agreement>` |  |
@@ -127,7 +127,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/renewals` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Renewal>` |  |
 | GET | `/v1/admin/renewals/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Renewal` |  |
 | GET | `/v1/admin/customers/{customer_id}/payment-methods` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<PaymentMethod>` |  |
-| DELETE | `/v1/admin/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — |  |
+| DELETE | `/v1/admin/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
 | GET | `/v1/admin/customers/{customer_id}/messages` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerMessage>` |  |
 
 ## Catalog

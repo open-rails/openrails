@@ -914,6 +914,8 @@ sale since the refund was requested that OpenRails has not recorded, with
 `--actor` and `--reason` attesting release. A refund NMI refused outright is
 released automatically.
 
+An NMI card removal OpenRails cannot confirm answers 503 `service_unavailable` with `metadata.removal`: `status` and `reference`, the operation's `pin_` id. `needs_support` means a retry cannot confirm it: NMI no longer holds the card (deleted there, or an imported vault that is gone), or the PSP's key changed while the removal awaited verification. Support resolves it with `--intent <reference> --receipt <the card's vault id>`, `--actor` and `--reason` attesting that the current key is the card's NMI account; the current key must read the vault as no longer holding the card, and nothing is sent to NMI.
+
 NMI chargebacks match a single charge by amount and card last four digits within ±7 days; when no single charge matches, find it at NMI and run `openrails disputes attach --merchant NAME --dispute dsp_... --payment pay_... --actor NAME --reason TEXT` to book it and end what it bought.
 
 ## Provider refresh
