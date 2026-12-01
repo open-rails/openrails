@@ -79,23 +79,36 @@ func LineMRR(amount int64, seats int32, months, hours *int32, p *gen.BillingPric
 // PerSeat is what amount for seats (at least one) is a seat, rounded once.
 func PerSeat(amount, seats int64) int64 { return rounded(big.NewRat(amount, max(seats, 1))) }
 
-// TermsMRR is a subscription's full MRR: its provider's stated terms when a
-// read stated them, else its price's for its seats.
-func TermsMRR(s *gen.BillingSubscription, p *gen.BillingPrice) int64 {
-	if s.ProviderAmount == nil {
+// Terms are a provider-run subscription's current terms: what its provider
+// charges each cycle for all its seats, a version of its provider schedule.
+type Terms struct {
+	Amount        int64
+	Currency      string
+	Months, Hours *int32
+}
+
+// termsOf is a version's terms; its unused cadence is zero.
+func termsOf(amount int64, currency string, months, hours int32) Terms {
+	return Terms{Amount: amount, Currency: currency, Months: nonZero(&months), Hours: nonZero(&hours)}
+}
+
+// TermsMRR is a subscription's full MRR: its provider's terms t when it has
+// them, else its price's for its seats.
+func TermsMRR(s *gen.BillingSubscription, p *gen.BillingPrice, t *Terms) int64 {
+	if t == nil {
 		return PriceMRR(p, s.Quantity)
 	}
 	seats := int32(1)
 	if s.Quantity != nil {
 		seats = *s.Quantity
 	}
-	return LineMRR(*s.ProviderAmount, seats, s.ProviderIntervalMonths, s.ProviderIntervalHours, p)
+	return LineMRR(t.Amount, seats, t.Months, t.Hours, p)
 }
 
 // TermsCurrency is the currency of TermsMRR.
-func TermsCurrency(s *gen.BillingSubscription, p *gen.BillingPrice) string {
-	if s.ProviderCurrency != nil {
-		return *s.ProviderCurrency
+func TermsCurrency(p *gen.BillingPrice, t *Terms) string {
+	if t != nil {
+		return t.Currency
 	}
 	return models.DerefStr(p.Currency)
 }
@@ -117,16 +130,15 @@ func Cadence(months, hours *int32) string {
 // PriceCadence is p's Cadence.
 func PriceCadence(p *gen.BillingPrice) string { return Cadence(PriceCycle(p)) }
 
-// TermsDiffer reports whether a read's stated terms differ from s's price:
+// TermsDiffer reports whether s's provider terms t differ from its price:
 // another currency, amount for its seats or cycle.
-func TermsDiffer(s *gen.BillingSubscription, p *gen.BillingPrice) bool {
-	if s.ProviderAmount == nil {
+func TermsDiffer(quantity *int32, p *gen.BillingPrice, t *Terms) bool {
+	if t == nil {
 		return false
 	}
-	seats := seatsOf(s.Quantity)
-	want := new(big.Int).Mul(big.NewInt(models.DerefInt64(p.Amount)), big.NewInt(seats))
-	return s.ProviderCurrency == nil || *s.ProviderCurrency != models.DerefStr(p.Currency) || !want.IsInt64() || *s.ProviderAmount != want.Int64() ||
-		Cadence(s.ProviderIntervalMonths, s.ProviderIntervalHours) != PriceCadence(p)
+	want := new(big.Int).Mul(big.NewInt(models.DerefInt64(p.Amount)), big.NewInt(seatsOf(quantity)))
+	return t.Currency != models.DerefStr(p.Currency) || !want.IsInt64() || t.Amount != want.Int64() ||
+		Cadence(t.Months, t.Hours) != PriceCadence(p)
 }
 
 var (

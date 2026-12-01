@@ -227,22 +227,22 @@ func paidStripeInvoice(snap *RemoteSnapshot, subscriptionID, price string) bool 
 }
 
 // ErrScheduleTerms is a recurring record a correction can no longer adopt.
-var ErrScheduleTerms = errors.New("the provider's recurring record does not bill the subscription's price")
+var ErrScheduleTerms = errors.New("the provider's recurring record states no terms to adopt")
 
 // AdoptProviderSchedule accepts the provider's recurring record as sub's
 // schedule on price, under the source its provider names it by. It runs in
 // d's transaction.
 func AdoptProviderSchedule(ctx context.Context, d *db.DB, sub *models.Subscription, price gen.BillingPrice, record RemoteSubscription, at time.Time) (string, error) {
-	amount, hours, months, reason := providerTerms(&record, price, sub.Quantity)
+	terms, reason := providerTerms(&record, models.DerefStr(price.Currency))
 	if reason != "" {
 		return "", fmt.Errorf("%w: %s", ErrScheduleTerms, reason)
 	}
-	bill, err := scheduleBill(ctx, d.Gen(ctx), sub, price, models.DerefStr(price.Currency), amount, sub.Quantity, hours)
+	bill, err := scheduleBill(ctx, d.Gen(ctx), sub, price, terms.currency, terms.amount, sub.Quantity, terms.hours)
 	if err != nil {
 		return "", err
 	}
 	source := providerScheduleSource(models.Rail(sub.Rail), sub.RailSubscriptionID)
-	return source, observed.DeclareSchedule(ctx, d, source, bill, *record.NextBillingAt, hours, months, at)
+	return source, observed.DeclareSchedule(ctx, d, source, bill, *record.NextBillingAt, terms.hours, terms.months, at)
 }
 
 func sameDay(a, b time.Time) bool {

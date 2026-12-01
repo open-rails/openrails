@@ -265,10 +265,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		m.CancelType = &ct
 	}
 	m.UnverifiedReason = s.UnverifiedReason
-	if s.ProviderAmount != nil {
-		m.ProviderTerms = &ProviderTerms{Amount: *s.ProviderAmount, Currency: DerefStr(s.ProviderCurrency),
-			IntervalMonths: DerefIntPtr(s.ProviderIntervalMonths), IntervalHours: DerefIntPtr(s.ProviderIntervalHours)}
-	}
 	m.RememberLifecycle()
 	return m, nil
 }

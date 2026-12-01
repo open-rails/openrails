@@ -112,12 +112,14 @@ func TestBatchedProviderReads(t *testing.T) {
 		// Cal and Dan are live on the same price, NMI billing them $12.00 a
 		// week too: one cause.
 		joined, paid := c.now.Add(-10*claimDay).Truncate(time.Second), c.now.Add(4*claimDay).Truncate(time.Second)
+		var live []billing.CustomerID
 		for _, who := range []string{"cal", "dan"} {
 			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "12.00", Days: 7, Created: joined, NextBilling: paid, Order: "legacy-" + vault})
 			c.p.core.AddScheduleSale(id, joined)
 			c.p.core.AddScheduleSale(id, joined.Add(7*claimDay))
 			customer := billing.CustomerID(uuid.New())
+			live = append(live, customer)
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + who, Customer: customer, Price: c.price, Rail: "nmi",
 				RailSubscriptionID: id})
@@ -133,8 +135,16 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID)
 		beaID := uuid.UUID(onlySubscription(t, c.a.alpha, bea.customer).ID)
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_amount = 12000000 AND provider_currency = 'USD' AND provider_interval_hours = 168", annID),
-			"the read records what NMI charges")
+		// The read accepts what NMI charges a live one as its terms, though
+		// its price says otherwise: $12.00 a week, and its charges are
+		// payments at that.
+		for _, customer := range live {
+			id := uuid.UUID(onlySubscription(t, c.a.alpha, customer).ID)
+			require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND accepted_bill->>'Total' = '12000000' AND accepted_bill->>'Currency' = 'USD' AND cadence_hours = 168", id),
+				"the read records what NMI charges")
+			require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND status = 'succeeded' AND amount = 12000000", id), "each charge is a payment, $12.00 exactly")
+		}
+		require.Zero(t, c.count(t, "provider_schedules", "subscription_id IN ($2, $3)", annID, beaID), "an ended one's record bills nothing")
 		// Its history is what NMI charged: $12.00 a week from its start to its end.
 		const annMRR, beaMRR = int64(52_000_000), int64(43_333_333)
 		for _, m := range []struct {

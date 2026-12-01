@@ -132,12 +132,27 @@ WITH scope AS (
     WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.narg(customer_id)::uuid AND me.email IS NOT NULL
 ), live AS (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
-           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
+           CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
            ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
                  WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
     FROM billing.subscriptions s
     JOIN scope ON scope.customer_id = s.customer_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    -- Its terms at at: the version of its provider schedule in force then.
+    LEFT JOIN LATERAL (
+        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
+         FROM billing.provider_schedules ps
+         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= sqlc.arg(at)::timestamptz
+         ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
+        UNION ALL
+        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
+         FROM billing.provider_schedules ps
+         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
+         ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
+        ORDER BY pick LIMIT 1
+    ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
 )

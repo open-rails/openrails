@@ -199,11 +199,11 @@ func ValidateValues(p Profile, values []*string) error {
 				return bad()
 			}
 			switch p.Name + "." + c.Name {
-			case "prices.access_duration_hours", "prices.billing_interval_hours", "prices.trial_duration_hours", "subscriptions.access_duration_hours_snapshot", "subscriptions.provider_interval_hours":
+			case "prices.access_duration_hours", "prices.billing_interval_hours", "prices.trial_duration_hours", "subscriptions.access_duration_hours_snapshot":
 				if x <= 0 || x > int64(syntax.MaxDurationHours) {
 					return bad()
 				}
-			case "prices.billing_interval_months", "invoice_lines.billing_interval_months", "subscriptions.provider_interval_months":
+			case "prices.billing_interval_months", "invoice_lines.billing_interval_months":
 				if x < 1 || x > 1200 {
 					return bad()
 				}
