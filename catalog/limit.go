@@ -15,7 +15,7 @@ import (
 const BalanceLimit = "balance"
 
 // RatedSpendMeter measures the rated amount in a limit's currency.
-const RatedSpendMeter = syntax.RatedSpendMeter
+const RatedSpendMeter string = "rated-spend"
 
 // ResetKind is when a limit's window starts over.
 type ResetKind string
