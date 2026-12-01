@@ -80,7 +80,8 @@ type NotificationData struct {
 	// admin, expired, non_recoverable, refund, chargeback, rail_cancel,
 	// access_ended, unknown) and invoice_collection_stopped
 	// (schedule_exhausted, non_recoverable) and balance_depleted
-	// (expired: credit that lapsed emptied it).
+	// (expired: credit that lapsed emptied it), and payment_method_update_required
+	// (card_expiring: the card expires before the renewal at PeriodEndsAt).
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
 	// Source names the emitter when it is not the lifecycle itself

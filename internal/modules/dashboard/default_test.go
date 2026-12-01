@@ -8,8 +8,8 @@ import (
 )
 
 func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
-	for bits := range 32 {
-		p := Profile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
+	for bits := range 64 {
+		p := Profile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0, Plans: bits&32 != 0}
 		for _, basis := range []billing.AccountingBasis{billing.AccountingAccrual, billing.AccountingCash} {
 			widgets := DefaultWidgets(p, basis)
 			if verr := ValidateWidgets(widgets); verr != nil {

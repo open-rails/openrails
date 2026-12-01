@@ -250,7 +250,6 @@ func newPaymentWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), 
 		w.posture = "full"
 		declaration := cfgMerchant(w.cfg, "alpha")
 		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
-		declaration.CardVault = "stripe"
 		setCfgMerchant(&w.cfg, "alpha", declaration)
 		for _, change := range configure {
 			change(w)

@@ -263,7 +263,7 @@ function ChangePlanForm({
         {list.map((option) => {
           const id = `${idPrefix}-${option.price.id}`
           const price = formatMoney(
-            option.price.unit_amount,
+            option.price.fixed.unit_amount,
             option.price.currency,
             scales,
             locale

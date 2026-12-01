@@ -44,7 +44,7 @@ func (s *MoneyService) creditLots(q *gen.Queries, tenantID uuid.UUID) *credits.L
 // moneyLedger binds the double-entry money ledger to the query handle +
 // merchant (for direct transfers like owed accrual/settlement).
 func (s *MoneyService) moneyLedger(q *gen.Queries, tenantID uuid.UUID) *ledger.Ledger {
-	return ledger.New(q, tenantID).SetClock(s.now)
+	return ledger.New(q, tenantID)
 }
 
 func derefStr(s *string) string {
@@ -173,11 +173,11 @@ type AdmissionCapacity struct {
 // Unposted is what the ledger has not taken: pending usage and accrual.
 func (c AdmissionCapacity) Unposted() int64 { return satAdd(c.Pending, c.Accrued) }
 
-func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow) AdmissionCapacity {
+func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,
 		Pending:         row.Pending,
-		Accrued:         row.Accrued,
+		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
 		CreditLimit:     row.CreditLimitAmount,
 		OutstandingOwed: row.OutstandingOwed,
@@ -670,9 +670,7 @@ func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenant
 	if out.Balance, err = l.Balance(ctx, acc); err != nil {
 		return nil, err
 	}
-	row, err := q.GetUnpostedAmounts(ctx, gen.GetUnpostedAmountsParams{
-		MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now, AccruedAsOf: s.accruedAsOf(),
-	})
+	row, err := ledger.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
 	if err != nil {
 		return nil, err
 	}

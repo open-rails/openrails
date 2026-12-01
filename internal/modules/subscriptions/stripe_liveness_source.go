@@ -25,10 +25,14 @@ import (
 // subscription for liveness classification. Found=false means Stripe answered
 // that it does not know the subscription (404 resource_missing).
 type StripeLivenessRecord struct {
-	Found              bool
-	Status             string
-	CancelAtPeriodEnd  bool
-	CanceledAt         time.Time
+	Found             bool
+	Status            string
+	CancelAtPeriodEnd bool
+	CanceledAt        time.Time
+	// CancellationReason is Stripe's cancellation_details.reason
+	// (cancellation_requested, payment_failed, payment_disputed); "" when
+	// it states none.
+	CancellationReason string
 	CurrentPeriodStart time.Time
 	CurrentPeriodEnd   time.Time
 	// StartedAt is when the subscription began, as Stripe states it
@@ -85,10 +89,13 @@ func NewStripeLivenessProber(ctx context.Context, src railresolve.Source) (*HTTP
 }
 
 type stripeLivenessSubscriptionEnvelope struct {
-	ID                 string            `json:"id"`
-	Status             string            `json:"status"`
-	CancelAtPeriodEnd  bool              `json:"cancel_at_period_end"`
-	CanceledAt         int64             `json:"canceled_at"`
+	ID                  string `json:"id"`
+	Status              string `json:"status"`
+	CancelAtPeriodEnd   bool   `json:"cancel_at_period_end"`
+	CanceledAt          int64  `json:"canceled_at"`
+	CancellationDetails struct {
+		Reason string `json:"reason"`
+	} `json:"cancellation_details"`
 	CurrentPeriodStart int64             `json:"current_period_start"`
 	CurrentPeriodEnd   int64             `json:"current_period_end"`
 	StartDate          int64             `json:"start_date"`
@@ -152,11 +159,12 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription parse failed: %w", err)
 	}
 	rec := StripeLivenessRecord{
-		Found:             strings.TrimSpace(env.ID) != "",
-		Status:            strings.TrimSpace(strings.ToLower(env.Status)),
-		CancelAtPeriodEnd: env.CancelAtPeriodEnd,
-		CustomerID:        strings.TrimSpace(env.Customer),
-		Metadata:          env.Metadata,
+		Found:              strings.TrimSpace(env.ID) != "",
+		Status:             strings.TrimSpace(strings.ToLower(env.Status)),
+		CancelAtPeriodEnd:  env.CancelAtPeriodEnd,
+		CancellationReason: strings.TrimSpace(env.CancellationDetails.Reason),
+		CustomerID:         strings.TrimSpace(env.Customer),
+		Metadata:           env.Metadata,
 	}
 	if env.CanceledAt > 0 {
 		rec.CanceledAt = time.Unix(env.CanceledAt, 0).UTC()

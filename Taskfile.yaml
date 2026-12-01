@@ -63,7 +63,6 @@ tasks:
     internal: true
     silent: true
     cmds:
-      # In memory, Vault forgets its mounts when its container restarts.
       - cmd: |
           bash <<'BASH'
           up() { (: </dev/tcp/127.0.0.1/"$1") 2>/dev/null; }
@@ -93,10 +92,9 @@ tasks:
         vars: { PUBLIC_URL: "http://localhost:3054" }
 
   dev:services:
-    desc: Start the Compose dependencies (PostgreSQL, Redis, ClickHouse, Vault) and mount Vault's engines; `task dev:services:stop` stops them, `docker compose down -v` discards them
+    desc: Start the Compose dependencies (PostgreSQL, Redis, ClickHouse, Vault with its engines mounted) and wait until they are healthy; `task dev:services:stop` stops them, `docker compose down -v` discards them
     cmds:
       - docker compose up -d --wait postgres redis clickhouse vault
-      - docker compose run --rm vault-init
 
   dev:services:stop:
     desc: Stop the Compose dependencies, keeping their data but Vault's, which is in memory

@@ -44,27 +44,29 @@ type Mock struct {
 	opts   Options
 	server *httptest.Server
 
-	mu          sync.Mutex
-	seq         int
-	tokens      map[string]Card
-	issued      map[string]Card
-	numbers     map[string]*Card
-	vaults      map[string]*Vault
-	plans       map[string]*Plan
-	schedules   map[string]*Schedule
-	sales       []*Sale
-	refunds     []*refund
-	probes      map[string]bool
-	attempts    []url.Values
-	validations []*Validation
-	calls       []Call
-	reads       map[string]int
-	searches    []url.Values
-	odd         []string
-	recent      []recentCharge
-	partials    map[string]string
-	issuers     map[string]string
-	texts       map[string]string
+	mu  sync.Mutex
+	seq int
+	// namesSchedules: the transaction report names each sale's schedule.
+	namesSchedules bool
+	tokens         map[string]Card
+	issued         map[string]Card
+	numbers        map[string]*Card
+	vaults         map[string]*Vault
+	plans          map[string]*Plan
+	schedules      map[string]*Schedule
+	sales          []*Sale
+	refunds        []*refund
+	probes         map[string]bool
+	attempts       []url.Values
+	validations    []*Validation
+	calls          []Call
+	reads          map[string]int
+	searches       []url.Values
+	odd            []string
+	recent         []recentCharge
+	partials       map[string]string
+	issuers        map[string]string
+	texts          map[string]string
 
 	refusedSaves              int
 	declineValid              int
@@ -168,7 +170,7 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 	directPost := kind == routeDirectPost && !strings.Contains(string(body), "type=validate")
 	m.mu.Lock()
 	m.inFlight++
-	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, InFlight: m.inFlight})
+	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, Path: r.URL.Path, InFlight: m.inFlight})
 	arrival := len(m.arrivals) - 1
 	defer func() {
 		m.mu.Lock()

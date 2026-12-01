@@ -8,6 +8,6 @@ import (
 
 // newProviderCancelScheduler builds the intent-ledger-backed provider-cancel
 // scheduler (intents.ProviderCancelScheduler).
-func newProviderCancelScheduler(d *db.DB, ceiling *intents.RateCeiling, origin intents.Origin, reason string) subscriptions.ProviderCancelScheduler {
-	return intents.NewProviderCancelScheduler(d, ceiling, origin, reason)
+func newProviderCancelScheduler(d *db.DB, origin intents.Origin, reason string) subscriptions.ProviderCancelScheduler {
+	return intents.NewProviderCancelScheduler(d, origin, reason)
 }

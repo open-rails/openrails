@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -124,7 +125,7 @@ func (c Controls) Posture() Posture {
 
 // Load reads merchantID's controls.
 func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, error) {
-	row, err := q.GetMerchantControls(ctx, merchantID)
+	row, err := q.GetMerchantControls(ctx, &merchantID)
 	if err != nil {
 		return Controls{}, fmt.Errorf("read merchant controls: %w", err)
 	}
@@ -253,6 +254,11 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	}); err != nil {
 		return Controls{}, false, err
 	}
+	if after.Writes != before.Writes || after.DestructiveArmed != before.DestructiveArmed {
+		if err := disputejob.Wake(ctx, q); err != nil {
+			return Controls{}, false, err
+		}
+	}
 	// What the change lifts runs now: raised writes, armed destructive
 	// actions, released rebills.
 	if after.Writes > before.Writes || after.DestructiveArmed && !before.DestructiveArmed || before.RebillsHeld && !after.RebillsHeld {
@@ -301,7 +307,11 @@ func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error
 	if by == "" {
 		return fmt.Errorf("arming the book needs who armed it")
 	}
-	if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: by, ArmedAt: at.UTC()}); err != nil {
+	armedAt := at.UTC()
+	if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: &by, ArmedAt: &armedAt}); err != nil {
+		return err
+	}
+	if err := disputejob.Wake(ctx, q); err != nil {
 		return err
 	}
 	return wakeHeld(wake.All(ctx, q))

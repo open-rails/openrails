@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -343,12 +344,11 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 			"gate_reason":    verdict.Reason,
 		})
 		action := res.OperatorAction
-		_, uerr := q.UpsertReconciliationFinding(sctx, gen.UpsertReconciliationFindingParams{
+		_, uerr := findings.Raise(sctx, q, findings.Observation{
 			MerchantID:        mid.UUID(),
 			PspID:             &psp.ID,
 			FindingType:       FindingStripeWebhookEndpoint,
 			SubjectKey:        subject,
-			Severity:          "high",
 			Status:            "requires_review",
 			RecommendedAction: &action,
 			Evidence:          evidence,
@@ -363,7 +363,6 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 // resolveStripeWebhookFinding closes a standing finding once the rollover has
 // fully drained.
 func resolveStripeWebhookFinding(ctx context.Context, database *db.DB, mid billing.MerchantID, subject string) error {
-	return database.Gen(ctx).AutoResolveFindingBySubject(ctx, gen.AutoResolveFindingBySubjectParams{
-		MerchantID: mid.UUID(), FindingType: FindingStripeWebhookEndpoint, SubjectKey: subject,
-	})
+	_, err := findings.Clear(ctx, database.Gen(ctx), mid.UUID(), FindingStripeWebhookEndpoint, subject)
+	return err
 }

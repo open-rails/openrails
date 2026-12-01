@@ -65,7 +65,7 @@ browser                         your issuer                       OpenRails
 
 Your issuer can also mint that RFC 9068 token directly, without the exchange ([client: credentials](client.md#credentials)).
 
-**(b) A customer token.** A backend with no authorization server registers a signing key as the merchant's application (standalone: the manifest's `remote_application`, or the console's **Access → Signing keys**; SaaS: **Integration → Customer tokens**). It signs an RFC 7523 assertion naming the customer, and OpenRails' token endpoint mints the token. `CreateCustomerToken` signs and redeems in one call; `CreateCustomerAssertion` only signs, for the browser to redeem with its own DPoP key. An assertion lives at most two minutes and redeems once.
+**(b) A customer token.** A backend with no authorization server registers a signing key as the merchant's application (standalone: the manifest's `remote_application`, or the console's **Team → Signing keys**; SaaS: **Integration → Customer tokens**). It signs an RFC 7523 assertion naming the customer, and OpenRails' token endpoint mints the token. `CreateCustomerToken` signs and redeems in one call; `CreateCustomerAssertion` only signs, for the browser to redeem with its own DPoP key. An assertion lives at most two minutes and redeems once.
 
 ```text
 browser               your backend                   token endpoint           OpenRails API
@@ -110,7 +110,7 @@ your backend                      your issuer                        OpenRails
   |<-----------------------------------------------------------------------| OpenRails-Bound-Merchant: M
 ```
 
-**API keys.** A merchant API key (`RemoteCredential.APIKey`, prefixed `openrails_st_`) holds one role at one merchant (`viewer`, `support`, `owner` or a custom one), never beyond its minter's, and its secret is shown once. A standalone server mints it in the console's **Access → API keys**, signed in with the server's own account; SaaS under **API keys**. A key alone can't mint customer tokens: that takes `RemoteCredential.Assertion`.
+**API keys.** A merchant API key (`RemoteCredential.APIKey`, prefixed `openrails_st_`) holds one role at one merchant (`owner`, a preset of `billing.TeamRoles` such as `analyst` or `developer`, or a custom one), never beyond its minter's, and its secret is shown once. A standalone server mints it in the console's **Team → API keys**, signed in with the server's own account; SaaS under **API keys**. A key alone can't mint customer tokens: that takes `RemoteCredential.Assertion`.
 
 ```text
 your backend                                           OpenRails
@@ -166,7 +166,7 @@ staff browser (your page)            your app (the merchant's issuer)        Ope
 People sign in at `/admin` with the server's own AuthKit accounts, the console's only sign-in. Every account needs a second factor, a passkey or an authenticator app: a password alone gets no session until one is enrolled, and every later sign-in asks for it. Accounts join by invitation only:
 
 1. The first operator opens the single-use setup link the server logs while no account holds a root role, `/admin/setup#token=…`, and creates the owner account; `openrails setup-link` issues another from the server's shell, even while operators exist ([the first operator](standalone.md#first-run)). Locally, `task dev` seeds `operator@localhost.test` instead, so no link is logged ([local development](standalone.md#local-development)).
-2. An operator invites someone by email with a root role on the console's **Team** page; a person who manages a merchant's people does so in **Access → People**. Where email is not configured the invitation is not sent and the page shows its link: the link is the credential, so hand it over privately.
+2. An operator invites someone by email with a root role on the console's **Server → Server operators** page; a person who manages a merchant's people does so in **Team → People**, giving each one preset role. Where email is not configured the invitation is not sent and the page shows its link: the link is the credential, so hand it over privately.
 3. The invitee opens the link at `/admin/invite` and creates an account, or accepts it into the one they hold. An emailed link proves the address it was sent to; without email the account is created at once, its address unverified.
 
 The console then exchanges the session's token for one bound to the merchant the person picks: RFC 8693 at the server's token endpoint, as its `openrails-console` client, naming the merchant's id as `group_id` and binding the result to a DPoP key. The exchange is refused (`invalid_target`) where the person holds no role in that merchant and no root role. Every sign-in proves the browser's DPoP key (RFC 9449), and the session is bound to it: its tokens go with a proof of that key, never as bearer tokens. The session keeps its access token in memory and a rotating HttpOnly refresh cookie (`__Host-authkit_rt` on HTTPS) that ends 30 days after sign-in; a revoked session answers `401 credential_revoked` at once.
@@ -190,7 +190,7 @@ staff browser (/admin)                server's AuthKit                     OpenR
 
 ### SaaS
 
-Staff sign in with the hosted platform's own accounts. An owner invites a person to a merchant with a role (`owner`, `support` or `viewer`) on the console's **Team** page: an account that verified that email joins at once, anyone else registers from the emailed link. The console binds each session to the chosen merchant by the same exchange as the standalone server's own accounts. Sign-in at a trusted issuer isn't offered on the platform.
+Staff sign in with the hosted platform's own accounts. An owner invites a person to a merchant with a role (`owner` or a preset: `admin`, `billing-manager`, `support`, `analyst`, `developer`) on the console's **Team** page: an account that verified that email joins at once, anyone else registers from the emailed link. The console binds each session to the chosen merchant by the same exchange as the standalone server's own accounts. Sign-in at a trusted issuer isn't offered on the platform.
 
 ## The standalone server's AuthKit
 
@@ -200,6 +200,6 @@ The server always runs its own AuthKit, configured from the server's own setting
 - mints the tokens bound to OpenRails: customer tokens from assertions (RFC 7523) at its token endpoint, and the console's exchanged tokens;
 - holds each merchant's customer directory, which trusted issuers push to over SCIM at `/directory/scim/v2` ([customer contacts](standalone.md#customer-contacts));
 - serves its JWKS at its issuer plus `/.well-known/jwks.json`;
-- serves its staff accounts at `/auth/v1`: sign-in, account security, invitations, and people, roles, API keys and signing keys under the console's **Access**.
+- serves its staff accounts at `/auth/v1`: sign-in, account security, invitations, and a merchant's people, API keys and signing keys under the console's **Team**, and the server's own people under **Server**.
 
 The hosted platform runs the same server with its own account policy.

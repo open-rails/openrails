@@ -71,7 +71,7 @@ func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (i
 }
 
 const deleteProduct = `-- name: DeleteProduct :execrows
-UPDATE billing.products SET archived = true, deleted_at = now(), updated_at = now()
+UPDATE billing.products SET archived = true, deleted_at = now(), revision = revision + 1, updated_at = now()
 WHERE products.merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
 `
 
@@ -355,10 +355,10 @@ UPDATE billing.products SET
     ownership = CASE WHEN $9::boolean THEN $10::text ELSE ownership END,
     required_entitlements = CASE WHEN $11::boolean THEN $12::text[] ELSE required_entitlements END,
     archived = COALESCE($13::boolean, archived),
-    revision = CASE WHEN $14::boolean THEN revision + 1 ELSE revision END,
+    revision = revision + 1,
     updated_at = now()
-WHERE products.merchant_id = $15::uuid AND id = $16::uuid AND deleted_at IS NULL
-  AND ($14::boolean
+WHERE products.merchant_id = $14::uuid AND id = $15::uuid AND deleted_at IS NULL
+  AND ($16::boolean
     OR display_name IS DISTINCT FROM COALESCE($1::text, display_name)
     OR ($2::boolean AND description IS DISTINCT FROM NULLIF($3::text, ''))
     OR ($4::boolean AND credit_grant IS DISTINCT FROM $5::jsonb)
@@ -384,9 +384,9 @@ type PatchProductParams struct {
 	SetRequiredEntitlements bool
 	RequiredEntitlements    []string
 	Archived                *bool
-	KeysChanged             bool
 	MerchantID              uuid.UUID
 	ID                      uuid.UUID
+	KeysChanged             bool
 }
 
 // Every field is chosen at the write point, never copied from a stale read.
@@ -405,9 +405,9 @@ func (q *Queries) PatchProduct(ctx context.Context, arg PatchProductParams) (Bil
 		arg.SetRequiredEntitlements,
 		arg.RequiredEntitlements,
 		arg.Archived,
-		arg.KeysChanged,
 		arg.MerchantID,
 		arg.ID,
+		arg.KeysChanged,
 	)
 	var i BillingProduct
 	err := row.Scan(
@@ -433,11 +433,9 @@ func (q *Queries) PatchProduct(ctx context.Context, arg PatchProductParams) (Bil
 const productHoldsReferences = `-- name: ProductHoldsReferences :one
 SELECT (
     EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
-    OR EXISTS (SELECT 1 FROM billing.grants WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
     OR EXISTS (SELECT 1 FROM billing.credit_grants WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
     OR EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND from_product_id = $2::uuid)
-    OR EXISTS (SELECT 1 FROM billing.catalog_rate_cards WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
 )::boolean AS referenced
 `
 
@@ -446,8 +444,8 @@ type ProductHoldsReferencesParams struct {
 	ProductID  uuid.UUID
 }
 
-// Whether a record refers to the product itself: a subscription, a grant,
-// a credit lot, product access, a price migration or a meter's rate card. Its prices'
+// Whether a record refers to the product itself: a subscription, a credit
+// lot, product access, a price migration or a meter's rate card. Its prices'
 // references, purchase lines among them, are PricesHoldReferences'.
 func (q *Queries) ProductHoldsReferences(ctx context.Context, arg ProductHoldsReferencesParams) (bool, error) {
 	row := q.db.QueryRow(ctx, productHoldsReferences, arg.MerchantID, arg.ProductID)
@@ -467,6 +465,7 @@ UPDATE billing.products SET
     required_entitlements = $7::text[],
     archived = $8::boolean,
     deleted_at = NULL,
+    revision = revision + 1,
     created_at = now(),
     updated_at = now()
 WHERE products.merchant_id = $9::uuid AND id = $10::uuid AND deleted_at IS NOT NULL

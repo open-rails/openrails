@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -121,8 +123,40 @@ func markArmed(r *httprequest.Request, svc *merchants.Service, id billing.Mercha
 			f = reconcile.PSPFreshnessOf(gen.ListPSPFreshnessRow{}, r.Clock.Now())
 		}
 		psps[i].Freshness = f
+		psps[i].Status, psps[i].StatusReason = pspStatus(r, psps[i])
 	}
 	return nil
+}
+
+// pspStatus is what the PSP's configuration lets it do: draining or archived
+// once archived; not configured while a credential it needs is not set (its
+// name the reason) or its configuration does not resolve; credentials
+// rejected when its provider's check, or its last read, refused them; else
+// active.
+func pspStatus(r *httprequest.Request, p billing.PSP) (billing.PSPStatus, *string) {
+	switch {
+	case p.Archived && p.OpenObligations == 0:
+		return billing.PSPStatusArchived, nil
+	case p.Archived:
+		return billing.PSPStatusDraining, nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Credentials)) {
+		if c := p.Credentials[name]; c.Required && !c.Configured {
+			return billing.PSPStatusNotConfigured, &name
+		}
+	}
+	if why, refused := r.State.PSPPostureRefusal(p.ID.UUID()); refused {
+		return billing.PSPStatusCredentialsRejected, &why
+	}
+	if p.Freshness.Cause == billing.PSPCredentialsRefused {
+		why := "the provider refused them on its last read"
+		return billing.PSPStatusCredentialsRejected, &why
+	}
+	if !p.Armed {
+		why := "its settings do not resolve"
+		return billing.PSPStatusNotConfigured, &why
+	}
+	return billing.PSPStatusActive, nil
 }
 
 func markArmedOne(r *httprequest.Request, svc *merchants.Service, id billing.MerchantID, psp billing.PSP) (billing.PSP, error) {

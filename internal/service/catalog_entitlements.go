@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 )
@@ -79,6 +82,11 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		if err != nil {
 			return err
 		}
+		if len(rows) > 0 {
+			if err := catalogrev.Authored(ctx, q, mid.UUID()); err != nil {
+				return err
+			}
+		}
 		for _, row := range rows {
 			change := changes[row.ProductID]
 			if change == nil {
@@ -94,7 +102,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		}
 	}
 	if len(order) > 0 {
-		if err := q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: mid.UUID(), ProductIds: order}); err != nil {
+		if _, err := q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: mid.UUID(), ProductIds: order}); err != nil {
 			return err
 		}
 	}
@@ -163,13 +171,27 @@ func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 	for _, row := range rows {
 		holders[row.ProductID] = row.Holders
 	}
+	products, err := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: merchantID, Ids: ids})
+	if err != nil {
+		return err
+	}
+	revisions := make(map[uuid.UUID]int64, len(products))
+	for _, p := range products {
+		revisions[p.ID] = p.Revision
+	}
 	for _, c := range changes {
 		c.Holders = holders[c.ProductID.UUID()]
 		data, err := json.Marshal(billing.ProductEntitlementsChangedEvent{ProductID: c.ProductID, ProductKey: c.ProductKey, Added: nonNil(c.Added), Removed: nonNil(c.Removed), Holders: c.Holders})
 		if err != nil {
 			return err
 		}
-		if err := q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data}); err != nil {
+		revision, ok := revisions[c.ProductID.UUID()]
+		if !ok {
+			continue
+		}
+		// Keyed by the revision the edit produced: announcing it again collapses.
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: merchantID, EventType: string(billing.HostEventProductEntitlementsChanged), SubjectType: "product",
+			SubjectID: c.ProductID.UUID(), OccurredAt: at, Data: data, DedupeKey: fmt.Sprintf("product.entitlements_changed:%s:%d", c.ProductID.UUID(), revision)}); err != nil {
 			return err
 		}
 	}

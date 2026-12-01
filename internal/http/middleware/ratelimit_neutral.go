@@ -361,7 +361,7 @@ func writeJSONResponse(w http.ResponseWriter, status int, body any) {
 func captchaSiteKey(cfg billing.CaptchaAccount) string { return cfg.SiteKey }
 
 // rateLimitSubjectsHTTP derives the ip: subject from the resolver's client IP
-// (nil resolver: the socket peer).
+// (nil resolver: the socket peer), keyed by iputil.Subscriber.
 func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies) []RateLimitSubject {
 	if r == nil {
 		return nil
@@ -369,7 +369,7 @@ func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies) []R
 	subjects := make([]RateLimitSubject, 0, 2)
 	resolved := resolver.ClientIP(r)
 	if clientIP := strings.TrimSpace(resolved); clientIP != "" {
-		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: RateLimitScopeIP + ":" + clientIP})
+		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: RateLimitScopeIP + ":" + iputil.Subscriber(clientIP)})
 	}
 	return subjects
 }

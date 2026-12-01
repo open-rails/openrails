@@ -169,7 +169,7 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 25, owed(t, w.alpha, customer), "the usage after the lapse is owed")
 	})
 
-	t.Run("OR-J24-S65/a-merchants-configuration-first-read-inside-a-balance-look-loads", func(t *testing.T) {
+	t.Run("OR-J24-S65/a-merchants-configuration-first-read-inside-credit-expiry-loads", func(t *testing.T) {
 		w := newWorld(t, earlyInMonth)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())

@@ -7,7 +7,6 @@ import type {
   CreateAlertWebhookParams,
   CreatePSPParams,
   CreatePriceParams,
-  Meter,
   PendingActionDecisionParams,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
@@ -22,7 +21,9 @@ import {
   type QueryKey,
 } from "@tanstack/react-query"
 import {
-  type DefaultUsageRateCardRequest,
+  type AttemptFilters,
+  type CustomerFilter,
+  type FindingOutcome,
   type PaymentFilters,
   type ProductGrant,
   type ProductRequest,
@@ -103,9 +104,9 @@ export function createMutations(
     getCustomer,
     grantProductAccess,
     listCustomers,
+    listPaymentAttempts,
     listPayments,
     listSubscriptions,
-    putUsageMeterRateCard,
     updatePSP,
     putUsageMeter,
     previewPriceMigration,
@@ -114,9 +115,10 @@ export function createMutations(
     refundPayment,
     createPriceMigration,
     resolveFinding,
+    acknowledgeFindings,
+    snoozeFindings,
     clearDestructiveHold,
     decidePendingActions,
-    startAccessReport,
     resumeSubscription,
     revokeProductAccess,
     updateCustomer,
@@ -169,7 +171,8 @@ export function createMutations(
       return mutationOptions({
         mutationKey: [...customersKey, "find"],
         mutationFn: async (term: string) =>
-          (await listCustomers(term, CUSTOMER_MATCHES + 1, "")).data,
+          (await listCustomers({ search: term }, CUSTOMER_MATCHES + 1, ""))
+            .data,
       })
     },
     exportCustomers: () => {
@@ -177,9 +180,9 @@ export function createMutations(
       const customersKey = keys.customers()
       return mutationOptions({
         mutationKey: [...customersKey, "export"],
-        mutationFn: (search: string) =>
+        mutationFn: (filter: CustomerFilter) =>
           collectAllCursorPages<Customer>((limit, cursor) =>
-            listCustomers(search, limit, cursor ?? "")
+            listCustomers(filter, limit, cursor ?? "")
           ),
       })
     },
@@ -194,6 +197,16 @@ export function createMutations(
           ),
       })
     },
+    exportAttempts: () => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.attempts(), "export"],
+        mutationFn: (filters: AttemptFilters) =>
+          collectCursorPages((cursor) =>
+            listPaymentAttempts(filters, { limit: EXPORT_PAGE, cursor })
+          ),
+      })
+    },
     exportPayments: () => {
       const keys = merchantQueryKeys()
       const paymentsKey = keys.payments()
@@ -205,7 +218,8 @@ export function createMutations(
           ),
       })
     },
-    // A resolved finding leaves the findings and the bell.
+    // A resolved finding leaves the findings and the bell; an approved
+    // recommendation may also have changed subscriptions and payments.
     resolveFinding: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       const opsKey = keys.ops()
@@ -215,11 +229,49 @@ export function createMutations(
           id,
           outcome,
           notes,
+          subjectKey,
         }: {
           id: string
-          outcome: "approve" | "ignore"
+          outcome: FindingOutcome
           notes: string
-        }) => resolveFinding(id, outcome, notes),
+          subjectKey?: string
+        }) => resolveFinding(id, outcome, notes, subjectKey),
+        onSuccess: (_, { outcome }) =>
+          Promise.all(
+            [
+              opsKey,
+              keys.notifications(),
+              ...(outcome === "approve"
+                ? [keys.subscriptions(), keys.payments(), keys.customers()]
+                : []),
+            ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+          ),
+      })
+    },
+    // Acknowledged findings leave the bell; they alert again only when they
+    // open anew.
+    acknowledgeFindings: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const opsKey = keys.ops()
+      return mutationOptions({
+        mutationKey: [...opsKey, "findings", "acknowledge"],
+        mutationFn: (ids: string[]) => acknowledgeFindings(ids),
+        onSuccess: () =>
+          Promise.all(
+            [opsKey, keys.notifications()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey })
+            )
+          ),
+      })
+    },
+    // Snoozed findings hide until until (null wakes them).
+    snoozeFindings: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const opsKey = keys.ops()
+      return mutationOptions({
+        mutationKey: [...opsKey, "findings", "snooze"],
+        mutationFn: ({ ids, until }: { ids: string[]; until: string | null }) =>
+          snoozeFindings(ids, until),
         onSuccess: () =>
           Promise.all(
             [opsKey, keys.notifications()].map((queryKey) =>
@@ -237,26 +289,13 @@ export function createMutations(
         onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
       })
     },
-    // A new report replaces the last one; its page reads it while it runs.
-    startAccessReport: (queryClient: QueryClient) => {
-      const opsKey = merchantQueryKeys().ops()
-      return mutationOptions({
-        mutationKey: [...opsKey, "access-report", "start"],
-        mutationFn: () => startAccessReport(),
-        onSuccess: () =>
-          queryClient.invalidateQueries({
-            queryKey: [...opsKey, "access-report"],
-          }),
-      })
-    },
-    // A decision changes the forecast, the queue, its proposals and the
-    // access report's; a count that moved reloads them so the person sees
-    // the set as it is now.
+    // A decision changes the forecast, the queue and its proposals; a count
+    // that moved reloads them so the person sees the set as it is now.
     decidePendingActions: (queryClient: QueryClient) => {
       const opsKey = merchantQueryKeys().ops()
       const reload = () =>
         Promise.all(
-          ["forecast", "pending-actions", "access-report"].map((name) =>
+          ["forecast", "pending-actions"].map((name) =>
             queryClient.invalidateQueries({ queryKey: [...opsKey, name] })
           )
         )
@@ -324,10 +363,13 @@ export function createMutations(
         mutationFn: ({
           reason,
           revokeAccess,
+          stopDunning,
         }: {
           reason: string
           revokeAccess: boolean
-        }) => cancelSubscription(subscriptionId, reason, revokeAccess),
+          stopDunning?: boolean
+        }) =>
+          cancelSubscription(subscriptionId, reason, revokeAccess, stopDunning),
         onSuccess: () =>
           Promise.all([
             queryClient.invalidateQueries({ queryKey: subscriptionsKey }),
@@ -452,13 +494,7 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.catalog(), "apply"],
-        mutationFn: ({
-          document,
-          force,
-        }: {
-          document: string
-          force: boolean
-        }) => applyCatalog(document, force),
+        mutationFn: (document: string) => applyCatalog(document),
         onSuccess: invalidateTreeOnSuccess(queryClient, keys.catalog()),
       })
     },
@@ -549,43 +585,6 @@ export function createMutations(
             }),
           ]),
         onError: reloadIfMoved(queryClient, metersKey),
-      })
-    },
-    putDefaultUsageRateCard: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const metersKey = keys.usageMeters()
-      return mutationOptions({
-        mutationKey: [...metersKey, "rate-card", "put"],
-        mutationFn: ({
-          meter,
-          rateCard,
-        }: {
-          meter: Meter
-          rateCard: DefaultUsageRateCardRequest
-        }) => putUsageMeterRateCard(meter, rateCard),
-        onSuccess: (_result, { meter }) =>
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: metersKey }),
-            queryClient.invalidateQueries({
-              queryKey: keys.usageMeter(meter.key),
-            }),
-          ]),
-        onError: reloadIfMoved(queryClient, metersKey),
-      })
-    },
-    deleteDefaultUsageRateCard: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const metersKey = keys.usageMeters()
-      return mutationOptions({
-        mutationKey: [...metersKey, "rate-card", "delete"],
-        mutationFn: (meter: Meter) => putUsageMeterRateCard(meter, null),
-        onSuccess: (_result, meter) =>
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: metersKey }),
-            queryClient.invalidateQueries({
-              queryKey: keys.usageMeter(meter.key),
-            }),
-          ]),
       })
     },
     previewPriceChange: () => {

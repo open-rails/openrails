@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client"
 import { BillingProvider, BuyButton, InvoicePayment } from "@openrails/billing-ui"
-import { createBillingClient, type Invoice, type Price } from "@openrails/billing-ui/client"
+import { createBillingClient, type FixedPrice, type Invoice } from "@openrails/billing-ui/client"
 
 // The customer's open invoice, paid on this page through the real router;
 // given as the host already read it when the fixture holds it, or bought
@@ -8,7 +8,7 @@ import { createBillingClient, type Invoice, type Price } from "@openrails/billin
 const fixture = (await (await fetch("/__fixture/config")).json()) as {
   invoiceId: string
   invoice?: Invoice
-  buy?: string
+  buy?: FixedPrice
   token: string
 }
 const client = createBillingClient({ baseUrl: "/v1", getToken: () => fixture.token })
@@ -17,7 +17,7 @@ createRoot(document.getElementById("app")!).render(
   <BillingProvider client={client}>
     {fixture.buy ? (
       <BuyButton
-        price={{ id: fixture.buy } as Price}
+        price={fixture.buy}
         label="Buy"
         onPaid={() => undefined}
         onSignInRequired={() => undefined}

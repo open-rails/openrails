@@ -81,12 +81,9 @@ const insertUsage = "INSERT INTO {database}.usage_intake (merchant_id, event_id,
 	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.print`, " +
 	"`charges.quantity`, `charges.stated`, `charges.amount`, `charges.discount`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
-// InsertUsage takes events in as one asynchronous insert into usage_intake
-// and returns once ClickHouse has written them, raw and rollups: what it
-// acknowledged reads back, so a view answered after the sync counts it.
-// Intake inserts only what PostgreSQL settled, once: a retry after an error
-// that hid a success inserts twice, which raw events collapse on merge and in
-// FINAL reads and the rollups count.
+// InsertUsage waits for ClickHouse to apply the raw event and its projections.
+// Every contribution has the settled event's identity and its position in the
+// frozen event, so an insert can be retried in any grouping.
 func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	if len(events) == 0 {
 		return nil

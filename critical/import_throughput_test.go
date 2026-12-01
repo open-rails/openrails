@@ -235,14 +235,13 @@ func explainStatement(t *testing.T, pool *pgxpool.Pool, mode string, s statement
 	return strings.Join(plan, "\n")
 }
 
-// throughputBook is a host's legacy NMI book in the shape of a large one: each
-// member a card, a current schedule (most ended), earlier schedules ended
-// with no recorded start, end or price, and charges known by id.
+// throughputBook is a host's NMI book in the shape of a large one: each
+// member a card, a current schedule (most ended, some for a stated reason),
+// and earlier schedules ended on its product, their price unknown.
 type throughputBook struct {
 	c       *claimWorld
 	product billing.ProductID
 	next    int
-	tx      int
 }
 
 type throughputMember struct {
@@ -276,75 +275,34 @@ func (l *throughputBook) members(n int) []throughputMember {
 	return out
 }
 
-func throughputEvidence(m throughputMember, schedule string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]any{"legacy_source": "subscriptions", "legacy_id": m.schedule, "schedule": schedule, "status": map[bool]string{true: "cancelled", false: "active"}[m.ended],
-		"amount": "9.99", "currency": "USD"})
-	return raw
-}
-
 // vaults is the members' card book, landed before their subscriptions.
 func (l *throughputBook) vaults(ms []throughputMember) billing.DeclaredBilling {
 	book := billing.DeclaredBilling{AsOf: l.c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	for _, m := range ms {
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
-		book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: m.method,
-			CreatedAt: m.start, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}})
+		book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi",
+			RailCustomerRef: m.vault, RailMethodRef: m.method})
 	}
 	return book
 }
 
-// subscriptions is the members' subscription book with refs, its rows.
+// subscriptions is the members' subscription book and its rows.
 func (l *throughputBook) subscriptions(ms []throughputMember) (billing.DeclaredBilling, int) {
 	book := billing.DeclaredBilling{AsOf: l.c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
-	ref := func(m throughputMember, schedule string) {
-		l.tx++
-		book.TransactionRefs = append(book.TransactionRefs, billing.DeclaredTransactionRef{SourceID: fmt.Sprintf("charge-%d", l.tx), Customer: m.customer,
-			TransactionID: fmt.Sprintf("%d", 4_000_000_000+l.tx), RailSubscriptionID: schedule})
-	}
 	for _, m := range ms {
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
-		paid := m.paid
-		s := billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: l.c.price, Rail: "nmi", RailSubscriptionID: m.schedule,
-			StartedAt: m.start, PaidThrough: &paid, PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: m.method},
-			Evidence: throughputEvidence(m, m.schedule)}
+		s := billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: l.c.price, Rail: "nmi", RailSubscriptionID: m.schedule}
 		if m.ended {
-			s.End = &billing.DeclaredEnd{At: paid, Reason: billing.EndUnknown}
+			s.End = &billing.DeclaredEnd{At: m.paid}
 			if m.start.Unix()%2 == 0 {
-				canceled := paid.Add(-3 * claimDay)
-				s.End.Reason, s.End.CanceledAt = billing.EndUserCanceled, &canceled
+				canceled := m.paid.Add(-3 * claimDay)
+				s.End.CancelType, s.End.CanceledAt = billing.CancelTypeUser, &canceled
 			}
 		}
 		book.Subscriptions = append(book.Subscriptions, s)
-		for range 3 {
-			ref(m, m.schedule)
-		}
 		for _, e := range m.earlier {
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule + ":" + e, Customer: m.customer, Product: l.product,
-				Rail: "nmi", RailSubscriptionID: e, End: &billing.DeclaredEnd{Reason: billing.EndUnknown}, Evidence: throughputEvidence(m, e)})
-			ref(m, e)
-		}
-		ref(m, "")
-	}
-	return book, len(book.Subscriptions)
-}
-
-// charged is the members' book with each live schedule's charges stated
-// with their amounts, as a host that kept them declares it.
-func (l *throughputBook) charged(ms []throughputMember, charges int) (billing.DeclaredBilling, int) {
-	book := billing.DeclaredBilling{AsOf: l.c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
-	for i, m := range ms {
-		paid := l.c.now.Add(time.Duration(1+i%6) * claimDay)
-		start := paid.Add(-time.Duration(charges*7) * claimDay)
-		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
-		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "charged-" + m.schedule, Customer: m.customer, Price: l.c.price, Rail: "nmi",
-			RailSubscriptionID: m.schedule, StartedAt: start, PaidThrough: &paid,
-			PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: m.method}, Evidence: throughputEvidence(m, m.schedule)})
-		for k := range charges {
-			at := start.Add(time.Duration(k*7) * claimDay)
-			next := at.Add(7 * claimDay)
-			l.tx++
-			book.Transactions = append(book.Transactions, billing.DeclaredTransaction{SourceID: fmt.Sprintf("charge-%d", l.tx), RailSubscriptionID: m.schedule,
-				TransactionID: fmt.Sprintf("%d", 4_000_000_000+l.tx), Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: at, NextBillingAt: &next})
+				Rail: "nmi", RailSubscriptionID: e, End: &billing.DeclaredEnd{}})
 		}
 	}
 	return book, len(book.Subscriptions)
@@ -357,8 +315,8 @@ func bookBytes(t *testing.T, book billing.DeclaredBilling) int {
 	return len(raw)
 }
 
-// throughputWorld is a merchant importing a legacy NMI book of weekly
-// schedules, its statements counted.
+// throughputWorld is a merchant importing an NMI book of weekly schedules,
+// its statements counted.
 func throughputWorld(t *testing.T) (*throughputBook, *statementProfile) {
 	t.Helper()
 	profile := newStatementProfile()
@@ -386,54 +344,75 @@ func (l *throughputBook) land(t *testing.T, profile *statementProfile, label str
 	return stats, float64(n) / float64(rows)
 }
 
-// maxStatementsPerRow bounds a legacy book's statements per subscription
-// row, its charges known by id included.
+// maxStatementsPerRow bounds a book's statements per subscription row.
 const maxStatementsPerRow = 15
 
 func TestImportThroughput(t *testing.T) {
 	t.Run("OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change", func(t *testing.T) {
 		l, profile := throughputWorld(t)
-		var rows, refs int
+		var rows, live int
 		var perRow []float64
 		for _, size := range []int{250, 500} {
 			ms := l.members(size)
 			l.land(t, profile, fmt.Sprintf("cards of %d members", size), l.vaults(ms), size)
 			book, n := l.subscriptions(ms)
-			_, cost := l.land(t, profile, fmt.Sprintf("subscriptions of %d members (%d refs)", size, len(book.TransactionRefs)), book, n)
+			_, cost := l.land(t, profile, fmt.Sprintf("subscriptions of %d members", size), book, n)
 			require.LessOrEqual(t, cost, float64(maxStatementsPerRow), "a book of %d members costs %.1f statements a row", size, cost)
-			rows, refs, perRow = rows+n, refs+len(book.TransactionRefs), append(perRow, cost)
+			rows, perRow = rows+n, append(perRow, cost)
+			for _, m := range ms {
+				if !m.ended {
+					live++
+				}
+			}
 		}
 		require.InDelta(t, perRow[0], perRow[1], 0.1*perRow[0], "a batch twice the size costs the same per row: %v", perRow)
 
 		c := l.c
 		require.Equal(t, rows, c.count(t, "subscriptions", "true"), "every row landed")
-		require.Equal(t, refs, c.count(t, "provider_charge_attributions", "status = 'pending'"), "every charge known by id waits for NMI's record")
-		earlier := c.count(t, "subscriptions", "price_id IS NULL AND status = 'canceled' AND started_at IS NULL AND ended_at IS NULL AND last_seen_at IS NOT NULL")
-		require.Positive(t, earlier)
-		for _, kind := range []string{"life.import.price_unknown", "life.import.start_unknown", "life.import.end_unknown"} {
-			require.Equal(t, earlier, c.count(t, "reconciliation_findings", "finding_type = $2", kind), "each earlier schedule keeps what its source did not record: %s", kind)
-		}
-		require.Equal(t, c.count(t, "subscriptions", "status = 'canceled' AND price_id IS NOT NULL AND cancel_type = 'unknown'"),
-			c.count(t, "subscription_end_claims", "kind = 'unknown'"), "each current end of unknown reason is the source's claim")
-		require.Equal(t, c.count(t, "subscriptions", "status = 'unverified'"), c.count(t, "subscription_paid_through_claims", "true"),
-			"each live paid-through no payment covers is the source's claim")
+		require.Equal(t, rows, c.count(t, "psp_reads", "true"), "each waits for NMI's read")
+		require.Equal(t, live, c.count(t, "subscriptions", "status = 'unverified' AND unverified_reason = 'awaiting_provider' AND started_at IS NULL AND current_period_ends_at IS NULL"),
+			"a live schedule awaits its read, no start or period invented")
+		require.Positive(t, c.count(t, "subscriptions", "price_id IS NULL AND status = 'canceled' AND cancel_type = 'unknown' AND ended_at IS NULL"),
+			"an earlier schedule keeps what its source did not record unknown")
+		require.Positive(t, c.count(t, "subscriptions", "status = 'canceled' AND cancel_type = 'user' AND canceled_at IS NOT NULL"))
+		c.noMoney(t)
 	})
 
 	t.Run("OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg", func(t *testing.T) {
 		l, profile := throughputWorld(t)
-		ms := l.members(100)
-		l.land(t, profile, "cards of 100 charged members", l.vaults(ms), 100)
-		book, n := l.charged(ms, 4)
-		stats, _ := l.land(t, profile, fmt.Sprintf("subscriptions of 100 members with %d charges", len(book.Transactions)), book, n)
-		payments := l.c.count(t, "payments", "status = 'succeeded'")
-		require.Equal(t, 400, payments)
+		c := l.c
+		// A hundred ended schedules NMI charged four times each.
+		var ms []claimed
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		for i := range 100 {
+			start := c.now.Add(-time.Duration(30+i%6) * claimDay)
+			m := c.schedule(t, start, start.Add(28*claimDay))
+			for k := range 4 {
+				c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(k*7)*claimDay))
+			}
+			c.p.core.DeleteSchedule(m.schedule)
+			ms = append(ms, m)
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "charged-"+m.schedule, &billing.DeclaredEnd{}))
+		}
+		require.NoError(t, c.p.persist(t.Context()))
+		l.land(t, profile, "100 ended members", book, len(ms))
+		var payments int
+		stats, wall := profile.measure(func() {
+			c.readAll(t, ms...)
+			require.Eventually(t, func() bool {
+				payments = c.count(t, "payments", "status = 'succeeded'")
+				return payments == 400
+			}, time.Minute, 100*time.Millisecond, "NMI's charges are recorded")
+		})
+		logProfile(t, c.a.pool, "reads of 100 members' 400 charges", len(ms), 0, stats, wall)
 		legs := stats["ListPaymentBooksLegs"]
 		require.NotEmpty(t, legs.sql, "recording a payment reads its ledger legs")
-		// A merchant's tables an import is filling are not yet analyzed: the
+		// A merchant's tables a read is filling are not yet analyzed: the
 		// read stays within one pass over its payments' legs, never one per leg.
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			require.Less(t, sharedBlocks(t, l.c.a.pool, mode, legs), payments,
-				"a payment's legs, among %d payments', in fewer buffers than payments (%s):\n%s", payments, mode, explainStatement(t, l.c.a.pool, mode, legs))
+			require.Less(t, sharedBlocks(t, c.a.pool, mode, legs), payments,
+				"a payment's legs, among %d payments', in fewer buffers than payments (%s):\n%s", payments, mode, explainStatement(t, c.a.pool, mode, legs))
 		}
 	})
 }

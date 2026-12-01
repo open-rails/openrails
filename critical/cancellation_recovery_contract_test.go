@@ -368,7 +368,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		}
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "Stripe has not heard of the cancel")
 		kept := subscriptionState(t, a, sub.ID, "canceled")
-		require.Equal(t, "user", *kept.CancelType, "the member's cancel stands")
+		require.Equal(t, billing.CancelTypeUser, *kept.CancelType, "the member's cancel stands")
 	})
 	t.Run("OR-J17-S12/a-resume-whose-transaction-began-first-still-follows-the-cancel-it-resumes", func(t *testing.T) {
 		a, accounts, sub := stripeMembership(t)

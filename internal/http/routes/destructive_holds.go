@@ -10,18 +10,23 @@ import (
 	"github.com/open-rails/openrails/internal/requestauth"
 )
 
-// unlock is the root operator authority that clears any hold.
+// unlock is the root operator authority that resets any trip or hold.
 var unlock = Pair{Root: billing.RootAdminRateLimitsUnlock}
 
-// incidentClear requires additional authority: root operator authority
-// (root:admin-rate-limits:unlock), or for the merchant's own erasure hold its
-// provisioning authority (merchant:provisioning:manage). Merchant config
-// permission alone, application identities and delegation cannot clear
-// holds: only a self-acting human, or the person the in-process host names.
+// incidentClear resets a breaker trip or clears an erasure hold for whoever
+// holds authority over its scope: the merchant's configuration manager
+// (merchant:config:manage) for its merchant trip, its provisioning authority
+// (merchant:provisioning:manage) for its erasure hold, and root operator
+// authority (root:admin-rate-limits:unlock) for any, a deployment trip only
+// so. Application identities and delegation cannot: only a self-acting human,
+// or the person the in-process host names.
 func incidentClear(e *Env) router.Handler {
 	return func(r *httprequest.Request) {
 		needs := []Pair{unlock}
-		if erasureHold(r) {
+		switch holdScope(r) {
+		case destructive.ScopeMerchant:
+			needs = append(needs, needMerchantConfig)
+		case destructive.ScopeErasure:
 			needs = append(needs, needProvisioning)
 		}
 		clearHold(e, r, needs)
@@ -74,14 +79,21 @@ func hostNamedPerson(r *httprequest.Request, who billingauth.Identity) bool {
 	return inProcess && host.Invoker != nil && who.Issuer == billingauth.HostIssuer && who.Invoker == *host.Invoker
 }
 
-// erasureHold reports whether the hold the path names is the admitted
-// merchant's erasure hold.
-func erasureHold(r *httprequest.Request) bool {
+// holdScope is the scope of the trip or hold the path names at the admitted
+// merchant, empty when there is none.
+func holdScope(r *httprequest.Request) destructive.Scope {
 	staff, ok := r.Staff()
 	id, err := billing.ParseDestructiveHoldID(r.Param("id"))
 	if !ok || err != nil || r.State == nil || r.State.DestructiveAdmissions == nil {
-		return false
+		return ""
 	}
 	hold, err := r.State.DestructiveAdmissions.GetHold(r.Request.Context(), staff.Merchant.UUID(), id.UUID())
-	return err == nil && hold.Scope == destructive.ScopeErasure
+	if err != nil {
+		return ""
+	}
+	return hold.Scope
 }
+
+// erasureHold reports whether the hold the path names is the admitted
+// merchant's erasure hold.
+func erasureHold(r *httprequest.Request) bool { return holdScope(r) == destructive.ScopeErasure }

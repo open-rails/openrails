@@ -184,9 +184,9 @@ func TestMerchantCurrencies(t *testing.T) {
 
 		shop, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "shop", DisplayName: "Shop", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"shop:sword"}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: shop.ID, Key: "monthly", UnitAmount: 50, Currency: "GOLD", BillingIntervalHours: ptr(720)})
+		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: shop.ID, Key: "monthly", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50, BillingIntervalHours: ptr(720)}})
 		requireCode(t, err, billing.CodeInvalidParam)
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: shop.ID, Key: "gems", UnitAmount: 50, Currency: "GEMS"})
+		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: shop.ID, Key: "gems", Currency: "GEMS", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		refusal = requireCode(t, err, billing.CodeCurrencyUnsupported)
 		require.Equal(t, "currency", *refusal.Param)
 		_, err = a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "deposit", DisplayName: "Deposit",
@@ -195,25 +195,29 @@ func TestMerchantCurrencies(t *testing.T) {
 		pack, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pack", DisplayName: "Gold pack",
 			CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(400))}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "in-gold", UnitAmount: 50, Currency: "GOLD"})
+		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "in-gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		requireCode(t, err, billing.CodeInvalidParam)
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: pack.ID})
 		require.NoError(t, err)
 		require.Empty(t, prices.Items, "a pack is bought with money, never with a unit")
 
-		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gold: {amount: 50 GOLD}}}\n"))
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gold: {kind: fixed, fixed: {amount: 50 GOLD}}}}\n"))
 		require.ErrorContains(t, err, "GOLD is a merchant's unit", "a unit's scale is its merchant's: the amount shorthand cannot read it")
 		for param, document := range map[string]string{
-			"products.sword.prices.gems.currency":           "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {currency: GEMS, unit_amount: \"50\"}}}\n",
-			"products.pack.credit_grant.currency":           "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {amount: 20 USD}}\n",
-			"products.metered.rate_cards[0].price.currency": "schema_version: 1\nmeters:\n  calls: {event_type: calls, value_property: n, aggregation: sum}\nproducts:\n  metered: {display_name: Metered, rate_cards: [{meter: calls, price: {model: dynamic, currency: GEMS}}]}\n",
+			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {unit_amount: \"50\"}}}}\n",
+			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
+			"products.metered.prices.calls.currency": "schema_version: 1\nmeters:\n  calls: {event_type: calls, value_property: n, aggregation: sum}\nproducts:\n  metered: {display_name: Metered, prices: {calls: {kind: metered, currency: GEMS, metered: {meter: calls, pricing: {model: dynamic}}}}}\n",
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
 			require.NoError(t, err)
-			_, err = a.alphaRemote.ApplyCatalog(t.Context(), parsed, billing.ApplyCatalogParams{})
+			_, err = a.alphaRemote.ApplyCatalog(t.Context(), parsed)
+			require.Error(t, err, param)
 			refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 			require.Equal(t, param, *refusal.Param)
 		}
+		prices, err = a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: pack.ID})
+		require.NoError(t, err)
+		require.Empty(t, prices.Items, "an invalid stale parent prevents its independently new price from applying")
 		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"sword", "metered"}})
 		require.NoError(t, err)
 		require.Empty(t, products.Items, "a refused document applies nothing")
@@ -284,7 +288,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		a := unitWorld(t)
 		potion, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "potion", DisplayName: "Potion", Ownership: catalog.OwnershipConsumable})
 		require.NoError(t, err)
-		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: potion.ID, Key: "gold", UnitAmount: 50, Currency: "GOLD"})
+		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: potion.ID, Key: "gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		require.NoError(t, err)
 		require.Equal(t, 0, countedScale(t, a.world, a.alpha.MerchantID(), "GOLD"), "a price in GOLD counts it, though no balance holds any")
 
