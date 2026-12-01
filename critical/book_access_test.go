@@ -41,6 +41,26 @@ func bookWindowOf(t *testing.T, w *world, subscription uuid.UUID) bookWindow {
 	return b
 }
 
+// endedAt is when the subscription ends as recorded.
+func endedAt(t *testing.T, w *world, subscription uuid.UUID) time.Time {
+	t.Helper()
+	var at *time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT ended_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), subscription).Scan(&at))
+	require.NotNil(t, at)
+	return *at
+}
+
+// churnAt is when the customer's MRR churns, of its one churn movement.
+func churnAt(t *testing.T, w *world, customer billing.CustomerID) time.Time {
+	t.Helper()
+	var at []time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(array_agg(occurred_at), '{}') FROM "+pgx.Identifier{w.schema, "mrr_movements"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND kind = 'churn'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&at))
+	require.Len(t, at, 1, "one churn")
+	return at[0]
+}
+
 // accessAt checks the customer's entitlement just before and an hour after
 // end.
 func accessAt(t *testing.T, w *world, customer billing.CustomerID, entitlement string, end time.Time, after bool) {
@@ -91,6 +111,7 @@ func TestBookAccess(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
 		c.accessUntil(t, ann, bookEnd)
 		require.True(t, bookWindowOf(t, c.a.world, sub).Provisional, "the book's access waits for a read")
+		require.True(t, bookEnd.Equal(endedAt(t, c.a.world, sub)), "the book ends the subscription")
 
 		fleet := quietFleet(t, c.a.world)
 		reads := func() {
@@ -107,6 +128,10 @@ func TestBookAccess(t *testing.T) {
 		require.NotNil(t, window.GrantedEnd)
 		require.True(t, bookEnd.Equal(*window.GrantedEnd), "the book's end is kept beside it")
 		require.False(t, window.Provisional, "the read settled it")
+		require.True(t, paid.Equal(endedAt(t, c.a.world, sub)), "the subscription ends there too")
+		require.True(t, paid.Equal(churnAt(t, c.a.world, ann.customer)), "its churn is dated at the paid-through, not the book's end")
+		kinds := c.movementKinds(t, ann.customer)
+		require.Equal(t, []string{"churn", "new"}, kindsOf(kinds))
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access' AND decision = 'provider_paid_through' AND from_grace_ends_at = $3 AND to_grace_ends_at = $4",
 			sub, bookEnd, paid), "the subscription's change log records it")
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "one finding of the read batch lists the window")
@@ -122,6 +147,8 @@ func TestBookAccess(t *testing.T) {
 		reads()
 		require.True(t, c.stored(t, ann).Read.After(*read), "read again")
 		c.accessUntil(t, ann, paid)
+		require.True(t, paid.Equal(endedAt(t, c.a.world, sub)))
+		require.True(t, paid.Equal(churnAt(t, c.a.world, ann.customer)))
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub))
 		require.Len(t, shortenedRecords(t, c.a.world), 1)
 	})
@@ -208,17 +235,22 @@ func TestBookAccess(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
-		product, _ := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000601", amount: 19_000_000, days: 30})
+		_, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000601", amount: 19_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
-		// Eve canceled at CCBill, keeping her time until it expires in five
-		// days; her source's book ends her ten months out.
+		// Eve signed up at 19.00 a month and canceled at CCBill, keeping her
+		// time until it expires in five days; her source's book ends her ten
+		// months out.
 		ref, customer := "0223344556600000601", billing.CustomerID(uuid.New())
 		bookEnd, expires := now.Add(300*ccbillDay), now.Add(5*ccbillDay)
-		importCCBillBook(t, w.alpha, now, billing.DeclaredSubscription{SourceID: ref, Customer: customer, Product: product, Rail: "ccbill", RailSubscriptionID: ref,
-			End: &billing.DeclaredEnd{At: bookEnd, CancelType: billing.CancelTypeUser}})
+		row := billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: prices["option-19"], Rail: "ccbill", RailSubscriptionID: ref,
+			End: &billing.DeclaredEnd{At: bookEnd, CancelType: billing.CancelTypeUser}}
+		importCCBillBook(t, w.alpha, now, row)
+		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: ref, Username: "member601", Email: "member601@critical.invalid", At: now.Add(-55 * ccbillDay),
+			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: ref, At: now.Add(-25 * ccbillDay), Expires: expires})
 		sub := ccbillSubscription(t, w, ref).id
 		accessAt(t, w, customer, "ccbill:member", bookEnd, false)
+		require.True(t, bookEnd.Equal(endedAt(t, w, sub)), "the book ends the subscription")
 
 		fleet := recoveryFleet(t, w)
 		require.Eventually(t, func() bool {
@@ -235,6 +267,18 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, bookEnd.Equal(*window.GrantedEnd), "the book's end is kept beside it")
 		require.Equal(t, 1, recoveryCount(t, w, "subscription_changes", "subscription_id = $2 AND kind = 'access' AND from_grace_ends_at = $3 AND to_grace_ends_at = $4", sub, bookEnd, paid))
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, w))
+		require.True(t, paid.Equal(endedAt(t, w, sub)), "the subscription ends at CCBill's expiry too")
+		require.NotNil(t, ccbillSubscription(t, w, ref).startedAt, "her signup dates her start")
+		require.True(t, paid.Equal(churnAt(t, w, customer)), "her churn is dated at the expiry, not the book's end")
+
+		// The same book again moves neither her end nor her access back.
+		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}}, Subscriptions: []billing.DeclaredSubscription{row}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.True(t, paid.Equal(endedAt(t, w, sub)), "a book never moves an end its provider dated")
+		accessAt(t, w, customer, "ccbill:member", paid, false)
+		require.True(t, paid.Equal(churnAt(t, w, customer)))
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 }

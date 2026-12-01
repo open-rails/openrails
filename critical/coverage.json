@@ -5685,7 +5685,7 @@
     {
       "id": "OR-J61-S30",
       "journey": "J61",
-      "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
+      "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: its access and its own end move to the paid-through and its churn is dated there, the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
     },
     {
       "id": "OR-J61-S31",
@@ -5705,7 +5705,7 @@
     {
       "id": "OR-J61-S34",
       "journey": "J61",
-      "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: the book's end is kept, the change log records it and the read's finding lists it, and nothing is written to CCBill"
+      "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
     }
   ]
 }

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -23,12 +25,14 @@ const DecisionProviderPaidThrough = "provider_paid_through"
 // paid-through: the latest end of what it paid for, from its latest paid bill,
 // its latest charge (charged) and a cycle of its price, and what the provider
 // states (stated: CCBill's expiry). A canceled subscription's book access ends
-// there; a live one's keeps the renewal grace its policy gives on top,
-// open-ended unless held renewals suspend access. Never before now, and never
-// before what the provider shows paid. A subscription the read cannot date
-// keeps what the book gave. It settles provisional imported data with provider
-// evidence, so it is no destructive action. The caller owns the transaction
-// and the subscription's lock. It answers the windows it shortened and the
+// there, never before now, and so does the subscription itself (never before
+// its cancel decision), its MRR history and churn written again from the new
+// end; a live one's access keeps the renewal grace its policy gives on top,
+// open-ended unless held renewals suspend access. Never before what the
+// provider shows paid. A subscription the read cannot date keeps what the
+// book gave. It settles provisional imported data with provider evidence, so
+// it is no destructive action. The caller owns the transaction and the
+// subscription's lock. It answers the windows it shortened and the
 // paid-through, nil when undated.
 func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, charged, stated *time.Time, now time.Time) ([]entitlements.ShortenedAccess, *time.Time, error) {
 	var through *time.Time
@@ -81,12 +85,33 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 		return nil, through, err
 	}
 	q := d.Gen(ctx)
+	by := subscriptionlog.By(ctx, DecisionProviderPaidThrough)
 	for _, w := range shortened {
-		if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, w.BookEnd, w.EndsAt, now.UTC(), subscriptionlog.By(ctx, DecisionProviderPaidThrough)); err != nil {
+		if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, w.BookEnd, w.EndsAt, now.UTC(), by); err != nil {
 			return nil, through, err
 		}
 	}
-	return shortened, through, nil
+	if len(shortened) == 0 || sub.Status != models.StatusCanceled {
+		return shortened, through, nil
+	}
+	return shortened, through, settleBookEnd(ctx, q, sub, *through, now)
+}
+
+// settleBookEnd ends a canceled subscription whose book ran past its
+// paid-through there, dates its cancel decision by it when no source did, and
+// writes its MRR history again: its churn moves to the new end.
+func settleBookEnd(ctx context.Context, q *gen.Queries, sub *models.Subscription, through, now time.Time) error {
+	moved, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, DecisionProviderPaidThrough), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.SettleBookEnd(ctx, gen.SettleBookEndParams{EndedAt: through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
+	})
+	if err != nil || len(moved) == 0 {
+		return err
+	}
+	ids := []uuid.UUID{sub.ID}
+	if err := q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: sub.MerchantID, SubscriptionIds: ids}); err != nil {
+		return err
+	}
+	return mrrhistory.Restate(ctx, q, sub.MerchantID, ids, now)
 }
 
 // chargePaysThrough is the latest a charge at start pays access through: a

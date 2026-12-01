@@ -70,6 +70,18 @@ FROM billing.subscriptions s
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
   AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
 
+-- name: SettleBookEnd :many
+-- A read dated a canceled subscription's paid-through before the end its book
+-- gave: it ends there, never before its cancel decision.
+UPDATE billing.subscriptions s
+SET ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz)),
+    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1,
+    updated_at = GREATEST(s.updated_at, sqlc.arg(now)::timestamptz)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
+  AND s.status = 'canceled' AND s.deleted_at IS NULL
+  AND s.ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+RETURNING s.*;
+
 -- name: GetLatestPaidBill :one
 -- A subscription's latest period a payment settled: its bill's bounds.
 SELECT period_starts_at::timestamptz AS period_starts_at, period_ends_at::timestamptz AS period_ends_at

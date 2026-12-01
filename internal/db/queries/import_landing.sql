@@ -57,14 +57,16 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscr
 -- name: FillImportedCancels :many
 -- What a book owns of ended subscriptions: why they ended, the customer's
 -- feedback and when the cancel was decided, as the book records them; and,
--- on a row no read of its provider has settled, when it ended. A decision
--- never lands after the end.
+-- on a row no read of its provider has settled or dated paid through (an
+-- access change), when it ended. A decision never lands after the end.
 WITH book AS (
     SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback
     FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 ), ended AS (
     SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
         CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
+                AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
+                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
             THEN e.ended_at ELSE s.ended_at END AS ended_at
     FROM billing.subscriptions s JOIN book e ON e.id = s.id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'canceled' AND s.deleted_at IS NULL
