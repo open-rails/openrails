@@ -121,7 +121,7 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			if err := paymentlog.DisputeChanged(ctx, q, &old, &dispute); err != nil {
 				return err
 			}
-			if err := disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, disputeID); err != nil {
+			if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, disputeID); err != nil {
 				return err
 			}
 			return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), dispute.PspID)

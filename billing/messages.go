@@ -253,8 +253,8 @@ type MessageChannel string
 // MessageEmail is email through the deployment's sender.
 const MessageEmail MessageChannel = "email"
 
-// CustomerMessage is one message to a customer about one billing fact on one
-// channel, and what became of it: the delivery log a dispute response cites.
+// CustomerMessage records a billing notice and its delivery outcome on one
+// channel. Staff can refer to this history when reviewing a processor case.
 // It keeps no body.
 type CustomerMessage struct {
 	ID         CustomerMessageID `json:"id"`
