@@ -153,6 +153,52 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND subject_key LIKE 'price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
 	})
+	t.Run("OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay).Truncate(time.Second)
+		book := billing.DeclaredBilling{}
+		var ended, live []claimed
+		// The book lists its ended members first; all are due together.
+		for i := range 10 {
+			m := c.schedule(t, start, c.now.Add(claimDay))
+			c.p.core.AddScheduleSale(m.schedule, start)
+			var end *billing.DeclaredEnd
+			if i < 5 {
+				c.p.core.DeleteSchedule(m.schedule)
+				end = &billing.DeclaredEnd{}
+				ended = append(ended, m)
+			} else {
+				live = append(live, m)
+			}
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-"+m.schedule, end))
+		}
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, 10, c.count(t, "psp_reads", "true"), "each is queued for its read")
+		mark := len(c.p.core.Arrivals())
+		c.readAll(t, append(ended, live...)...)
+
+		// Each schedule's own record is read one by one, in the queue's order.
+		first := map[string]int{}
+		for i, a := range c.p.core.Arrivals()[mark:] {
+			if a.API != "v5" || a.Method != http.MethodGet {
+				continue
+			}
+			for _, m := range append(ended, live...) {
+				if _, seen := first[m.schedule]; !seen && strings.HasSuffix(a.Path, "/subscriptions/"+m.schedule) {
+					first[m.schedule] = i
+				}
+			}
+		}
+		for _, l := range live {
+			require.Contains(t, first, l.schedule)
+			for _, e := range ended {
+				require.Contains(t, first, e.schedule)
+				require.Less(t, first[l.schedule], first[e.schedule], "live schedule %s is read before ended schedule %s", l.schedule, e.schedule)
+			}
+		}
+	})
 	t.Run("OR-J60-S22/a-subscription-whose-start-no-source-recorded-is-in-no-mrr-movement-until-its-read-states-it", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-20 * claimDay).Truncate(time.Second)

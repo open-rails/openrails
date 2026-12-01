@@ -12,13 +12,15 @@ WHERE billing.psp_reads.due_at > EXCLUDED.due_at
 RETURNING psp_id;
 
 -- name: ListDuePSPReads :many
--- The PSP's subscriptions due by now, whatever their reasons, oldest due
--- first: one read answers every reason.
-SELECT subscription_id, max(attempts)::int AS attempts
-FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND due_at <= sqlc.arg(now)::timestamptz
-GROUP BY subscription_id
-ORDER BY min(due_at), subscription_id
+-- The PSP's subscriptions due by now, whatever their reasons: one read
+-- answers every reason. A subscription not ended reads before an ended one,
+-- then oldest due first, so what is live is known first.
+SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts
+FROM billing.psp_reads r
+JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
+GROUP BY s.merchant_id, s.id
+ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL), min(r.due_at), s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: NextPSPReadDue :one
