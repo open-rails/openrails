@@ -32,6 +32,27 @@ func (q *Queries) CycleHasAttempt(ctx context.Context, arg CycleHasAttemptParams
 	return attempted, err
 }
 
+const cycleHasMerchantRefusal = `-- name: CycleHasMerchantRefusal :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.rebill_cycles c JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+     WHERE c.merchant_id = $1::uuid AND c.subscription_id = $2::uuid AND c.due_at = $3::timestamptz
+       AND a.owner = 'engine' AND a.rail = 'nmi' AND a.response_code IN ('410', '411', '440', '441', '460')
+)::boolean AS refused
+`
+
+type CycleHasMerchantRefusalParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	DueAt          time.Time
+}
+
+func (q *Queries) CycleHasMerchantRefusal(ctx context.Context, arg CycleHasMerchantRefusalParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cycleHasMerchantRefusal, arg.MerchantID, arg.SubscriptionID, arg.DueAt)
+	var refused bool
+	err := row.Scan(&refused)
+	return refused, err
+}
+
 const deleteRebillCyclesBefore = `-- name: DeleteRebillCyclesBefore :execrows
 DELETE FROM billing.rebill_cycles
 WHERE id IN (
@@ -371,6 +392,7 @@ CROSS JOIN LATERAL (
            (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
     FROM billing.payment_attempts pa
     WHERE pa.merchant_id = c.merchant_id AND pa.cycle_id = c.id AND pa.outcome <> 'approved'
+      AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 WHERE d.declines > 0
 LIMIT $4::int
@@ -389,7 +411,7 @@ type ListRenewalDeclinesRow struct {
 	Reason         string
 }
 
-// Each named subscription's declines of the renewal due at due_at: how many,
+// Each named subscription's renewal declines, excluding engine NMI merchant refusals: how many,
 // and the latest one's reason. One row per subscription bounds row_limit.
 func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclinesParams) ([]ListRenewalDeclinesRow, error) {
 	rows, err := q.db.Query(ctx, listRenewalDeclines,

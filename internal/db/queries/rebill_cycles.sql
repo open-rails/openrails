@@ -13,6 +13,13 @@ SELECT EXISTS (
      WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.due_at = sqlc.arg(due_at)::timestamptz
 )::boolean AS attempted;
 
+-- name: CycleHasMerchantRefusal :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.rebill_cycles c JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.due_at = sqlc.arg(due_at)::timestamptz
+       AND a.owner = 'engine' AND a.rail = 'nmi' AND a.response_code IN ('410', '411', '440', '441', '460')
+)::boolean AS refused;
+
 -- name: RebillCycleSettled :one
 -- Whether the cycle due at due_at is decided: an attempt or a recorded miss.
 SELECT EXISTS (
@@ -180,7 +187,7 @@ WHERE id IN (
 );
 
 -- name: ListRenewalDeclines :many
--- Each named subscription's declines of the renewal due at due_at: how many,
+-- Each named subscription's renewal declines, excluding engine NMI merchant refusals: how many,
 -- and the latest one's reason. One row per subscription bounds row_limit.
 SELECT c.subscription_id, d.declines, d.reason
 FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[]) AS k(subscription_id, due_at)
@@ -190,6 +197,7 @@ CROSS JOIN LATERAL (
            (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
     FROM billing.payment_attempts pa
     WHERE pa.merchant_id = c.merchant_id AND pa.cycle_id = c.id AND pa.outcome <> 'approved'
+      AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 WHERE d.declines > 0
 LIMIT sqlc.arg(row_limit)::int;
