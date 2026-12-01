@@ -5598,6 +5598,11 @@
       "name": "Totals past int64 saturate: in-flight reports of several leases fill a limit and a view still answers, and units whose sum passes int64 read as the most, never as room"
     },
     {
+      "id": "OR-J23-S53",
+      "journey": "J23",
+      "name": "A limit window reads the same units however often the event store has run the read, once ClickHouse compiles it too"
+    },
+    {
       "id": "OR-J12-S75",
       "journey": "J12",
       "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"

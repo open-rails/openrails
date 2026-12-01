@@ -330,9 +330,12 @@ func TestVerificationBinding(t *testing.T) {
 		// switch then holds this pull's retractions.
 		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 		armDestructive(t, a, true)
-		// NMI charged the renewal: the pull changes the book and converges it.
+		// NMI's recurring engine charged the renewal on its day and moved the
+		// schedule's next charge on: the pull records it, which changes the
+		// book, and converges.
 		due := *sub.CurrentPeriodEndsAt
-		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		renewal := p.core.RenewSchedule(*sub.RailSubscriptionID, true)
+		require.True(t, renewal.At.Equal(due), "NMI bills the renewal at the period's end, not %s", renewal.At)
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		// A pull reads in links, a run each, and each run reads the switch
 		// as it starts. The run of the link holding the renewal reads it on,
