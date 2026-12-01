@@ -1740,7 +1740,7 @@
     {
       "id": "OR-J06-S122",
       "journey": "J06",
-      "name": "A per-record finding alerts on its first sighting however many of its kind are open, again when its severity rises, and records first seen in one digest window alert once together"
+      "name": "Records that are each their own finding alert once per type and PSP while one stays open; with none open, the next alerts"
     },
     {
       "id": "OR-J06-S123",
@@ -1755,7 +1755,7 @@
     {
       "id": "OR-J06-S125",
       "journey": "J06",
-      "name": "An alert whose email has no sender is canceled, not retried for days, and raises a finding that alerts cannot be delivered; a delivery outage retries at most an hour apart"
+      "name": "An alert its channel cannot deliver (no email sender) raises life.alerts.undeliverable and waits for the channel; once a sender is wired it is delivered once and the finding clears"
     },
     {
       "id": "OR-J06-S126",
@@ -1773,9 +1773,19 @@
       "name": "A PSP disarmed as a duplicate gateway account and re-armed once it no longer duplicates another clears its duplicate finding"
     },
     {
+      "id": "OR-J06-S129",
+      "journey": "J06",
+      "name": "A record graver than its group's (type and PSP) alert alerts again, one as grave does not, and records first seen together alert once at the gravest"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"
+    },
+    {
+      "id": "OR-J06-S130",
+      "journey": "J06",
+      "name": "A delivery whose retries run out raises life.alerts.undeliverable and waits for its channel; its next try once the channel recovers sends it and clears the finding"
     },
     {
       "id": "OR-J06-S14",

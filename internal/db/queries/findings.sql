@@ -272,34 +272,11 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.status = 'requires_revie
 
 -- name: ListDueFindingAlerts :many
 -- CROSS-MERCHANT: findings whose alert has been pending for the digest
--- window, oldest first.
+-- window, gravest first (a group alerts at its gravest), then oldest.
 SELECT merchant_id, id FROM billing.reconciliation_findings
 WHERE alert_pending_at <= now() - make_interval(secs => sqlc.arg(window_seconds)::double precision)
-ORDER BY alert_pending_at, merchant_id, id
+ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low'], severity), alert_pending_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
-
--- name: GetDueFindingAlert :one
-SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND alert_pending_at <= now() - make_interval(secs => sqlc.arg(window_seconds)::double precision);
-
--- name: LockPendingFindingAlertGroup :many
--- Lock the pending group in the same order as raisers lock findings.
-SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND alert_pending_at IS NOT NULL
-ORDER BY id
-FOR UPDATE SKIP LOCKED;
-
--- name: ListCurrentFindingAlertBatch :many
-SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND status = 'requires_review' AND notified_episode = episode
-  AND acknowledged_episode IS DISTINCT FROM episode
-  AND NOT COALESCE(snoozed_until > sqlc.arg(now)::timestamptz AND snoozed_episode = episode
-           AND (snoozed_severity IS NULL
-                OR array_position(ARRAY['critical', 'high', 'medium', 'low'], severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], snoozed_severity)), false)
-ORDER BY id;
 
 -- name: LockDueFindingAlert :one
 SELECT * FROM billing.reconciliation_findings
@@ -318,6 +295,26 @@ UPDATE billing.reconciliation_findings
        notified_at = CASE WHEN sqlc.arg(sent)::boolean THEN sqlc.arg(now)::timestamptz ELSE notified_at END,
        acknowledged_episode = CASE WHEN sqlc.arg(carry_ack)::boolean THEN episode ELSE acknowledged_episode END
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: GetFindingGroupAlertSeverity :one
+-- The gravest severity another open finding of the type on the PSP claimed
+-- its episode at, '' when none did: findings of one subject alert once per
+-- group while one stays open, and again for a graver one.
+SELECT COALESCE((SELECT notified_severity FROM billing.reconciliation_findings
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
+      AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND id <> sqlc.arg(id)::uuid
+      AND status IN ('reconcile_required', 'requires_review') AND notified_episode = episode
+    ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low'], notified_severity)
+    LIMIT 1), '')::text AS severity;
+
+-- name: ListOpenFindingGroup :many
+-- The open findings of a type on a PSP, the alerting one first, then oldest:
+-- the digest of a group alert.
+SELECT cause_key, count(*) OVER ()::bigint AS total FROM billing.reconciliation_findings
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
+  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND status IN ('reconcile_required', 'requires_review')
+ORDER BY id = sqlc.arg(id)::uuid DESC, opened_at, id
+LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListFindingQueue :many
 -- The operator work list: open findings of the given types (a class's)

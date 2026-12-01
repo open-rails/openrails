@@ -30,9 +30,11 @@ type AlertDecision struct {
 // needs a person alerts once per episode, and again only when its severity
 // grows; an acknowledged episode, a quiet channel and a flap (an episode
 // opening within its type's Hold of the end of one that alerted) claim it
-// silently; a snoozed one waits for its snooze to end. Each per-record
-// finding decides independently of the others in its group.
-func DecideAlert(f gen.BillingReconciliationFinding, now time.Time) AlertDecision {
+// silently; a snoozed one waits for its snooze to end. Findings of one
+// subject alert once per group (type and PSP) while one stays open:
+// groupSeverity is the gravest another open one of the group claimed its
+// episode at ("" when none did), and only a graver one alerts again.
+func DecideAlert(f gen.BillingReconciliationFinding, groupSeverity string, now time.Time) AlertDecision {
 	spec, ok := Lookup(f.FindingType)
 	if !ok || spec.Class == ClassInfo || f.Status != StatusRequiresReview {
 		return AlertDecision{}
@@ -52,7 +54,7 @@ func DecideAlert(f gen.BillingReconciliationFinding, now time.Time) AlertDecisio
 		f.OpenedAt.Sub(*f.PreviousResolvedAt) < spec.Hold {
 		return AlertDecision{Claim: true, CarryAck: f.AcknowledgedEpisode != nil && *f.AcknowledgedEpisode == f.Episode-1}
 	}
-	if spec.Alert == AlertNone {
+	if spec.Alert == AlertNone || spec.Cause == CauseSubject && groupSeverity != "" && SeverityRank(f.Severity) >= SeverityRank(groupSeverity) {
 		return AlertDecision{Claim: true}
 	}
 	return AlertDecision{Send: true, Channel: spec.Alert, Claim: true}

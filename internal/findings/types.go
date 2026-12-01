@@ -112,8 +112,8 @@ var registry = []Spec{
 	// Customer notices converge sends: a log.
 	{Type: "notify.access_ended.missing", Label: "Access-ended notice sent", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 
-	// Proposals: each a change a person approves or dismisses; pending alerts
-	// of one type and PSP are batched.
+	// Proposals: each a change a person approves or dismisses; one alert per
+	// type and PSP while any is open, and another for a graver one.
 	{Type: "pull.bill.overpaid", Label: "One-off bill charged more than its total", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.bill.settlement_conflict", Label: "Bill settled two ways", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.bill.unresolved", Label: "Provider receipt on no schedule", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
