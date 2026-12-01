@@ -342,7 +342,7 @@ type BillingDispute struct {
 	ID         uuid.UUID
 	PspID      uuid.UUID
 	Rail       string
-	// The rail's case id: a Stripe dispute, an NMI chargeback (else the charge's transaction) or a CCBill transaction (else the subscription).
+	// The rail's case id: a Stripe dispute, an NMI chargeback (else entry: and a digest of the batch entry's own fields, never its charge) or a CCBill transaction (else the subscription).
 	ProviderRef string
 	CustomerID  *uuid.UUID
 	// The disputed charge; NULL when the rail's report matched no single charge (customer_id is then the customer the report named, or NULL when it named none).
