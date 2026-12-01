@@ -256,11 +256,19 @@ func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []in
 	return out
 }
 
-// awaitActive waits for the read of NMI an adoption queues: it dates the
-// customer's adopted subscription and records its charge.
+// awaitActive waits for the read of NMI an adoption queues (psp_reads): it
+// accepts the schedule's terms and records its charge. The Verifier may date
+// the row active first, from NMI's recurring report, which states no terms to
+// place the charge on.
 func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
 	t.Helper()
+	queued := "SELECT count(*) FROM " + pgx.Identifier{tw.schema, "psp_reads"}.Sanitize() + " r JOIN " + pgx.Identifier{tw.schema, "subscriptions"}.Sanitize() +
+		" s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id WHERE s.customer_id = $1"
 	require.Eventually(t, func() bool {
+		var reads int
+		if err := tw.pool.QueryRow(t.Context(), queued, customer.UUID()).Scan(&reads); err != nil || reads > 0 {
+			return false
+		}
 		subs := tw.subscriptions(t, customer)
 		for _, s := range subs {
 			if s.Status != billing.SubscriptionActive {
