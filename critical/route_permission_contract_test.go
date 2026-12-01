@@ -423,6 +423,134 @@ func scimBulk(operations ...map[string]any) map[string]any {
 }
 
 func TestDirectoryAuthority(t *testing.T) {
+	t.Run("OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
+		require.NoError(t, err)
+		status, raw := a.request(t, "GET", "/v1/me", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		var signedIn *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), alice.UUID()).Scan(&signedIn))
+		require.NotNil(t, signedIn)
+		before, err := a.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, before.Contact)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.alice.ID, "adopted"))
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"scimType":"uniqueness"`)
+		after, err := a.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Equal(t, before.Contact, after.Contact)
+		status, raw = a.request(t, "GET", scimUsers+"/"+a.alice.ID, token.Token, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+
+		require.NoError(t, a.alpha.EraseCustomer(t.Context(), alice))
+		var email, display, userName *string
+		var provisioned, lastProvisioned, directoryAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT email, display_name, user_name, provisioned_at, last_provisioned_at, directory_updated_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), alice.UUID()).Scan(&email, &display, &userName, &provisioned, &lastProvisioned, &directoryAt))
+		require.Nil(t, email)
+		require.Nil(t, display)
+		require.Nil(t, userName)
+		require.Nil(t, provisioned)
+		require.Nil(t, lastProvisioned)
+		require.NotNil(t, directoryAt)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.alice.ID, "adopted-after-erasure"))
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"scimType":"uniqueness"`)
+		status, raw = a.request(t, "GET", scimUsers+"/"+a.alice.ID, token.Token, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.bob.ID, "own-user"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		status, raw = a.request(t, "GET", "/v1/me", a.bobToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(a.bob.ID)).Scan(&signedIn))
+		require.NotNil(t, signedIn)
+		status, raw = a.request(t, "DELETE", scimUsers+"/"+a.bob.ID, token.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provisioned_at, last_provisioned_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(a.bob.ID)).Scan(&provisioned, &lastProvisioned))
+		require.Nil(t, provisioned)
+		require.NotNil(t, lastProvisioned)
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(a.bob.ID, "own-again"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+
+		for range 8 {
+			customer := authtest.NewUser(t, a.auth)
+			id := customer.ID
+			customerToken := signIn(t, a.auth, customer).AccessToken
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var signInStatus, postStatus int
+			var signInRaw, postRaw []byte
+			var signInErr, postErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				signInStatus, signInRaw, signInErr = a.do(t.Context(), "GET", "/v1/me", customerToken, nil)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				postStatus, postRaw, postErr = a.do(t.Context(), "POST", scimUsers, token.Token, scimUser(id, id))
+			}()
+			close(start)
+			wg.Wait()
+			require.NoError(t, signInErr)
+			require.NoError(t, postErr)
+			require.Equal(t, http.StatusOK, signInStatus, string(signInRaw))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(id)).Scan(&signedIn))
+			require.NotNil(t, signedIn)
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provisioned_at, last_provisioned_at FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), uuid.MustParse(id)).Scan(&provisioned, &lastProvisioned))
+			status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
+			switch postStatus {
+			case http.StatusCreated:
+				require.NotNil(t, provisioned)
+				require.NotNil(t, lastProvisioned)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), `"userName":"`+id+`"`)
+			case http.StatusConflict:
+				require.Contains(t, string(postRaw), `"scimType":"uniqueness"`)
+				require.Nil(t, provisioned)
+				require.Nil(t, lastProvisioned)
+				require.Equal(t, http.StatusNotFound, status, string(raw))
+			default:
+				t.Fatalf("concurrent provision: %d: %s", postStatus, postRaw)
+			}
+		}
+	})
+	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
+		require.NoError(t, err)
+		id := uuid.NewString()
+		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "first"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		pinned := scimUser(id, "pinned")
+		pinned["meta"] = map[string]any{"lastModified": "9999-01-01T00:00:00Z"}
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, pinned)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, scimUser(id, "renamed"))
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"renamed"`)
+		status, raw = a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(id, "again"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		older := scimUser(id, "older-put")
+		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
+		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, older)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"older-put"`)
+		older = scimUser(uuid.NewString(), "older-post")
+		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
+		status, raw = a.request(t, "POST", scimUsers, token.Token, older)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Contains(t, string(raw), `"userName":"older-post"`)
+	})
 	t.Run("OR-J07-S07/an-application-without-the-provisioning-permission-is-refused", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		without := roleKey(t, a, "no-provisioning", merchantPermissions(billing.MerchantProvisioningRead, billing.MerchantProvisioningManage)...)
@@ -486,7 +614,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NotNil(t, customer.Contact)
 		require.Equal(t, "admitted", *customer.Contact.Name)
 	})
-	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-a-stale-report-cannot-restore-it", func(t *testing.T) {
+	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
@@ -528,18 +656,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, billing.MessageNoContact, log[0].Status, "the message has no recipient")
 		require.Empty(t, mail.to("held@directory.invalid"))
 
-		// A report dated before the erasure loses to it; one dated after
-		// provisions the User again.
+		// The server dates a directory write, whatever date its meta carries.
 		status, raw = a.request(t, "POST", scimUsers, token.Token, map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": held, "userName": "held",
 			"emails": []any{map[string]any{"value": "held@directory.invalid", "primary": true}}, "meta": map[string]any{"lastModified": "2020-01-01T00:00:00Z"}})
-		require.Equal(t, http.StatusConflict, status, string(raw))
-		status, raw = a.request(t, "GET", scimUsers+"/"+held, token.Token, nil)
-		require.Equal(t, http.StatusNotFound, status, string(raw))
+		require.Equal(t, http.StatusCreated, status, string(raw))
 		read, err = a.alpha.GetCustomer(t.Context(), customer)
 		require.NoError(t, err)
-		require.True(t, read.Contact == nil || read.Contact.Email == nil, "a stale report restores nothing: %+v", read.Contact)
-		status, raw = a.request(t, "POST", scimUsers, token.Token, map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": held, "userName": "held-again"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.NotNil(t, read.Contact)
+		require.Equal(t, "held@directory.invalid", deref(read.Contact.Email))
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
 		// A root operator holding the unlock and the configuration's root

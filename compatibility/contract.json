@@ -40,6 +40,7 @@
       "func (c *Client) DeleteProvisioningToken(ctx context.Context, id billing.ProvisioningTokenID) error",
       "func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)",
       "func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error)",
+      "func (c *Client) EraseCustomer(ctx context.Context, customerID billing.CustomerID) error",
       "func (c *Client) EventReader() eventlog.Reader",
       "func (c *Client) ExportBillingArchive(ctx context.Context, dst io.Writer) error",
       "func (c *Client) GetAccessTenure(ctx context.Context, customerID billing.CustomerID, params billing.GetAccessTenureParams) (*billing.AccessTenure, error)",

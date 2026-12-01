@@ -205,6 +205,8 @@ type BillingCustomerContact struct {
 	Active *bool
 	// The User's SCIM meta.created; NULL when no SCIM client holds it.
 	ProvisionedAt *time.Time
+	// When a SCIM client last provisioned the User; never cleared by a DELETE or an erasure, so the directory may provision again a User it provisioned before.
+	LastProvisionedAt *time.Time
 	// When the directory last changed these values, as it reported (SCIM meta.lastModified, a token's updated_at); older reports are ignored.
 	DirectoryUpdatedAt *time.Time
 	CreatedAt          time.Time

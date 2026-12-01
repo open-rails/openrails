@@ -157,6 +157,38 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 	return i, err
 }
 
+const getCustomerForUpdate = `-- name: GetCustomerForUpdate :one
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
+WHERE merchant_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type GetCustomerForUpdateParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetCustomerForUpdate(ctx context.Context, arg GetCustomerForUpdateParams) (BillingCustomer, error) {
+	row := q.db.QueryRow(ctx, getCustomerForUpdate, arg.MerchantID, arg.ID)
+	var i BillingCustomer
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Issuer,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.BillingPolicy,
+		&i.SignedInAt,
+		&i.InvoiceNetTermsDays,
+		&i.InvoiceCollectionMethod,
+		&i.InvoicePoNumber,
+		&i.InvoiceTax,
+		&i.InvoiceBillingContacts,
+		&i.InvoiceMemo,
+	)
+	return i, err
+}
+
 const listCustomers = `-- name: ListCustomers :many
 SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers c
 WHERE c.merchant_id = $1

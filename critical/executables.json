@@ -2202,7 +2202,7 @@
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
     ],
     "OR-J07-S09": [
-      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-a-stale-report-cannot-restore-it"
+      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again"
     ],
     "OR-J34-S33": [
       "TestDestructiveReservations/OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again"
@@ -3599,6 +3599,15 @@
     ],
     "OR-J12-S80": [
       "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
+    ],
+    "OR-J07-S18": [
+      "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
+    ],
+    "OR-J07-S19": [
+      "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
+    ],
+    "OR-J07-S20": [
+      "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
     ]
   }
 }
