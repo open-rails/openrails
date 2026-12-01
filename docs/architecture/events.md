@@ -4,7 +4,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 ## Concepts
 
-- **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`).
+- **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`). A customer's erasure clears its notification facts' subject and data (`erased_at`); each keeps its position and id, and no read lists it.
 - **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`, `psp.stale`, `psp.recovered` (`billing.PSPHostEvent`, once per crossing of a PSP's stale episode: [payment providers](payment-providers.md#staying-in-sync)).
 - **Notification fact**: a customer-facing fact (`models.NotificationEventType`), e.g. `payment_method_failed`, `premium_ended`, `usage_charged`, `balance_low`.
 - **Cursor**: an opaque position in one merchant's stream, bound to its epoch, merchant and type filter.
@@ -56,12 +56,13 @@ Checks:
 - `Client.EventReader` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes `eventlog_events`, `notification_events` and `host_outbox` as rows (event retention) and `eventlog_streams` and `balance_watches` as state; each table comment states its class. None is partitioned. A customer's erasure deletes their facts, and a merchant purge all of the merchant's.
+`internal/retention/tables.go` classes `eventlog_events`, `notification_events` and `host_outbox` as rows (event retention) and `eventlog_streams` and `balance_watches` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification journal.
 
 Checks:
 - `CleanupExpiredDataWorker.sweepDeployment` prunes the log and journal in bounded batches.
 - `PruneNotificationJournal`'s cutoff is `retention.EventLog`, 90 days.
 - `merchantarchive` excludes the event log and journal with reasons.
+- `eventlog_immutable` refuses every update but an erasure's.
 
 ### 7. Work scales with activity
 Facts are pushed at commit; readers poll their own cursor. Balance looks are queued by the change that crosses a line or scheduled for the instant a look names; the hourly scan reads only due watches. Prune finds expired merchants through `eventlog_expired_merchants`.
@@ -81,5 +82,6 @@ Checks:
 ## Tests
 
 - OR-J09-S01, OR-J09-S04, OR-J13-S01, OR-J14-S05 and OR-J22-S04 commit or roll back facts with their domain transaction; OR-J31-S01 restores into a new stream where source cursors answer `event_cursor_expired`.
+- OR-J39-S30: a customer's erasure clears its notification facts, keeps its billing facts and other customers', and a cursor resting on an erased fact reads on.
 - Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49.
 - Gaps: no test expires a cursor by retention (`eventlog.Prune`); `internal/eventlog` has no tests of its own.

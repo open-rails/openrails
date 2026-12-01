@@ -30,7 +30,7 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 
 const appendEventLogEvent = `-- name: AppendEventLogEvent :one
 WITH prior AS (
-    SELECT e.event_source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data
+    SELECT e.event_source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data, e.erased_at
     FROM billing.eventlog_events e
     WHERE e.source = 'openrails' AND e.scope = $8::uuid::text AND e.id = $9::text
 ), bump AS (
@@ -47,10 +47,11 @@ WITH prior AS (
     RETURNING position
 )
 SELECT EXISTS (SELECT 1 FROM appended)::boolean AS appended,
-       EXISTS (SELECT 1 FROM prior p WHERE p.event_source = $1::text AND p.event_type = $2::text
+       EXISTS (SELECT 1 FROM prior p WHERE p.erased_at IS NOT NULL
+               OR (p.event_source = $1::text AND p.event_type = $2::text
                AND p.version = $3::int AND p.occurred_at = $4::timestamptz
                AND p.subject_type = $5::text AND p.subject_id = $6::text
-               AND p.data = $7::jsonb)::boolean AS identical
+               AND p.data = $7::jsonb))::boolean AS identical
 `
 
 type AppendEventLogEventParams struct {
@@ -73,7 +74,7 @@ type AppendEventLogEventRow struct {
 // Numbers one fact into its merchant's stream, whose row the caller holds
 // locked: the next position, recorded no earlier than the stream's last fact.
 // A fact already retained under its id appends nothing; identical says
-// whether it records the same fact.
+// whether it records the same fact, as an erased one does.
 func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) (AppendEventLogEventRow, error) {
 	row := q.db.QueryRow(ctx, appendEventLogEvent,
 		arg.EventSource,
@@ -99,6 +100,24 @@ ON CONFLICT DO NOTHING
 // A merchant's stream exists from its registration on (internal/eventlog).
 func (q *Queries) EnsureEventLogStream(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, ensureEventLogStream, merchantID)
+	return err
+}
+
+const eraseCustomerNotificationFacts = `-- name: EraseCustomerNotificationFacts :exec
+UPDATE billing.eventlog_events SET subject_id = '', data = '{}'::jsonb, erased_at = now()
+WHERE source = 'openrails' AND merchant_id = $1::uuid AND subject_id = $2::uuid::text
+  AND event_source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+`
+
+type EraseCustomerNotificationFactsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// A customer's erasure clears its notification facts' subject and data; each
+// keeps its position and id, so a cursor resting on it still reads on.
+func (q *Queries) EraseCustomerNotificationFacts(ctx context.Context, arg EraseCustomerNotificationFactsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerNotificationFacts, arg.MerchantID, arg.CustomerID)
 	return err
 }
 
@@ -213,7 +232,7 @@ func (q *Queries) GetExpiredEventLogBoundary(ctx context.Context, arg GetExpired
 const listEventLog = `-- name: ListEventLog :many
 SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
 FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=$1::uuid AND position>$2::bigint
+WHERE source='openrails' AND merchant_id=$1::uuid AND position>$2::bigint AND erased_at IS NULL
 ORDER BY position LIMIT $3::int
 `
 
@@ -271,7 +290,7 @@ const listEventLogByTypes = `-- name: ListEventLogByTypes :many
 SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
 FROM billing.eventlog_events
 WHERE source='openrails' AND merchant_id=$1::uuid AND position>$2::bigint
-AND event_type=ANY($3::text[])
+AND event_type=ANY($3::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT $4::int
 `
 

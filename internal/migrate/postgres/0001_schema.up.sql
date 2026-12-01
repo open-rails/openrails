@@ -4445,11 +4445,13 @@ CREATE TABLE billing.eventlog_events (
     subject_id text NOT NULL,
     data jsonb NOT NULL,
     merchant_id uuid GENERATED ALWAYS AS (CASE WHEN source = 'openrails' THEN scope::uuid ELSE NULL::uuid END) STORED,
+    erased_at timestamptz,
     PRIMARY KEY (source, scope, "position"),
     CONSTRAINT eventlog_events_source_scope_id_key UNIQUE (source, scope, id),
     CONSTRAINT eventlog_events_source_scope_fkey FOREIGN KEY (source, scope) REFERENCES billing.eventlog_streams (source, scope) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.eventlog_events IS 'Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.';
+COMMENT ON COLUMN billing.eventlog_events.erased_at IS 'When the customer''s erasure cleared the fact''s subject and data; its position and id stay for cursors and deduplication, and no read lists it.';
 
 CREATE INDEX eventlog_events_source_scope_event_type_position_idx ON billing.eventlog_events (source, scope, event_type, "position");
 CREATE INDEX eventlog_events_source_scope_recorded_at_position_idx ON billing.eventlog_events (source, scope, recorded_at, "position");
@@ -4458,11 +4460,17 @@ CREATE INDEX eventlog_expired_merchants ON billing.eventlog_events (recorded_at,
 CREATE INDEX eventlog_merchant_position ON billing.eventlog_events (merchant_id, "position");
 CREATE INDEX eventlog_merchant_retention ON billing.eventlog_events (merchant_id, recorded_at, "position");
 CREATE INDEX eventlog_merchant_type_position ON billing.eventlog_events (merchant_id, event_type, "position");
+CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events (merchant_id, subject_id, event_type);
 
+-- A fact changes once, by its erasure: subject and data cleared, the rest kept.
 CREATE FUNCTION billing.eventlog_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'pg_temp' AS $$
 BEGIN
- RAISE EXCEPTION 'retained event facts are immutable';
+    IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id = '' AND NEW.data = '{}'::jsonb
+       AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data', 'merchant_id'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data', 'merchant_id'] THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'retained event facts are immutable';
 END $$;
 
 CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events

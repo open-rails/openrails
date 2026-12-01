@@ -120,3 +120,16 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	}
 	return nil
 }
+
+// EraseCustomer clears a customer's notification facts in q's transaction.
+// It takes the stream's lock first, so a fact committing beside it is
+// cleared too; as with appends, that is the last lock a transaction takes.
+func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) error {
+	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != merchantID {
+		return fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
+	}
+	if err := q.LockEventLogStream(ctx, merchantID); err != nil {
+		return fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
+	}
+	return q.EraseCustomerNotificationFacts(ctx, gen.EraseCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
+}

@@ -540,6 +540,8 @@ type BillingEventlogEvent struct {
 	SubjectID   string
 	Data        []byte
 	MerchantID  *uuid.UUID
+	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
+	ErasedAt *time.Time
 }
 
 // Installed shared event-log schema versions.

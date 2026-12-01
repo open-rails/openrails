@@ -840,6 +840,39 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs.Jobs, 1, "one send job, queued in the fact's transaction")
 	})
+	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.deps.Email = &alertMailbox{}
+		})
+		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
+		require.NoError(t, err)
+		id := uuid.NewString()
+		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-facts", "displayName": "Erased Facts",
+			"emails": []any{map[string]any{"value": "erased-facts@directory.invalid", "primary": true}}, "active": true}
+		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		erased, alice := billing.CustomerID(uuid.MustParse(id)), customerOf(a.alice)
+		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
+		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
+		receipts := billing.EventListParams{Types: []string{receiptEvent}, Limit: 1}
+		page, err := a.alpha.ListEvents(t.Context(), receipts)
+		require.NoError(t, err)
+		require.Len(t, page.Events, 1)
+		require.Equal(t, erased.String(), page.Events[0].Subject.ID)
+		require.True(t, page.HasMore, "the reader's cursor rests on the erased customer's fact")
+		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
+		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
+		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
+		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")
+		receipts.After = page.NextCursor
+		next, err := a.alpha.ListEvents(t.Context(), receipts)
+		require.NoError(t, err, "a cursor resting on an erased fact reads on")
+		require.Len(t, next.Events, 1)
+		require.Equal(t, alice.String(), next.Events[0].Subject.ID)
+	})
 }
 
 // declareMessages gives alpha the messages document s.
@@ -1045,6 +1078,24 @@ func factEmitted(t *testing.T, client *openrails.Client, eventType string, custo
 	require.NoError(t, err)
 	for _, e := range page.Events {
 		if e.Subject.ID == customer.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// invoiceCompletedFor is whether client's log holds an invoice.completed
+// fact naming customer.
+func invoiceCompletedFor(t *testing.T, client *openrails.Client, customer billing.CustomerID) bool {
+	t.Helper()
+	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoiceCompleted)}, Limit: 100})
+	require.NoError(t, err)
+	for _, e := range page.Events {
+		var data struct {
+			CustomerID string `json:"customer_id"`
+		}
+		require.NoError(t, json.Unmarshal(e.Data, &data))
+		if data.CustomerID == customer.String() {
 			return true
 		}
 	}

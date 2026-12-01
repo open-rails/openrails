@@ -14,14 +14,14 @@ WHERE source='openrails' AND merchant_id=sqlc.arg(merchant_id)::uuid AND positio
 -- name: ListEventLog :many
 SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
 FROM billing.eventlog_events
-WHERE source='openrails' AND merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
+WHERE source='openrails' AND merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListEventLogByTypes :many
 SELECT position,id,event_source AS source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data
 FROM billing.eventlog_events
 WHERE source='openrails' AND merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
-AND event_type=ANY(sqlc.arg(event_types)::text[])
+AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: bounded retention discovery returns only merchant IDs.
@@ -56,9 +56,9 @@ ON CONFLICT DO NOTHING;
 -- Numbers one fact into its merchant's stream, whose row the caller holds
 -- locked: the next position, recorded no earlier than the stream's last fact.
 -- A fact already retained under its id appends nothing; identical says
--- whether it records the same fact.
+-- whether it records the same fact, as an erased one does.
 WITH prior AS (
-    SELECT e.event_source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data
+    SELECT e.event_source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data, e.erased_at
     FROM billing.eventlog_events e
     WHERE e.source = 'openrails' AND e.scope = sqlc.arg(merchant_id)::uuid::text AND e.id = sqlc.arg(id)::text
 ), bump AS (
@@ -75,10 +75,18 @@ WITH prior AS (
     RETURNING position
 )
 SELECT EXISTS (SELECT 1 FROM appended)::boolean AS appended,
-       EXISTS (SELECT 1 FROM prior p WHERE p.event_source = sqlc.arg(event_source)::text AND p.event_type = sqlc.arg(event_type)::text
+       EXISTS (SELECT 1 FROM prior p WHERE p.erased_at IS NOT NULL
+               OR (p.event_source = sqlc.arg(event_source)::text AND p.event_type = sqlc.arg(event_type)::text
                AND p.version = sqlc.arg(version)::int AND p.occurred_at = sqlc.arg(occurred_at)::timestamptz
                AND p.subject_type = sqlc.arg(subject_type)::text AND p.subject_id = sqlc.arg(subject_id)::text
-               AND p.data = sqlc.arg(data)::jsonb)::boolean AS identical;
+               AND p.data = sqlc.arg(data)::jsonb))::boolean AS identical;
+
+-- name: EraseCustomerNotificationFacts :exec
+-- A customer's erasure clears its notification facts' subject and data; each
+-- keeps its position and id, so a cursor resting on it still reads on.
+UPDATE billing.eventlog_events SET subject_id = '', data = '{}'::jsonb, erased_at = now()
+WHERE source = 'openrails' AND merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
+  AND event_source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
 
 -- name: GetEventCustomerIssuer :one
 -- The issuer an event's account snapshot names, '' when it has none.
