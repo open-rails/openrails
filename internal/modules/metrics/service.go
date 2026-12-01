@@ -98,6 +98,9 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
 	if plan.HasTime {
 		k.markSeries(plan, res.Rows)
 		k.markSeries(plan, res.CompareRows)
+		if err := s.heldBuckets(ctx, plan, k, res.Rows); err != nil {
+			return nil, err
+		}
 	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
 		return nil, err
 	}
@@ -153,9 +156,6 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		Columns:  columns(plan),
 		Rows:     rows,
 	}
-	if err := s.markReported(ctx, plan, res.Columns); err != nil {
-		return nil, err
-	}
 	if plan.HasTime {
 		res.Grain = plan.Grain
 	}
@@ -188,8 +188,8 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 // levelChanges compares a figure's levels by their change: each level's
 // comparison is the level less its change since the comparison window's
 // end, read from the measure its registry entry names (Change), so the
-// difference is the business's and what opened in the record (an import's
-// unknown starts) is no growth. A level whose change cannot be read under
+// difference is the business's: a correction is no growth. A level whose
+// change cannot be read under
 // the query's dimensions and filters has no comparison: never the level
 // then.
 func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time, res *Result) error {
@@ -404,7 +404,11 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), burns)
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), burns, del)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +468,11 @@ func (s *Service) Explain(ctx context.Context, plan *Plan) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), nil)
+	del, err := s.delinquent(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), nil, del)
 	if err != nil {
 		return nil, err
 	}
@@ -549,6 +557,14 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 		return foldBalance(plan, st, raws, groups)
 	}
 
+	// A series read at each bucket's end names the bucket by its start.
+	var labels map[int64]time.Time
+	if st.atEnd {
+		labels = map[int64]time.Time{}
+		for i, end := range bucketEnds(plan) {
+			labels[end.UnixMicro()] = plan.Buckets[i]
+		}
+	}
 	for _, r := range raws {
 		if r.nullDim {
 			// Snapshot LEFT JOIN artifact: an empty edge yields NULL dims; the
@@ -566,6 +582,13 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 			if plan.HasTime {
 				bucket = *r.bucket
 			}
+			if labels != nil {
+				label, ok := labels[bucket.UnixMicro()]
+				if !ok {
+					return fmt.Errorf("metrics: %s read at %s, no bucket's end", st.family, bucket.Format(time.RFC3339Nano))
+				}
+				bucket = label
+			}
 		}
 		g := ensureGroup(groups, bucket, r.dims)
 		for i, m := range st.leaves {
@@ -576,8 +599,8 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 }
 
 // foldBalance turns per-bucket transfer deltas (NULL bucket = before the first
-// edge) into running balances at each bucket label: balance(e_i) = base +
-// sum(deltas of buckets before e_i). Strictly-before semantics.
+// bucket) into running balances as each bucket ends: balance(b_i) = base +
+// sum(deltas of buckets up to and including b_i).
 func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) error {
 	type combo struct {
 		dims  []string
@@ -620,15 +643,7 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 	}
 	for _, c := range combos {
 		running := append([]leaf(nil), c.base...)
-		for index, label := range plan.Buckets {
-			g := ensureGroup(groups, label, c.dims)
-			for i, m := range st.leaves {
-				g.vals[m.Name] = running[i]
-			}
-			// The last bucket's delta is outside every requested snapshot.
-			if index == len(plan.Buckets)-1 {
-				break
-			}
+		for _, label := range plan.Buckets {
 			if d, ok := c.delta[label]; ok {
 				for i := range running {
 					value, err := running[i].add(d[i])
@@ -637,6 +652,10 @@ func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) e
 					}
 					running[i] = value
 				}
+			}
+			g := ensureGroup(groups, label, c.dims)
+			for i, m := range st.leaves {
+				g.vals[m.Name] = running[i]
 			}
 		}
 	}

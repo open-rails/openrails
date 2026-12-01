@@ -94,6 +94,20 @@ func (t *table) put(key string, value []byte, expires, now time.Time) {
 	t.entries[key].blob = append([]byte(nil), value...)
 }
 
+// keep holds value under key until expires unless key holds one; it returns
+// the value key holds.
+func (t *table) keep(key string, value []byte, expires, now time.Time) []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	if e, ok := t.entries[key]; ok {
+		return e.blob
+	}
+	t.insert(key, "", 0, expires)
+	t.entries[key].blob = append([]byte(nil), value...)
+	return t.entries[key].blob
+}
+
 // take removes key and returns its value.
 func (t *table) take(key string, now time.Time) ([]byte, bool) {
 	t.mu.Lock()

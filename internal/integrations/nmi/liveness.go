@@ -54,7 +54,7 @@ type SaleProbeResult struct {
 // ProbeSalesByOrderID queries NMI for transactions carrying the given order
 // reference and classifies the sale actions found. since (optional, zero =
 // unbounded) restricts the probe to actions on/after that instant — the
-// unknown-cohort prober uses it to ask "was THIS period charged?" without
+// Verifier's prober uses it to ask "was THIS period charged?" without
 // matching the signup-time sale that shares the subscription's order reference.
 func (c *NMIClient) ProbeSalesByOrderID(ctx context.Context, orderID string, since time.Time) (SaleProbeResult, error) {
 	if strings.TrimSpace(orderID) == "" {
@@ -227,24 +227,32 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 			return nil, err
 		}
 		for _, txn := range report.Transactions {
-			id := strings.TrimSpace(txn.TransactionID)
-			first, ok := txn.Authorization()
-			if (id != "" && seen[id]) || (ok && first.Is("validate")) {
-				continue
+			if t, ok := CycleTransactionOf(txn, since); ok && (t.TransactionID == "" || !seen[t.TransactionID]) {
+				seen[t.TransactionID] = true
+				out = append(out, t)
 			}
-			at, err := txn.at()
-			if err == nil && at.Before(since) {
-				continue
-			}
-			if !ok && len(txn.Actions) > 0 {
-				first = txn.Actions[0]
-			}
-			seen[id] = true
-			out = append(out, CycleTransaction{TransactionID: id, Action: strings.ToLower(strings.TrimSpace(first.ActionType)), Approved: first.Succeeded(),
-				Reversed: txn.Reversed(), Condition: strings.TrimSpace(txn.Condition), At: at})
 		}
 	}
 	return out, nil
+}
+
+// CycleTransactionOf is txn as a cycle's transaction when it was created on
+// or after since: a card validation moves no money and is not one. One with
+// an unreadable date counts.
+func CycleTransactionOf(txn QueryTransaction, since time.Time) (CycleTransaction, bool) {
+	first, ok := txn.Authorization()
+	if ok && first.Is("validate") {
+		return CycleTransaction{}, false
+	}
+	at, err := txn.at()
+	if err == nil && at.Before(since.Truncate(time.Second)) {
+		return CycleTransaction{}, false
+	}
+	if !ok && len(txn.Actions) > 0 {
+		first = txn.Actions[0]
+	}
+	return CycleTransaction{TransactionID: strings.TrimSpace(txn.TransactionID), Action: strings.ToLower(strings.TrimSpace(first.ActionType)), Approved: first.Succeeded(),
+		Reversed: txn.Reversed(), Condition: strings.TrimSpace(txn.Condition), At: at}, true
 }
 
 // RecurringLiveness is the parsed remote-truth view of one NMI recurring

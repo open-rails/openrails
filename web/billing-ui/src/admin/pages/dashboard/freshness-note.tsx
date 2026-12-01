@@ -12,10 +12,6 @@ import {
 
 // What a stale PSP's cause means, and what fixes it.
 const CAUSES: Record<string, { what: string; fix: string }> = {
-  imported: {
-    what: "imported, not connected",
-    fix: "Connect it to bring the data up to date.",
-  },
   not_configured: { what: "no credentials", fix: "Add its credentials." },
   credentials_refused: {
     what: "the provider refuses its credentials",
@@ -108,9 +104,6 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                   <>
                     <AdminMessage id={": data through "} />
                     {day(f.known_through)}
-                    {f.source === "import_records" ? (
-                      <AdminMessage id={" (latest imported record)"} />
-                    ) : null}
                     , {daysOld(f.known_through, now)}
                     <AdminMessage id={" days old; "} />
                   </>

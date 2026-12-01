@@ -1,5 +1,5 @@
 // The Reports page's tables, built from metrics queries over the dashboard's
-// range: subscribers gained and lost by day, renewals and churn by month, in
+// range: subscribers gained and lost by day, renewals paid and churn by month, in
 // the merchant's accounting timezone, and the explorer's table of any query.
 import type {
   MetricsCell,
@@ -25,13 +25,16 @@ export function dailyQuery(range: DashboardRange): QueryMetricsParams {
   }
 }
 
+// renewalsQuery is the renewals paid (at the first try or after retries)
+// by the month they came due: the cycles the renewal rates read, whether or
+// not a payment of OpenRails' records them.
 export function renewalsQuery(range: DashboardRange): QueryMetricsParams {
   return {
-    measures: ["payments"],
+    measures: ["rebills"],
     by: ["time"],
     grain: "month",
     range: metricsRange(range),
-    filters: { payment_kind: ["sale"], kind: ["renewal"] },
+    filters: { outcome: ["approved", "recovered"] },
   }
 }
 
@@ -57,6 +60,7 @@ export interface DailyRow {
 export interface MonthlyRow {
   // month is the month in the result's timezone, YYYY-MM.
   month: string
+  // renewals: those paid that came due in the month.
   renewals: number | null
   canceled: number | null
   // churn is null for a month that began with no subscriptions.
@@ -104,7 +108,7 @@ export function monthlyRows(
   return buckets.map((bucket) => {
     return {
       month: calendarDate(bucket, zone).slice(0, 7),
-      renewals: numberCell(paid.get(bucket)?.payments),
+      renewals: numberCell(paid.get(bucket)?.rebills),
       canceled: numberCell(lost.get(bucket)?.cancellations),
       churn: numberCell(lost.get(bucket)?.subscriber_churn_rate),
     }

@@ -52,6 +52,7 @@ func (p *Product) IsPurchasable() bool { return !p.Archived }
 // Price represents a specific pricing option for a product
 // This represents pricing options similar to Stripe's pricing model
 type Price struct {
+	Metered        *catalog.MeteredPrice   `json:"metered,omitempty"`
 	CustomerAmount *catalog.CustomerAmount `json:"customer_amount,omitempty"`
 	// Quantity makes a recurring price per seat; nil: no quantity.
 	Quantity *catalog.Quantity `json:"quantity,omitempty"`
@@ -120,12 +121,20 @@ type Price struct {
 	Payments      []Payment      `json:"-"`
 }
 
+// Kind identifies the terms held by the price.
+func (p *Price) Kind() catalog.PriceKind {
+	if p.Metered != nil {
+		return catalog.PriceMetered
+	}
+	return catalog.PriceFixed
+}
+
 // IsPurchasable reports whether the price can be bought by a new customer
 // (shown in the public catalog): ours, or a provider's that still sells new
 // (CCBill). A legacy NMI or Stripe provider price only bills what it has.
 // Not for sale is archived (ours) or retired (the provider's).
 func (p *Price) IsPurchasable() bool {
-	if p.Archived || p.ProviderRetired {
+	if p.Metered != nil || p.Archived || p.ProviderRetired {
 		return false
 	}
 	if !p.ProviderOwned {
@@ -138,7 +147,7 @@ func (p *Price) IsPurchasable() bool {
 // SellsVia reports whether the price sells through method: a provider price
 // through its own provider only, one of ours through its sell_via.
 func (p *Price) SellsVia(method catalog.SellVia) bool {
-	if p == nil || p.ProviderOwned {
+	if p == nil || p.Metered != nil || p.ProviderOwned {
 		return false
 	}
 	return len(p.SellVia) == 0 || slices.Contains(p.SellVia, method)
@@ -419,13 +428,17 @@ func (p *Product) View() billing.Product {
 func (p *Price) View() billing.Price {
 	out := billing.Price{Revision: p.KeyRevision, Version: p.Revision + 1,
 		ID: p.PublicID, Key: p.Key, ProductID: billing.ProductID(p.ProductID), Archived: p.Archived,
-		UnitAmount: p.Amount, Currency: catalog.Currency(p.Currency), AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours, BillingIntervalMonths: p.BillingIntervalMonths,
-		TrialUnitAmount: p.TrialUnitAmount, TrialDurationHours: p.TrialDurationHours, CustomerAmount: p.CustomerAmount, Quantity: p.Quantity,
-		SellVia: slices.Clone(p.SellVia), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		Currency: catalog.Currency(p.Currency), Kind: p.Kind(), Metered: p.Metered,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
+	if p.Metered != nil {
+		return out
+	}
+	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: p.Amount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
+		BillingIntervalMonths: p.BillingIntervalMonths, TrialUnitAmount: p.TrialUnitAmount, TrialDurationHours: p.TrialDurationHours,
+		CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
+	// Earlier versions keep their original provider object when the binding moves.
 	if p.ProviderOwned {
-		// Earlier versions resolve their original provider object from the
-		// immutable snapshot after the current lookup binding moves.
 		provider := &billing.PriceProvider{AccessDurationDefault: p.ProviderAccessDefault, IDs: map[string]string{}, Retired: p.ProviderRetired, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}
 		if key, link, ok := p.ProviderLink(); ok {
 			provider.PSP, provider.Rail = key, billing.Rail(link[RailKeyRail])

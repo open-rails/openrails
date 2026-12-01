@@ -162,6 +162,18 @@ func newPSPWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *psp
 	return a, p
 }
 
+// takingPSP adds a PSP and turns on its new payments: a PSP starts off.
+func takingPSP(t *testing.T, client *openrails.Client, in billing.CreatePSPParams) *billing.PSP {
+	t.Helper()
+	psp, err := client.CreatePSP(t.Context(), in)
+	require.NoError(t, err)
+	require.False(t, psp.TakesNewPayments, "a new PSP starts off")
+	psp, err = client.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+	require.NoError(t, err)
+	require.True(t, psp.TakesNewPayments)
+	return psp
+}
+
 func pspInput() billing.CreatePSPParams {
 	return billing.CreatePSPParams{Key: "stripe", Rail: billing.RailStripe, Environment: "test",
 		PSPAccount: billing.PSPAccount{AccountID: "acct_e2e"}, PublishableKey: "pk_test_critical",
@@ -188,8 +200,7 @@ func pspRefusal(t *testing.T, err error, status int, code billing.ErrorCode) {
 func TestPSPControls(t *testing.T) {
 	t.Run("OR-J06-S01/routing-binds-the-verified-account-and-currency", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		psp := takingPSP(t, a.alphaRemote, pspInput())
 		require.Equal(t, "acct_e2e", psp.AccountID)
 		require.Equal(t, billing.EnvironmentTest, psp.Environment)
 		require.True(t, psp.Credentials["secret_key"].Configured)
@@ -264,8 +275,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 		require.Empty(t, p.provider.effects(t))
-		_, err = a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		takingPSP(t, a.alphaRemote, pspInput())
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "armed-processor"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.provider.effects(t), 1)
@@ -309,8 +319,7 @@ func TestPSPControls(t *testing.T) {
 		for _, mode := range []string{"readonly", "limited"} {
 			t.Run(mode, func(t *testing.T) {
 				a, p := newPSPWorld(t, func(w *world) { w.posture = mode })
-				_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-				require.NoError(t, err, "read-only credential probes are allowed in both postures")
+				takingPSP(t, a.alphaRemote, pspInput()) // read-only credential probes are allowed in both postures
 				if mode == "readonly" {
 					const reason = "processor maintenance window"
 					operator(t, a.world, "writes", "full", "alpha", "prepare payment refusal")
@@ -332,7 +341,7 @@ func TestPSPControls(t *testing.T) {
 				}
 				product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "limited-membership", DisplayName: "Limited membership"})
 				require.NoError(t, err)
-				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 				require.NoError(t, err)
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")
@@ -348,10 +357,9 @@ func TestPSPControls(t *testing.T) {
 		}
 		t.Run("copied-book", func(t *testing.T) {
 			a, p := newPSPWorld(t)
-			_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-			require.NoError(t, err)
+			takingPSP(t, a.alphaRemote, pspInput())
 			// The book was armed in another schema: this one is a copy.
-			_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
 			require.NoError(t, err)
 			input := saleInput(t, a, p.provider)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "copied-book-purchase"})
@@ -369,8 +377,7 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S04/rotation-and-archive-preserve-identity-without-exposing-secrets", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		initial, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
+		initial := takingPSP(t, a.alphaRemote, pspInput())
 		replica, err := openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
@@ -762,11 +769,19 @@ func alertsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 }
 
 // alertMailbox records the email OpenRails sends, refusing the first refuse.
+// Reading it first runs sweep, the finding alert sweep with no digest window.
 type alertMailbox struct {
 	mu      sync.Mutex
 	sent    []openrails.Email
 	refuse  int
 	refused int
+	sweep   func()
+}
+
+func (m *alertMailbox) sweepWith(sweep func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweep = sweep
 }
 
 func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
@@ -782,8 +797,19 @@ func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
 
 func (m *alertMailbox) CheckHealth(context.Context) error { return nil }
 
+// swept runs the alert sweep, when the world wired one.
+func (m *alertMailbox) swept() {
+	m.mu.Lock()
+	sweep := m.sweep
+	m.mu.Unlock()
+	if sweep != nil {
+		sweep()
+	}
+}
+
 // count is how many messages mention text.
 func (m *alertMailbox) count(text string) int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
@@ -797,6 +823,7 @@ func (m *alertMailbox) count(text string) int {
 
 // refusals is how many sends it refused.
 func (m *alertMailbox) refusals() int {
+	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.refused

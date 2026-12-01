@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-// The pull plane (provider refresh, unknown-cohort resolution, per-sub probes,
+// The pull plane (provider refresh, the Verifier, per-sub probes,
 // operator pulls) arms per merchant from psps rows and the merchant secret
 // store; a rail with no declared account is not armed. A missing secret holds
 // the PSP (psphold): the rail's fetcher/prober is absent and one WARN per PSP

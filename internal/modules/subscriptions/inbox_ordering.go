@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
@@ -34,15 +35,15 @@ func ExportNotificationOrdering(ctx context.Context, d *db.DB, id billing.Mercha
 }
 
 func notificationOrdering(ctx context.Context, tx pgx.Tx, id billing.MerchantID) ([]billing.NotificationOrdering, error) {
-	rows, err := tx.Query(ctx, `SELECT customer_id,issue_key,revision,withdrawn,source_event
-FROM billing.notification_issue_revisions WHERE merchant_id=$1 ORDER BY customer_id,issue_key`, id.UUID())
+	rows, err := gen.New(tx).ListNotificationOrdering(ctx, id.UUID())
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (billing.NotificationOrdering, error) {
-		var record billing.NotificationOrdering
-		return record, row.Scan(&record.CustomerID, &record.Key, &record.Revision, &record.Withdrawn, &record.SourceEvent)
-	})
+	out := make([]billing.NotificationOrdering, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, billing.NotificationOrdering{CustomerID: billing.CustomerID(r.CustomerID), Key: r.IssueKey, Revision: r.Revision, Withdrawn: r.Withdrawn, SourceEvent: r.SourceEvent})
+	}
+	return out, nil
 }
 
 // RestoreNotificationOrdering merges an explicit source snapshot without ever
@@ -61,13 +62,9 @@ func RestoreNotificationOrdering(ctx context.Context, d *db.DB, id billing.Merch
 			if item.CustomerID.IsZero() || item.Key == "" || item.Revision < 1 {
 				return errors.New("invalid notification ordering record")
 			}
-			var revision int64
-			err := tx.QueryRow(ctx, `INSERT INTO billing.notification_issue_revisions AS current
-(merchant_id,customer_id,issue_key,revision,withdrawn,source_event) VALUES($1,$2,$3,$4,$5,$6)
-ON CONFLICT(merchant_id,customer_id,issue_key) DO UPDATE SET revision=EXCLUDED.revision,
-withdrawn=EXCLUDED.withdrawn,source_event=EXCLUDED.source_event WHERE current.revision<EXCLUDED.revision
- OR (current.revision=EXCLUDED.revision AND current.withdrawn=EXCLUDED.withdrawn AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event)
-RETURNING revision`, id.UUID(), item.CustomerID.UUID(), item.Key, item.Revision, item.Withdrawn, item.SourceEvent).Scan(&revision)
+			_, err := gen.New(tx).RestoreNotificationIssue(ctx, gen.RestoreNotificationIssueParams{
+				MerchantID: id.UUID(), CustomerID: item.CustomerID.UUID(), IssueKey: item.Key, Revision: item.Revision, Withdrawn: item.Withdrawn, SourceEvent: item.SourceEvent,
+			})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("notification ordering snapshot conflicts with newer source state for %s", item.Key)
 			}
@@ -75,8 +72,6 @@ RETURNING revision`, id.UUID(), item.CustomerID.UUID(), item.Key, item.Revision,
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO billing.notification_channel_state(merchant_id,restore_required) VALUES($1,false)
-ON CONFLICT(merchant_id) DO UPDATE SET restore_required=false`, id.UUID())
-		return err
+		return gen.New(tx).ClearInboxRestore(ctx, id.UUID())
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // Every read reports each PSP's known-through. A figure or a series point
@@ -32,11 +33,12 @@ type known struct {
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
-// payment in it.
+// payment in it. One whose start no read has stated may have been live in any
+// range: unknown, never absent.
 const heldSQL = `SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
-             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND COALESCE(s.started_at, s.first_seen_at) < $4
+             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND (s.started_at IS NULL OR s.started_at < $4)
                AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
@@ -171,6 +173,66 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 			}
 		}
 	}
+}
+
+// heldBuckets reads the bucket a held PSP's known-through falls in as far
+// as that PSP is known: its flows through the known-through and its levels
+// at it, as a figure of the range reads them, never in full while the figure
+// holds them back. Earlier buckets are whole; later ones markSeries left
+// unknown.
+func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
+	var flows []int
+	for i, m := range plan.Measures {
+		if fromPSPs(m) {
+			flows = append(flows, 1+len(plan.Dims)+i)
+		}
+	}
+	if len(flows) == 0 || len(k.held) == 0 {
+		return nil
+	}
+	ends := map[int64]time.Time{}
+	for i, b := range plan.Buckets {
+		ends[b.UnixNano()] = plan.To
+		if i+1 < len(plan.Buckets) {
+			ends[b.UnixNano()] = plan.Buckets[i+1]
+		}
+	}
+	key := func(row []any) string { return fmt.Sprint(row[:1+len(plan.Dims)]) }
+	cuts := map[time.Time]map[string][]any{}
+	for _, row := range rows {
+		bucket, err := time.Parse(time.RFC3339, row[0].(string))
+		if err != nil {
+			continue
+		}
+		at, held := k.through(plan.covers(row, 1))
+		if !held || at == nil || !bucket.Before(*at) || !at.Before(ends[bucket.UnixNano()]) {
+			continue
+		}
+		cut, ok := cuts[*at]
+		if !ok {
+			c := plan.cutAt(*at)
+			c.Compare = ""
+			c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
+			res, err := s.figures(ctx, c)
+			if err != nil {
+				return err
+			}
+			cut = map[string][]any{}
+			for _, r := range res.Rows {
+				cut[key(r)] = r
+			}
+			cuts[*at] = cut
+		}
+		known := cut[key(row)]
+		for _, c := range flows {
+			if known != nil {
+				row[c] = known[c]
+			} else {
+				row[c] = nil
+			}
+		}
+	}
+	return nil
 }
 
 // lastKnown is a figure's rows, each its last known value: read at the
@@ -325,7 +387,7 @@ func fromPSPs(m *Measure) bool {
 		}
 		switch leaf.Family {
 		case FamUsage, FamUsageCharged, FamLimitsReached, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
-			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamUndated, FamMembers, FamMemberMoves, FamUnconfirmed:
+			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
 		default:
 			return true
 		}
@@ -337,8 +399,7 @@ func fromPSPs(m *Measure) bool {
 // known-through of its PSP, stale: what OpenRails could not see. Its evidence
 // is reconcile.KnownThroughs'.
 func pastKnownThrough(merchant, psp, at string) string {
-	return `EXISTS (SELECT 1 FROM billing.psp_freshness kt
-		LEFT JOIN billing.webhook_health kw ON kw.merchant_id = kt.merchant_id AND kw.psp_id = kt.psp_id
+	return `EXISTS (SELECT 1 FROM billing.psp_sync_state kt
 		WHERE kt.merchant_id = ` + merchant + ` AND kt.psp_id = ` + psp + ` AND kt.stale_since IS NOT NULL
-		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.imported_through, kw.last_accepted_at, kw.last_pull_at), '-infinity'::timestamptz))`
+		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.last_webhook_at, kt.last_pull_at), '-infinity'::timestamptz))`
 }

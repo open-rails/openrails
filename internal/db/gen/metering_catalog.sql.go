@@ -12,92 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const defaultUsageRateCardExists = `-- name: DefaultUsageRateCardExists :one
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.catalog_rate_cards
-    WHERE merchant_id = $1
-      AND meter_key = $2::text
-)
-`
-
-type DefaultUsageRateCardExistsParams struct {
-	MerchantID uuid.UUID
-	MeterKey   string
-}
-
-// The meter row is already locked by the caller, which serializes every rate-card
-// mutation for this meter.
-func (q *Queries) DefaultUsageRateCardExists(ctx context.Context, arg DefaultUsageRateCardExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, defaultUsageRateCardExists, arg.MerchantID, arg.MeterKey)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const deleteDefaultUsageRateCard = `-- name: DeleteDefaultUsageRateCard :exec
-DELETE FROM billing.catalog_rate_cards
-WHERE merchant_id = $1
-  AND meter_key = $2::text
-`
-
-type DeleteDefaultUsageRateCardParams struct {
-	MerchantID uuid.UUID
-	MeterKey   string
-}
-
-func (q *Queries) DeleteDefaultUsageRateCard(ctx context.Context, arg DeleteDefaultUsageRateCardParams) error {
-	_, err := q.db.Exec(ctx, deleteDefaultUsageRateCard, arg.MerchantID, arg.MeterKey)
-	return err
-}
-
-const getActiveMeteringProductForShare = `-- name: GetActiveMeteringProductForShare :one
-SELECT id
-FROM billing.products
-WHERE merchant_id = $1
-  AND id = $2
-  AND NOT archived
-FOR SHARE
-`
-
-type GetActiveMeteringProductForShareParams struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-}
-
-func (q *Queries) GetActiveMeteringProductForShare(ctx context.Context, arg GetActiveMeteringProductForShareParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getActiveMeteringProductForShare, arg.MerchantID, arg.ProductID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
-const getDefaultUsageRateCardStateForUpdate = `-- name: GetDefaultUsageRateCardStateForUpdate :one
-SELECT filter, allowance, price
-FROM billing.catalog_rate_cards
-WHERE merchant_id = $1
-  AND meter_key = $2::text
-FOR UPDATE
-`
-
-type GetDefaultUsageRateCardStateForUpdateParams struct {
-	MerchantID uuid.UUID
-	MeterKey   string
-}
-
-type GetDefaultUsageRateCardStateForUpdateRow struct {
-	Filter    []byte
-	Allowance []byte
-	Price     []byte
-}
-
-func (q *Queries) GetDefaultUsageRateCardStateForUpdate(ctx context.Context, arg GetDefaultUsageRateCardStateForUpdateParams) (GetDefaultUsageRateCardStateForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getDefaultUsageRateCardStateForUpdate, arg.MerchantID, arg.MeterKey)
-	var i GetDefaultUsageRateCardStateForUpdateRow
-	err := row.Scan(&i.Filter, &i.Allowance, &i.Price)
-	return i, err
-}
-
 const getUsageMeterForUpdate = `-- name: GetUsageMeterForUpdate :one
 SELECT key,
        COALESCE(event_type, '') AS event_type,
@@ -150,21 +64,11 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       card.id AS card_id,
-       card.product_id,
-       product.key AS product_key,
-       card.filter,
-       card.price,
-       card.allowance,
-       card.created_at AS card_created_at,
-       card.updated_at AS card_updated_at
+       price.public_id AS price_id
 FROM billing.catalog_meters meter
-LEFT JOIN billing.catalog_rate_cards card
-  ON card.merchant_id = meter.merchant_id
- AND card.meter_key = meter.key
-LEFT JOIN billing.products product
-  ON product.merchant_id = card.merchant_id
- AND product.id = card.product_id
+LEFT JOIN billing.prices price
+  ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
+ AND price.kind = 'metered' AND NOT price.archived
 WHERE meter.merchant_id = $1
   AND meter.key = $2
 `
@@ -185,14 +89,7 @@ type GetUsageMeterWithCatalogRow struct {
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	CardID             *uuid.UUID
-	ProductID          *uuid.UUID
-	ProductKey         *string
-	Filter             []byte
-	Price              []byte
-	Allowance          []byte
-	CardCreatedAt      *time.Time
-	CardUpdatedAt      *time.Time
+	PriceID            *string
 }
 
 func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMeterWithCatalogParams) (GetUsageMeterWithCatalogRow, error) {
@@ -209,14 +106,7 @@ func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMete
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.CardID,
-		&i.ProductID,
-		&i.ProductKey,
-		&i.Filter,
-		&i.Price,
-		&i.Allowance,
-		&i.CardCreatedAt,
-		&i.CardUpdatedAt,
+		&i.PriceID,
 	)
 	return i, err
 }
@@ -232,21 +122,11 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       card.id AS card_id,
-       card.product_id,
-       product.key AS product_key,
-       card.filter,
-       card.price,
-       card.allowance,
-       card.created_at AS card_created_at,
-       card.updated_at AS card_updated_at
+       price.public_id AS price_id
 FROM billing.catalog_meters meter
-LEFT JOIN billing.catalog_rate_cards card
-  ON card.merchant_id = meter.merchant_id
- AND card.meter_key = meter.key
-LEFT JOIN billing.products product
-  ON product.merchant_id = card.merchant_id
- AND product.id = card.product_id
+LEFT JOIN billing.prices price
+  ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
+ AND price.kind = 'metered' AND NOT price.archived
 WHERE meter.merchant_id = $1
   AND ($2::text IS NULL OR meter.key > $2::text)
 ORDER BY meter.key
@@ -270,14 +150,7 @@ type ListUsageMetersWithCatalogRow struct {
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	CardID             *uuid.UUID
-	ProductID          *uuid.UUID
-	ProductKey         *string
-	Filter             []byte
-	Price              []byte
-	Allowance          []byte
-	CardCreatedAt      *time.Time
-	CardUpdatedAt      *time.Time
+	PriceID            *string
 }
 
 func (q *Queries) ListUsageMetersWithCatalog(ctx context.Context, arg ListUsageMetersWithCatalogParams) ([]ListUsageMetersWithCatalogRow, error) {
@@ -300,14 +173,7 @@ func (q *Queries) ListUsageMetersWithCatalog(ctx context.Context, arg ListUsageM
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.CardID,
-			&i.ProductID,
-			&i.ProductKey,
-			&i.Filter,
-			&i.Price,
-			&i.Allowance,
-			&i.CardCreatedAt,
-			&i.CardUpdatedAt,
+			&i.PriceID,
 		); err != nil {
 			return nil, err
 		}
@@ -330,16 +196,7 @@ func (q *Queries) LockUsageMeterKey(ctx context.Context, lockKey string) error {
 	return err
 }
 
-const lockUsageRateCardProduct = `-- name: LockUsageRateCardProduct :exec
-SELECT pg_advisory_xact_lock(hashtextextended($1::text, 1))
-`
-
-func (q *Queries) LockUsageRateCardProduct(ctx context.Context, lockKey string) error {
-	_, err := q.db.Exec(ctx, lockUsageRateCardProduct, lockKey)
-	return err
-}
-
-const upsertUsageMeter = `-- name: UpsertUsageMeter :exec
+const upsertUsageMeter = `-- name: UpsertUsageMeter :execrows
 INSERT INTO billing.catalog_meters
     (merchant_id, key, event_type, value_property, aggregation, unit, group_by)
 VALUES (
@@ -350,7 +207,10 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET event_type = EXCLUDED.event_type,
     value_property = EXCLUDED.value_property, aggregation = EXCLUDED.aggregation,
-    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now()
+    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_meters.event_type, catalog_meters.value_property, catalog_meters.aggregation, catalog_meters.unit, catalog_meters.group_by)
+        IS DISTINCT FROM ROW(EXCLUDED.event_type, EXCLUDED.value_property, EXCLUDED.aggregation, EXCLUDED.unit, EXCLUDED.group_by)
+        THEN catalog_meters.revision + 1 ELSE catalog_meters.revision END
 `
 
 type UpsertUsageMeterParams struct {
@@ -363,8 +223,8 @@ type UpsertUsageMeterParams struct {
 	GroupBy       []byte
 }
 
-func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterParams) error {
-	_, err := q.db.Exec(ctx, upsertUsageMeter,
+func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertUsageMeter,
 		arg.MerchantID,
 		arg.MeterKey,
 		arg.EventType,
@@ -373,66 +233,8 @@ func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterPara
 		arg.Unit,
 		arg.GroupBy,
 	)
-	return err
-}
-
-const upsertUsageRateCard = `-- name: UpsertUsageRateCard :exec
-INSERT INTO billing.catalog_rate_cards
-    (merchant_id, product_id, ordinal, meter_key, payment_term, filter, allowance, price, id, created_at)
-VALUES (
-    $1, $2::uuid,
-    COALESCE(
-        NULLIF($3::bigint, 0),
-        (SELECT ordinal FROM billing.catalog_rate_cards
-         WHERE merchant_id = $1
-           AND product_id = $2::uuid
-           AND meter_key = $4::text),
-        (SELECT MAX(ordinal) + 1 FROM billing.catalog_rate_cards
-         WHERE merchant_id = $1
-           AND product_id = $2::uuid),
-        1
-    ),
-    NULLIF($4::text, ''), NULLIF($5::text, ''),
-    $6::jsonb, $7::jsonb, $8::jsonb,
-    COALESCE($9::uuid,
-        (SELECT id FROM billing.catalog_rate_cards
-         WHERE merchant_id = $1
-           AND meter_key = $4::text
-           AND $3::bigint = 0),
-        uuidv7()),
-    COALESCE($10::timestamptz, now())
-)
-ON CONFLICT (merchant_id, id) DO UPDATE SET product_id = EXCLUDED.product_id,
-    ordinal = EXCLUDED.ordinal, meter_key = EXCLUDED.meter_key,
-    payment_term = EXCLUDED.payment_term, filter = EXCLUDED.filter,
-    allowance = EXCLUDED.allowance, price = EXCLUDED.price, updated_at = now()
-`
-
-type UpsertUsageRateCardParams struct {
-	MerchantID  uuid.UUID
-	ProductID   *uuid.UUID
-	Ordinal     int64
-	MeterKey    string
-	PaymentTerm string
-	Filter      []byte
-	Allowance   []byte
-	Price       []byte
-	ID          *uuid.UUID
-	CreatedAt   *time.Time
-}
-
-func (q *Queries) UpsertUsageRateCard(ctx context.Context, arg UpsertUsageRateCardParams) error {
-	_, err := q.db.Exec(ctx, upsertUsageRateCard,
-		arg.MerchantID,
-		arg.ProductID,
-		arg.Ordinal,
-		arg.MeterKey,
-		arg.PaymentTerm,
-		arg.Filter,
-		arg.Allowance,
-		arg.Price,
-		arg.ID,
-		arg.CreatedAt,
-	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

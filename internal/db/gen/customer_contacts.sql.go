@@ -185,6 +185,42 @@ func (q *Queries) ListCustomerContacts(ctx context.Context, arg ListCustomerCont
 	return items, nil
 }
 
+const listEmailSharers = `-- name: ListEmailSharers :many
+SELECT DISTINCT o.customer_id
+FROM billing.customer_contacts me
+JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email) AND o.customer_id <> me.customer_id
+WHERE me.merchant_id = $1::uuid AND me.customer_id = $2::uuid AND me.email IS NOT NULL
+ORDER BY o.customer_id
+LIMIT $3::int
+`
+
+type ListEmailSharersParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	RowLimit   int32
+}
+
+// The other customers whose email is the customer's, lowercased.
+func (q *Queries) ListEmailSharers(ctx context.Context, arg ListEmailSharersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listEmailSharers, arg.MerchantID, arg.CustomerID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProvisionedContacts = `-- name: ListProvisionedContacts :many
 SELECT merchant_id, customer_id, email, display_name, user_name, active, provisioned_at, directory_updated_at, created_at, updated_at FROM billing.customer_contacts c
 WHERE c.merchant_id = $1::uuid AND c.provisioned_at IS NOT NULL

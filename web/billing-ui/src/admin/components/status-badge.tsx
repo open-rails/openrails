@@ -26,6 +26,7 @@ const tones: Record<string, string> = {
   open: held,
   requires_review: held,
   delinquent: failed,
+  disputed: failed,
   failed,
   declined: failed,
   refused: failed,

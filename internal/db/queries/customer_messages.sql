@@ -1,8 +1,9 @@
 -- name: GetCustomerMessage :one
--- A message and the fact it is about; the fact is absent once pruned.
-SELECT m.merchant_id, m.id, m.customer_id, m.event_id, m.event_type, m.status, m.attempts, e.data, e.created_at AS occurred_at
+-- A message and the fact it is about, as the event log publishes it; the
+-- fact is absent once pruned or erased.
+SELECT m.merchant_id, m.id, m.customer_id, m.event_id, m.event_type, m.status, m.attempts, e.data, e.occurred_at
 FROM billing.customer_messages m
-LEFT JOIN billing.notification_events e ON e.merchant_id = m.merchant_id AND e.id = m.event_id
+LEFT JOIN billing.eventlog_events e ON e.merchant_id = m.merchant_id AND e.id = 'ntf_' || m.event_id::text AND e.erased_at IS NULL
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid;
 
 -- name: ListCustomerMessages :many

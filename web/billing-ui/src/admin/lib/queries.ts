@@ -3,37 +3,23 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type {
-  AccessReport,
-  ListPage,
-  PendingActionFilter,
-} from "#orck/client/generated/wire"
-import { ApiError } from "#orck/admin/lib/api/client"
+import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
-  type AccessReportLineFilter,
   type AttemptFilters,
+  type CustomerFilter,
   type CycleFilters,
   type PaymentFilters,
+  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
-  type MetricsCell,
   type MetricsPage,
   type QueryMetricsParams,
-  type MetricsResult,
 } from "#orck/admin/lib/api/metrics"
 import { createMetricsBatcher } from "#orck/admin/lib/metrics-batch"
 
 import type { FindingsGauges } from "#orck/admin/lib/api/types"
-
-// metricsRow reads a query without a group-by: its one row, by column name.
-function metricsRow(result: MetricsResult): Record<string, MetricsCell> {
-  const row = result.rows[0] ?? []
-  return Object.fromEntries(
-    result.columns.map((column, i) => [column.name, row[i] ?? null])
-  )
-}
 
 // Complete collections are explicit: selectors need every eligible record,
 // while catalog screens fetch only their visible page.
@@ -82,6 +68,7 @@ const queryErrorMeta = (errorAction?: string) =>
 export function createQueries(client: AdminClient, api: AdminAPI) {
   const { queryRoot } = client
   const {
+    getCatalogDocument,
     getCustomer,
     getMerchantConfiguration,
     getMerchantControls,
@@ -92,20 +79,25 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getProduct,
     getRenewal,
     getSubscription,
+    getDunningPlan,
+    getSubscriptionHistory,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
     listCustomerProductAccess,
     listCustomers,
+    listSharedCards,
     listFindings,
+    listFindingSubjects,
+    getFindingSummary,
     listDestructiveHolds,
     getForecast,
     listPendingActions,
-    getAccessReport,
-    listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     listPaymentAttempts,
     listPSPs,
+    listCustodians,
+    listConnections,
     listRails,
     previewPSPRouting,
     listPayments,
@@ -144,12 +136,30 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const adminQueries = {
-    customers: (search: string, limit: number, cursor: string) =>
+    customers: (filter: CustomerFilter, limit: number, cursor: string) =>
       queryOptions({
-        queryKey: [...queryKeys.customers(), { search, limit, cursor }],
-        queryFn: ({ signal }) => listCustomers(search, limit, cursor, signal),
+        queryKey: [...queryKeys.customers(), { ...filter, limit, cursor }],
+        queryFn: ({ signal }) => listCustomers(filter, limit, cursor, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load customers" },
+      }),
+    // sharedCards pages the cards two or more subscribed customers hold;
+    // customer_id keeps one customer's.
+    sharedCards: (
+      filter: { customer_id?: string },
+      limit: number,
+      cursor: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.customers(),
+          "shared-cards",
+          { ...filter, limit, cursor },
+        ],
+        queryFn: ({ signal }) =>
+          listSharedCards(filter, limit, cursor || undefined, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load shared cards" },
       }),
     customer: (id: string) =>
       queryOptions({
@@ -258,6 +268,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getSubscription(id, signal),
         enabled: Boolean(id),
       }),
+    // The resumed backlog as the daily budget will take it.
+    dunningPlan: () =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), "dunning-plan"],
+        queryFn: ({ signal }) => getDunningPlan(signal),
+        meta: { errorAction: "Load the dunning plan" },
+      }),
     // The prices staff can change the subscription to; a refusal says why
     // it cannot change.
     subscriptionChangeOptions: (id: string) =>
@@ -324,6 +341,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load renewals" },
       }),
+    subscriptionHistory: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), id, "history", { limit, cursor }],
+        queryFn: ({ signal }) =>
+          getSubscriptionHistory(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load subscription history" },
+      }),
     cycle: (id: string) =>
       queryOptions({
         queryKey: [...queryKeys.cycles(), id],
@@ -388,6 +414,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         meta: queryErrorMeta(options.errorAction),
+      }),
+    catalogDocument: () =>
+      queryOptions({
+        queryKey: [...queryKeys.catalog(), "document"],
+        queryFn: ({ signal }) => getCatalogDocument(signal),
+        meta: { errorAction: "Load the catalog document" },
       }),
     price: (
       id: string,
@@ -462,12 +494,28 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(key),
         meta: { errorAction: "Load usage meter" },
       }),
-    findings: (enabled = true) =>
+    // findings pages the open findings of a class, one per cause.
+    findings: (
+      filters: { class: "issue" | "info"; include_snoozed: boolean },
+      page: { limit: number; cursor?: string },
+      enabled = true
+    ) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "findings", { limit: 100 }],
-        queryFn: ({ signal }) => listFindings({}, 100, signal),
+        queryKey: [...queryKeys.ops(), "findings", { ...filters, ...page }],
+        queryFn: ({ signal }) =>
+          listFindings(filters, page.limit, signal, page.cursor || undefined),
+        placeholderData: keepPreviousData,
         enabled,
         meta: { errorAction: "Load findings" },
+      }),
+    // findingSubjects pages the records one finding's cause affects.
+    findingSubjects: (id: string, page: { limit: number; cursor?: string }) =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "findings", id, "subjects", page],
+        queryFn: ({ signal }) =>
+          listFindingSubjects(id, page.limit, page.cursor || undefined, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load affected records" },
       }),
     destructiveHolds: (enabled = true) =>
       queryOptions({
@@ -486,48 +534,17 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
       }),
-    // accessReport is the merchant's report, null when it has none; it is
-    // read again while it runs.
-    accessReport: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "access-report"],
-        queryFn: async ({ signal }): Promise<AccessReport | null> => {
-          try {
-            return await getAccessReport(signal)
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 404) return null
-            throw err
-          }
-        },
-        refetchInterval: (query) =>
-          query.state.data?.status === "running" ? 5000 : false,
-        meta: { errorAction: "Load the access report" },
-      }),
-    accessReportLines: (
-      filter: AccessReportLineFilter,
-      limit: number,
-      cursor?: string
-    ) =>
+    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
       queryOptions({
         queryKey: [
           ...queryKeys.ops(),
-          "access-report",
-          "lines",
+          "pending-actions",
+          "proposals",
           { filter, limit, cursor },
         ],
         queryFn: ({ signal }) =>
-          listAccessReportLines(filter, { limit, cursor }, signal),
+          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
         placeholderData: keepPreviousData,
-        meta: { errorAction: "Load the access report" },
-      }),
-    verificationProposals: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "pending-actions", "proposals"],
-        queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listVerificationProposals(cursor, signal),
-            signal
-          ),
         meta: { errorAction: "Load proposed changes" },
       }),
     pendingActions: (
@@ -582,11 +599,24 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getMerchantControls(signal),
         meta: { errorAction: "Load the merchant's controls" },
       }),
+    connections: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "connections"],
+        queryFn: ({ signal }) => listConnections(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load connections" },
+      }),
     psps: () =>
       queryOptions({
         queryKey: [...queryKeys.settings(), "psps"],
         queryFn: ({ signal }) => listPSPs(signal),
         meta: { errorAction: "Load PSPs" },
+      }),
+    custodians: () =>
+      queryOptions({
+        queryKey: [...queryKeys.settings(), "custodians"],
+        queryFn: ({ signal }) => listCustodians(signal),
+        meta: { errorAction: "Load card vaults" },
       }),
     rails: () =>
       queryOptions({
@@ -657,9 +687,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listDisputePrograms(at, signal),
         meta: { errorAction: "Load dispute programs" },
       }),
-    // The bell lists the open findings that need a person and counts them.
-    // Nothing polls them: the bell reads them when it opens, on return to the
-    // page and on navigation, and resolving a finding invalidates them.
+    // The bell lists the open issues that need a person and counts them, one
+    // per cause, without acknowledged or snoozed ones. Nothing polls them: the
+    // bell reads them when it opens, on return to the page and on navigation,
+    // and resolving, acknowledging or snoozing a finding invalidates them.
     notifications: (enabled: boolean) =>
       queryOptions({
         queryKey: queryKeys.notifications(),
@@ -671,18 +702,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.notifications(), "count"],
         queryFn: async ({ signal }) =>
-          Number(
-            metricsRow(
-              await metricsQuery(
-                {
-                  measures: ["open_findings"],
-                  range: { last: "1d" },
-                  filters: { finding_status: ["requires_review"] },
-                },
-                signal
-              )
-            ).open_findings ?? 0
-          ),
+          (await getFindingSummary(signal)).needs_attention,
         retry: false,
       }),
   }

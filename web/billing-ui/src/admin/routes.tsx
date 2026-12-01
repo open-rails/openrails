@@ -10,26 +10,23 @@ function page(path: string, load: () => Promise<ComponentType>) {
 }
 
 const routes = [
-  page("/payments/attempts", () =>
-    import("./pages/payments/attempts").then((m) => m.AttemptsPage)
-  ),
   page("/catalog/metering", () =>
     import("./pages/catalog/metering").then((m) => m.CatalogMeteringPage)
   ),
   page("/payments/health", () =>
     import("./pages/payments/health").then((m) => m.PaymentHealthPage)
   ),
-  page("/payments/cycles", () =>
-    import("./pages/payments/attempts").then((m) => m.CyclesPage)
-  ),
-  page("/catalog/prices", () =>
-    import("./pages/catalog").then((m) => m.CatalogPricesPage)
+  page("/subscriptions/dunning", () =>
+    import("./pages/subscriptions/dunning-page").then((m) => m.DunningPage)
   ),
   page("/subscriptions", () =>
     import("./pages/subscriptions").then((m) => m.SubscriptionsPage)
   ),
   page("/customers", () =>
     import("./pages/customers").then((m) => m.CustomersPage)
+  ),
+  page("/customers/shared-cards", () =>
+    import("./pages/customers/shared-cards").then((m) => m.SharedCardsPage)
   ),
   page("/payments", () =>
     import("./pages/payments").then((m) => m.PaymentsPage)
@@ -41,35 +38,25 @@ const routes = [
     import("./pages/dashboard/reports").then((m) => m.ReportsPage)
   ),
   page("/catalog", () =>
-    import("./pages/catalog").then((m) => m.CatalogProductsPage)
+    import("./pages/catalog").then((m) => m.CatalogPage)
   ),
   page("/invoices", () =>
     import("./pages/invoices").then((m) => m.InvoicesPage)
   ),
-  page("/ops/imports", () =>
+  page("/data/provider-imports", () =>
     import("./pages/imports").then((m) => m.ImportsPage)
   ),
-  page("/ops/imports/:id", () =>
+  page("/data/provider-imports/:id", () =>
     import("./pages/imports/detail").then((m) => m.ImportDetailPage)
   ),
-  page("/ops/imports/:id/records", () =>
+  page("/data/provider-imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
-  ),
-  page("/ops/provider-prices", () =>
-    import("./pages/provider-prices").then((m) => m.ProviderPricesPage)
-  ),
-  page("/ops/proposals", () =>
-    import("./pages/proposals").then((m) => m.ProposalsPage)
-  ),
-  page("/ops/access-report", () =>
-    import("./pages/access-report").then((m) => m.AccessReportPage)
   ),
   page("/ops/pending-actions", () =>
     import("./pages/pending-actions").then((m) => m.PendingActionsPage)
   ),
-  page("/ops/parked", () => import("./pages/parked").then((m) => m.ParkedPage)),
-  page("/ops/signals", () =>
-    import("./pages/ops/signals").then((m) => m.SignalsPage)
+  page("/ops/connections", () =>
+    import("./pages/ops/connections").then((m) => m.ConnectionsPage)
   ),
   page("/ops", () => import("./pages/ops").then((m) => m.OpsPage)),
   page("/", () => import("./pages/dashboard").then((m) => m.DashboardPage)),
@@ -81,9 +68,6 @@ const routes = [
   ),
   page("/catalog/metering/:key", () =>
     import("./pages/catalog/metering").then((m) => m.MeterDetailPage)
-  ),
-  page("/payments/cycles/:id", () =>
-    import("./pages/payments/attempts").then((m) => m.CycleDetailPage)
   ),
   page("/catalog/prices/:id", () =>
     import("./pages/catalog/price-detail").then((m) => m.PriceDetailPage)

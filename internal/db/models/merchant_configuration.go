@@ -33,10 +33,6 @@ type MerchantConfiguration struct {
 	// Nil ⇒ DefaultPriceIncreaseNoticeDays; zero enforces none.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 
-	// ChargePSPs are the card PSPs new card charges go to, in order; nil is
-	// every armed card PSP.
-	ChargePSPs []string `json:"charge_psps,omitempty"`
-
 	// ProviderRefundAccess decides what a refund made at the provider (not
 	// through OpenRails) does to the refunded charge's access: revoke_on_full
 	// ("" default), revoke_on_any or keep.
@@ -49,6 +45,10 @@ type MerchantConfiguration struct {
 	// DunningPolicy replaces the built-in dunning schedule. Nil ⇒
 	// collection.DefaultPolicy.
 	DunningPolicy *billing.DunningPolicy `json:"dunning_policy,omitempty"`
+
+	// ResumedAttemptsPerDay caps the resumed dunning cases' attempts each UTC
+	// day. Nil ⇒ collection.DefaultResumedAttemptsPerDay.
+	ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
 
 	// PSPRouting is the merchant's processor preference: ordered rules,
 	// first match wins. Empty ⇒ the built-in default order.

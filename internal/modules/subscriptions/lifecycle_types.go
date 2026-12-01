@@ -42,9 +42,9 @@ type CreateMembershipParams struct {
 	CurrentPeriodEndsAt   *time.Time
 	// StartedAt is when the subscription began as its provider states it,
 	// for one OpenRails records after it began (nil: it begins with its first
-	// period). StartUnknown is one whose provider states no start: it stays
-	// unknown, bounded by its first period's start. Neither begins a
-	// membership here, so neither is announced as started.
+	// period). StartUnknown is one whose provider states no start: it starts
+	// at its first period, the earliest evidence. Neither begins a membership
+	// here, so neither is announced as started.
 	StartedAt      *time.Time
 	StartUnknown   bool
 	TransactionID  string
@@ -197,6 +197,11 @@ func RenewalFailureID(sub *models.Subscription, cause string) uuid.UUID {
 // kept deferring until the next renewal: not paid, rather than a card that
 // failed.
 const CancelIssuerDeferred = "issuer_deferred"
+
+// CancelResumeCutoff is the cancel feedback of a subscription whose renewal
+// missed during a pause was found unpaid more than six months after its last
+// paid period began: it ends unpaid, never charged.
+const CancelResumeCutoff = "unpaid_past_resume_cutoff"
 
 type FailMembershipParams struct {
 	// Prepared preserves the accepted engine charge cadence for retry policy.

@@ -115,6 +115,82 @@ func TestLoadRunsOnTheCachesOwnContext(t *testing.T) {
 	}
 }
 
+// A hook's follow-up that waits on Settled sees the set it was given served,
+// not the one before: Settled returns only once the load has stored it.
+func TestSettledWaitsForTheLoadToStore(t *testing.T) {
+	source := &countingSource{FileSource: NewFileSource()}
+	id := billing.MerchantID(uuid.New())
+	source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "old"}}, HasMerchant: true})
+	c := NewCache(slog.New(slog.DiscardHandler), source)
+	defer c.Close()
+	if _, err := c.Get(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := c.Settled(ctx, billing.MerchantID(uuid.New())); err != nil {
+		t.Fatal(err)
+	}
+
+	source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "new"}}, HasMerchant: true})
+	release, started := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	got := make(chan string, 1)
+	c.SetSync(func(_ context.Context, _ billing.MerchantID, _, loaded Set) (Set, error) {
+		if loaded.Merchant.Value.DisplayName == "new" {
+			go func() {
+				close(started)
+				if err := c.Settled(context.Background(), id); err != nil {
+					got <- err.Error()
+					return
+				}
+				set, _ := c.Get(context.Background(), id)
+				got <- set.Merchant.Value.DisplayName
+			}()
+			<-release
+		}
+		return loaded, nil
+	})
+	reloaded := make(chan error, 1)
+	go func() {
+		_, err := c.Reload(t.Context(), id)
+		reloaded <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook did not start its follow-up")
+	}
+	select {
+	case name := <-got:
+		t.Fatalf("Settled returned before the load stored: %q", name)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case name := <-got:
+		if name != "new" {
+			t.Fatalf("got %q, want new", name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Settled did not return after the load stored")
+	}
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reload did not return")
+	}
+}
+
 // A first load that failed answers its error until loadRetry has passed, so
 // a failure every caller would meet is not run again for each of them.
 func TestFailedLoadIsNotRunAgainForEveryCaller(t *testing.T) {

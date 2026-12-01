@@ -8,7 +8,11 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { Navigate } from "#orck/admin/router"
-import { useQuery, type UseQueryResult } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 
 import { Button } from "#orck/admin/components/ui/button"
 import {
@@ -46,16 +50,19 @@ import {
   type WidgetViz,
 } from "#orck/admin/lib/api/metrics"
 
+import { ProductPicker } from "./product-picker"
+import { awaitsProducts, productsInView } from "./products"
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
 import {
+  metricsRange,
   rangeDays,
   resolvedDates,
   widgetQuery,
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
-import { measureLabel, useRegistry } from "./registry"
-import { useDashboardRange } from "./use-range"
+import { useRegistry } from "./registry"
+import { useDashboardProducts, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
   churnQuery,
@@ -67,6 +74,7 @@ import {
   renewalsQuery,
   resultCsv,
 } from "./reports-model"
+import { VIZ_LABELS } from "./widget-editor"
 import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
@@ -212,12 +220,24 @@ function ReportState({
 
 const EXPLORE_VIZ = CHART_VIZ.filter((v) => v !== "kpi" && v !== "stat")
 
-// Explorer charts any measure of the registry over the page's range, split
-// by its dimensions, with its table as CSV.
+// Explorer charts any measure of the registry over the page's range and
+// products, split by its dimensions, with its table as CSV.
 function Explorer({ range }: { range: DashboardRange }) {
   const { id: adminId, text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const registry = useRegistry()
+  const [picked] = useDashboardProducts()
+  // The products the picker offers, and what a picked tier group holds:
+  // the merchant's whatever the range, kept while a new one settles.
+  const { data: page } = useQuery({
+    ...adminQueries.metricsPage({ range: metricsRange(range), currency: "" }),
+    placeholderData: keepPreviousData,
+  })
+  const view = React.useMemo(
+    () => ({ range, products: picked, offered: page?.products }),
+    [range, picked, page?.products]
+  )
+  const products = React.useMemo(() => productsInView(undefined, view), [view])
   const [draft, setDraft] = React.useState<Draft>(() =>
     draftOf({
       measures: ["cash"],
@@ -236,9 +256,13 @@ function Explorer({ range }: { range: DashboardRange }) {
       grid: { x: 0, y: 0, w: 1, h: 1 },
       fixed_range: false,
     },
-    { range }
+    view,
+    registry
   )
-  const result = useQuery(adminQueries.widgetMetrics(query))
+  const result = useQuery({
+    ...adminQueries.widgetMetrics(query),
+    enabled: registry.loaded && !awaitsProducts(query.measures, view, registry),
+  })
   const drawn: WidgetViz =
     draft.time || viz === "table"
       ? viz
@@ -264,15 +288,22 @@ function Explorer({ range }: { range: DashboardRange }) {
     >
       <div className="flex flex-col gap-4">
         <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
-          <QueryBuilder draft={draft} onChange={setDraft} registry={registry} />
+          <QueryBuilder
+            draft={draft}
+            onChange={setDraft}
+            registry={registry}
+            range={metricsRange(range)}
+            products={page?.products}
+          />
           <div className="flex flex-col gap-1.5">
+            <ProductPicker products={page?.products} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
               <AdminMessage id={"Chart type"} />
             </label>
             <Select
               items={EXPLORE_VIZ.map((v) => ({
                 value: v,
-                label: measureLabel(v),
+                label: VIZ_LABELS[v],
               }))}
               value={viz}
               onValueChange={(v) => v && setViz(v as WidgetViz)}
@@ -283,7 +314,7 @@ function Explorer({ range }: { range: DashboardRange }) {
               <SelectContent>
                 {EXPLORE_VIZ.map((v) => (
                   <SelectItem key={v} value={v}>
-                    {measureLabel(v)}
+                    {VIZ_LABELS[v]}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -296,6 +327,7 @@ function Explorer({ range }: { range: DashboardRange }) {
               viz={drawn}
               result={result.data}
               query={query}
+              products={products}
               registry={registry}
             />
           ) : (
@@ -440,7 +472,7 @@ function MonthlyReport({
     <ReportCard
       title={adminText("Monthly renewals")}
       description={adminText(
-        "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
+        "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
       )}
       canDownload={rows.length > 0}
       onDownload={() => {
@@ -464,14 +496,14 @@ function MonthlyReport({
           empty={rows.length === 0}
         />
       ) : (
-        <Table>
+        <Table data-report="monthly-renewals">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>
                 <AdminMessage id={"Month"} />
               </TableHead>
               <TableHead className="text-right">
-                <AdminMessage id={"Renewals"} />
+                <AdminMessage id={"Renewals paid"} />
               </TableHead>
               <TableHead className="text-right">
                 <AdminMessage id={"Canceled"} />
@@ -483,9 +515,12 @@ function MonthlyReport({
           </TableHeader>
           <TableBody>
             {[...rows].reverse().map((r) => (
-              <TableRow key={r.month}>
+              <TableRow key={r.month} data-month={r.month}>
                 <TableCell>{utcMonth(r.month)}</TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell
+                  className="text-right tabular-nums"
+                  data-cell="renewals"
+                >
                   {count(r.renewals)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">

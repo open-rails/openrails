@@ -78,23 +78,57 @@ func (c *NMIClient) ReadSchedules(ctx context.Context, ids []string) (map[string
 }
 
 // SalesForSchedules reads every sale action on or after since for up to
-// MaxQueryIDs schedules, paging until the report is exhausted.
+// MaxQueryIDs schedules, paging until the report is exhausted. A voided or
+// fully refunded sale is no payment and no decline: it is left out.
 func (c *NMIClient) SalesForSchedules(ctx context.Context, ids []string, since time.Time) ([]ScheduleSale, error) {
+	txns, err := c.ScheduleTransactions(ctx, ids, since)
+	if err != nil {
+		return nil, err
+	}
+	return ScheduleSales(txns, since), nil
+}
+
+// ScheduleTransactions reads every transaction changed on or after since
+// that NMI holds for up to MaxQueryIDs schedules, deleted ones included: one
+// transaction search by subscription_id list, paged until exhausted. NMI
+// usually names no schedule on them; callers attribute by vault or order.
+func (c *NMIClient) ScheduleTransactions(ctx context.Context, ids []string, since time.Time) ([]QueryTransaction, error) {
 	list, err := idList(ids)
 	if err != nil {
 		return nil, err
 	}
-	var out []ScheduleSale
+	filter := QueryFilter{SubscriptionID: list, ResultLimit: QueryPageLimit}
+	if !since.IsZero() {
+		filter.StartDate = since.UTC().Truncate(time.Second).Format(QueryTimeFormat)
+	}
+	var out []QueryTransaction
 	for page := 0; ; page++ {
-		sales, n, err := c.salesPage(ctx, QueryFilter{SubscriptionID: list}, since, page)
+		filter.PageNumber = page
+		report, err := c.TransactionReport(ctx, filter)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, sales...)
-		if n < QueryPageLimit {
+		out = append(out, report.Transactions...)
+		if len(report.Transactions) < QueryPageLimit {
 			return out, nil
 		}
 	}
+}
+
+// ScheduleSales is the sale actions on or after since of transactions a
+// schedule read returned, reversed ones left out.
+func ScheduleSales(txns []QueryTransaction, since time.Time) []ScheduleSale {
+	var out []ScheduleSale
+	for _, t := range txns {
+		if t.Reversed() {
+			continue
+		}
+		for _, sale := range saleActions(t, since) {
+			out = append(out, ScheduleSale{SaleAction: sale, SubscriptionID: strings.TrimSpace(t.SubscriptionID),
+				OrderID: strings.TrimSpace(t.OrderID), VaultID: t.Vault()})
+		}
+	}
+	return out
 }
 
 // SalesPage reads one page of every sale action on or after since. It has
@@ -102,29 +136,15 @@ func (c *NMIClient) SalesForSchedules(ctx context.Context, ids []string, since t
 // It reports how many transactions the page held, so a caller checkpointing a
 // bulk read knows when the report is exhausted (fewer than QueryPageLimit).
 func (c *NMIClient) SalesPage(ctx context.Context, since time.Time, page int) ([]ScheduleSale, int, error) {
-	return c.salesPage(ctx, QueryFilter{}, since, page)
-}
-
-func (c *NMIClient) salesPage(ctx context.Context, filter QueryFilter, since time.Time, page int) ([]ScheduleSale, int, error) {
+	filter := QueryFilter{ResultLimit: QueryPageLimit, PageNumber: page}
 	if !since.IsZero() {
 		filter.StartDate = since.UTC().Format(QueryTimeFormat)
 	}
-	filter.ResultLimit, filter.PageNumber = QueryPageLimit, page
 	report, err := c.TransactionReport(ctx, filter)
 	if err != nil {
 		return nil, 0, err
 	}
-	var out []ScheduleSale
-	for _, t := range report.Transactions {
-		if t.Reversed() {
-			continue // voided or refunded in full: no payment, no decline
-		}
-		for _, sale := range saleActions(t, since) {
-			out = append(out, ScheduleSale{SaleAction: sale, SubscriptionID: strings.TrimSpace(t.SubscriptionID),
-				OrderID: strings.TrimSpace(t.OrderID), VaultID: t.Vault()})
-		}
-	}
-	return out, len(report.Transactions), nil
+	return ScheduleSales(report.Transactions, since), len(report.Transactions), nil
 }
 
 func idList(ids []string) (string, error) {

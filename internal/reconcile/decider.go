@@ -88,6 +88,10 @@ type SubscriptionState struct {
 	// charges this period, closed account or contact cardholder ("" for
 	// none): NMI pauses a schedule on either.
 	CardAdvice billing.DeclineReason
+	// LastRetryAt is the last decline its dunning recorded (last_retry_at);
+	// ResumedAt marks a resumed case and where its window runs from, and
+	// NextRetryAt is its next attempt (next_retry_at).
+	LastRetryAt, ResumedAt, NextRetryAt *time.Time
 }
 
 // ChargeEvidence is the first-party billing evidence (billing.payments +
@@ -146,8 +150,7 @@ type EvidenceBundle struct {
 	// Zero means no completed pull is on record: the floor falls back to this
 	// pass's Snapshot.FetchedAt, so a caller that forgets it gets the stricter
 	// answer. With neither, the floor is inert; the only plane in that
-	// position (LIFE, no snapshot) cannot reach a cancel. The declared import
-	// leaves it zero on purpose: its AsOf declaration is the observation.
+	// position (LIFE, no snapshot) cannot reach a cancel.
 	EvidenceFloor time.Time
 }
 
@@ -190,6 +193,16 @@ const (
 	// its updater closed or flagged the card, which pauses the schedule →
 	// awaiting_method, as a fix-card decline would.
 	TransitionAwaitMethod
+	// TransitionResume: a renewal missed while OpenRails was not collecting,
+	// found unpaid on a live schedule by this read → a resumed dunning case
+	// on the schedule's current renewal (ResumeDue), the earlier periods
+	// passed over unbilled.
+	TransitionResume
+	// TransitionFirstPeriod: a subscription no source dated, whose provider
+	// holds it paid (NMI: its live schedule's last attempt approved; Stripe:
+	// active) → active with the period it is in (NewPeriodStart,
+	// NewPeriodEnd), granted.
+	TransitionFirstPeriod
 )
 
 func (k TransitionKind) String() string {
@@ -206,6 +219,10 @@ func (k TransitionKind) String() string {
 		return "cancel"
 	case TransitionAwaitMethod:
 		return "await_method"
+	case TransitionResume:
+		return "resume"
+	case TransitionFirstPeriod:
+		return "first_period"
 	default:
 		return "none"
 	}
@@ -216,6 +233,9 @@ type Decision struct {
 	Kind TransitionKind
 	// CardAdvice is the updater's reason behind a TransitionAwaitMethod.
 	CardAdvice billing.DeclineReason
+	// ResumeDue is the renewal a TransitionResume collects: the start of the
+	// period the provider's schedule is in.
+	ResumeDue *time.Time
 	// NewPeriodEnd is the provider-confirmed next period end
 	// (TransitionRenew / TransitionAdoptPeriodEnd).
 	NewPeriodEnd *time.Time
@@ -237,8 +257,9 @@ type Decision struct {
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
 	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
-	// provider states and its decision's date: a CCBill cancellation is its
-	// member's. "" and nil when it states none.
+	// provider states and its decision's date, for every rail: a CCBill
+	// cancellation is its member's, a Stripe dispute's end a chargeback. ""
+	// and nil when it states none.
 	ProviderKind       lifecycle.CancelKind
 	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
@@ -272,17 +293,13 @@ type Decision struct {
 	// renewal or decline that landed during a pull must not be overwritten.
 	DecidedStatus    string
 	DecidedPeriodEnd *time.Time
-	// Declared marks a decision on a declared legacy book: the operator's
-	// dunning evidence is a decline fact, and replayed history sends no
-	// customer notices.
-	Declared bool
-	// DeclaredKind is the reason a declared book recorded for the end it
-	// declares, "" for none.
-	DeclaredKind lifecycle.CancelKind
 	// ReadAt is when the provider read the decision rests on was made; zero
-	// for a declared book or first-party evidence, which rest on what
-	// OpenRails knows of the PSP.
+	// for first-party evidence, which rests on what OpenRails knows of the
+	// PSP.
 	ReadAt time.Time
+	// StatedStart is the start the read's provider record states, nil when
+	// it states none: the read settles a row's unknown start to it.
+	StatedStart *time.Time
 }
 
 // DunsDecline reports that OpenRails' dunning owns the retries after this
@@ -298,7 +315,10 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 //
 // Law, in evidence order:
 //  1. A provider snapshot (when present and the row has a provider handle)
-//     decides: verified renewal charge → renew; roster alive with a future
+//     decides. A row no source dated takes the period its live NMI schedule
+//     is in, or resumes collection on it, or the period Stripe holds it
+//     active in (firstPeriodDecision). Otherwise:
+//     verified renewal charge → renew; roster alive with a future
 //     boundary and no decline → adopt end (never lifting past_due); declared
 //     failure → past_due within the window, cancel beyond; roster dead or
 //     absent from an exhaustive roster → cancel.
@@ -317,8 +337,15 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWindow time.Duration) Decision {
 	d := awaitAdvisedCard(sub, decide(sub, ev, now, dunningWindow), now)
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
-	if snap := ev.Snapshot; snap != nil && snap.Provider != ProviderDeclared {
+	if snap := ev.Snapshot; snap != nil {
 		d.ReadAt = snap.FetchedAt
+		for _, r := range snap.Subscriptions {
+			if r.StartedAt != nil && rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+				at := r.StartedAt.UTC()
+				d.StatedStart = &at
+				break
+			}
+		}
 	}
 	return d
 }
@@ -359,7 +386,18 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	// Stage 1: provider truth.
 	var carried Decision // backfill/customer-id survive an inconclusive snapshot
 	if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
-		d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, billingCycle{sub.CycleHours, sub.CycleMonths}, periodEnd, ev.Snapshot, now, dunningWindow)
+		if d, ok := firstPeriodDecision(sub, ev.Snapshot, now); ok {
+			return gateCancelCertainty(d, ev)
+		}
+		cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+		d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
+		if d.Kind == TransitionCancel && d.Reason == reasonDeclinedBeyondWindow && d.Certainty == "" && !d.RemoteGone {
+			// Not a death: a renewal missed while OpenRails was not collecting.
+			if r, ok := ResumeDecision(sub, ev.Snapshot, now); ok {
+				r.Backfill, r.RemoteCustomerID = d.Backfill, d.RemoteCustomerID
+				return gateCancelCertainty(r, ev)
+			}
+		}
 		if d.Kind == TransitionAdoptPeriodEnd && sub.Status == string(models.StatusPastDue) {
 			// A recorded decline stands until a verified charge renews the row.
 			// A future provider date is not payment: NMI advances it on a decline too.
@@ -478,7 +516,7 @@ func EvidenceFloorFor(ctx context.Context, database *db.DB, merchantID uuid.UUID
 // decideFromSnapshot is the provider-truth law. TransitionNone = inconclusive.
 // The snapshot names the subscription by its identity on the rail: a CCBill
 // roster may spell an id with the leading zero a stored id lost.
-func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time, cycle billingCycle, periodEnd time.Time, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) Decision {
+func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time, cycle billingCycle, periodEnd, windowFrom time.Time, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) Decision {
 	// This subscription's charge events + roster entry from the pull.
 	var txns []RemoteTransaction
 	for i := range snap.Transactions {
@@ -590,14 +628,14 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 		return with(Decision{Kind: TransitionPastDue, GraceEndsAt: laterOf(periodEnd, now).Add(PeriodGrace), Decline: declineTxn, Reason: "stripe_retrying"})
 	}
 	if declineTxn != nil {
-		if now.Sub(periodEnd) <= dunningWindow {
+		if now.Sub(windowFrom) <= dunningWindow {
 			// Grace runs from when the decline is seen: one found late still
 			// gets its whole window.
 			return with(Decision{Kind: TransitionPastDue, GraceEndsAt: laterOf(periodEnd, now).Add(PeriodGrace), Decline: declineTxn, Reason: "declined_renewal_within_window"})
 		}
 		// The decline attempt itself dates this cancel: on an imported book it
 		// can be years older than anything this deployment observed.
-		d := Decision{Kind: TransitionCancel, RemoteGone: remoteGone, EvidenceAt: declineTxn.OccurredAt, Reason: "declined_renewal_beyond_window"}
+		d := Decision{Kind: TransitionCancel, RemoteGone: remoteGone, EvidenceAt: declineTxn.OccurredAt, Reason: reasonDeclinedBeyondWindow}
 		if decline.ClassifyEvidence(declineTxn.dunningAnswer(string(snap.Provider))).Action == decline.NonRecoverable {
 			d.Certainty = collection.CertaintyNonRetryableDecline
 		}
@@ -610,14 +648,13 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    let gateCancelCertainty decide: it survives only on a first-party
 	//    certainty leg, otherwise it parks.
 	if remoteSub != nil && remoteSub.Status == SubscriptionStatusPastDue {
-		if periodEnd.After(now) && snap.Provider != ProviderDeclared {
+		if periodEnd.After(now) {
 			// A paid-through row: OpenRails' own recovery charge does not move
 			// NMI's date, so a stale roster date is no failure of this period.
-			// A declared book's dunning state is the operator's own word.
 			base.Reason = "roster_past_due_within_paid_period"
 			return base
 		}
-		if now.Sub(periodEnd) <= dunningWindow {
+		if now.Sub(windowFrom) <= dunningWindow {
 			return with(Decision{Kind: TransitionPastDue, GraceEndsAt: periodEnd.Add(PeriodGrace), Reason: "roster_past_due_within_window"})
 		}
 		return with(Decision{Kind: TransitionCancel, RemoteGone: remoteGone, Reason: "roster_past_due_beyond_window"})
@@ -639,12 +676,9 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
 				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		dead := Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"}
-		if snap.Provider == ProviderCCBill {
-			// CCBill's end carries whose it was only where CCBill says.
-			dead.ProviderKind, dead.ProviderCanceledAt = lifecycle.CancelKind(remoteSub.CancelKind), remoteSub.CanceledAt
-		}
-		return with(dead)
+		// The end is of the kind its provider states, when it states one.
+		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead",
+			ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).
@@ -735,6 +769,254 @@ func renewPaidPeriods(txns []RemoteTransaction, cutoff, declinedAt time.Time, en
 
 const reasonRenewedBeforeDecline = "verified_renewal_before_decline"
 
+// reasonDeclinedBeyondWindow is a declined renewal older than its dunning
+// window: an end only with certainty, else a renewal missed while OpenRails
+// was not collecting (ResumeDecision).
+const reasonDeclinedBeyondWindow = "declined_renewal_beyond_window"
+
+// ResumeCutoff is collection.ResumeCutoffMonths.
+const ResumeCutoff = collection.ResumeCutoffMonths
+
+// caseStart is where sub's dunning window runs from, as
+// subscriptions.CaseStart: a resumed case's own start, else its renewal's
+// due date.
+func caseStart(sub SubscriptionState, due time.Time) time.Time {
+	if sub.ResumedAt == nil {
+		return due
+	}
+	start := *sub.ResumedAt
+	if sub.LastRetryAt == nil && sub.NextRetryAt != nil && sub.NextRetryAt.After(start) {
+		start = *sub.NextRetryAt
+	}
+	if start.After(due) {
+		return start
+	}
+	return due
+}
+
+// ResumeDecision is what a provider read newer than a pause decides of an
+// NMI schedule's renewal missed while OpenRails was not collecting, which
+// the read found unpaid with the schedule live (NMI's next charge ahead):
+// collection resumes on the renewal the schedule's current period starts
+// at, the earlier periods passed over unbilled (TransitionResume), unless
+// its last paid period began more than ResumeCutoff months ago, when it ends
+// unpaid (a cancel on CertaintyResumeCutoff). A renewal whose own case ran
+// already is not resumed again. ok is false for anything else.
+func ResumeDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil || snap.Provider != ProviderNMI || sub.PeriodEnd == nil || !cycle.known() {
+		return Decision{}, false
+	}
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(sub.Rail, snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return Decision{}, false
+	}
+	// NMI charges on its own dates, which OpenRails cannot move: the renewal
+	// collected is the one NMI's current period starts at.
+	paid := sub.PeriodEnd.UTC()
+	due := cycle.add(remote.NextBillingAt.UTC(), -1)
+	if due.After(now) {
+		due = now
+	}
+	if due.Before(paid) {
+		due = paid
+	}
+	if due.Equal(paid) && sub.LastRetryAt != nil && !sub.LastRetryAt.Before(paid) {
+		return Decision{}, false // its case ran
+	}
+	last := cycle.add(paid, -1)
+	if sub.PeriodStart != nil {
+		last = sub.PeriodStart.UTC()
+	}
+	if last.AddDate(0, ResumeCutoff, 0).Before(now) {
+		return Decision{Kind: TransitionCancel, Certainty: collection.CertaintyResumeCutoff, EvidenceAt: snap.FetchedAt, ReadAt: snap.FetchedAt, Reason: reasonResumeCutoff}, true
+	}
+	return Decision{Kind: TransitionResume, ResumeDue: &due, ReadAt: snap.FetchedAt, Reason: "resumed_after_pause"}, true
+}
+
+// reasonResumeCutoff is a renewal missed during a pause on a subscription
+// last paid more than ResumeCutoff months before: it ends unpaid.
+const reasonResumeCutoff = "unpaid_past_resume_cutoff"
+
+// firstPeriodDecision is what a read decides of an NMI schedule's
+// subscription no source dated (an import's: no paid period) while NMI holds
+// the schedule live with its next charge ahead. Its last attempt approved, it
+// is active in the period that charge paid, from it to the next charge NMI
+// holds (TransitionFirstPeriod): NMI recorded no failure since, and an
+// introduction may run longer than the cycle after it. Its last attempt
+// declined, the renewal is unpaid and collection resumes on the period the
+// schedule is in, from its next charge less one cycle (NMI's, else its
+// price's), never before its last approved charge, as after any pause
+// (TransitionResume), or it ends past ResumeCutoff. NMI recording no attempt
+// at all proves nothing:
+// it stays as it is. Stripe's and CCBill's are stripeFirstPeriod's and ccbillFirstPeriod's. ok is
+// false for anything else.
+func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	if sub.PeriodEnd != nil || snap == nil {
+		return Decision{}, false
+	}
+	if snap.Provider == ProviderStripe && sub.CollectionPolicy == models.CollectionPolicyProvider {
+		return stripeFirstPeriod(sub, snap, now)
+	}
+	if snap.Provider == ProviderCCBill && sub.CollectionPolicy == models.CollectionPolicyProvider {
+		return ccbillFirstPeriod(sub, snap, now)
+	}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap.Provider != ProviderNMI {
+		return Decision{}, false
+	}
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(sub.Rail, snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return Decision{}, false
+	}
+	var txns []RemoteTransaction
+	var approved, declined *RemoteTransaction
+	for i := range snap.Transactions {
+		t := snap.Transactions[i]
+		if !rails.SameSubscription(sub.Rail, t.SubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		txns = append(txns, t)
+		switch {
+		case (t.Type == TransactionTypeSale || t.Type == TransactionTypeSettlement) && t.Success:
+			if approved == nil || t.OccurredAt.After(approved.OccurredAt) {
+				approved = &t
+			}
+		case t.Type == TransactionTypeDecline || t.Type == TransactionTypeSale && !t.Success:
+			if declined == nil || t.OccurredAt.After(declined.OccurredAt) {
+				declined = &t
+			}
+		}
+	}
+	base := Decision{Backfill: txns, RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt}
+	next := remote.NextBillingAt.UTC()
+	switch {
+	case approved == nil && declined == nil:
+		base.Reason = "first_read_no_attempt"
+		return base, true
+	case declined == nil || approved != nil && !declined.OccurredAt.After(approved.OccurredAt):
+		paid := approved.OccurredAt.UTC()
+		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &paid, &next, "first_read_current_period"
+		return base, true
+	}
+	// Unpaid: collected on the period NMI's schedule is in, unless its last
+	// paid one began more than ResumeCutoff months ago. That period needs a
+	// cycle: NMI's, else its price's.
+	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+	if !cycle.known() {
+		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
+	}
+	if !cycle.known() {
+		return Decision{}, false
+	}
+	start := cycle.add(next, -1)
+	if approved != nil && approved.OccurredAt.After(start) {
+		start = approved.OccurredAt.UTC()
+	}
+	due := start
+	if due.After(now) {
+		due = now
+	}
+	var last *time.Time
+	switch {
+	case approved != nil:
+		last = &approved.OccurredAt
+	case remote.StartedAt != nil:
+		last = remote.StartedAt
+	}
+	if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+		base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, snap.FetchedAt, reasonResumeCutoff
+		return base, true
+	}
+	base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "first_read_unpaid"
+	return base, true
+}
+
+// stripeFirstPeriod is what a read decides of a Stripe subscription no source
+// dated (an import's): Stripe holds a subscription active (or trialing) only
+// while its invoices are paid, and states the period it is in. Active, with
+// that period running, the row is active in it (TransitionFirstPeriod); any
+// other status is decided as any read is. Its invoices are its backfill.
+func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(sub.Rail, snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote != nil && remote.Status == SubscriptionStatusPastDue && remote.LastBilledAt != nil && !remote.LastBilledAt.After(now) {
+		// Stripe retries the renewal that opened its current period: the row
+		// was paid through that period's start, and is past due from it.
+		paid := remote.LastBilledAt.UTC()
+		return Decision{Kind: TransitionPastDue, NewPeriodEnd: &paid, GraceEndsAt: laterOf(paid, now).Add(PeriodGrace), Backfill: subscriptionTransactions(sub, snap),
+			RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt, Reason: "first_read_stripe_retrying"}, true
+	}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return Decision{}, false
+	}
+	start := remote.PeriodStart
+	if start == nil {
+		start = remote.LastBilledAt
+	}
+	if start == nil || !remote.NextBillingAt.After(*start) {
+		return Decision{}, false
+	}
+	from, to := start.UTC(), remote.NextBillingAt.UTC()
+	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: subscriptionTransactions(sub, snap), RemoteCustomerID: remote.CustomerID,
+		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
+}
+
+// ccbillFirstPeriod is what a read decides of a CCBill subscription no source
+// dated (an import's): CCBill holds a member live with its next rebill ahead
+// only while it is paid, so the row is active in the cycle of its price that
+// ends at that rebill (TransitionFirstPeriod). Without a cycle, with the
+// member not live, or with a cancellation or expiry in the read, it is
+// decided as any read is.
+func ccbillFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		r := &snap.Subscriptions[i]
+		if !rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		if r.Status != SubscriptionStatusActive {
+			return Decision{}, false
+		}
+		remote = r
+	}
+	cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) || !cycle.known() {
+		return Decision{}, false
+	}
+	to := remote.NextBillingAt.UTC()
+	from := cycle.add(to, -1)
+	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: subscriptionTransactions(sub, snap), RemoteCustomerID: remote.CustomerID,
+		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
+}
+
+// subscriptionTransactions are the read's transactions of sub.
+func subscriptionTransactions(sub SubscriptionState, snap *RemoteSnapshot) []RemoteTransaction {
+	var txns []RemoteTransaction
+	for _, t := range snap.Transactions {
+		if rails.SameSubscription(sub.Rail, t.SubscriptionID, sub.RailSubscriptionID) {
+			txns = append(txns, t)
+		}
+	}
+	return txns
+}
+
 // reasonAbsentFromRoster is a subscription an exhaustive roster omits. On NMI,
 // whose roster omits a deleted schedule and one it never held alike, only the
 // schedule's own deletion record confirms it.
@@ -791,9 +1073,6 @@ func paidPeriod(txns []RemoteTransaction, cutoff time.Time, end *time.Time, cycl
 	}
 	return &from, &to
 }
-
-// ProviderDeclared names the snapshot a declared legacy import synthesizes.
-const ProviderDeclared Provider = "declared"
 
 func laterOf(a, b time.Time) time.Time {
 	if a.After(b) {

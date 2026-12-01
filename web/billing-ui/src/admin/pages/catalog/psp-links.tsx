@@ -42,7 +42,8 @@ const SKIP_LABELS: Record<PSPRoutingSkip, string> = {
     "The provider is set up, but the credentials it needs are missing.",
   link_missing:
     "This provider has nothing to sell this price on: a CCBill FlexForm, or a published Solana plan.",
-  not_sold_via: "The price is not sold this way: its sell_via leaves this method out.",
+  not_sold_via:
+    "The price is not sold this way: its sell_via leaves this method out.",
   not_a_charge_psp:
     "New card charges go to the merchant's charge PSPs; this provider is not one.",
   provider_price:
@@ -148,7 +149,7 @@ export function PriceOwnerCard({
           <CardDescription>
             <AdminMessage
               id={
-                "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects."
+                "OpenRails bills this price through the PSPs that take new payments, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects."
               }
             />
           </CardDescription>
@@ -156,8 +157,8 @@ export function PriceOwnerCard({
         <CardContent className="grid gap-1 text-sm">
           <p>
             <AdminMessage id={"Sold via: "} />
-            {price.sell_via?.length ? (
-              price.sell_via.join(", ")
+            {price.fixed?.sell_via?.length ? (
+              price.fixed?.sell_via.join(", ")
             ) : (
               <AdminMessage id={"every method you have"} />
             )}
@@ -186,7 +187,12 @@ export function PriceOwnerCard({
             />
           </CardDescription>
         </div>
-        <Button variant="outline" size="sm" disabled={verifying} onClick={onVerify}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={verifying}
+          onClick={onVerify}
+        >
           {verifying ? "Verifying…" : "Verify"}
         </Button>
       </CardHeader>
@@ -210,7 +216,9 @@ export function PriceOwnerCard({
           </TableHeader>
           <TableBody>
             <TableRow>
-              <TableCell className="font-mono text-xs">{provider.psp}</TableCell>
+              <TableCell className="font-mono text-xs">
+                {provider.psp}
+              </TableCell>
               <TableCell className="text-xs">{provider.rail}</TableCell>
               <TableCell>
                 <Badge
@@ -220,7 +228,10 @@ export function PriceOwnerCard({
                   {verified ? provider.sync_status : "unknown"}
                 </Badge>
                 {provider.drift?.map((d) => (
-                  <p key={d.field} className="mt-1 text-xs text-muted-foreground">
+                  <p
+                    key={d.field}
+                    className="mt-1 text-xs text-muted-foreground"
+                  >
                     {d.field}
                     <AdminMessage id={": yours "} />
                     {d.openrails_value}

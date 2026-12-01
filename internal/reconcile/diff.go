@@ -27,9 +27,6 @@ type localIndex struct {
 	pmByRailCustomerRef map[string]*LocalPaymentMethod
 	pmByID              map[uuid.UUID]*LocalPaymentMethod
 	prices              []LocalPrice
-	// attributed: provider transaction to the subscription a declared book
-	// named for it.
-	attributed map[string]uuid.UUID
 }
 
 func buildLocalIndex(local *LocalState) *localIndex {
@@ -40,7 +37,6 @@ func buildLocalIndex(local *LocalState) *localIndex {
 		bySubject:           map[uuid.UUID][]*LocalSubscription{},
 		pmByRailCustomerRef: map[string]*LocalPaymentMethod{},
 		pmByID:              map[uuid.UUID]*LocalPaymentMethod{},
-		attributed:          local.Attributions,
 	}
 	for i := range local.Subscriptions {
 		s := &local.Subscriptions[i]
@@ -222,12 +218,6 @@ func (c *correlator) subForTxn(provider Provider, t *RemoteTransaction) (sub *Lo
 	if t.StripeBill != nil {
 		if s := c.local.byPSID[t.StripeBill.SubscriptionID]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
 			return s, "verified_invoice", false
-		}
-	}
-	// A declared book named this exact provider transaction's subscription.
-	if id, ok := c.local.attributed[t.TransactionID]; ok {
-		if s := c.local.byID[id]; s != nil && s.CollectionPolicy != models.CollectionPolicyEngine && s.RailSubscriptionID != "" {
-			return s, "declared_attribution", false
 		}
 	}
 	if provider == ProviderNMI {
@@ -749,12 +739,11 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		IdentityVia:        identityVia,
 	}
 	// The start is the provider's own statement of it; the current period's
-	// start (Stripe's) is no start. Without one the earliest evidence bounds it.
+	// start (Stripe's) is no start. Without one it is the earliest evidence.
 	if r.StartedAt != nil {
-		at := r.StartedAt.UTC()
-		action.StartedAt = &at
+		action.StartedAt, action.StartStated = r.StartedAt.UTC(), true
 	} else {
-		action.FirstSeenAt = remoteFirstSeen(snap, r)
+		action.StartedAt = remoteEarliest(snap, r)
 	}
 	// subscriptions_valid_period_check: only carry the period start when it precedes the end.
 	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {
@@ -868,16 +857,16 @@ func latestChargeForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) *Remo
 	return best
 }
 
-// remoteFirstSeen is the earliest evidence a remote subscription had begun:
+// remoteEarliest is the earliest evidence a remote subscription had begun:
 // its earliest approved charge in the read, else the read itself.
-func remoteFirstSeen(snap *RemoteSnapshot, r *RemoteSubscription) *time.Time {
+func remoteEarliest(snap *RemoteSnapshot, r *RemoteSubscription) time.Time {
 	at := snap.FetchedAt.UTC()
 	for _, t := range chargesForRemoteSub(snap, r) {
 		if t.OccurredAt.Before(at) {
 			at = t.OccurredAt.UTC()
 		}
 	}
-	return &at
+	return at
 }
 
 // chargesForRemoteSub are the read's approved charges of a remote

@@ -18,7 +18,6 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
     createCreditGrant,
     listCreditGrants,
     listBalanceTransactions,
-    revokeCreditGrant,
   } = api
 
   // An embedded console with no merchant prop has the empty slug; it is still
@@ -87,17 +86,6 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
         mutationFn: (input: CreditGrantInput) => {
           assertMerchant(merchant)
           return createCreditGrant(customer, input)
-        },
-        onSettled: () =>
-          client.invalidateQueries({
-            queryKey: scopedCustomerKey(merchant, customer),
-          }),
-      }),
-    revoke: (client: QueryClient, merchant: string, customer: string) =>
-      mutationOptions({
-        mutationFn: ({ grant, reason }: { grant: string; reason: string }) => {
-          assertMerchant(merchant)
-          return revokeCreditGrant(grant, reason)
         },
         onSettled: () =>
           client.invalidateQueries({

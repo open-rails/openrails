@@ -106,36 +106,26 @@ func (q *Queries) InsertRunningCharge(ctx context.Context, arg InsertRunningChar
 	return i, err
 }
 
-const listDepletedRunningCharges = `-- name: ListDepletedRunningCharges :many
-SELECT c.id, c.merchant_id, c.reference, c.customer_id, c.currency, c.rate_per_hour, c.overdraft_amount, c.resource, c.started_at, c.stopped_at, c.posted_through_at, c.posted_amount, c.created_at, c.updated_at
-FROM billing.balance_watches w
-JOIN billing.running_charges c
-  ON c.merchant_id = w.merchant_id AND c.customer_id = w.customer_id AND c.currency = w.currency AND c.stopped_at IS NULL
-WHERE w.merchant_id = $1::uuid AND w.depletes_at <= $2::timestamptz
-  AND ($3::uuid IS NULL OR w.customer_id = $3::uuid)
-  AND ($4::uuid IS NULL OR c.id < $4::uuid)
-ORDER BY c.id DESC
-LIMIT $5::int
+const listActiveRunningCharges = `-- name: ListActiveRunningCharges :many
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+WHERE merchant_id = $1::uuid AND stopped_at IS NULL
+  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
+  AND ($3::uuid IS NULL OR id < $3::uuid)
+ORDER BY id DESC
+LIMIT $4::int
 `
 
-type ListDepletedRunningChargesParams struct {
+type ListActiveRunningChargesParams struct {
 	MerchantID uuid.UUID
-	Now        time.Time
 	CustomerID *uuid.UUID
 	AfterID    *uuid.UUID
 	RowLimit   int32
 }
 
-type ListDepletedRunningChargesRow struct {
-	BillingRunningCharge BillingRunningCharge
-}
-
-// The running charges of customers whose capacity has run out: the stored
-// run-out instant has passed. Newest first.
-func (q *Queries) ListDepletedRunningCharges(ctx context.Context, arg ListDepletedRunningChargesParams) ([]ListDepletedRunningChargesRow, error) {
-	rows, err := q.db.Query(ctx, listDepletedRunningCharges,
+// Candidates for live depletion reads, in the list's normal cursor order.
+func (q *Queries) ListActiveRunningCharges(ctx context.Context, arg ListActiveRunningChargesParams) ([]BillingRunningCharge, error) {
+	rows, err := q.db.Query(ctx, listActiveRunningCharges,
 		arg.MerchantID,
-		arg.Now,
 		arg.CustomerID,
 		arg.AfterID,
 		arg.RowLimit,
@@ -144,24 +134,24 @@ func (q *Queries) ListDepletedRunningCharges(ctx context.Context, arg ListDeplet
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDepletedRunningChargesRow
+	var items []BillingRunningCharge
 	for rows.Next() {
-		var i ListDepletedRunningChargesRow
+		var i BillingRunningCharge
 		if err := rows.Scan(
-			&i.BillingRunningCharge.ID,
-			&i.BillingRunningCharge.MerchantID,
-			&i.BillingRunningCharge.Reference,
-			&i.BillingRunningCharge.CustomerID,
-			&i.BillingRunningCharge.Currency,
-			&i.BillingRunningCharge.RatePerHour,
-			&i.BillingRunningCharge.OverdraftAmount,
-			&i.BillingRunningCharge.Resource,
-			&i.BillingRunningCharge.StartedAt,
-			&i.BillingRunningCharge.StoppedAt,
-			&i.BillingRunningCharge.PostedThroughAt,
-			&i.BillingRunningCharge.PostedAmount,
-			&i.BillingRunningCharge.CreatedAt,
-			&i.BillingRunningCharge.UpdatedAt,
+			&i.ID,
+			&i.MerchantID,
+			&i.Reference,
+			&i.CustomerID,
+			&i.Currency,
+			&i.RatePerHour,
+			&i.OverdraftAmount,
+			&i.Resource,
+			&i.StartedAt,
+			&i.StoppedAt,
+			&i.PostedThroughAt,
+			&i.PostedAmount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

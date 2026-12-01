@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -36,20 +35,10 @@ func (s *Service) ReportPayURLFailure(ctx context.Context, actor InvoiceActor, i
 		return err
 	}
 	s.Log.WarnContext(ctx, "payment page: the customer's page could not frame the invoice's pay URL", "merchant_id", mid.String(), "invoice_id", invoice.ID.String(), "customer_id", invoice.CustomerID.String())
-	rec, err := (&reconcile.PGStore{DB: rt.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingPayPageUnreachable, SubjectKey: "payment_page", Severity: reconcile.SeverityHigh,
+	_, err = (&reconcile.PGStore{DB: rt.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingPayPageUnreachable, SubjectKey: "payment_page",
 		RecommendedAction: "Customers' pages could not load the payment page. Check the checkout origin's DNS, TLS certificate and server.",
 		Evidence:          map[string]any{"invoice_id": invoice.ID.String(), "customer_id": invoice.CustomerID.String(), "reported_at": s.now().UTC().Format(time.RFC3339)},
 	})
-	if err != nil {
-		return err
-	}
-	if rt.AlertService != nil {
-		rt.Go("payment page alert", func(bg context.Context) {
-			if err := rt.AlertService.NotifyFinding(merchant.WithID(bg, mid), rec); err != nil && bg.Err() == nil {
-				s.Log.WarnContext(ctx, "payment page: alerting the operator failed; the finding stays in the console", logx.Err(err))
-			}
-		})
-	}
-	return nil
+	return err
 }

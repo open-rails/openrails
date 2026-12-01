@@ -44,8 +44,13 @@ import {
 const toDateInputValue = (d: Date) => d.toISOString().slice(0, 10)
 const fromDateInputValue = (value: string) => new Date(`${value}T00:00:00Z`)
 
-const priceChangeFormValues = (price: Price) => ({
-  amountInput: nativeAmountToInput(price.unit_amount, price.currency),
+type WizardPrice = Price & {
+  fixed: NonNullable<Price["fixed"]>
+  currency: string
+}
+
+const priceChangeFormValues = (price: WizardPrice) => ({
+  amountInput: nativeAmountToInput(price.fixed.unit_amount, price.currency),
   mode: "grandfather" as MigrationMode,
   effectiveAt: "",
 })
@@ -59,17 +64,30 @@ const priceChangeFormValues = (price: Price) => ({
 // The notice window is measured on the server's clock, read from a preview
 // at Step 2 and again at confirm: neither a device clock that is off nor a
 // wizard left open can schedule a date the server's check would skip.
-export function PriceChangeWizard({
-  price,
-  productName,
-  productKey,
-  onDone,
-}: {
+type PriceChangeWizardProps = {
   price: Price
   productName: string
   productKey: string | undefined
   onDone?: () => void
-}) {
+}
+
+export function PriceChangeWizard(props: PriceChangeWizardProps) {
+  const { price } = props
+  if (!price.fixed || !price.currency) return null
+  return (
+    <FixedPriceChangeWizard
+      {...props}
+      price={{ ...price, fixed: price.fixed, currency: price.currency }}
+    />
+  )
+}
+
+function FixedPriceChangeWizard({
+  price,
+  productName,
+  productKey,
+  onDone,
+}: Omit<PriceChangeWizardProps, "price"> & { price: WizardPrice }) {
   const { toast, toastApiError, adminMutations, adminQueries } =
     useAdminServices()
 
@@ -110,7 +128,7 @@ export function PriceChangeWizard({
   const form = useForm({
     defaultValues: priceChangeFormValues(price),
     onSubmit: async ({ value }) => {
-      if (!productKey || price.customer_amount) return
+      if (!productKey || price.fixed.customer_amount) return
       const newAmount = nativeAmountFromInput(value.amountInput, price.currency)
       if (newAmount === null || BigInt(newAmount) <= 0n) return
 
@@ -124,7 +142,7 @@ export function PriceChangeWizard({
           return
         }
         const effective = fromDateInputValue(value.effectiveAt)
-        const direction = detectDirection(newAmount, price.unit_amount)
+        const direction = detectDirection(newAmount, price.fixed.unit_amount)
         if (!isEffectiveDateValid(direction, effective, at, noticeWindowDays)) {
           toast.error(
             "Change price: the effective date is inside the notice window"
@@ -139,15 +157,10 @@ export function PriceChangeWizard({
         await changePrice.mutateAsync({
           price: {
             product_id: price.product_id,
-            unit_amount: newAmount,
+            kind: "fixed",
             currency: price.currency,
-            access_duration_hours: price.access_duration_hours ?? undefined,
-            billing_interval_hours: price.billing_interval_hours ?? undefined,
-            billing_interval_months: price.billing_interval_months ?? undefined,
-            trial_unit_amount: price.trial_unit_amount ?? undefined,
-            trial_duration_hours: price.trial_duration_hours ?? undefined,
+            fixed: { ...price.fixed, unit_amount: newAmount },
             key: price.key,
-            sell_via: price.sell_via ?? undefined,
             expected_revision: price.revision,
           },
           migration: effectiveAt
@@ -181,14 +194,14 @@ export function PriceChangeWizard({
   }
 
   const enterStep2 = () => {
-    if (!productKey || price.customer_amount) return
+    if (!productKey || price.fixed.customer_amount) return
     const amount = nativeAmountFromInput(
       form.state.values.amountInput,
       price.currency
     )
     const direction = detectDirection(
-      amount ?? price.unit_amount,
-      price.unit_amount
+      amount ?? price.fixed.unit_amount,
+      price.fixed.unit_amount
     )
     const redefault = (at: Date) =>
       form.setFieldValue(
@@ -216,14 +229,14 @@ export function PriceChangeWizard({
   // Archived (prior-version) rows are history, not the editable current
   // price. Each product/key pair has exactly one live edit target.
   // Wait for the product before allowing previews or scheduling a migration.
-  if (price.archived || !productKey || price.customer_amount) {
+  if (price.archived || !productKey || price.fixed.customer_amount) {
     return (
       <Button
         variant="outline"
         size="sm"
         disabled
         title={
-          price.customer_amount
+          price.fixed.customer_amount
             ? "This price lets customers choose an amount. Change its limits through a catalog application or the client."
             : price.archived
               ? "This is an archived version. Change the current price for this key instead."
@@ -260,8 +273,11 @@ export function PriceChangeWizard({
             {([values, isSubmitting]) => {
               const newAmount =
                 nativeAmountFromInput(values.amountInput, price.currency) ??
-                price.unit_amount
-              const direction = detectDirection(newAmount, price.unit_amount)
+                price.fixed.unit_amount
+              const direction = detectDirection(
+                newAmount,
+                price.fixed.unit_amount
+              )
               const minDate = minEffectiveDate(direction, now, noticeWindowDays)
               const dateValid =
                 values.mode !== "migrate" ||
@@ -301,7 +317,7 @@ export function PriceChangeWizard({
                           </p>
                           <p className="font-medium">
                             {formatNativeAmount(
-                              price.unit_amount,
+                              price.fixed.unit_amount,
                               price.currency
                             )}
                           </p>
@@ -498,7 +514,7 @@ export function PriceChangeWizard({
                       <p className="rounded-md border bg-muted/40 p-3 text-sm">
                         {buildReviewText({
                           newAmount,
-                          currentAmount: price.unit_amount,
+                          currentAmount: price.fixed.unit_amount,
                           currency: price.currency,
                           affectedCount: affectedCount ?? 0,
                           plan: {

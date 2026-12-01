@@ -38,7 +38,7 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dashboard: profile probe: %w", err)
 		}
-		profile := Profile{Subscriptions: found.HasSubscriptions, CardPayments: found.HasCardPayments, Usage: found.HasUsage, Credits: found.HasCredits, Checkouts: found.HasCheckouts}
+		profile := Profile{Subscriptions: found.HasSubscriptions, CardPayments: found.HasCardPayments, Usage: found.HasUsage, Credits: found.HasCredits, Checkouts: found.HasCheckouts, Plans: found.HasPlans}
 		basis := billing.AccountingAccrual
 		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 		switch {

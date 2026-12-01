@@ -98,3 +98,13 @@ SELECT count(*)::bigint AS contacts FROM (
  SELECT 1 FROM billing.customer_contacts WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND provisioned_at IS NOT NULL
  LIMIT sqlc.arg(required)::bigint
 ) AS provisioned;
+
+-- name: ListEmailSharers :many
+-- The other customers whose email is the customer's, lowercased.
+SELECT DISTINCT o.customer_id
+FROM billing.customer_contacts me
+JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email) AND o.customer_id <> me.customer_id
+WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.arg(customer_id)::uuid AND me.email IS NOT NULL
+ORDER BY o.customer_id
+LIMIT sqlc.arg(row_limit)::int;
+

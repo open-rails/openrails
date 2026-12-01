@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -312,12 +313,6 @@ var HandledStripeEventTypes = []string{
 	"price.created",
 	"price.updated",
 	"price.deleted",
-	"payout.created",
-	"payout.updated",
-	"payout.paid",
-	"payout.failed",
-	"payout.canceled",
-	"payout.reconciliation_completed",
 }
 
 func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string, evt stripeEvent) error {
@@ -372,9 +367,6 @@ func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string
 		return s.markCatalogObjectDirty(ctx, eventType, "product", obj)
 	case "price.created", "price.updated", "price.deleted":
 		return s.markCatalogObjectDirty(ctx, eventType, "price", obj)
-	// A payout's notice queues its read; the books read the payout itself.
-	case "payout.created", "payout.updated", "payout.paid", "payout.failed", "payout.canceled", "payout.reconciliation_completed":
-		return s.queuePayoutRead(ctx, eventType, obj)
 	default:
 		s.Log.InfoContext(ctx, "stripe webhook ignored (not handled)", "event_type", eventType)
 		return nil
@@ -719,11 +711,10 @@ func recordStripeDetachedPaymentMethodFinding(ctx context.Context, database *db.
 		return fmt.Errorf("marshal detached stripe payment-method finding: %w", err)
 	}
 	action := "Collect a replacement payment method in Stripe and verify the subscription default before resuming collection."
-	if _, err := database.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, database.Gen(ctx), findings.Observation{
 		MerchantID:        merchantID.UUID(),
 		FindingType:       "consistency.stripe_payment_method_detached",
 		SubjectKey:        method.HoldingPSP().String() + ":" + method.RailMethodRef,
-		Severity:          "high",
 		Status:            "requires_review",
 		RecommendedAction: &action,
 		Evidence:          evidence,

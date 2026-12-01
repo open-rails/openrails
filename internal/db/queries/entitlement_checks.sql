@@ -111,12 +111,11 @@ LIMIT sqlc.arg(row_limit)::int;
 -- granting it, with the window's source and the key's catalog provenance.
 SELECT k.key::text AS entitlement, pa.id AS access_id, pa.product_id, p.key AS product_key,
        pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at,
-       g.grant_reason, g.actor, pe.added_at AS key_added_at, pe.added_by AS key_added_by
+       pa.grant_reason, pa.actor, pe.added_at AS key_added_at, pe.added_by AS key_added_by
 FROM unnest(sqlc.arg(entitlements)::text[]) AS k(key)
 JOIN billing.product_entitlements pe ON pe.merchant_id = sqlc.arg(merchant_id)::uuid AND pe.entitlement = k.key
 JOIN billing.product_access pa ON pa.merchant_id = pe.merchant_id AND pa.product_id = pe.product_id
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pe.added_at <= sqlc.arg(at_time)::timestamptz
   AND (pe.removed_at IS NULL OR pe.removed_at > sqlc.arg(at_time)::timestamptz)
   AND pa.customer_id = sqlc.arg(customer_id)::uuid

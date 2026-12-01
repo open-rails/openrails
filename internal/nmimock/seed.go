@@ -104,6 +104,14 @@ func (m *Mock) EditSchedule(id string, edit func(*Schedule)) {
 	edit(m.mustSchedule(id))
 }
 
+// NameSchedules makes the transaction report name each sale's schedule, as
+// NMI does on some accounts.
+func (m *Mock) NameSchedules() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.namesSchedules = true
+}
+
 // DeleteSchedule cancels a schedule outside OpenRails.
 func (m *Mock) DeleteSchedule(id string) {
 	m.EditSchedule(id, func(s *Schedule) { s.Deleted = true })

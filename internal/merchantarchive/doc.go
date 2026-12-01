@@ -34,9 +34,13 @@
 // `openrails billing prepare-target`, and import into an empty book
 // (not_empty otherwise). A successful export leaves the source readonly and an
 // import lands the destination readonly and disarmed until
-// `openrails merchant writes full`; never restore both. The restore guard is one billing_restore receipt per merchant,
-// under a merchant-row lock, with triggers suppressed only for the inserting
-// transaction; an identical retry returns already_imported and a different
-// archive is refused. New OpenRails tables need an explicit portability
-// decision in contract, and a new table also goes in the restore guard.
+// `openrails merchant writes full`; never restore both. A restore writes one
+// billing_restore receipt per merchant under its merchant-row lock, once every
+// owned table with merchant_id but freshTables is empty (read from the schema
+// as it is), and inserts archived rows directly, calling no writer, with the
+// omitted columns a row needs derived as their writers derive them
+// (derivedColumns); an identical retry returns already_imported and a
+// different archive is refused. New OpenRails tables and columns need an
+// explicit decision: `go run ./scripts/contracts` checks them against
+// api/schema.txt.
 package merchantarchive

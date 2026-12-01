@@ -69,9 +69,6 @@ const (
 	// FindingOrphanedSchedule: an OpenRails-owned provider schedule still
 	// bills a subscription that ended; approving cancels it at the provider.
 	FindingOrphanedSchedule FindingType = "pull.subscription.orphaned_schedule"
-	// FindingRenewalSkipped: the provider skipped a renewal OpenRails
-	// expected; approving collects it.
-	FindingRenewalSkipped FindingType = "pull.renewal.skipped"
 )
 
 // EvidenceStaleAfter: a change that ends access is superseded rather than
@@ -131,7 +128,7 @@ func DecodeChange(raw []byte) (*Change, error) {
 func (k TransitionKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
 
 func (k *TransitionKind) UnmarshalText(b []byte) error {
-	for _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod} {
+	for _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod, TransitionResume, TransitionFirstPeriod} {
 		if v.String() == string(b) {
 			*k = v
 			return nil
@@ -347,12 +344,19 @@ func (b *changeBuilder) decide(f *Finding, d *DecideAction) *Change {
 	case TransitionAdoptPeriodEnd:
 		c.To["status"] = "active"
 		c.To["current_period_ends_at"] = timeOrNil(d.Decision.NewPeriodEnd)
+	case TransitionFirstPeriod:
+		c.To["status"] = "active"
+		c.To["current_period_starts_at"] = timeOrNil(d.Decision.NewPeriodStart)
+		c.To["current_period_ends_at"] = timeOrNil(d.Decision.NewPeriodEnd)
 	case TransitionPastDue:
 		c.To["status"] = "past_due"
 	case TransitionParkUnknown:
 		c.To["status"] = "unverified"
 	case TransitionAwaitMethod:
 		c.To["status"] = "awaiting_method"
+	case TransitionResume:
+		c.To["status"] = "past_due"
+		c.To["current_period_ends_at"] = timeOrNil(d.Decision.ResumeDue)
 	}
 	if d.Decision.Reason != "" {
 		c.To["reason"] = d.Decision.Reason

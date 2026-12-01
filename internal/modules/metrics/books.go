@@ -115,10 +115,10 @@ const paymentsFrom = `(SELECT pm.merchant_id, pm.purchased_at, pm.amount, pm.cur
 	LEFT JOIN billing.psps fp ON fp.merchant_id = fl.merchant_id AND fp.id = fl.psp_id
 	WHERE fl.book = 'general' AND fl.account_type = 'cash_clearing' AND fl.transfer_type IN ('processor_fee', 'chargeback_fee')) p`
 
-// compileLedgerBalance reads each account's balance at the plan's edges: its
-// total now less its flows from the first edge (the base, a NULL bucket),
-// then each bucket's flows, which foldBalance runs forward. Without a time
-// grouping it is the total less the flows from the range's end.
+// compileLedgerBalance reads each account's balance as each bucket ends: its
+// total now less its flows from the first bucket's start (the base, a NULL
+// bucket), then each bucket's flows, which foldBalance runs forward. Without
+// a time grouping it is the total less the flows from the range's end.
 func compileLedgerBalance(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
 	var args []any
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
@@ -185,9 +185,9 @@ func compileLedgerBalance(plan *Plan, merchantID uuid.UUID, fam Family, spec fam
 	}
 	parts := []string{totals, later}
 	if plan.HasTime {
-		last := arg(plan.Buckets[len(plan.Buckets)-1])
+		end := arg(plan.To)
 		bucket := fmt.Sprintf("date_trunc(%s, d.bucket_at, %s)", arg(plan.Grain), arg(plan.zone().String()))
-		flows, err := part(bucket, "d", "billing.ledger_daily", "credits", "debits", false, "d.bucket_at >= "+from, "d.bucket_at < "+last)
+		flows, err := part(bucket, "d", "billing.ledger_daily", "credits", "debits", false, "d.bucket_at >= "+from, "d.bucket_at < "+end)
 		if err != nil {
 			return stmt{}, err
 		}

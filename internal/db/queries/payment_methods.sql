@@ -189,22 +189,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND NOT COALESCE(park_reason LIKE 'removed:%', false)
   AND id <> sqlc.arg(exclude_id);
 
--- name: GetPaymentMethodByRailInstrument :one
--- #297: resolve the stored instrument for a charge that only knows the rail
--- handles (purchase intents carry vault/billing ids, not the local row id).
--- One-vault-per-card minting (#682) makes rail_customer_ref alone decisive for
--- NMI; the method-ref predicate narrows within shared (imported) vaults and is
--- skipped when either side has no billing id.
-SELECT * FROM billing.payment_methods pm
-WHERE pm.merchant_id = sqlc.arg(merchant_id) AND pm.psp_id = sqlc.arg(psp_id)::uuid
-  AND pm.rail = sqlc.arg(rail)
-  AND pm.rail_customer_ref = sqlc.arg(rail_customer_ref)::text
-  AND (pm.rail_method_ref = sqlc.arg(rail_method_ref)::text
-       OR sqlc.arg(rail_method_ref)::text = ''
-       OR pm.rail_method_ref IS NULL)
-ORDER BY pm.created_at
-LIMIT 1;
-
 -- name: GetPaymentMethodByFingerprint :one
 -- #795: dedup lookup — an intent whose fingerprint matches a stored instrument
 -- reuses that instrument instead of minting a duplicate. Scoped by the
@@ -279,22 +263,6 @@ SELECT id, customer_id, rail FROM billing.payment_methods
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL
   AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
   AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
-
--- name: GetPaymentMethodByPSPRailRefs :one
--- GetPaymentMethodByPSPRefs on one rail.
-SELECT id, customer_id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL AND rail = sqlc.arg(rail)::text
-  AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
-  AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
-
--- name: ListPaymentMethodsByPSPRailRefs :many
--- GetPaymentMethodByPSPRailRefs for many instruments of one PSP, each with
--- the refs it was asked by.
-SELECT r.rail::text AS asked_rail, r.customer_ref::text AS asked_customer_ref, r.method_ref::text AS asked_method_ref, pm.id, pm.customer_id
-FROM unnest(sqlc.arg(rails)::text[], sqlc.arg(customer_refs)::text[], sqlc.arg(method_refs)::text[]) AS r(rail, customer_ref, method_ref)
-JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.custodian_id IS NULL AND pm.rail = r.rail
-  AND (pm.rail_customer_ref = NULLIF(r.customer_ref, '') OR (pm.rail_customer_ref IS NULL AND r.customer_ref = ''))
-  AND (pm.rail_method_ref = NULLIF(r.method_ref, '') OR (pm.rail_method_ref IS NULL AND r.method_ref = ''));
 
 -- name: CustomerHasVaultedPaymentMethod :one
 SELECT EXISTS (
