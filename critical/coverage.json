@@ -1710,7 +1710,7 @@
     {
       "id": "OR-J06-S08",
       "journey": "J06",
-      "name": "A PSP's environment proof is checked again after an hour; a live proof is kept through an unanswered check and an account that changed environment is refused"
+      "name": "A PSP's environment proof expires after an hour and is proven again before the next write; an account that changed environment is refused"
     },
     {
       "id": "OR-J06-S09",
@@ -4665,7 +4665,7 @@
     {
       "id": "OR-J09-S74",
       "journey": "J09",
-      "name": "An empty NMI order waits through a failed search past one hour and invoice expiry, then releases when the search returns and permits cancellation or expiry"
+      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or the customer's purchase expires"
     },
     {
       "id": "OR-J09-S75",
@@ -4696,16 +4696,6 @@
       "id": "OR-J09-S80",
       "journey": "J09",
       "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
-    },
-    {
-      "id": "OR-J09-S81",
-      "journey": "J09",
-      "name": "An unclear NMI answer releases after one hour with an empty order search and the customer pays the same invoice again with one charge"
-    },
-    {
-      "id": "OR-J09-S82",
-      "journey": "J09",
-      "name": "An approved NMI answer pays and grants access during a Query outage; its later check confirms or raises a disagreement while payment stands"
     },
     {
       "id": "OR-J28-S17",

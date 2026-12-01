@@ -951,8 +951,7 @@
     "OR-J06-S08": [
       "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write",
       "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/test-account-leaves-test-mode",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-keeps-its-proof-through-a-query-outage"
+      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode"
     ],
     "OR-J06-S09": [
       "TestPSPControls/OR-J06-S09/a-live-stripe-key-of-another-account-is-mismatched-and-never-armed"
@@ -2990,7 +2989,7 @@
       "TestCheckoutBoundaries/OR-J09-S73/disconnected-client-keeps-the-sale-running"
     ],
     "OR-J09-S74": [
-      "TestCheckoutBoundaries/OR-J09-S74/empty-order-waits-out-a-failed-search-and-expires-after-release"
+      "TestCheckoutBoundaries/OR-J09-S74/empty-order-releases-after-a-day-and-expires"
     ],
     "OR-J09-S75": [
       "TestCheckoutBoundaries/OR-J09-S75/operator-attests-an-empty-order-release"
@@ -3009,12 +3008,6 @@
     ],
     "OR-J09-S80": [
       "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"
-    ],
-    "OR-J09-S81": [
-      "TestCheckoutBoundaries/OR-J09-S81/an-unclear-answer-releases-after-an-hour-and-the-invoice-is-paid-again"
-    ],
-    "OR-J09-S82": [
-      "TestCheckoutBoundaries/OR-J09-S82/an-approved-answer-pays-while-nmi-cannot-be-read-and-its-later-check-raises-a-disagreement"
     ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"

@@ -128,60 +128,6 @@ func TestPSPPostureExpiry(t *testing.T) {
 			journal.money(t, 3, 2997)
 			require.Len(t, journal.core.Sales(), 3)
 		})
-		t.Run("live-account-keeps-its-proof-through-a-query-outage", func(t *testing.T) {
-			clock := clockwork.NewFakeClock()
-			t.Cleanup(providerposture.Process().SetClock(clock.Now))
-			gateway := nmimock.NewUnstarted(nmimock.Options{Clock: clock.Now})
-			gateway.SetTestMode(false)
-			client, err := nmi.NewAccountClient(slog.Default(), uuid.New(), uuid.New(), "critical-live-gateway", &config.NMIProviderSettings{SecurityKey: "critical-live-key", Environment: config.EnvironmentLive})
-			require.NoError(t, err)
-			client.UseTransport(gateway)
-			var down atomic.Bool
-			var probes atomic.Int32
-			gateway.FailRequests(func(r *http.Request) bool {
-				body, _ := io.ReadAll(r.Body)
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				if !strings.Contains(string(body), "report_type=test_mode_status") {
-					return false
-				}
-				probes.Add(1)
-				return down.Load()
-			}, http.StatusServiceUnavailable, 1_000_000)
-			sale := func() error {
-				answer, err := client.RunSale(t.Context(), nmi.SaleParams{PaymentToken: gateway.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), Amount: 999, Currency: "USD"})
-				if err == nil {
-					require.Equal(t, "100", answer.ResponseCode)
-				}
-				return err
-			}
-			require.NoError(t, sale())
-			proven, known := providerposture.Process().Lookup(client.PostureKey())
-			require.True(t, known)
-			require.Equal(t, providerposture.Live, proven.Verdict)
-			clock.Advance(time.Hour)
-			down.Store(true)
-			require.NoError(t, sale())
-			status, known := providerposture.Process().Lookup(client.PostureKey())
-			require.True(t, known)
-			require.Equal(t, providerposture.Live, status.Verdict)
-			require.Equal(t, proven.CheckedAt, status.CheckedAt)
-			require.EqualValues(t, 2, probes.Load())
-			require.NoError(t, sale())
-			require.EqualValues(t, 2, probes.Load(), "writes within the backoff reuse the proof")
-			require.Len(t, gateway.Sales(), 3)
-			down.Store(false)
-			gateway.SetTestMode(true)
-			clock.Advance(time.Minute)
-			err = sale()
-			require.ErrorIs(t, err, providerposture.ErrDisarmed)
-			require.ErrorIs(t, err, nmi.ErrNotDispatched)
-			status, known = providerposture.Process().Lookup(client.PostureKey())
-			require.True(t, known)
-			require.Equal(t, providerposture.Simulated, status.Verdict)
-			require.EqualValues(t, 3, probes.Load())
-			require.Len(t, gateway.Sales(), 3)
-			require.Empty(t, gateway.Unexpected())
-		})
 		t.Run("live-account-enters-test-mode", func(t *testing.T) {
 			// A live PSP never runs beside a fake provider in an engine, so its
 			// write gate is driven directly against the gateway fixture.

@@ -31,7 +31,6 @@ func (c *NMIClient) PostureKey() providerposture.Key {
 	}
 	if c.Live() {
 		key.Expect = providerposture.Live
-		key.Holds = true
 	}
 	return key
 }

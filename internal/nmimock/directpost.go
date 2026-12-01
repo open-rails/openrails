@@ -194,9 +194,6 @@ func (m *Mock) tokenSale(form url.Values) string {
 func (m *Mock) partial(s *Sale, c Card, form url.Values) []string {
 	limit := m.partials[c.Last4]
 	if limit == "" || centsOf(limit) >= centsOf(s.Amount) {
-		if form.Get("partial_payments") != "" {
-			return []string{"amount_authorized", s.Amount}
-		}
 		return nil
 	}
 	s.PartialBalance = decimalCents(centsOf(s.Amount) - centsOf(limit))

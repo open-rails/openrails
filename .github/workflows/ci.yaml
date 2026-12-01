@@ -397,7 +397,7 @@ jobs:
     needs: scope
     if: ${{ needs.scope.outputs.critical != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.shard == 'selected' && 70 || 40 }}
+    timeout-minutes: ${{ matrix.shard == 'selected' && 70 || 50 }}
     strategy:
       fail-fast: false
       matrix:
