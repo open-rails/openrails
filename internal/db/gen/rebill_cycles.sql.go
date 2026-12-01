@@ -61,9 +61,9 @@ func (q *Queries) DeleteRebillCyclesBefore(ctx context.Context, arg DeleteRebill
 
 const listRebillCycles = `-- name: ListRebillCycles :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $12::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = $12::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -174,8 +174,8 @@ type ListRebillCyclesRow struct {
 // is first. Outcome is collected, unobserved (a provider's cycle with no
 // attempt and no recorded miss: nothing says how it ended), lost (closed by
 // now uncollected) or open; a text filter matches any of its values; a page
-// continues after its cursor; a cycle with no terms (no amount) is not
-// listed. The metrics rebill_cycles family derives the same facts.
+// continues after its cursor. The metrics rebill_cycles family derives the
+// same facts.
 func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesParams) ([]ListRebillCyclesRow, error) {
 	rows, err := q.db.Query(ctx, listRebillCycles,
 		arg.Owners,
@@ -231,9 +231,9 @@ func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesPara
 
 const listRebillCyclesByIDs = `-- name: ListRebillCyclesByIDs :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $1::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = $1::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -465,10 +465,10 @@ func (q *Queries) RebillCycleSettled(ctx context.Context, arg RebillCycleSettled
 }
 
 const upsertRebillCycle = `-- name: UpsertRebillCycle :one
-INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
+INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::uuid, $6::text, $7::text, $8::timestamptz,
-    $9::bigint, $10::text, $11::int)
+    $9::bigint, $10::text)
 ON CONFLICT (merchant_id, subscription_id, due_at) DO UPDATE SET due_at = EXCLUDED.due_at
 RETURNING id
 `
@@ -482,9 +482,8 @@ type UpsertRebillCycleParams struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         *int64
+	Amount         int64
 	Currency       string
-	Quantity       *int32
 }
 
 // The cycle for a subscription's period that came due at due_at.
@@ -500,7 +499,6 @@ func (q *Queries) UpsertRebillCycle(ctx context.Context, arg UpsertRebillCyclePa
 		arg.DueAt,
 		arg.Amount,
 		arg.Currency,
-		arg.Quantity,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

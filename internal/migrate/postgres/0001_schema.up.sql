@@ -2970,12 +2970,11 @@ CREATE TABLE billing.rebill_cycles (
     rail text NOT NULL,
     owner text NOT NULL CHECK (owner IN ('engine', 'nmi_schedule', 'provider')),
     due_at timestamptz NOT NULL,
-    amount bigint CHECK (amount >= 0),
+    amount bigint NOT NULL CHECK (amount >= 0),
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
     missed_at timestamptz,
     miss_reason text,
-    quantity integer CHECK (quantity IS NULL OR quantity >= 1),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT rebill_cycles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT rebill_cycles_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
@@ -2983,10 +2982,9 @@ CREATE TABLE billing.rebill_cycles (
     CONSTRAINT rebill_cycles_missed_check CHECK ((missed_at IS NULL) = (miss_reason IS NULL)),
     CHECK (miss_reason IN ('held', 'refused', 'method_unusable', 'not_attempted', 'provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))
 );
-COMMENT ON TABLE billing.rebill_cycles IS 'One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.';
+COMMENT ON TABLE billing.rebill_cycles IS 'One expected rebill per (subscription, due_at), whoever collects it; its attempts are payment_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.';
+COMMENT ON COLUMN billing.rebill_cycles.amount IS 'What the cycle bills: the provider''s stated charge, else the subscription''s price for its seats.';
 COMMENT ON COLUMN billing.rebill_cycles.missed_at IS 'When the cycle passed its owner''s deadline with no attempt; a later attempt still attaches to the cycle.';
-COMMENT ON COLUMN billing.rebill_cycles.quantity IS 'Seats the cycle bills; NULL unless the subscription is per seat.';
-COMMENT ON COLUMN billing.rebill_cycles.amount IS 'What the cycle bills. NULL on a cycle a host''s reported attempts make of a subscription with no price or accepted schedule: a run of its attempts closed by an approval or its end, due_at its first attempt, counted in the outcome rates only, never in revenue or MRR and not listed among the renewals.';
 
 CREATE INDEX rebill_cycles_customer_id_idx ON billing.rebill_cycles (merchant_id, customer_id);
 CREATE INDEX rebill_cycles_due_at_idx ON billing.rebill_cycles (merchant_id, due_at);
