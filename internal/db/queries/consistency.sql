@@ -114,8 +114,10 @@ LIMIT sqlc.arg(row_limit)::int;
 -- (active, past_due or awaiting_method; neither unverified nor pending) and
 -- not canceling, each beside another that gives one account the same thing:
 -- the same product, the same tier group or a live entitlement in common, on
--- one customer or on customers sharing an email (lowercased). A customer's run
--- reads it and the customers sharing its email ("" when it has none).
+-- one customer or on customers sharing an email (lowercased). A landed row
+-- awaiting the read that settles it is left out: until then its start, which
+-- decides the pair's order, may still move. A customer's run reads it and the
+-- customers sharing its email ("" when it has none).
 -- Earliest begun first; a subscription never charged has the zero instant as
 -- its last charge.
 -- name: ConDuplicateSubscriptions :many
@@ -152,6 +154,8 @@ WITH scope AS (
     ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+                      AND r.reason IN ('import', 'resolve_schedule', 'roster'))
 )
 SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
        l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,

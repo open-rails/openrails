@@ -14,6 +14,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -550,7 +551,26 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 	}
 	if len(done) > 0 {
-		if err := q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: done}); err != nil {
+		// Its customer converges on what the read settled: a duplicate pair
+		// waits for both reads (ConDuplicateSubscriptions).
+		customers := map[uuid.UUID]bool{}
+		for _, sub := range append(subs, charged...) {
+			if slices.Contains(done, sub.ID) {
+				customers[sub.CustomerID] = true
+			}
+		}
+		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := v.DB.NewWithPgxTx(tx)
+			if err := txdb.Gen(ctx).DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: done}); err != nil {
+				return err
+			}
+			for customer := range customers {
+				if err := convergejob.Queue(ctx, txdb, mid, customer); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 	}

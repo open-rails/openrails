@@ -5250,6 +5250,7 @@
       "attempts": "github.com/open-rails/openrails/internal/modules/attempts",
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
+      "convergejob": "github.com/open-rails/openrails/internal/convergejob",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
       "failures": "github.com/open-rails/openrails/internal/failures",
