@@ -186,13 +186,15 @@ through `host-four`; these are placeholders, not customer or repository names.
   other schema is reached by one token-aware rewriter (`internal/sqlschema`) that moves
   schema references only.
 - One hand-written baseline, `internal/migrate/postgres/0001_schema.up.sql`: tables in
-  foreign-key order, each followed by its constraints, indexes and triggers. A released
-  migration is immutable (`scripts/check-released-migrations.sh`): a schema change is a new
-  numbered migration (`0002_…`, added to `sqlc.yaml`) and `api/schema.txt` shows it. Nothing
-  upgrades a database built before v0.287.0: rebuild it.
-- `Migrate`/`New` refuse a database whose applied migration was edited (migratekit
-  `WithImmutableMigrations`, `ErrMigrationEdited`); nothing is re-stamped, and migrations a
-  newer build applied are left alone. Only OpenRails' objects live in its schema.
+  foreign-key order, each followed by its constraints, indexes and triggers.
+- Pre-launch (owner, 2026-12-01): there are no numbered migrations and no legacy support. A
+  schema change edits `0001` directly and every database is rebuilt (dropped, migrated fresh,
+  data re-imported); never write a data migration, backfill or compatibility shim. Numbered
+  migrations start at v1.0.0, when `0001` becomes immutable.
+- The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,
+  the ledger's balance check and append-only guards. Business logic and derived state (MRR
+  history, risk, rollups, totals) are written by Go in the domain transaction, never by
+  triggers or SQL functions; the metrics' aggregations stay SQL queries built in Go.
 - `New` applies the migrations; the pool it runs with owns every object (another owner is
   the operator's `SET ROLE`). No grants, no runtime role.
 - There is NO row-level security: tenant isolation is the explicit `merchant_id` (or
