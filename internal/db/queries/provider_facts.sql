@@ -26,11 +26,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid 
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz);
 
--- name: RestateMRRHistory :exec
--- The MRR history of subscriptions whose start or price became known,
--- written again from their start.
-SELECT billing.restate_mrr_history(sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_ids)::uuid[], sqlc.arg(as_of)::timestamptz);
-
 -- name: CorrectPaidThrough :execrows
 -- A paid-through its provider's record does not cover: a live row's paid
 -- period ends where the record does, an ended row's end moves to ends_at.
@@ -52,19 +47,3 @@ FROM billing.subscriptions s
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
   AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
 
--- name: RecoverMRRCause :exec
--- The subscription's MRR row and the movements its end wrote take the
--- recovered cause where it was unknown; nothing else of them changes.
-WITH row_cause AS (
-    UPDATE billing.subscription_mrr m SET cause = sqlc.arg(cause)::text
-     WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.subscription_id = sqlc.arg(subscription_id)::uuid AND m.cause = 'unknown'
-    RETURNING m.subscription_id
-), lines AS (
-    UPDATE billing.mrr_movement_lines l SET cause = sqlc.arg(cause)::text
-     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = sqlc.arg(subscription_id)::uuid AND l.cause = 'unknown'
-    RETURNING l.movement_id
-)
-UPDATE billing.mrr_movements v
-SET cause = sqlc.arg(cause)::text, voluntary = CASE WHEN v.kind = 'churn' THEN sqlc.arg(cause)::text IN ('canceled', 'merchant_canceled') END
-WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.cause = 'unknown'
-  AND v.id IN (SELECT l.movement_id FROM lines l WHERE l.movement_id IS NOT NULL);

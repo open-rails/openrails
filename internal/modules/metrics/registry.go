@@ -234,10 +234,7 @@ func typedDimValue(parse func(string) (fmt.Stringer, error)) func(string) (strin
 }
 
 const (
-	// A subscription's MRR is billing.price_mrr, the one MRR the subscription
-	// rows and movements count; the coarse cycle labels never set a billing
-	// boundary.
-	priceMRRExpr     = `billing.price_mrr(pr, s.quantity)`
+	// The coarse cycle labels never set a billing boundary.
 	billingCycleExpr = `billing.billing_cycle_label(COALESCE(pr.billing_interval_hours, pr.billing_interval_months * 730))`
 
 	// A sale row has no refunded_payment_id; a reversal (refund, chargeback,
@@ -624,7 +621,7 @@ var families = map[Family]familySpec{
 	},
 	// At-risk MRR at a past t is its episodes open at t (reason any counts a
 	// subscription once); at t from the as-of instant on, state says
-	// (billing.mrr_risk_now), card_expiring and delinquent included.
+	// (riskNowSQL), card_expiring and delinquent included.
 	FamRisk: {
 		Kind: "risk",
 		From: `billing.mrr_risk_episodes e`,
@@ -1144,7 +1141,7 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 
 // renewalsFrom is each renewal still ahead of a live subscription: at its
 // period's end and every cycle after it until the range's end (@to), its
-// price's cycle as billing.price_mrr reads it, d.k counting them from 0,
+// price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change in force at it.
 const renewalsFrom = `billing.subscriptions s
 		JOIN billing.subscription_mrr sm ON sm.merchant_id = s.merchant_id AND sm.subscription_id = s.id

@@ -18,7 +18,7 @@ type MRRView struct {
 }
 
 // MRRViews reads the MRR of the merchant's subscriptions ids at at, each with
-// its scheduled change and its risk. The subscription_mrr trigger keeps one
+// its scheduled change and its risk. mrrhistory keeps one
 // row for every subscription with a price; one without has none. A
 // cancellation at period end adds its MRR until its end, scheduled churn till
 // then; risk's reasons are state's, its case dates them, else state does.

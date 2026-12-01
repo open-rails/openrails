@@ -1941,6 +1941,11 @@
       "type destination struct {\n\tID       string `json:\"id\"`\n\tObject   string `json:\"object\"`\n\tBankName string `json:\"bank_name\"`\n\tBrand    string `json:\"brand\"`\n\tLast4    string `json:\"last4\"`\n\tCurrency string `json:\"currency\"`\n}",
       "type payout struct {\n\tID                   string `json:\"id\"`\n\tAmount               int64  `json:\"amount\"`\n\tCurrency             string `json:\"currency\"`\n\tArrivalDate          int64  `json:\"arrival_date\"`\n\tAutomatic            bool   `json:\"automatic\"`\n\tStatus               string `json:\"status\"`\n\tReconciliationStatus string `json:\"reconciliation_status\"`\n\tPayoutMethod         string `json:\"payout_method\"`\n}"
     ],
+    "internal/modules/mrrhistory": [
+      "type line struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tMovementID     *uuid.UUID `json:\"movement_id\"`\n\tSubscriptionID uuid.UUID  `json:\"subscription_id\"`\n\tProductID      uuid.UUID  `json:\"product_id\"`\n\tPriceID        uuid.UUID  `json:\"price_id\"`\n\tMRRBefore      int64      `json:\"mrr_before\"`\n\tMRRAfter       int64      `json:\"mrr_after\"`\n\tCause          string     `json:\"cause\"`\n\tOccurredAt     time.Time  `json:\"occurred_at\"`\n\tCurrency       string     `json:\"currency\"`\n\tImported       bool       `json:\"imported\"`\n}",
+      "type movement struct {\n\tID                uuid.UUID `json:\"id\"`\n\tCustomerID        uuid.UUID `json:\"customer_id\"`\n\tCurrency          string    `json:\"currency\"`\n\tKind              string    `json:\"kind\"`\n\tDelta             int64     `json:\"delta\"`\n\tMRRBefore         int64     `json:\"mrr_before\"`\n\tMRRAfter          int64     `json:\"mrr_after\"`\n\tLogoDelta         int       `json:\"logo_delta\"`\n\tCustomerLogoDelta int       `json:\"customer_logo_delta\"`\n\tCohortAt          time.Time `json:\"cohort_at\"`\n\tCause             string    `json:\"cause\"`\n\tVoluntary         *bool     `json:\"voluntary\"`\n\tOccurredAt        time.Time `json:\"occurred_at\"`\n\tScheduled         bool      `json:\"scheduled\"`\n\tImported          bool      `json:\"imported\"`\n}",
+      "type mrrRow struct {\n\tSubscriptionID    uuid.UUID  `json:\"subscription_id\"`\n\tCustomerID        uuid.UUID  `json:\"customer_id\"`\n\tCurrency          string     `json:\"currency\"`\n\tProductID         uuid.UUID  `json:\"product_id\"`\n\tPriceID           uuid.UUID  `json:\"price_id\"`\n\tMRR               int64      `json:\"mrr\"`\n\tEndsAt            *time.Time `json:\"ends_at\"`\n\tChangedAt         time.Time  `json:\"changed_at\"`\n\tCause             string     `json:\"cause\"`\n\tRecordedCurrency  string     `json:\"recorded_currency\"`\n\tRecordedProductID uuid.UUID  `json:\"recorded_product_id\"`\n\tRecordedPriceID   uuid.UUID  `json:\"recorded_price_id\"`\n\tRecordedMRR       int64      `json:\"recorded_mrr\"`\n\tRecordedEndsAt    *time.Time `json:\"recorded_ends_at\"`\n\tRisk              []string   `json:\"risk\"`\n\tRecordedRisk      []string   `json:\"recorded_risk\"`\n\tRiskChangedAt     *time.Time `json:\"risk_changed_at\"`\n}"
+    ],
     "internal/modules/payment": [
       "type PurchaseResponse struct {\n\tStatus string `json:\"status\"`\n\tAction string `json:\"action,omitempty\"`\n\n\tCode           string     `json:\"code,omitempty\"`\n\tMessage        string     `json:\"message,omitempty\"`\n\tSubscriptionID *uuid.UUID `json:\"subscription_id,omitempty\"`\n\tPaymentID      *uuid.UUID `json:\"payment_id,omitempty\"`\n\tTransactionID  string     `json:\"transaction_id,omitempty\"`\n\tRedirectURL    string     `json:\"redirect_url,omitempty\"`\n\tDelayedStart   *time.Time `json:\"delayed_start,omitempty\"`\n}",
       "type RoutingCandidate struct {\n\tSelector string    `json:\"selector\"`\n\tRail     string    `json:\"rail,omitempty\"`\n\tPSPID    uuid.UUID `json:\"-\"`\n\n\tSkip string `json:\"skip,omitempty\"`\n}",
@@ -2747,6 +2752,7 @@
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "slices": "slices",
@@ -4230,6 +4236,30 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "internal/modules/mrrhistory/settle.go": {
+      "cmp": "cmp",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
+    "internal/modules/mrrhistory/track.go": {
+      "context": "context",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "slices": "slices",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/modules/payment/contracts.go": {
       "fmt": "fmt",
       "identity": "github.com/open-rails/openrails/internal/billingidentity",
@@ -5003,6 +5033,7 @@
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
       "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
       "strings": "strings",

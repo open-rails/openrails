@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -251,7 +252,7 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: mid, SubscriptionID: id}); err != nil {
 		return err
 	}
-	return q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: kind.MRRCause(), MerchantID: mid, SubscriptionID: id})
+	return mrrhistory.RecoverCause(ctx, q, mid, id, kind.MRRCause())
 }
 
 // CCBillHistoryTypes are the DataLink rows the history backfill reads: one

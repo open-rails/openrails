@@ -148,9 +148,7 @@ var omittedColumns = map[string]string{
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
 	// provider until the destination reads it.
-	"subscriptions": "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
-	// Generated from the recorded columns.
-	"subscription_mrr": "dirty",
+	"subscriptions":    "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
 	"payments":         "destructive_run_class",
 	"invoice_attempts": "destructive_run_class",
 	"product_access":   "destructive_run_class",

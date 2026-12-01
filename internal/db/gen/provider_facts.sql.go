@@ -68,35 +68,6 @@ func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCanc
 	return err
 }
 
-const recoverMRRCause = `-- name: RecoverMRRCause :exec
-WITH row_cause AS (
-    UPDATE billing.subscription_mrr m SET cause = $1::text
-     WHERE m.merchant_id = $2::uuid AND m.subscription_id = $3::uuid AND m.cause = 'unknown'
-    RETURNING m.subscription_id
-), lines AS (
-    UPDATE billing.mrr_movement_lines l SET cause = $1::text
-     WHERE l.merchant_id = $2::uuid AND l.subscription_id = $3::uuid AND l.cause = 'unknown'
-    RETURNING l.movement_id
-)
-UPDATE billing.mrr_movements v
-SET cause = $1::text, voluntary = CASE WHEN v.kind = 'churn' THEN $1::text IN ('canceled', 'merchant_canceled') END
-WHERE v.merchant_id = $2::uuid AND v.cause = 'unknown'
-  AND v.id IN (SELECT l.movement_id FROM lines l WHERE l.movement_id IS NOT NULL)
-`
-
-type RecoverMRRCauseParams struct {
-	Cause          string
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// The subscription's MRR row and the movements its end wrote take the
-// recovered cause where it was unknown; nothing else of them changes.
-func (q *Queries) RecoverMRRCause(ctx context.Context, arg RecoverMRRCauseParams) error {
-	_, err := q.db.Exec(ctx, recoverMRRCause, arg.Cause, arg.MerchantID, arg.SubscriptionID)
-	return err
-}
-
 const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :execrows
 UPDATE billing.subscriptions s
 SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
@@ -126,23 +97,6 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const restateMRRHistory = `-- name: RestateMRRHistory :exec
-SELECT billing.restate_mrr_history($1::uuid, $2::uuid[], $3::timestamptz)
-`
-
-type RestateMRRHistoryParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-	AsOf            time.Time
-}
-
-// The MRR history of subscriptions whose start or price became known,
-// written again from their start.
-func (q *Queries) RestateMRRHistory(ctx context.Context, arg RestateMRRHistoryParams) error {
-	_, err := q.db.Exec(ctx, restateMRRHistory, arg.MerchantID, arg.SubscriptionIds, arg.AsOf)
-	return err
 }
 
 const stampProviderRead = `-- name: StampProviderRead :many
