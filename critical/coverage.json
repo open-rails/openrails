@@ -1540,12 +1540,12 @@
     {
       "id": "OR-J23-S09",
       "journey": "J23",
-      "name": "A customer override replaces its products' capacity and inherit restores it"
+      "name": "A customer settings request cannot replace the product allowance"
     },
     {
       "id": "OR-J23-S10",
       "journey": "J23",
-      "name": "A limit adjustment adds to the current window only, once per source_id"
+      "name": "Staff cannot add capacity to a customer limit window"
     },
     {
       "id": "OR-J23-S11",
