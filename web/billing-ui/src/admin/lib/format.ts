@@ -278,9 +278,10 @@ export interface TermsLike {
   monthly_amount: string
 }
 
-// formatMoneyCode is an amount with its currency's code: "$19.00 USD".
+// formatMoneyCode is an amount to its currency's minor unit with its code:
+// "$19.00 USD". Exact amounts are formatNativeAmount's.
 export function formatMoneyCode(amount: MoneyAmount, currency: string) {
-  return `${formatNativeAmount(amount, currency)} ${currency.toUpperCase()}`
+  return `${formatSummaryAmount(amount, currency)} ${currency.toUpperCase()}`
 }
 
 // cycleLabel names a cycle: "month", "3 months", "week", "30 days".
