@@ -63,9 +63,7 @@ func (l *landing) grants(ctx context.Context) error {
 			continue
 		case endOnly:
 			g.Customer, g.Product = billing.CustomerID(held.CustomerID), billing.ProductID(held.ProductID)
-			if held.StartsAt != nil {
-				g.StartsAt = *held.StartsAt
-			}
+			g.StartsAt = held.StartsAt
 		case g.Customer.IsZero() || g.Product.IsZero():
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonInvalid, "customer and product are required")
 			continue

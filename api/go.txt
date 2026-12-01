@@ -1426,7 +1426,7 @@ pkg openrails/billing, method (UpdateMerchantConfigurationParams) MarshalJSON() 
 pkg openrails/billing, type AccessLevel string
 pkg openrails/billing, type AccessTenure struct
 pkg openrails/billing, type AccessTenure struct, AsOf time.Time `json:"as_of"`
-pkg openrails/billing, type AccessTenure struct, Seconds map[string]*int64 `json:"seconds"`
+pkg openrails/billing, type AccessTenure struct, Seconds map[string]int64 `json:"seconds"`
 pkg openrails/billing, type AccountingBasis string
 pkg openrails/billing, type AccountingSettings struct
 pkg openrails/billing, type AccountingSettings struct, Basis AccountingBasis `json:"basis,omitempty"`
@@ -3826,7 +3826,7 @@ pkg openrails/billing, type ProductAccessGrant struct, RevokeReason *string `jso
 pkg openrails/billing, type ProductAccessGrant struct, RevokedAt *time.Time `json:"revoked_at"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceType ProductAccessSourceType `json:"source_type"`
-pkg openrails/billing, type ProductAccessGrant struct, StartsAt *time.Time `json:"starts_at"`
+pkg openrails/billing, type ProductAccessGrant struct, StartsAt time.Time `json:"starts_at"`
 pkg openrails/billing, type ProductAccessGrant struct, Status string `json:"status"`
 pkg openrails/billing, type ProductAccessGrant struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type ProductAccessID [16]byte
@@ -4239,7 +4239,7 @@ pkg openrails/billing, type SubscriptionAccess struct, ProductID ProductID `json
 pkg openrails/billing, type SubscriptionAccess struct, Rail Rail `json:"rail,omitempty"`
 pkg openrails/billing, type SubscriptionAccess struct, SourceID string `json:"source_id,omitempty"`
 pkg openrails/billing, type SubscriptionAccess struct, SourceType string `json:"source_type,omitempty"`
-pkg openrails/billing, type SubscriptionAccess struct, StartsAt *time.Time `json:"starts_at"`
+pkg openrails/billing, type SubscriptionAccess struct, StartsAt time.Time `json:"starts_at"`
 pkg openrails/billing, type SubscriptionAccess struct, SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
 pkg openrails/billing, type SubscriptionChange struct
 pkg openrails/billing, type SubscriptionChange struct, AmountDueNow int64 `json:"amount_due_now,string"`

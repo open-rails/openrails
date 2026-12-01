@@ -95,14 +95,7 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	}
 	out := make([]*models.ProductAccess, 0, len(rows))
 	for _, r := range rows {
-		a := models.ProductAccessFromGen(gen.BillingProductAccess{
-			ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
-			SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
-			RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-			DestructiveRunID: r.DestructiveRunID, DestructiveRunClass: r.DestructiveRunClass, Quantity: r.Quantity,
-		})
-		a.StartUnknown = r.GrantStartsAt == nil
-		out = append(out, a)
+		out = append(out, models.ProductAccessFromGen(r))
 	}
 	return out, nil
 }
@@ -118,13 +111,11 @@ func (s *EntitlementService) FirstLiveAccess(ctx context.Context, customer uuid.
 		return nil, err
 	}
 	r := rows[0]
-	a := models.ProductAccessFromGen(gen.BillingProductAccess{
+	return models.ProductAccessFromGen(gen.BillingProductAccess{
 		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
 		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
 		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	})
-	a.StartUnknown = r.GrantStartsAt == nil
-	return a, nil
+	}), nil
 }
 
 // AccessExistsBySource reports whether a source already gave the product. A
@@ -159,7 +150,7 @@ type PushAccessParams struct {
 	// now; fixed-end and indefinite windows start at NotBefore when supplied.
 	NotBefore *time.Time
 	// StartUnknown is a subscription window whose start no source recorded:
-	// its grant is held from when it is recorded, never from NotBefore.
+	// it starts when it is recorded, never at NotBefore.
 	StartUnknown bool
 
 	// Exactly one of Indefinite, Duration and EndsAt.

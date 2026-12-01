@@ -609,7 +609,7 @@ SET deleted_at = $1::timestamptz,
 WHERE merchant_id = $3::uuid
   AND id = $4::uuid
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type PruneSoftDeleteSubscriptionByIDParams struct {
@@ -676,8 +676,6 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,
@@ -792,7 +790,7 @@ SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND destructive_run_id = $4::uuid
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type RestoreSubscriptionsByDestructiveRunParams struct {
@@ -859,8 +857,6 @@ func (q *Queries) RestoreSubscriptionsByDestructiveRun(ctx context.Context, arg 
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,

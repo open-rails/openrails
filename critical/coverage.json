@@ -5165,7 +5165,7 @@
     {
       "id": "OR-J60-S13",
       "journey": "J60",
-      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each deleted one ended at its last charge, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
     },
     {
       "id": "OR-J60-S18",
@@ -5175,7 +5175,7 @@
     {
       "id": "OR-J60-S15",
       "journey": "J60",
-      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended with its end unknown) with its charges as its payments"
+      "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended at its last charge, why unknown) with its charges as its payments"
     },
     {
       "id": "OR-J60-S19",
@@ -5206,6 +5206,11 @@
       "id": "OR-J60-S24",
       "journey": "J60",
       "name": "The first read of an imported subscription its source holds live but whose schedule NMI deleted ends it on NMI's word (provider) with its access, its charges in its history notwithstanding: each is a payment of the cycle it began, and nothing is written to NMI"
+    },
+    {
+      "id": "OR-J60-S25",
+      "journey": "J60",
+      "name": "A live schedule the history names on a member's vault lands with access whose start no source recorded: its window starts when OpenRails recorded it, its grant and the wire state that start, and its tenure counts from it"
     },
     {
       "id": "OR-J60-S40",
@@ -5271,6 +5276,16 @@
       "id": "OR-J61-S12",
       "journey": "J61",
       "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job, NMI naming no schedule on the charge: it is tied to the one schedule on the charge's vault, or to the one of two whose report filtered by it returns the charge, and the read this queues settles it; a one-off sale no schedule billed, and a charge NMI holds no transaction of, leave the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding per cause, and nothing ended or written to NMI"
+    },
+    {
+      "id": "OR-J61-S13",
+      "journey": "J61",
+      "name": "A read that dates nothing dates an import by its evidence: a subscription NMI never held, ended by its book, starts no later than its end once read; a book's end of an unread row with no cancel date dates its cancel decision by that end"
+    },
+    {
+      "id": "OR-J61-S14",
+      "journey": "J61",
+      "name": "An import a read dates without a paid period derives no access, even for a product whose access never ends: an ended one gains none, and a live one keeps only the window its landing opened"
     },
     {
       "id": "OR-J04-S99",

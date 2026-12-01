@@ -45,7 +45,7 @@ func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMi
 }
 
 const listPriceTermsSubscriptions = `-- name: ListPriceTermsSubscriptions :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid AND deleted_at IS NULL
   AND status <> 'canceled' AND provider_amount IS NOT NULL
 ORDER BY id
@@ -109,8 +109,6 @@ func (q *Queries) ListPriceTermsSubscriptions(ctx context.Context, arg ListPrice
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,
@@ -136,7 +134,7 @@ SET provider_amount = $1::bigint, provider_currency = $2::text,
 WHERE merchant_id = $6::uuid AND id = $7::uuid AND deleted_at IS NULL
   AND ROW(provider_amount, provider_currency, provider_interval_months, provider_interval_hours)
       IS DISTINCT FROM ROW($1::bigint, $2::text, $3::integer, $4::integer)
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type SetSubscriptionProviderTermsParams struct {
@@ -211,8 +209,6 @@ func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubsc
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,

@@ -36,8 +36,7 @@ export interface RawProductAccessGrant {
   granted_by?: string | null
   note?: string | null
   status: string
-  // null: an imported grant whose source recorded no start.
-  starts_at: string | null
+  starts_at: string
   ends_at?: string | null
   revoked_at?: string | null
   revoke_reason?: string | null

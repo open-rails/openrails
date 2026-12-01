@@ -28,7 +28,7 @@ SET cancel_type = COALESCE(NULLIF(p.e->>'cancel_type', ''), s.cancel_type),
     lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
 FROM pending p
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.first_seen_at, s.last_seen_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
 `
 
 type ApplyPendingImportEndParams struct {
@@ -90,8 +90,6 @@ func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImp
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,
@@ -157,7 +155,7 @@ WITH d AS (
     SELECT id, created_at FROM jsonb_to_recordset($2::jsonb) AS d(id uuid, created_at timestamptz)
 ), e AS (
     SELECT d.id, LEAST(d.created_at,
-        (SELECT min(COALESCE(s.started_at, s.first_seen_at)) FROM billing.subscriptions s
+        (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = $1::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
         (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
         (SELECT min(g.starts_at) FROM billing.grants g WHERE g.merchant_id = $1::uuid AND g.customer_id = d.id),
@@ -184,7 +182,7 @@ func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) er
 
 const dateImportedCancellations = `-- name: DateImportedCancellations :exec
 UPDATE billing.subscription_cancellations c
-SET decided_at = s.canceled_at, first_seen_at = CASE WHEN s.canceled_at IS NULL THEN COALESCE(c.first_seen_at, c.decided_at) END
+SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
 FROM billing.subscriptions s
 WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
   AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
@@ -196,7 +194,7 @@ type DateImportedCancellationsParams struct {
 }
 
 // The cancel decisions those ends recorded are dated as their source dated
-// them, else undated since the end was recorded.
+// them, else by the earliest evidence: the end, or when it was recorded.
 func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImportedCancellationsParams) error {
 	_, err := q.db.Exec(ctx, dateImportedCancellations, arg.MerchantID, arg.SubscriptionIds)
 	return err
@@ -210,7 +208,7 @@ SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, can
 FROM jsonb_to_recordset($2::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 WHERE s.merchant_id = $1::uuid AND s.id = e.id AND s.status = 'unverified'
   AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.first_seen_at, s.last_seen_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
 `
 
 type EndUnreadSubscriptionsParams struct {
@@ -272,8 +270,6 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,
@@ -490,7 +486,7 @@ FROM jsonb_to_recordset($2::jsonb) AS r(ord int, id uuid, customer_id uuid, prod
     psp_id uuid, collection_policy text)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type LandImportedSubscriptionsParams struct {
@@ -553,8 +549,6 @@ func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImporte
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,
@@ -652,7 +646,7 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 const resolveImportedSchedule = `-- name: ResolveImportedSchedule :many
 UPDATE billing.subscriptions SET rail_subscription_id = $1::text, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND rail_subscription_id IS NULL AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type ResolveImportedScheduleParams struct {
@@ -715,8 +709,6 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.FirstSeenAt,
-			&i.LastSeenAt,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.ProviderIntervalMonths,

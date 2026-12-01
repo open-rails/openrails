@@ -269,7 +269,7 @@ var CCBillHistoryTypes = []ccbill.DataLinkTxnType{ccbill.DataLinkTxnNew, ccbill.
 // expiry, its end's reason.
 func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
 	byKey := map[string][]ccbill.DataLinkExportRow{}
-	var keys []string
+	var keys, signed []string
 	for _, row := range rows {
 		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
 		if key == "" {
@@ -279,11 +279,14 @@ func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uu
 			keys = append(keys, key)
 		}
 		byKey[key] = append(byKey[key], row)
+		if row.TransactionType == ccbill.DataLinkTxnNew {
+			signed = append(signed, key)
+		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys})
+	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys, Signed: signed})
 	if err != nil {
 		return err
 	}
@@ -315,7 +318,8 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if err != nil {
 				continue
 			}
-			if sub.StartedAt == nil {
+			// A signup dates a start none recorded, or the evidence put later.
+			if sub.StartedAt == nil || at.Before(*sub.StartedAt) {
 				if _, err := FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, now, nil); err != nil {
 					return err
 				}

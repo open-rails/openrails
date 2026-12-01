@@ -616,8 +616,8 @@ type BillingGrant struct {
 	// Grant roots a grant; revoke/expire/supersede are new rows referencing it via supersedes_id. The grant row is never updated.
 	Event        string
 	SupersedesID *uuid.UUID
-	// A grant's start, NULL when no source recorded it (first_seen_at then bounds it); a revoke, expire or supersede event's valid-time instant.
-	StartsAt  *time.Time
+	// A grant's start, when it is recorded where no source states one; a revoke, expire or supersede event's valid-time instant.
+	StartsAt  time.Time
 	EndsAt    *time.Time
 	Reason    *string
 	CreatedAt time.Time
@@ -627,8 +627,6 @@ type BillingGrant struct {
 	GrantReason *string
 	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
-	// Set exactly when a grant's start is unknown: the earliest evidence it was held (an imported comp's first as_of, a period's import as_of). Its window is known held from there; nothing reads it as the start.
-	FirstSeenAt *time.Time
 }
 
 // Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
@@ -781,7 +779,7 @@ type BillingInvoice struct {
 	NextCollectionAttemptAt *time.Time
 	// Frozen collection authority: engine, NMI schedule with existing OpenRails dunning, or provider billing. A provider bill is never a generic local charge command.
 	CollectionOwner string
-	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription whose start no source recorded, on or before its earliest evidence (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
+	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription no read has dated, or one before its start (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
 	SubscriptionBillKind *string
 	// sha256 of a customer invoice's lines (prices, quantities, amounts), which POST /v1/me/invoices finds its open invoice by. NULL on a cart's invoice and every other origin.
 	LinesDigest []byte
@@ -1685,9 +1683,8 @@ type BillingProductAccess struct {
 	GrantID    uuid.UUID
 	SourceType string
 	// The payment of a purchase, the subscription of a period or grace, or a free grant's idempotency key.
-	SourceID  string
-	PaymentID *uuid.UUID
-	// Its grant's start, or the grant's first_seen_at when no source recorded one.
+	SourceID     string
+	PaymentID    *uuid.UUID
 	StartsAt     time.Time
 	EndsAt       *time.Time
 	RevokedAt    *time.Time
@@ -2236,9 +2233,9 @@ type BillingSubscription struct {
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	// When it began; NULL when no source recorded it yet (an imported row awaiting its provider's read).
+	// When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).
 	StartedAt *time.Time
-	// When it ended or ends; NULL on a canceled row whose source recorded that it ended, not when (last_seen_at then bounds it).
+	// When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.
 	EndedAt       *time.Time
 	GraceEndsAt   *time.Time
 	LastRetryAt   *time.Time
@@ -2284,10 +2281,6 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// Set only when started_at is NULL: the earliest evidence OpenRails holds that it had begun (a recorded charge of it, its cancel decision, its end). Readers of when it is known to exist take COALESCE(started_at, first_seen_at); nothing reads it as the start, and it moves no MRR.
-	FirstSeenAt *time.Time
-	// Set exactly when a canceled row's end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider's record or a later book dates the end.
-	LastSeenAt *time.Time
 	// What the provider charges each cycle for all its seats, in provider_currency's native units, as a read of the provider states it; NULL when no read stated terms (its price then values it). Set with provider_currency and one interval.
 	ProviderAmount *int64
 	// The currency of provider_amount.
@@ -2329,17 +2322,15 @@ type BillingSubscriptionBillingChange struct {
 	OperationID          *uuid.UUID
 }
 
-// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by internal/subscriptionlog with the subscription's writes; reports count cancellations here. Retention: permanent, never pruned.
+// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; else by its earliest evidence), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CancelType     *string
-	// When the cancel was decided; NULL when no source recorded it (first_seen_at then bounds it). Counted in the cancellations of a range only when dated.
-	DecidedAt  *time.Time
+	// When the cancel was decided: as its source dates it, else the earliest evidence (its subscription's end, or when it was recorded).
+	DecidedAt  time.Time
 	ReversedAt *time.Time
-	// Set exactly when decided_at is NULL: the earliest evidence that the cancel had been decided (the as_of of the import that recorded it). Readers of whether it was decided by an instant take COALESCE(decided_at, first_seen_at).
-	FirstSeenAt *time.Time
 }
 
 // What each subscription adds to MRR, written by its writer's transaction (mrrhistory.Track): its provider's stated terms, else its price's MRR for its seats, while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements and risk episodes last counted; a row that differs is settled before its transaction commits.

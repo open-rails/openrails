@@ -32,7 +32,7 @@ LEFT JOIN billing.provider_schedules ps ON ps.merchant_id=p.merchant_id
   AND ps.source_reference='order:' || o.id::text
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 )
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.first_seen_at FROM billing.grants g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity FROM billing.grants g
 JOIN billing.payments p ON p.merchant_id=g.merchant_id AND p.customer_id=g.customer_id
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
   AND g.event='grant'
@@ -77,7 +77,6 @@ func (q *Queries) ListPaymentAccessGrants(ctx context.Context, arg ListPaymentAc
 			&i.Actor,
 			&i.GrantReason,
 			&i.Quantity,
-			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -226,7 +225,8 @@ SELECT EXISTS (SELECT 1 WHERE EXISTS (
  SELECT 1 FROM periods w
  WHERE w.customer_id=$2::uuid AND w.subscription_id::text=$4::text
    AND w.product_id=$5::uuid
-   AND (($6::text='subscription' AND (w.starts_at=$7::timestamptz OR $7::timestamptz IS NULL)
+   -- A window recorded after its period began (no source dated it) is that period's.
+   AND (($6::text='subscription' AND (w.starts_at<=$7::timestamptz OR $7::timestamptz IS NULL)
      AND w.ends_at IS NOT DISTINCT FROM $8::timestamptz)
      OR ($6::text='grace' AND w.ends_at=$7::timestamptz))
 ))

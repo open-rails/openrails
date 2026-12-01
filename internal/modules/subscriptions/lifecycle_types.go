@@ -42,9 +42,9 @@ type CreateMembershipParams struct {
 	CurrentPeriodEndsAt   *time.Time
 	// StartedAt is when the subscription began as its provider states it,
 	// for one OpenRails records after it began (nil: it begins with its first
-	// period). StartUnknown is one whose provider states no start: it stays
-	// unknown, bounded by its first period's start. Neither begins a
-	// membership here, so neither is announced as started.
+	// period). StartUnknown is one whose provider states no start: it starts
+	// at its first period, the earliest evidence. Neither begins a membership
+	// here, so neither is announced as started.
 	StartedAt      *time.Time
 	StartUnknown   bool
 	TransactionID  string

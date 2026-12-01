@@ -22,12 +22,13 @@ RETURNING *;
 
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
--- with a fact their source did not record.
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
+-- with a fact their source did not record, or, among signed, a start a
+-- signup may date earlier than the evidence did.
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown');
+  AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'canceled' AND cancel_type = 'unknown');
 
 -- name: CCBillHistoryFloor :one
 -- The earliest known start among the PSP's subscriptions still waiting for
@@ -40,8 +41,8 @@ ORDER BY started_at
 LIMIT 1;
 
 -- name: CCBillHistoryWaitsForStart :one
--- Whether a subscription of the PSP waits for its start: a start its source
--- did not record bounds no read.
+-- Whether a subscription of the PSP waits for its start: one no read has
+-- dated bounds no history read.
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid

@@ -475,11 +475,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			CurrentPeriodEndsAt:   &periodEndsAt,
 			StartedAt:             &periodStartsAt,
 		}
-		switch {
-		case params.StartUnknown:
-			seen := periodStartsAt
-			subscription.StartedAt, subscription.FirstSeenAt = nil, &seen
-		case params.StartedAt != nil && params.StartedAt.Before(periodStartsAt):
+		// A start its provider states none of is its first period's, the
+		// earliest evidence.
+		if params.StartedAt != nil && params.StartedAt.Before(periodStartsAt) {
 			started := params.StartedAt.UTC()
 			subscription.StartedAt = &started
 		}

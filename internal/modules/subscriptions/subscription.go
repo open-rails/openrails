@@ -350,14 +350,11 @@ func subscriptionSortKey(sort billing.SubscriptionSort) func(*models.Subscriptio
 	return nil
 }
 
-// startedKey is the time the started_at order sorts by: the recorded start,
-// else the earliest evidence of it, else when OpenRails recorded it.
+// startedKey is the time the started_at order sorts by: the start, else (no
+// read has dated it) when OpenRails recorded it.
 func startedKey(sub *models.Subscription) *time.Time {
-	switch {
-	case sub.StartedAt != nil:
+	if sub.StartedAt != nil {
 		return sub.StartedAt
-	case sub.FirstSeenAt != nil:
-		return sub.FirstSeenAt
 	}
 	at := sub.CreatedAt
 	return &at

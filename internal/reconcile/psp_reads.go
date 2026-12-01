@@ -500,9 +500,10 @@ func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusCan
 // settlePSPRead records what a provider's read gives of one subscription:
 // its start and, through its plan, its price, where no source recorded them.
 // An ended subscription's transactions are recorded here; a live one's by
-// its decision. The read settles the row (subscriptions.StampProviderRead);
-// one the provider does not hold, or whose price its record does not give,
-// is an import.subscription.unreadable finding.
+// its decision. The read then settles the row (subscriptions.StampProviderRead),
+// dating what its provider did not from the evidence recorded; one the
+// provider does not hold, or whose price its record does not give, is an
+// import.subscription.unreadable finding.
 func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
 	if read.Unheld {
 		// An ended subscription its provider no longer holds is history: read.
@@ -522,7 +523,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 	}
 	var start *time.Time
-	if sub.StartedAt == nil && read.Terms != nil && read.Terms.StartedAt != nil {
+	if read.Terms != nil && read.Terms.StartedAt != nil && (sub.StartedAt == nil || read.Terms.StartedAt.Before(*sub.StartedAt)) {
 		start = read.Terms.StartedAt
 	}
 	var txns []RemoteTransaction
@@ -530,25 +531,11 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		txns = read.Snapshot.Transactions
 	}
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := d.NewWithPgxTx(tx)
-		q := txdb.Gen(ctx)
-		refused, err := FillSubscriptionUnknowns(ctx, txdb, sub.ID, price, start, now, nil)
-		if err != nil {
-			return err
-		}
+		refused, err := FillSubscriptionUnknowns(ctx, d.NewWithPgxTx(tx), sub.ID, price, start, now, nil)
 		if refused != "" {
 			reason = refused
 		}
-		if err := subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now); err != nil {
-			return err
-		}
-		if reason != "" {
-			if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {
-				return importUnreadable(ctx, q, sub.MerchantID, sub.ID, "plan:"+plan, reason)
-			}
-			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return err
@@ -578,6 +565,22 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 				return fmt.Errorf("record attempts: %w", err)
 			}
 		}
+	}
+	err = d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := d.NewWithPgxTx(tx).Gen(ctx)
+		if err := subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now); err != nil {
+			return err
+		}
+		if reason != "" {
+			if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {
+				return importUnreadable(ctx, q, sub.MerchantID, sub.ID, "plan:"+plan, reason)
+			}
+			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now); err != nil {
 		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))

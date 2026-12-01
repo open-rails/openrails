@@ -317,12 +317,12 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			switch window.SourceType {
 			case billing.ProductAccessSourceSubscription:
 				paid++
-				require.Equal(t, upgradedAt, *window.StartsAt)
+				require.Equal(t, upgradedAt, window.StartsAt)
 				require.NotNil(t, window.EndsAt)
 				require.Equal(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
 			case billing.ProductAccessSourceGrace:
 				grace++
-				require.Equal(t, due, *window.StartsAt, "renewal grace continues from the paid boundary")
+				require.Equal(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
 			}
 		}
 		require.Equal(t, 1, paid)

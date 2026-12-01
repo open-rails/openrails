@@ -11,7 +11,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, first_seen_at, last_seen_at,
+    created_at, updated_at, psp_id, collection_policy, quantity,
     unverified_reason, tier_group
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
@@ -29,7 +29,6 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'),
     sqlc.narg(quantity)::int,
-    sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(last_seen_at)::timestamptz,
     CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE)
 RETURNING *;
@@ -353,8 +352,8 @@ ORDER BY sub.canceled_at DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionsPageByStart :many
--- The latest start first: a start no source recorded sorts at its earliest
--- evidence (first_seen_at), else when OpenRails recorded it.
+-- The latest start first: one no read has dated sorts at when OpenRails
+-- recorded it.
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
@@ -371,9 +370,9 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
   AND (sqlc.narg(ends_after)::timestamptz IS NULL OR sub.current_period_ends_at > sqlc.narg(ends_after)::timestamptz)
   AND (sqlc.narg(ended_by)::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= sqlc.narg(ended_by)::timestamptz)
-  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
   AND sub.deleted_at IS NULL
-ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- The subscriptions whose MRR is scheduled to change by scheduled_change_before:
@@ -484,8 +483,8 @@ ORDER BY sub.canceled_at DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListScheduledSubscriptionsPageByStart :many
--- The latest start first: a start no source recorded sorts at its earliest
--- evidence (first_seen_at), else when OpenRails recorded it.
+-- The latest start first: one no read has dated sorts at when OpenRails
+-- recorded it.
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.mrr > 0
@@ -513,9 +512,9 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
   AND (sqlc.narg(ends_after)::timestamptz IS NULL OR sub.current_period_ends_at > sqlc.narg(ends_after)::timestamptz)
   AND (sqlc.narg(ended_by)::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= sqlc.narg(ended_by)::timestamptz)
-  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
   AND sub.deleted_at IS NULL
-ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- The subscriptions whose MRR is at risk at at (for risk_reason, when set), as
@@ -673,8 +672,8 @@ ORDER BY sub.canceled_at DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListAtRiskSubscriptionsPageByStart :many
--- The latest start first: a start no source recorded sorts at its earliest
--- evidence (first_seen_at), else when OpenRails recorded it.
+-- The latest start first: one no read has dated sorts at when OpenRails
+-- recorded it.
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
@@ -718,9 +717,9 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
   AND (sqlc.narg(ends_after)::timestamptz IS NULL OR sub.current_period_ends_at > sqlc.narg(ends_after)::timestamptz)
   AND (sqlc.narg(ended_by)::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= sqlc.narg(ended_by)::timestamptz)
-  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.first_seen_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
   AND sub.deleted_at IS NULL
-ORDER BY COALESCE(sub.started_at, sub.first_seen_at, sub.created_at) DESC, sub.id DESC
+ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: GetLifecycleSubscriptionByCustomerAndTierGroup :one

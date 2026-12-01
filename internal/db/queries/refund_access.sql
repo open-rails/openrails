@@ -81,7 +81,8 @@ SELECT EXISTS (SELECT 1 WHERE EXISTS (
  SELECT 1 FROM periods w
  WHERE w.customer_id=sqlc.arg(customer_id)::uuid AND w.subscription_id::text=sqlc.arg(source_id)::text
    AND w.product_id=sqlc.arg(product_id)::uuid
-   AND ((sqlc.arg(source_type)::text='subscription' AND (w.starts_at=sqlc.narg(starts_at)::timestamptz OR sqlc.narg(starts_at)::timestamptz IS NULL)
+   -- A window recorded after its period began (no source dated it) is that period's.
+   AND ((sqlc.arg(source_type)::text='subscription' AND (w.starts_at<=sqlc.narg(starts_at)::timestamptz OR sqlc.narg(starts_at)::timestamptz IS NULL)
      AND w.ends_at IS NOT DISTINCT FROM sqlc.narg(ends_at)::timestamptz)
      OR (sqlc.arg(source_type)::text='grace' AND w.ends_at=sqlc.narg(starts_at)::timestamptz))
 ));

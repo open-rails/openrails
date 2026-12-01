@@ -204,8 +204,8 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	if a.StartedAt == nil && a.FirstSeenAt == nil {
-		return MaterializeResult{}, errors.New("a subscription of unknown start needs the evidence that bounds it: read it again")
+	if a.StartedAt.IsZero() {
+		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
 	}
 	rows, err := subscriptionlog.Write(ctx, w.DB.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
@@ -216,7 +216,6 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			PeriodStartsAt:     a.PeriodStartsAt,
 			PeriodEndsAt:       a.PeriodEndsAt,
 			StartedAt:          a.StartedAt,
-			FirstSeenAt:        a.FirstSeenAt,
 			CustomerID:         a.CustomerID,
 			PriceID:            a.PriceID,
 			Rails:              localRailNames(a.Provider),
@@ -233,9 +232,14 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 
 	// Explicit access is independent of billing; a provider DEFAULT requires
 	// this observed service period's verified end and never means indefinite.
-	// A period of unknown start is held from now, its end the provider's.
+	// A period of unknown start is held from now, its end the provider's; an
+	// evidence start opens no window.
 	now := w.now()
-	start, accessEnd, ok := grants.SubscriptionWindow(a.StartedAt, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+	var stated *time.Time
+	if a.StartStated {
+		stated = &a.StartedAt
+	}
+	start, accessEnd, ok := grants.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
 	if ok && (accessEnd == nil || accessEnd.After(now)) {
 		granted, err := w.GrantAccess(ctx, GrantAccessAction{
 			SubscriptionID: res.SubscriptionID,

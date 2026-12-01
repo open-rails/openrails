@@ -44,7 +44,11 @@ func cycleHours(ctx context.Context, database *db.DB, sub *models.Subscription) 
 	if err != nil || months <= 0 {
 		return hours, err
 	}
-	end := sub.KnownFrom().UTC().AddDate(0, months, 0)
+	var start time.Time
+	if sub.StartedAt != nil {
+		start = *sub.StartedAt
+	}
+	end := start.UTC().AddDate(0, months, 0)
 	switch {
 	case sub.CurrentPeriodEndsAt != nil:
 		end = sub.CurrentPeriodEndsAt.UTC()

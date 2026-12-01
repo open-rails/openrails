@@ -15063,14 +15063,7 @@
               {
                 "type": "object",
                 "additionalProperties": {
-                  "oneOf": [
-                    {
-                      "type": "integer"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "type": "integer"
                 }
               },
               {
@@ -27448,15 +27441,8 @@
             "type": "string"
           },
           "starts_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "format": "date-time"
           },
           "ends_at": {
             "oneOf": [
@@ -29951,15 +29937,8 @@
             ]
           },
           "starts_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "format": "date-time"
           },
           "ends_at": {
             "type": "string",

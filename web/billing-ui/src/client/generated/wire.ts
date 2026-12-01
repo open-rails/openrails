@@ -8,7 +8,7 @@ export type ListPage<T> = {
 
 export type AccessTenure = {
   as_of: string
-  seconds: Record<string, number | null> | null
+  seconds: Record<string, number> | null
 }
 
 export type AccountingSettings = {
@@ -2348,7 +2348,7 @@ export type ProductAccessGrant = {
   granted_by: string | null
   note: string | null
   status: string
-  starts_at: string | null
+  starts_at: string
   ends_at: string | null
   revoked_at: string | null
   revoke_reason: string | null
@@ -2809,7 +2809,7 @@ export type SubscriptionAccess = {
   source_id?: string
   subscription_id?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  starts_at: string | null
+  starts_at: string
   ends_at?: string
 }
 

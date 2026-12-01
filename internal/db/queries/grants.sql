@@ -4,12 +4,12 @@
 -- name: InsertGrant :one
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    event, supersedes_id, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
+    event, supersedes_id, starts_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
     sqlc.arg(event)::text, sqlc.narg(supersedes_id)::uuid,
-    sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(reason)::text,
+    sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(reason)::text,
     sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(quantity)::int
 )
 RETURNING *;
@@ -19,11 +19,11 @@ RETURNING *;
 -- reads the recorded grant.
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    event, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
+    event, starts_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
-    'grant', sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
+    'grant', sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
     sqlc.narg(reason)::text, sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(quantity)::int
 )
 ON CONFLICT DO NOTHING
@@ -139,7 +139,7 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
       WHERE g.source_type = 'subscription'
         AND s.merchant_id = g.merchant_id AND s.customer_id = g.customer_id AND s.id::text = g.source_id
         AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-        AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
+        AND g.starts_at >= s.canceled_at
   )
   AND NOT EXISTS (
       SELECT 1 FROM billing.product_access pa
@@ -157,7 +157,7 @@ SELECT EXISTS (
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = sqlc.arg(grant_id)::uuid
       AND g.event = 'grant' AND g.source_type = 'subscription'
       AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-      AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
+      AND g.starts_at >= s.canceled_at
       AND NOT EXISTS (
           SELECT 1 FROM billing.grants t
           WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -196,8 +196,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- (computed Go-side). A chargeback cancel grants no runway. scan_since skips
 -- windows that ended long ago. A provider-default window ends at the paid
 -- period end; dunning access is grace's. A period whose start no source
--- recorded runs to its end; an end no source dated grants nothing. NULL
--- customer_id = merchant-wide.
+-- recorded runs to its end; a subscription with no period derives nothing
+-- (its landing or its read gave its access). NULL customer_id = merchant-wide.
 -- name: ListUngrantedSubscriptions :many
 SELECT s.id, s.customer_id, s.product_id, s.status,
        s.current_period_starts_at, s.current_period_ends_at,
@@ -210,7 +210,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
-  AND s.last_seen_at IS NULL
+  AND s.current_period_ends_at IS NOT NULL
   -- A period of unknown start that ended by held_at with no paid bill of it
   -- grants nothing: derive declines it, so it is no finding.
   AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
@@ -220,14 +220,13 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
                           AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= sqlc.arg(scan_since)::timestamptz))
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= sqlc.arg(scan_since)::timestamptz))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
-ORDER BY COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id
+ORDER BY s.current_period_ends_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- derive.wallet.missing: succeeded Solana wallet payments with a stored access
@@ -260,7 +259,9 @@ ORDER BY p.purchased_at, p.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- An access window is a distinct fact even when it overlaps another paid
--- window or has no expiry. A replay must not reinstate a revoked grant.
+-- window or has no expiry. A replay must not reinstate a revoked grant. A
+-- window no source dates (no starts_at) is its source's of the same end,
+-- whenever it was recorded.
 -- name: AccessGrantWindowExists :one
 SELECT EXISTS (
     SELECT 1 FROM billing.grants g
@@ -270,7 +271,7 @@ SELECT EXISTS (
       AND g.event = 'grant'
       AND g.source_type = sqlc.arg(source_type)::text
       AND g.source_id = sqlc.arg(source_id)::text
-      AND g.starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
+      AND (sqlc.narg(starts_at)::timestamptz IS NULL OR g.starts_at = sqlc.narg(starts_at)::timestamptz)
       AND g.ends_at IS NOT DISTINCT FROM sqlc.narg(ends_at)::timestamptz
 ) AS exists;
 
@@ -321,7 +322,7 @@ SELECT * FROM billing.grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND product_id = sqlc.arg(product_id)::uuid AND event = 'grant'
   AND source_type = sqlc.arg(source_type)::text AND source_id = sqlc.arg(source_id)::text
-  AND starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
+  AND starts_at = sqlc.arg(starts_at)::timestamptz
 ORDER BY id;
 
 -- name: GetSubscriptionPeriodBill :one

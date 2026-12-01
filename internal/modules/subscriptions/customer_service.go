@@ -430,11 +430,7 @@ func applySubscriptionAccess(responses []*CustomerSubscriptionResponse, active [
 
 func windowAccess(window *models.ProductAccess) *billing.SubscriptionAccess {
 	grant := &billing.SubscriptionAccess{Kind: "product", ProductID: billing.ProductID(window.ProductID), SourceType: string(window.SourceType),
-		SourceID: catalogrules.SourceRef(string(window.SourceType), window.SourceID, window.PaymentID), EndsAt: window.EndsAt}
-	if !window.StartUnknown {
-		at := window.StartsAt
-		grant.StartsAt = &at
-	}
+		SourceID: catalogrules.SourceRef(string(window.SourceType), window.SourceID, window.PaymentID), StartsAt: window.StartsAt, EndsAt: window.EndsAt}
 	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
 		if id, err := uuid.Parse(window.SourceID); err == nil {
 			grant.SubscriptionID = billing.SubscriptionID(id)
