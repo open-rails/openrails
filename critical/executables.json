@@ -3059,6 +3059,12 @@
     "OR-J14-S16": [
       "TestProcessRecovery/OR-J14-S16/three-processes-settle-one-nmi-renewal"
     ],
+    "OR-J14-S17": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying"
+    ],
+    "OR-J14-S18": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
