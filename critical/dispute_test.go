@@ -715,6 +715,36 @@ func disputeFraudWarning(t *testing.T) {
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
 		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
 	})
+	t.Run("spent-credits-allow-the-refund", func(t *testing.T) {
+		s := newCreditShop(t)
+		amount := int64(10_000_000)
+		payment, _ := s.buy(t, s.pack(t, "fraud-pack", amount, amount, 365), amount, "fraud-pack")
+		s.spend(t, amount, "spend-before-fraud-warning")
+		m := &mixedSale{a: s.a, p: s.p}
+		charge, intent := m.charge(t, payment)
+
+		startFleet(t, s.a.world)
+		m.notice(t, "evt_efw_spent_pack", "radar.early_fraud_warning.created", stripemock.Object{
+			"id": "issfr_spent_pack", "object": "radar.early_fraud_warning", "charge": charge,
+			"payment_intent": intent, "fraud_type": "made_with_stolen_card", "actionable": true,
+			"created": s.a.clock.Now().Unix(), "livemode": false,
+		})
+
+		var refund billing.Payment
+		require.Eventually(t, func() bool {
+			read, err := s.a.alpha.GetPayment(t.Context(), payment)
+			require.NoError(t, err)
+			if len(read.Refunds) != 1 || read.Refunds[0].Status != billing.PaymentSucceeded {
+				return false
+			}
+			refund = read.Refunds[0]
+			return true
+		}, 20*time.Second, 50*time.Millisecond, "the spent credits do not prevent a settled refund")
+		require.Equal(t, billing.PaymentRefund, refund.Kind)
+		require.EqualValues(t, -amount, refund.Amount)
+		require.Equal(t, billing.RefundFraudWarning, *refund.RefundReason)
+		require.EqualValues(t, 0, creditAdjustmentUnits(t, s.a.world, refund.ID.UUID()))
+	})
 	t.Run("a-disputed-charge-is-not-refunded", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		startFleet(t, m.a.world)
