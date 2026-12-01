@@ -5243,6 +5243,11 @@
       "name": "An imported live subscription keeps its member's access from landing until a read of its provider decides it: a live row, one named by a charge included, holds one open window before any read and an ended one none; the same book again opens no second window; a book's end of an unread row ends it; a read that ends the subscription ends its access, one that cannot tell keeps it, and one that finds a paid period supersedes the window with that period and its renewal grace, with no gap"
     },
     {
+      "id": "OR-J61-S12",
+      "journey": "J61",
+      "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job, NMI naming no schedule on the charge: it is tied to the one schedule on the charge's vault, or to the one of two whose report filtered by it returns the charge, and the read this queues settles it; a one-off sale no schedule billed, and a charge NMI holds no transaction of, leave the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding per cause, and nothing ended or written to NMI"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
