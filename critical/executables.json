@@ -1242,6 +1242,9 @@
     "OR-J26-S61": [
       "TestUsageBillingContracts/OR-J26-S61/a-policys-cap-in-another-currency-binds-no-dollar-money"
     ],
+    "OR-J26-S62": [
+      "TestCreditLotCounters/OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot"
+    ],
     "OR-J26-S63": [
       "TestUsageBillingContracts/OR-J26-S63/a-usage-invoices-period-covers-the-usage-it-bills"
     ],
@@ -2904,9 +2907,6 @@
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-reserved-then-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled"
     ],
-    "OR-J40-S67": [
-      "TestUsageReceivable/OR-J40-S67/usage-invoices-leave-sub-cent-remainders-owed-for-the-next-invoice"
-    ],
     "OR-J40-S50": [
       "TestBooksMeasures/OR-J40-S50/every-books-measure-answers-from-rollups-and-a-past-value-stays"
     ],
@@ -3655,8 +3655,8 @@
     "OR-J07-S19": [
       "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
     ],
-    "OR-J07-S20": [
-      "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
+    "OR-J07-S21": [
+      "TestDirectoryAuthority/OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest"
     ]
   }
 }

@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -124,22 +123,8 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 				receivable += r.Amount
 			}
 		}
-		total, err := moneyutil.NativeWholeMinor(cur, receivable)
-		if err != nil {
-			return err
-		}
-		if total == 0 {
+		if receivable == 0 {
 			return nil
-		}
-		rem := receivable - total
-		for left := rem; left > 0; {
-			i := len(lines) - 1
-			take := min(left, lines[i].Amount)
-			lines[i].Amount -= take
-			left -= take
-			if lines[i].Amount == 0 {
-				lines = lines[:i]
-			}
 		}
 		// Owed a funded balance already repaid is not billed again: an invoice
 		// claims at most the owed no other invoice claims.
@@ -151,16 +136,7 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		if err != nil {
 			return err
 		}
-		unclaimed := max(owed-claimed, 0)
-		due, err := moneyutil.NativeWholeMinor(cur, min(total, unclaimed))
-		if err != nil {
-			return err
-		}
-		// What stays owed past this invoice's whole units is billed next.
-		carry := rem
-		if unclaimed < total {
-			carry = unclaimed - due
-		}
+		due := min(receivable, max(owed-claimed, 0))
 		// The customer's invoice profile: net-N terms, collection method and the
 		// document fields the invoice carries.
 		profiles, err := InvoiceProfilesTx(ctx, q, merchantID, []uuid.UUID{customerID})
@@ -168,7 +144,7 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 			return err
 		}
 		profile := profiles[customerID]
-		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: earlier(start.UTC(), pfrom), PeriodEnd: pto, DueAt: now, Paid: total - due,
+		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: earlier(start.UTC(), pfrom), PeriodEnd: pto, DueAt: now, Paid: receivable - due,
 			Lines: lines, CollectionMethod: CollectionChargeAutomatically}
 		if profile != nil {
 			if profile.NetTermsDays > 0 {
@@ -186,11 +162,6 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		if _, err := q.AttachPendingOwedItemsToInvoice(ctx, gen.AttachPendingOwedItemsToInvoiceParams{MerchantID: merchantID, CustomerID: customerID,
 			InvoiceID: invoice.ID, Currency: cur, PeriodStartsAt: pfrom, PeriodEndsAt: pto, Now: now}); err != nil {
 			return err
-		}
-		if carry > 0 {
-			if err := insertPendingOwedItemTx(ctx, q, merchantID, customerID, cur, "usage_remainder", invoice.ID.String(), carry, pto, nil); err != nil {
-				return err
-			}
 		}
 		if due > 0 {
 			data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &due, Currency: catalog.Currency(cur), DueAt: &u.DueAt,

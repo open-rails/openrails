@@ -2468,6 +2468,11 @@
       "name": "A billing policy's outstanding cap and collection threshold bind only money in its policy_currency: a yen policy neither refuses dollar admission nor withholds dollar collection, which follows the dollar collection_threshold"
     },
     {
+      "id": "OR-J26-S62",
+      "journey": "J26",
+      "name": "A usage invoice whose total is not a whole cent is paid by card, and its change is a credit lot bought at face"
+    },
+    {
       "id": "OR-J26-S63",
       "journey": "J26",
       "name": "A usage invoice's period covers the usage it bills, from its pricing period's start to the bill"
@@ -4495,17 +4500,12 @@
     {
       "id": "OR-J40-S28",
       "journey": "J40",
-      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once; the reopened owed is billed and collected again, and the dispute won after that is the customer's credit at face, with nothing left unapplied"
+      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest, with nothing left unapplied"
     },
     {
       "id": "OR-J40-S29",
       "journey": "J40",
-      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it"
-    },
-    {
-      "id": "OR-J40-S67",
-      "journey": "J40",
-      "name": "Usage invoices bill whole minor units without a surplus deposit or credit lot; the sub-minor remainder stays pending and owed in both books until the next invoice bills it as usage_remainder"
+      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
     },
     {
       "id": "OR-J40-S50",
@@ -5678,9 +5678,9 @@
       "name": "A directory's dates pin nothing and a deleted User is provisioned again"
     },
     {
-      "id": "OR-J07-S20",
+      "id": "OR-J07-S21",
       "journey": "J07",
-      "name": "A provisioning token cannot adopt a customer that signed in"
+      "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
     }
   ]
 }

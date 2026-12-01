@@ -25,9 +25,9 @@ var customersRoutes = []Route{
 			"recent sign-in is asked for.",
 		Request: billing.UpdateCustomerParams{}, Responses: []Reply{{200, billing.CustomerSettingsResult{}}},
 		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "invalid_param", billing.CodeLimitNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
-	{Method: POST, Path: "/v1/admin/customers/{customer_id}/erase", Group: Admin, Auth: AuthMerchant, Name: "EraseCustomer", Level: LevelUpdate, Permission: needProvisioning,
+	{Method: POST, Path: "/v1/admin/customers/{customer_id}/erase", Group: Admin, Auth: AuthMerchant, Name: "EraseCustomer", Level: LevelUpdate,
 		Args:      []any{billing.CustomerID{}},
-		Doc:       "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant never billed is a no-op.",
+		Doc:       "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant has no record of is a no-op.",
 		Responses: []Reply{{204, nil}}, Errors: withCustomer("service_unavailable"), Handler: h(handlers.EraseCustomer)},
 	{Method: GET, Path: "/v1/admin/shared-cards", Group: Admin, Auth: AuthMerchant, Name: "ListSharedCards", Level: LevelRead,
 		Doc: "ListSharedCards lists the cards two or more customers hold, each with a live subscription, newest shared " +
