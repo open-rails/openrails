@@ -25,7 +25,7 @@ usage costs is [usage billing](usage-billing.md).
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
-- **Limit**: one product's allowance in a named unit or a currency (`catalog_product_limits`). It counts the quantity of one meter or the rated currency amount. UTC calendar weeks start on Monday and calendar months start on day one. A higher live tier replaces its lower siblings in the tier group, and calendar allowances retain usage counted before the upgrade.
+- **Limit**: an allowance granted by one product or an effective customer tier (`catalog_limits`). A named meter counts usage, and the built-in `rated-spend` meter counts the rated amount in the declared currency. UTC calendar weeks start on Monday and calendar months start on day one. A higher live tier replaces its lower siblings in the tier group, and calendar allowances retain usage counted before the upgrade.
 - **Calendar reset**: a staff command records a new start inside the same calendar window in `limit_resets`. The customer lock orders capture and reset. The event's admitted instant selects its prior or new boundary, while the in-flight report stays attached to the limit key.
 - **Reset kinds**: `fixed` (tiles of `window_seconds` from the subscription start
   or the first use), `billing_period`, `session` (opens at the first use),

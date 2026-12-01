@@ -10,6 +10,9 @@ import (
 // balanceLimit is catalog.BalanceLimit, the reserved limit key.
 const balanceLimit = "balance"
 
+// RatedSpendMeter names the built-in meter for rated currency usage.
+const RatedSpendMeter = "rated-spend"
+
 var (
 	limitKeyPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 	limitUnitPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -41,4 +44,21 @@ func ValidateLimitUnit(unit string) error {
 		return nil
 	}
 	return fmt.Errorf("limit unit %q must be a lowercase name matching %s or a currency code", unit, limitUnitPattern)
+}
+
+// ValidateLimitMeasurement checks the meter and unit of a complete limit.
+func ValidateLimitMeasurement(meter, unit string) error {
+	if meter == "" {
+		return fmt.Errorf("a limit requires a meter")
+	}
+	if err := ValidateApplicationKey(meter, "meter"); err != nil {
+		return err
+	}
+	switch {
+	case LimitUnitCurrency(unit) && meter != RatedSpendMeter:
+		return fmt.Errorf("a currency limit requires the rated-spend meter")
+	case !LimitUnitCurrency(unit) && meter == RatedSpendMeter:
+		return fmt.Errorf("the rated-spend meter requires a currency unit")
+	}
+	return nil
 }

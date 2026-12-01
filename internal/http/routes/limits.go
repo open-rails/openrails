@@ -21,12 +21,12 @@ var limitsRoutes = []Route{
 	{Method: GET, Path: "/v1/catalog/limits/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetLimit", Level: LevelRead,
 		Args:      []any{""},
 		Cache:     billing.ReadMeters,
-		Doc:       "GetLimit reads one product allowance.",
+		Doc:       "GetLimit reads one metered limit.",
 		Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(billing.CodeLimitNotFound), Handler: h(handlers.GetLimit)},
 	{Method: PUT, Path: "/v1/catalog/limits/{key}", EventStore: true, Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetLimit", Level: LevelUpdate,
 		Args: []any{""},
 		Doc: "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps " +
-			"its product, measurement and window (billing.ErrConflict).",
+			"its audience, measurement and window (billing.ErrConflict).",
 		Request: billing.SetLimitParams{}, Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(limitErrors...), Handler: h(handlers.SetLimit)},
 
 	{Method: GET, Path: "/v1/app/limits", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerLimits",

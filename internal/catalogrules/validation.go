@@ -47,6 +47,9 @@ func ValidateMeter(where string, meter *Meter) error {
 	if meter == nil {
 		return fmt.Errorf("%s: meter is required", where)
 	}
+	if meter.Key == catalog.RatedSpendMeter {
+		return fmt.Errorf("%s: %q is a built-in meter", where, meter.Key)
+	}
 	if err := syntax.ValidateApplicationKey(meter.Key, "meter"); err != nil {
 		return fmt.Errorf("%s: %w", where, err)
 	}

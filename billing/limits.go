@@ -6,12 +6,13 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Limit is one product's usage allowance and its counting window.
+// Limit is a metered usage allowance and window granted by a product or a customer tier.
 type Limit struct {
 	Key        string             `json:"key"`
-	ProductID  ProductID          `json:"product_id"`
-	ProductKey string             `json:"product"`
-	Meter      *string            `json:"meter"`
+	ProductID  *ProductID         `json:"product_id,omitempty"`
+	ProductKey string             `json:"product,omitempty"`
+	Tier       string             `json:"tier,omitempty"`
+	Meter      string             `json:"meter"`
 	Unit       string             `json:"unit"`
 	Capacity   int64              `json:"capacity,string"`
 	Reset      catalog.LimitReset `json:"reset"`
@@ -21,11 +22,12 @@ type Limit struct {
 	UpdatedAt  time.Time          `json:"updated_at"`
 }
 
-// SetLimitParams declares a product allowance. Overrun defaults to
-// require_estimate. A currency unit takes no meter.
+// SetLimitParams declares an allowance for a product or a tier. Meter names
+// a catalog meter or rated-spend. Overrun defaults to require_estimate.
 type SetLimitParams struct {
-	Product          string             `json:"product"`
-	Meter            string             `json:"meter,omitempty"`
+	Product          string             `json:"product,omitempty"`
+	Tier             string             `json:"tier,omitempty"`
+	Meter            string             `json:"meter"`
 	Unit             string             `json:"unit,omitempty"`
 	Capacity         int64              `json:"capacity,string"`
 	Reset            catalog.LimitReset `json:"reset"`
@@ -39,7 +41,7 @@ type CustomerLimitListParams struct {
 }
 
 // CustomerLimit is where one customer stands on one limit in its current
-// window. Capacity is its product's allowance, Used is settled usage and
+// window. Capacity is the catalog allowance, Used is settled usage and
 // Held is what live gates report in flight.
 // Remaining is Capacity - Used - Held and may be negative. A window not yet
 // opened (a session or first-use window before its first use), a rate limit
