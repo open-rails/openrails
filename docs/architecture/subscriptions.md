@@ -31,7 +31,7 @@ in the same transaction: status and paid-period changes in
 `subscription_billing_changes`, cancel decisions, verification rows, released
 ownership claims, the stored-card check and a landed park.
 
-**Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live membership per tier group. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
+**Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and checkout's membership slot refuses one beside any live subscription of the product; a provider-owned subscription (a book's, an adoption's) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
 
 **Engine renewal.** The hourly billing pass's `openrails.dunning` scan
 (`ListDueDunningMerchants`, then `ListDueDunningSubscriptions` in each

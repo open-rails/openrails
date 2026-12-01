@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,16 @@ type dupWorld struct {
 	keptSub, dupSub billing.SubscriptionID
 }
 
-func newDupWorld(t *testing.T) *dupWorld {
+// dupSetup varies the second schedule: another product granting the
+// member's entitlement, or another customer sharing the member's email.
+type dupSetup struct {
+	newSKU      bool
+	otherRecord bool
+}
+
+func newDupWorld(t *testing.T) *dupWorld { return newDupWorldWith(t, dupSetup{}) }
+
+func newDupWorldWith(t *testing.T, setup dupSetup) *dupWorld {
 	t.Helper()
 	c := newClaimWorld(t)
 	start := c.now.Add(-30 * claimDay)
@@ -40,13 +50,32 @@ func newDupWorld(t *testing.T) *dupWorld {
 	for at := start; at.Before(c.now); at = at.Add(7 * claimDay) {
 		w.keptSales = append(w.keptSales, c.p.core.AddScheduleSale(kept.schedule, at))
 	}
+	second := claimed{customer: kept.customer, vault: kept.vault}
+	plan, amount, price := "weekly", "10.00", c.price
+	if setup.newSKU {
+		// A newer SKU of the same membership: its own product and plan.
+		c.p.core.AddPlan(nmimock.Plan{ID: "weekly-v2", Name: "Weekly v2", Amount: "10.00", Days: 7})
+		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership-v2", DisplayName: "NMI membership v2", Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		v2, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly-v2", PSP: "nmi", PlanID: "weekly-v2", Currency: "USD"})
+		require.NoError(t, err)
+		plan, price = "weekly-v2", v2.ID
+	}
+	customers := []billing.DeclaredCustomer{{Customer: kept.customer}}
+	if setup.otherRecord {
+		// The member registered again under the same email.
+		second = claimed{customer: billing.CustomerID(uuid.New()), vault: c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1881"})}
+		customers = []billing.DeclaredCustomer{{Customer: kept.customer, Contact: &billing.DeclaredContact{Email: "member@example.com"}},
+			{Customer: second.customer, Contact: &billing.DeclaredContact{Email: "Member@Example.com"}}}
+	}
 	secondStart := c.now.Add(-12 * claimDay)
-	w.second = c.p.core.AddSchedule(nmimock.Schedule{Vault: kept.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: secondStart,
-		NextBilling: c.now.Add(2 * claimDay), Order: "second-" + kept.vault})
+	w.second = c.p.core.AddSchedule(nmimock.Schedule{Vault: second.vault, Plan: plan, Amount: amount, Days: 7, Created: secondStart,
+		NextBilling: c.now.Add(2 * claimDay), Order: "second-" + second.vault})
+	second.schedule = w.second
 	w.secondSales = []nmimock.Sale{c.p.core.AddScheduleSale(w.second, secondStart), c.p.core.AddScheduleSale(w.second, secondStart.Add(7*claimDay))}
-	res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: kept.customer}},
-		Subscriptions: []billing.DeclaredSubscription{c.subscription(kept, "legacy-kept", nil),
-			c.subscription(claimed{customer: kept.customer, schedule: w.second, vault: kept.vault}, "legacy-second", nil)}})
+	row := c.subscription(second, "legacy-second", nil)
+	row.Price = price
+	res := c.post(t, billing.DeclaredBilling{Customers: customers, Subscriptions: []billing.DeclaredSubscription{c.subscription(kept, "legacy-kept", nil), row}})
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	psps, err := c.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
@@ -250,6 +279,27 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: w.second}).Status, "a dismissal changes no subscription")
 		require.True(t, w.p.core.ScheduleLive(w.second))
 	})
+}
+
+func TestDuplicateSubscriptionMatches(t *testing.T) {
+	for _, c := range []struct {
+		name, match string
+		setup       dupSetup
+	}{
+		{"OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate", "customer", dupSetup{newSKU: true}},
+		{"OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate", "email", dupSetup{otherRecord: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newDupWorldWith(t, c.setup)
+			found, records := w.duplicates(t, "")
+			require.Len(t, found, 1)
+			require.Len(t, records, 1, "one record names the later-begun schedule")
+			require.Equal(t, w.subject(), records[0].SubjectKey)
+			local := records[0].Evidence["local"].(map[string]any)
+			require.Equal(t, c.match, local["match"], "the record states how they match")
+			require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
+		})
+	}
 }
 
 func slicesEqual(a, b []int64) bool {

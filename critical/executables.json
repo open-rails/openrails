@@ -3465,6 +3465,12 @@
     ],
     "OR-J15-S25": [
       "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
+    ],
+    "OR-J15-S26": [
+      "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"
+    ],
+    "OR-J15-S27": [
+      "TestDuplicateSubscriptionMatches/OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate"
     ]
   }
 }

@@ -194,31 +194,41 @@ func (q *Queries) ConDuplicateOwnershipGrants(ctx context.Context, arg ConDuplic
 }
 
 const conDuplicateSubscriptions = `-- name: ConDuplicateSubscriptions :many
-WITH live AS (
-    SELECT s.id, s.customer_id, s.product_id, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
-           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at,
-           COALESCE(s.tier_group, s.product_id::text)::text AS slot
+WITH scope AS (
+    SELECT c.id AS customer_id FROM billing.customers c
+    WHERE c.merchant_id = $1::uuid
+      AND ($3::uuid IS NULL OR c.id = $3::uuid)
+    UNION
+    SELECT o.customer_id FROM billing.customer_contacts me
+    JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
+    WHERE me.merchant_id = $1::uuid AND me.customer_id = $3::uuid AND me.email IS NOT NULL
+), live AS (
+    SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
+           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
+           ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
+                 WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
     FROM billing.subscriptions s
+    JOIN scope ON scope.customer_id = s.customer_id
+    LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
-      AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
-), grouped AS (
-    SELECT l.id, l.customer_id, l.product_id, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id, l.provider_amount, l.provider_currency, l.started_at, l.slot, count(*) OVER (PARTITION BY l.customer_id, l.slot) AS held
-    FROM live l
 )
-SELECT g.id, g.customer_id, g.product_id, g.slot, g.psp_id, g.rail, g.rail_subscription_id, g.status, g.price_id,
-       g.provider_amount, g.provider_currency, g.started_at::timestamptz AS started_at, p.key AS product_key,
+SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
+       l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,
        COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
-FROM grouped g
-JOIN billing.products p ON p.merchant_id = $1::uuid AND p.id = g.product_id
+FROM live l
+JOIN billing.products p ON p.merchant_id = $1::uuid AND p.id = l.product_id
 LEFT JOIN LATERAL (
     SELECT pay.purchased_at AS last_charge_at FROM billing.payments pay
-    WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = g.id AND pay.amount > 0
+    WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = l.id AND pay.amount > 0
       AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
     ORDER BY pay.purchased_at DESC LIMIT 1
 ) lc ON true
-WHERE g.held > 1
-ORDER BY g.customer_id, g.slot, g.started_at, g.id
+WHERE EXISTS (
+    SELECT 1 FROM live o
+    WHERE o.id <> l.id AND (o.customer_id = l.customer_id OR (l.email <> '' AND o.email = l.email))
+      AND (o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements))
+ORDER BY l.started_at, l.id
 LIMIT $2::int
 `
 
@@ -232,7 +242,7 @@ type ConDuplicateSubscriptionsRow struct {
 	ID                 uuid.UUID
 	CustomerID         uuid.UUID
 	ProductID          uuid.UUID
-	Slot               string
+	TierGroup          *string
 	PspID              uuid.UUID
 	Rail               string
 	RailSubscriptionID *string
@@ -241,15 +251,20 @@ type ConDuplicateSubscriptionsRow struct {
 	ProviderAmount     *int64
 	ProviderCurrency   *string
 	StartedAt          time.Time
+	Email              *string
+	Entitlements       []string
 	ProductKey         string
 	LastChargeAt       time.Time
 }
 
-// consistency.subscription.duplicate: a customer's subscriptions of one
-// product, or of one tier group, that bill at once: two or more a read
-// confirmed live (active, past_due or awaiting_method; neither unverified nor
-// pending) and not canceling. Each group's rows, earliest started first; a
-// subscription never charged has the zero instant as its last charge.
+// consistency.subscription.duplicate: subscriptions a read confirmed live
+// (active, past_due or awaiting_method; neither unverified nor pending) and
+// not canceling, each beside another that gives one account the same thing:
+// the same product, the same tier group or a live entitlement in common, on
+// one customer or on customers sharing an email (lowercased). A customer's run
+// reads it and the customers sharing its email ("" when it has none).
+// Earliest begun first; a subscription never charged has the zero instant as
+// its last charge.
 func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicateSubscriptionsParams) ([]ConDuplicateSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, conDuplicateSubscriptions, arg.MerchantID, arg.RowLimit, arg.CustomerID)
 	if err != nil {
@@ -263,7 +278,7 @@ func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicat
 			&i.ID,
 			&i.CustomerID,
 			&i.ProductID,
-			&i.Slot,
+			&i.TierGroup,
 			&i.PspID,
 			&i.Rail,
 			&i.RailSubscriptionID,
@@ -272,6 +287,8 @@ func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicat
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
 			&i.StartedAt,
+			&i.Email,
+			&i.Entitlements,
 			&i.ProductKey,
 			&i.LastChargeAt,
 		); err != nil {

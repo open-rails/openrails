@@ -5371,6 +5371,16 @@
       "id": "OR-J15-S25",
       "journey": "J15",
       "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+    },
+    {
+      "id": "OR-J15-S26",
+      "journey": "J15",
+      "name": "One customer's subscriptions of an older and a newer SKU granting one entitlement raise a duplicate record matched by customer"
+    },
+    {
+      "id": "OR-J15-S27",
+      "journey": "J15",
+      "name": "Two customer records sharing an email, each billed for the same product, raise a likely-duplicate record matched by email"
     }
   ]
 }
