@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -189,6 +190,9 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 	if window.EndsAt != nil && !window.EndsAt.After(at) {
 		return true, nil
 	}
+	if err := s.refuseLiveSubscriptionWindow(ctx, window); err != nil {
+		return true, err
+	}
 	command, err := destructive.CommandFromContext(ctx, destructive.RevokeAccess, accessID.String(), "access-revoke:"+accessID.String(), struct {
 		Reason models.AccessRevokeReason
 		AsOf   *time.Time
@@ -217,6 +221,38 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
 	})
 	return true, err
+}
+
+// subscriptionAccessRefusal refuses to revoke a window of a subscription that
+// still bills: its next renewal would grant the access again while the
+// customer kept paying. Canceling the subscription with its access revoked
+// ends both at once, at the provider too.
+func subscriptionAccessRefusal(sub billing.SubscriptionID) error {
+	return apperr.New(http.StatusConflict, billing.CodeResourceConflict, fmt.Sprintf(
+		"This access belongs to subscription %s, which still bills; cancel it with its access revoked instead (a provider-billed one needs destructive provider actions armed).", sub))
+}
+
+// refuseLiveSubscriptionWindow refuses a subscription period's or its renewal
+// grace's window while the subscription is live and not canceled.
+func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *models.ProductAccess) error {
+	if window.SourceType != models.AccessSourceSubscription && window.SourceType != models.AccessSourceGrace {
+		return nil
+	}
+	id, err := uuid.Parse(window.SourceID)
+	if err != nil {
+		return nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
+		return subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
+	}
+	return nil
 }
 
 // tellAccessEnded records premium_ended in the revoke's transaction when the
