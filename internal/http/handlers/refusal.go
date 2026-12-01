@@ -19,6 +19,10 @@ import (
 // against the request id, never raw driver text.
 func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 	setRetryAfter(r, err)
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, "merchant configuration unavailable").WithCause(err))
+		return
+	}
 
 	if out := refusalOf(err); out != nil {
 		r.APIError(out)
@@ -45,9 +49,6 @@ func setRetryAfter(r *httprequest.Request, err error) {
 // refusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func refusalOf(err error) *api.APIError {
-	if errors.Is(err, merchantdocs.ErrUnavailable) {
-		return api.Coded(billing.CodeServiceUnavailable, "merchant configuration unavailable")
-	}
 	var limited *merchants.ConfigEditLimitedError
 	if errors.As(err, &limited) {
 		return api.Coded(billing.CodeRateLimitExceeded, limited.Error())
