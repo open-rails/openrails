@@ -14,11 +14,13 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -32,25 +34,25 @@ import (
 
 // TestDisputes is journey J46: chargebacks, inquiries and fraud reports.
 func TestDisputes(t *testing.T) {
-	t.Run("OR-J46-S01/a-chargeback-books-its-reversal-without-changing-access", disputeChargeback)
+	t.Run("OR-J46-S01/a-chargeback-is-recorded-reversed-and-ends-its-charge", disputeChargeback)
 	t.Run("OR-J46-S02/an-inquiry-books-and-cancels-nothing", disputeInquiry)
 	t.Run("OR-J46-S03/a-prevented-dispute-is-no-chargeback", disputePrevented)
 	t.Run("OR-J46-S04/a-won-dispute-stays-won", disputeWon)
 	t.Run("OR-J46-S05/an-nmi-batch-records-every-entry", disputeNMIBatch)
 	t.Run("OR-J46-S06/a-ccbill-chargeback-is-recorded", disputeCCBill)
-	t.Run("OR-J46-S07/an-early-fraud-warning-is-counted-without-a-refund", disputeFraudWarning)
+	t.Run("OR-J46-S07/an-early-fraud-warning-refunds-its-charge", disputeFraudWarning)
 	t.Run("OR-J46-S08/the-monitor-raises-and-escalates-alerting-findings", disputeMonitor)
 	t.Run("OR-J46-S09/mastercard-divides-by-the-previous-months-sales", disputeMastercardLag)
 	t.Run("OR-J46-S10/the-program-in-force-is-the-months", disputeProgramDates)
-	t.Run("OR-J46-S11/a-chargeback-leaves-other-engine-subscriptions-eligible", disputeEngineRenewals)
+	t.Run("OR-J46-S11/a-charged-back-card-is-never-charged-again", disputeBlockedCard)
 	t.Run("OR-J46-S12/the-dispute-metrics-equal-the-records", disputeMetrics)
 	t.Run("OR-J46-S13/the-rollup-equals-its-records-after-a-restore", disputeRollupRestore)
 	t.Run("OR-J46-S14/refunds-carry-their-reason-and-count-in-no-ratio", disputeRefundReasons)
-	t.Run("OR-J46-S15/a-chargeback-leaves-both-saved-cards-active", disputeCardsUnchanged)
+	t.Run("OR-J46-S15/a-chargeback-blocks-the-charged-card-only", disputeChargedCardOnly)
 	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered", disputeUnknownCharge)
 	t.Run("OR-J46-S17/an-unmatched-nmi-chargeback-is-attached-by-the-operator", disputeNMIAttach)
 	t.Run("OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding", disputeNMIRefunded)
-	t.Run("OR-J46-S19/a-chargeback-leaves-a-separate-nmi-schedule-in-place", disputeOtherScheduleUnchanged)
+	t.Run("OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final", disputeOtherScheduleFinal)
 	t.Run("OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable", disputeStripeChargebackFinal)
 	t.Run("OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding", disputeUnbookableOnce)
 	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest", disputeNMIClosest)
@@ -95,8 +97,11 @@ func finalityOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) fina
 
 var chargebackFinal = finality{Resumable: false, CancelMode: "destructive", CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionCanceled}
 
-// A chargeback records the debit and leaves an unrelated schedule on the same card active.
-func disputeOtherScheduleUnchanged(t *testing.T) {
+// A chargeback on one charge cancels the customer's NMI schedule billing the
+// same card. OpenRails cannot keep NMI from charging the card while the
+// schedule lives, so that cancel is final: no resume brings the schedule
+// back while its NMI delete waits (here NMI answers 429).
+func disputeOtherScheduleFinal(t *testing.T) {
 	a, p, charged := nmiEngineMembership(t)
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: charged.ID})
 	require.NoError(t, err)
@@ -141,6 +146,13 @@ func disputeOtherScheduleUnchanged(t *testing.T) {
 	require.NotNil(t, bills, "the schedule bills a card OpenRails holds")
 	require.Equal(t, card, *bills, "the schedule bills the charged card its NMI vault holds")
 
+	// NMI answers every request about the schedule 429, so its delete waits.
+	about := func(r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return bytes.Contains(body, []byte(schedule)) || strings.Contains(r.URL.RawQuery, schedule)
+	}
+	p.core.TooManyRequests(about, 1000, time.Hour)
 	armDestructive(t, a, true)
 	startFleet(t, a.world)
 	status, raw := nmiSignedDelivery(t, a, map[string]any{"event_id": "other-schedule-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
@@ -148,18 +160,27 @@ func disputeOtherScheduleUnchanged(t *testing.T) {
 		"chargebacks": []map[string]string{{"id": "cb-other-schedule", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "other-schedule-chargeback")
 	require.Equal(t, http.StatusOK, status, raw)
 	waitDisputeJobs(t, a)
-	subscriptionState(t, a, charged.ID, "active")
-	subscriptionState(t, a, other.ID, "active")
-	require.True(t, entitledTo(t, a.alpha, customer, "nmi:other"))
-	require.NotContains(t, cardStatuses(t, a, customer), "disputed")
-	read, err := a.alpha.GetPayment(t.Context(), payment.ID)
+	subscriptionState(t, a, charged.ID, "canceled")
+	canceled := subscriptionState(t, a, other.ID, "canceled")
+	require.NotNil(t, canceled.CancelType)
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType, "the response cancels the other schedule on the card")
+
+	got := finalityOf(t, a, other.ID)
+	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
 	require.NoError(t, err)
-	require.Len(t, read.Refunds, 1)
-	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
-	var deletes int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription'", a.alpha.MerchantID().UUID()).Scan(&deletes))
-	require.Zero(t, deletes, "the chargeback queued no NMI cancellation")
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_delete_subscription' ORDER BY created_at", a.alpha.MerchantID().UUID(), other.ID.UUID())
+	require.NoError(t, err)
+	deletes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.NotEmpty(t, deletes, "the cancel queues the schedule's NMI delete")
+	type outcome struct {
+		finality
+		Entitled         bool
+		DeleteSuperseded bool
+	}
+	require.Equal(t, outcome{finality: chargebackFinal}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
+		"a resume must neither give access back nor withdraw the delete that stops NMI charging the disputed card (deletes: %v)", deletes)
 }
 
 // A Stripe subscription its provider ended for a chargeback, its paid period
@@ -283,17 +304,32 @@ func disputeInquiry(t *testing.T) {
 		require.Len(t, reversals, 1, "the escalation books the chargeback once")
 		require.Equal(t, billing.PaymentChargeback, reversals[0].Kind)
 		require.EqualValues(t, -10_000_000, reversals[0].Amount)
-		subscriptionState(t, m.a, m.sub.ID, "active")
-		require.True(t, m.entitled(t), "the chargeback does not change access")
+		canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
+		require.NotNil(t, canceled.CancelType)
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+		require.False(t, m.entitled(t), "a chargeback ends access")
 	})
 
-	t.Run("reconcile-pull-and-notice", func(t *testing.T) {
-		iw, sub := pulledChargeback(t)
+	t.Run("reconcile-pull", func(t *testing.T) {
+		iw, _ := pulledChargeback(t)
+		require.Eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond,
+			"an advisory pull's chargeback waits for the merchant to be armed")
+		require.False(t, responded(t, iw.authorityWorld, "dp_pulled"))
 		armMerchant(t, iw.authorityWorld)
+		require.Eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond, "arming wakes it")
+	})
+	t.Run("a-notice-releases-a-pulled-case", func(t *testing.T) {
+		iw, sub := pulledChargeback(t)
+		require.Eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond)
 		trail(iw).send(t, "charge.dispute.updated", iw.stripe.Dispute("dp_pulled", sub, "under_review", "chargeback", "fraudulent"))
-		waitDisputeJobs(t, iw.authorityWorld)
-		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:paid"))
-		require.Empty(t, iw.stripe.Mutations(""), "neither the pull nor the webhook canceled the provider subscription")
+		require.Eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond,
+			"a provider's notice is no advisory pull's: the response runs unarmed")
+		// The notice's chargeback ends the subscription: its provider cancel
+		// runs on the fleet, after the response.
+		require.Eventually(t, func() bool { return len(iw.stripe.Mutations("")) == 1 }, 20*time.Second, 50*time.Millisecond)
+		iw.stripeWrites = iw.stripe.Mutations("")
+		require.Equal(t, "/v1/subscriptions/"+sub, iw.stripeWrites[0].Path)
+		require.Equal(t, "true", iw.stripeWrites[0].Form.Get("cancel_at_period_end"), "Stripe stops billing it at its period end")
 	})
 }
 
@@ -336,6 +372,15 @@ func pulledChargeback(t *testing.T) (*importWorld, string) {
 	return iw, sub
 }
 
+// responded reports whether the dispute's response finished.
+func responded(t *testing.T, a *authorityWorld, dispute string) bool {
+	t.Helper()
+	var at *time.Time
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT responded_at FROM "+pgx.Identifier{a.schema, "disputes"}.Sanitize()+
+		" WHERE merchant_id = $1 AND provider_ref = $2", a.alpha.MerchantID().UUID(), dispute).Scan(&at))
+	return at != nil
+}
+
 // disputeOf is the one dispute recorded against payment.
 func disputeOf(t *testing.T, a *authorityWorld, payment billing.PaymentID) billing.Dispute {
 	t.Helper()
@@ -370,7 +415,9 @@ func standing(t *testing.T, a *authorityWorld, program billing.DisputeProgram, a
 	return billing.DisputeStanding{}
 }
 
-// A chargeback is one provider case and one financial reversal, with a finding for staff.
+// A chargeback is one dispute with its network, reason family, code and due
+// date; it books one reversal, ends the subscription and its access, blocks
+// the card and asks staff to review the customer. Replays change nothing.
 func disputeChargeback(t *testing.T) {
 	m := newDisputedMembership(t)
 	startFleet(t, m.a.world)
@@ -398,10 +445,11 @@ func disputeChargeback(t *testing.T) {
 	require.Equal(t, reversals[0].ID, *dispute.ReversalPaymentID)
 	require.Equal(t, m.sub.CustomerID, *dispute.CustomerID)
 
-	subscriptionState(t, m.a, m.sub.ID, "active")
-	require.True(t, m.entitled(t), "the chargeback does not change access")
+	canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	require.False(t, m.entitled(t), "a chargeback ends access")
 	waitDisputeJobs(t, m.a)
-	require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+	require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed", "the charged-back card is never charged again")
 	reviews, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.customer_review"})
 	require.NoError(t, err)
 	require.Len(t, reviews.Items, 1)
@@ -562,8 +610,10 @@ func disputeCCBillFallback(t *testing.T) {
 			dispute := page.Items[0]
 			read, err := a.alpha.GetPayment(t.Context(), payment.ID)
 			require.NoError(t, err)
-			subscriptionState(t, a, sub.ID, "active")
-			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
+			canceled := onlySubscription(t, a.alpha, customer)
+			require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+			require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+			require.False(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 			require.NoError(t, err)
 			if name == "fits" {
@@ -595,6 +645,7 @@ func disputeCCBillFallback(t *testing.T) {
 				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:0812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
 				require.Contains(t, *finding.RecommendedAction, "CCBill chargeback 0812233445566779999 (25.00 USD, subscription 0334455667788990011) names no recorded charge that can hold it")
 				require.Contains(t, *finding.RecommendedAction, "OpenRails books nothing for it and will not book it later")
+				require.Contains(t, *finding.RecommendedAction, "the subscription was canceled and its access ended")
 				require.Contains(t, *finding.RecommendedAction, "review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge)")
 				require.NotContains(t, *finding.RecommendedAction, "openrails disputes attach")
 			}
@@ -608,31 +659,132 @@ func (m *disputedMembership) fraudWarning(t *testing.T, event, kind, id string, 
 		"payment_intent": m.intent, "fraud_type": "made_with_stolen_card", "actionable": actionable, "created": m.a.clock.Now().Unix(), "livemode": false})
 }
 
-// waitDisputeJobs waits until dispute monitoring jobs complete.
-func waitDisputeJobs(t *testing.T, a *authorityWorld) {
+// waitDisputeJobs waits until no dispute job is left to run now: the
+// monitor's and the response's. A job in one of keep (a snoozed response)
+// is allowed to stay.
+func waitDisputeJobs(t *testing.T, a *authorityWorld, keep ...rivertype.JobState) {
 	t.Helper()
+	pending := []rivertype.JobState{rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStatePending, rivertype.JobStateScheduled}
+	var waiting []string
+	for _, state := range pending {
+		if !slices.Contains(keep, state) {
+			waiting = append(waiting, string(state))
+		}
+	}
 	require.Eventually(t, func() bool {
 		var n int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
-			" WHERE kind = 'openrails.dispute_monitor' AND state IN ('available', 'running', 'retryable', 'pending', 'scheduled')").Scan(&n))
+			" WHERE kind IN ('openrails.dispute_monitor', 'openrails.dispute_response') AND state::text = ANY($1)", waiting).Scan(&n))
 		return n == 0
 	}, 20*time.Second, 50*time.Millisecond, "the dispute jobs ran")
 }
 
-// Fraud warnings reported repeatedly count once without further action by OpenRails.
+// An actionable early fraud warning is a fraud report Visa counts; it refunds
+// the charge in full once (fraud_warning, sent to Stripe as fraudulent), ends
+// what it paid for and blocks the card, however often and in whatever events
+// the report arrives, without waiting for the destructive switch; one any
+// event calls unactionable is not acted on. A charge already in dispute is
+// not refunded; a charge with nothing left to refund is still ended. A merchant
+// that records reports only refunds nothing. Below a full write posture the
+// response waits, raises one alerting finding, and runs when the posture is
+// raised.
 func disputeFraudWarning(t *testing.T) {
-	m := newDisputedMembership(t)
-	startFleet(t, m.a.world)
-	m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_reported", true)
-	m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_reported", true)
-	m.fraudWarning(t, "evt_efw_again", "radar.early_fraud_warning.created", "issfr_reported", true)
-	m.fraudWarning(t, "evt_efw_updated", "radar.early_fraud_warning.updated", "issfr_reported", true)
-	waitDisputeJobs(t, m.a)
-	require.Empty(t, m.reversals(t), "the processor owns fraud responses")
-	subscriptionState(t, m.a, m.sub.ID, "active")
-	require.True(t, m.entitled(t))
-	require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
-	require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "created and updated events count one warning")
+	t.Run("refunds-by-default", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		startFleet(t, m.a.world)
+		m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_refund", true)
+		m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_refund", true)
+		m.fraudWarning(t, "evt_efw_again", "radar.early_fraud_warning.created", "issfr_refund", true)
+		m.fraudWarning(t, "evt_efw_updated", "radar.early_fraud_warning.updated", "issfr_refund", true)
+		require.Eventually(t, func() bool {
+			reversals := m.reversals(t)
+			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
+		}, 20*time.Second, 50*time.Millisecond, "one refund, settled at the provider")
+		reversals := m.reversals(t)
+		require.Equal(t, billing.PaymentRefund, reversals[0].Kind)
+		require.EqualValues(t, -10_000_000, reversals[0].Amount)
+		require.Equal(t, billing.RefundFraudWarning, *reversals[0].RefundReason)
+		var reasons []string
+		rows, err := m.p.pool.Query(t.Context(), "SELECT object->>'reason' FROM "+pgx.Identifier{m.p.schema, "effects"}.Sanitize()+" WHERE kind = 'refund'")
+		require.NoError(t, err)
+		reasons, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Equal(t, []string{"fraudulent"}, reasons, "Stripe is told the refund answers fraud")
+		subscriptionState(t, m.a, m.sub.ID, "canceled")
+		require.False(t, m.entitled(t))
+		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
+	})
+	t.Run("a-disputed-charge-is-not-refunded", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		startFleet(t, m.a.world)
+		m.notice(t, "evt_open_inquiry", "charge.dispute.created", m.dispute("dp_open_inquiry", "warning_needs_response", "inquiry", "fraudulent"))
+		m.fraudWarning(t, "evt_efw_disputed", "radar.early_fraud_warning.created", "issfr_disputed", true)
+		waitDisputeJobs(t, m.a)
+		require.Empty(t, m.reversals(t), "the open inquiry decides the charge")
+		require.True(t, m.entitled(t))
+	})
+	t.Run("unactionable-stays-so", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		startFleet(t, m.a.world)
+		m.fraudWarning(t, "evt_efw_unactionable", "radar.early_fraud_warning.created", "issfr_unactionable", false)
+		m.fraudWarning(t, "evt_efw_actionable", "radar.early_fraud_warning.updated", "issfr_unactionable", true)
+		waitDisputeJobs(t, m.a)
+		require.Empty(t, m.reversals(t), "a report one event called unactionable stays so")
+		require.True(t, m.entitled(t))
+	})
+	t.Run("record-only", func(t *testing.T) {
+		m := newDisputedMembership(t, func(w *world) {
+			declaration := cfgMerchant(w.cfg, "alpha")
+			declaration.FraudWarningRefund = ptr(billing.FraudWarningRecord)
+			setCfgMerchant(&w.cfg, "alpha", declaration)
+		})
+		startFleet(t, m.a.world)
+		m.fraudWarning(t, "evt_efw_record", "radar.early_fraud_warning.created", "issfr_record", true)
+		waitDisputeJobs(t, m.a)
+		require.Empty(t, m.reversals(t))
+		require.True(t, m.entitled(t))
+		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count)
+	})
+	t.Run("a-held-response-waits-and-wakes", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		setPosture(t, m.a, "limited")
+		startFleet(t, m.a.world)
+		m.fraudWarning(t, "evt_efw_limited", "radar.early_fraud_warning.created", "issfr_limited", true)
+		// The finding commits before its alert is claimed.
+		var held *billing.Finding
+		require.Eventually(t, func() bool {
+			held = waiting(t, m.a)
+			return held != nil && notifiedAt(t, m.a, held.ID) == "high"
+		}, 20*time.Second, 50*time.Millisecond, "a held response is a finding that alerts")
+		waitDisputeJobs(t, m.a)
+		require.Equal(t, 1, findingAlerts(t, m.a, held.ID), "once")
+		require.Empty(t, m.reversals(t), "the refund waits with everything else")
+		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
+		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+		changePosture(t, m.a, billing.ProviderWritesFull)
+		require.Eventually(t, func() bool {
+			reversals := m.reversals(t)
+			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
+		}, 20*time.Second, 50*time.Millisecond, "a full posture wakes it")
+		require.False(t, m.entitled(t))
+		require.Eventually(t, func() bool { return waiting(t, m.a) == nil }, 20*time.Second, 50*time.Millisecond, "and resolves the finding")
+	})
+	t.Run("nothing-to-refund-still-ends", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		startFleet(t, m.a.world)
+		_, err := m.a.alpha.RefundPayment(t.Context(), "efw-prior-refund", m.payment, billing.RefundPaymentParams{Full: true})
+		require.NoError(t, err)
+		m.fraudWarning(t, "evt_efw_refunded", "radar.early_fraud_warning.created", "issfr_refunded", true)
+		waitDisputeJobs(t, m.a)
+		var action string
+		require.NoError(t, m.a.pool.QueryRow(t.Context(), "SELECT action FROM "+pgx.Identifier{m.a.schema, "fraud_reports"}.Sanitize()+
+			" WHERE merchant_id = $1 AND provider_ref = 'issfr_refunded'", m.a.alpha.MerchantID().UUID()).Scan(&action))
+		require.Equal(t, "nothing_to_refund", action)
+		require.Len(t, m.reversals(t), 1, "the earlier refund only")
+		subscriptionState(t, m.a, m.sub.ID, "canceled")
+		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+	})
 }
 
 // sales is a world of one-off $10 Stripe sales.
@@ -697,12 +849,16 @@ func (s *sales) dispute(t *testing.T, payment billing.PaymentID, event, kind, id
 
 // The dispute metrics equal the records: disputes by kind, reason, outcome
 // and the disputed charge's kind, the win rate, the chargeback rate by
-// network against the networks' levels, fraud reports by network and refunds
+// network against the networks' levels, fraud reports by outcome and refunds
 // by reason. A card merchant's overview carries the programs widget, whose
 // read answers.
 func disputeMetrics(t *testing.T) {
 	// The fraud report is recorded as it arrives, not refunded later.
-	s := newSales(t)
+	s := newSales(t, func(w *world) {
+		declaration := cfgMerchant(w.cfg, "alpha")
+		declaration.FraudWarningRefund = ptr(billing.FraudWarningRecord)
+		setCfgMerchant(&w.cfg, "alpha", declaration)
+	})
 	var paid []billing.Payment
 	for i := range 4 {
 		paid = append(paid, s.buy(t, fmt.Sprintf("metrics-sale-%d", i)))
@@ -728,7 +884,7 @@ func disputeMetrics(t *testing.T) {
 	require.Equal(t, map[string]int64{"fraud": 1, "not_received": 1}, by("disputes", "dispute_reason", map[string][]string{"dispute_kind": {"chargeback"}}))
 	require.Equal(t, map[string]int64{"open": 2, "won": 1}, by("disputes", "outcome", nil))
 	require.Equal(t, map[string]int64{"initial": 3}, by("disputes", "kind", nil), "every disputed charge was a first sale")
-	require.Equal(t, map[string]int64{"visa": 1}, by("fraud_reports", "network", nil))
+	require.Equal(t, map[string]int64{"recorded": 1}, by("fraud_reports", "outcome", nil))
 	require.Equal(t, map[string]int64{"duplicate": 1}, by("payments", "refund_reason", map[string][]string{"payment_kind": {"refund"}}))
 	win := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"dispute_win_rate"}, Range: window}))
 	require.InDelta(t, 1, fraction(t, win["dispute_win_rate"]), 1e-12, "one won of one decided")
@@ -926,8 +1082,10 @@ func disputeRefundReasons(t *testing.T) {
 	require.EqualValues(t, 3, standing(t, s.a, billing.ProgramVisaVAMP, now).Denominator, "three settled sales")
 }
 
-// A recorded chargeback leaves the customer's other subscriptions eligible to renew.
-func disputeEngineRenewals(t *testing.T) {
+// A charged-back card is never charged again: the customer's other engine
+// subscription on it keeps its paid period and waits for another card at
+// renewal, while a subscription on their other card renews on it.
+func disputeBlockedCard(t *testing.T) {
 	m := newDisputedMembership(t)
 	enableLifecycleMaintenance(t, m.a)
 	methods, err := m.a.alpha.ListPaymentMethods(t.Context(), m.sub.CustomerID, billing.PaymentMethodListParams{})
@@ -963,27 +1121,25 @@ func disputeEngineRenewals(t *testing.T) {
 	for _, method := range read.Items {
 		statuses[method.ID] = method.Status
 	}
-	require.Equal(t, billing.PaymentMethodStatus("active"), statuses[cardA])
-	require.Equal(t, billing.PaymentMethodStatus("active"), statuses[cardB])
-	current := subscriptionState(t, m.a, onA, "active")
-	other := subscriptionState(t, m.a, onB, "active")
-	due := *current.CurrentPeriodEndsAt
-	if other.CurrentPeriodEndsAt.After(due) {
-		due = *other.CurrentPeriodEndsAt
-	}
-	m.a.clock.Advance(due.Sub(m.a.clock.Now()))
+	require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+	require.NotEqual(t, billing.PaymentMethodDisputed, statuses[cardB], "only the charged-back card is blocked")
+	current, err := m.a.alpha.GetSubscription(t.Context(), onA)
+	require.NoError(t, err)
+	require.Equal(t, "active", string(current.Status), "its paid period stands")
+	m.a.clock.Advance(current.CurrentPeriodEndsAt.Sub(m.a.clock.Now()))
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	for _, id := range []billing.SubscriptionID{m.sub.ID, onA, onB} {
-		require.Eventually(t, func() bool {
-			renewed, err := m.a.alpha.GetSubscription(t.Context(), id)
-			return err == nil && renewed.Status == billing.SubscriptionActive && renewed.CurrentPeriodEndsAt != nil && renewed.CurrentPeriodEndsAt.After(due)
-		}, 20*time.Second, 20*time.Millisecond, "all three paid subscriptions renew on their existing cards")
-	}
-	require.Len(t, m.p.effects(t), charges+3)
+	subscriptionState(t, m.a, onA, "awaiting_method")
+	// The renewal's charge runs after the pass, on the provider worker.
+	require.Eventually(t, func() bool {
+		renewed, err := m.a.alpha.GetSubscription(t.Context(), onB)
+		return err == nil && string(renewed.Status) == "active" && renewed.CurrentPeriodEndsAt != nil && renewed.CurrentPeriodEndsAt.After(*current.CurrentPeriodEndsAt)
+	}, 20*time.Second, 20*time.Millisecond, "the other card renews")
+	require.Len(t, m.p.effects(t), charges+1, "only card B is charged")
 }
 
-// Reports preserve both the card that was charged and the card now linked to the subscription.
-func disputeCardsUnchanged(t *testing.T) {
+// A chargeback blocks the card the charge was taken from, never the card the
+// subscription moved to since.
+func disputeChargedCardOnly(t *testing.T) {
 	m := newDisputedMembership(t)
 	methods, err := m.a.alpha.ListPaymentMethods(t.Context(), m.sub.CustomerID, billing.PaymentMethodListParams{})
 	require.NoError(t, err)
@@ -1006,8 +1162,8 @@ func disputeCardsUnchanged(t *testing.T) {
 		statuses[billing.PaymentMethodID(id)] = status
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, "active", statuses[cardA], "the processor decides what happens to the original card")
-	require.Equal(t, "active", statuses[cardB], "the current card stays active")
+	require.Equal(t, "disputed", statuses[cardA], "the charged card is blocked")
+	require.Equal(t, "active", statuses[cardB], "the card switched to since is not")
 }
 
 // A dispute update or an early fraud warning on a charge OpenRails does not
@@ -1075,7 +1231,7 @@ func disputeNMIBatch(t *testing.T) {
 	require.Nil(t, unmatched.ReversalPaymentID, "nothing to book")
 	require.Equal(t, billing.NetworkMastercard, unmatched.Network)
 	require.Equal(t, billing.DisputeFraud, unmatched.Reason)
-	subscriptionState(t, a, sub.ID, "active")
+	subscriptionState(t, a, sub.ID, "canceled")
 	require.EqualValues(t, 1, standing(t, a, billing.ProgramMastercardECP, a.clock.Now()).Count, "the unmatched chargeback counts")
 }
 
@@ -1118,10 +1274,31 @@ func disputeRollupRestore(t *testing.T) {
 	}
 }
 
+// waiting is the open finding that a dispute response waits, if any.
+func waiting(t *testing.T, a *authorityWorld) *billing.Finding {
+	t.Helper()
+	page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.response_waiting"})
+	require.NoError(t, err)
+	for _, f := range page.Items {
+		if f.ResolvedAt == nil {
+			return &f
+		}
+	}
+	return nil
+}
+
 // setPosture stores the merchant's writes as fixture setup: it wakes nothing.
 func setPosture(t *testing.T, a *authorityWorld, mode string) {
 	t.Helper()
 	setWritePosture(t, a.world, mode, a.alpha.MerchantID())
+}
+
+// changePosture changes the merchant's writes as an operator does: the change
+// wakes what waits for it.
+func changePosture(t *testing.T, a *authorityWorld, mode billing.ProviderWrites) {
+	t.Helper()
+	_, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
+	require.NoError(t, err)
 }
 
 // armMerchant arms the merchant's destructive actions as an operator does.
@@ -1181,6 +1358,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Contains(t, *finding.RecommendedAction, "openrails disputes attach")
 	require.Contains(t, *finding.RecommendedAction, dispute.ID.String())
 	require.Contains(t, *finding.RecommendedAction, "ambiguous")
+	require.Contains(t, *finding.RecommendedAction, "Nothing was revoked or canceled")
 	entry["event_id"] = "ambiguous-redelivered"
 	status, body = nmiSignedDelivery(t, a, entry, "ambiguous-redelivered")
 	require.Equal(t, http.StatusOK, status, body)
@@ -1228,9 +1406,10 @@ func disputeNMIAttach(t *testing.T) {
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *linked.ReversalPaymentID, read.Refunds[0].ID)
-	subscriptionState(t, a, sub.ID, "active")
-	access(sub.CustomerID, true)
-	require.NotContains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
+	canceled := subscriptionState(t, a, sub.ID, "canceled")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	access(sub.CustomerID, false)
+	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	untouched(otherPayment, otherSubscription, otherCustomer)
 	require.NotContains(t, cardStatuses(t, a, otherCustomer), "disputed")
 	findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked", Status: "fixed"})
@@ -1335,9 +1514,10 @@ func disputeNMIClosest(t *testing.T) {
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
-	subscriptionState(t, a, sub.ID, "active")
-	require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
-	require.NotContains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
+	canceled := subscriptionState(t, a, sub.ID, "canceled")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	other, err := a.alpha.GetPayment(t.Context(), otherPayment)
 	require.NoError(t, err)
 	require.Zero(t, other.AmountRefunded)
@@ -1476,8 +1656,9 @@ func disputeNMIRefunded(t *testing.T) {
 				require.NotNil(t, cases.Items[0].PaymentID)
 				require.Equal(t, payment.ID, *cases.Items[0].PaymentID)
 				require.Nil(t, cases.Items[0].ReversalPaymentID)
-				subscriptionState(t, a, sub.ID, "active")
-				require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+				canceled := subscriptionState(t, a, sub.ID, "canceled")
+				require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+				require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				require.Contains(t, action, "The charge was already refunded (10.00 USD of 10.00 USD)")
 				require.Contains(t, action, "contest the chargeback with your processor and cite the refund")
 			} else {
@@ -1501,7 +1682,6 @@ func disputeUnbookableOnce(t *testing.T) {
 	status, raw := callback(t, m.a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 	require.Equal(t, http.StatusOK, status, raw)
 	require.Len(t, m.reversals(t), 1)
-	accessAfterRefund := m.entitled(t)
 
 	d := m.dispute("dp_unbookable", "needs_response", "chargeback", "fraudulent")
 	m.notice(t, "evt_unbookable_created", "charge.dispute.created", d)
@@ -1510,7 +1690,7 @@ func disputeUnbookableOnce(t *testing.T) {
 	m.notice(t, "evt_unbookable_withdrawn", "charge.dispute.funds_withdrawn", d)
 
 	require.Len(t, m.reversals(t), 1, "the refund leaves nothing to reverse")
-	require.Equal(t, accessAfterRefund, m.entitled(t), "the chargeback leaves the earlier refund policy in place")
+	require.False(t, m.entitled(t), "the chargeback still ends access")
 	findings, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1, "one loss, one finding to book it")

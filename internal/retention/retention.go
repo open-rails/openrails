@@ -76,7 +76,7 @@ const (
 	// 30 days a callback rebill is checked against it.
 	ListedRebills = 90 * Day
 	// CustomerMessages keeps a customer message's delivery record two years,
-	// the evidence available to staff reviewing a dispute.
+	// the evidence a dispute response cites.
 	CustomerMessages = 731 * Day
 )
 

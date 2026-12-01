@@ -1,11 +1,13 @@
-// Package disputes records provider disputes and issuer fraud reports and
-// evaluates card-network monitoring programs per PSP.
+// Package disputes records each provider dispute and issuer fraud report,
+// keeps a charged-back card from being charged again, and evaluates the card
+// networks' monitoring programs per PSP, raising findings that alert.
 package disputes
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -14,28 +16,40 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// Service records provider disputes and evaluates their monitoring programs.
+// Service records disputes, responds to them and evaluates the monitoring
+// programs.
 type Service struct {
 	DB    *db.DB
 	Clock clockwork.Clock
 	// Limits are each PSP's declared dispute_ratio_limit, in basis points;
 	// nil declares none.
 	Limits func(ctx context.Context, psp uuid.UUID) (int64, bool)
+	// Admissions, Postures and Lifecycle carry out the responses; without
+	// them a response waits.
+	Admissions *destructive.Admissions
+	Postures   interface {
+		Read(context.Context, uuid.UUID) (controls.Posture, error)
+	}
+	Lifecycle *subscriptions.SubscriptionLifecycleService
+	Log       *slog.Logger
 }
 
 // New is a Service on database.
 func New(database *db.DB, clock clockwork.Clock) *Service {
-	return &Service{DB: database, Clock: timeutil.FirstClock(clock)}
+	return &Service{DB: database, Clock: timeutil.FirstClock(clock), Log: slog.New(slog.DiscardHandler)}
 }
 
 func (s *Service) now() time.Time { return s.Clock.Now().UTC().Truncate(time.Microsecond) }
@@ -75,6 +89,8 @@ type Case struct {
 	// BecameChargeback is true when this report made the case a chargeback:
 	// its first report as one, or the issuer's escalation of an inquiry.
 	BecameChargeback bool
+	// Noticed is true when a notice reported a case only a pull had found.
+	Noticed bool
 }
 
 // ID is the case's typed id.
@@ -82,7 +98,8 @@ func (c Case) ID() billing.DisputeID { return billing.DisputeID(c.BillingDispute
 
 // Record writes what r reports, in d's transaction (one of its own when d
 // holds none). A decided case stays decided; a chargeback stays one. A case
-// that becomes a chargeback queues its PSP monitor and records a customer review.
+// that becomes a chargeback queues its PSP's monitor, its response and its
+// customer's review.
 func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -152,9 +169,20 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 			return fmt.Errorf("record dispute %s: %w", params.ProviderRef, err)
 		}
 		if !out.BecameChargeback {
+			// A notice of a pulled chargeback no longer waits for arming.
+			if out.Noticed && out.Kind == string(billing.DisputeChargeback) && out.RespondedAt == nil {
+				return disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID)
+			}
 			return nil
 		}
-		if err := s.RecordCustomerReview(ctx, txDB, out.BillingDispute); err != nil {
+		note := ""
+		if out.Status == string(billing.DisputeWon) {
+			note = "It was won before OpenRails heard of it: nothing was blocked."
+		}
+		if err := raiseCustomerReview(ctx, txDB, out.BillingDispute, note); err != nil {
+			return err
+		}
+		if err := disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID); err != nil {
 			return err
 		}
 		return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID)
@@ -221,7 +249,7 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	if err := paymentlog.DisputeChanged(ctx, q, &existing, &row); err != nil {
 		return Case{}, err
 	}
-	return Case{BillingDispute: row, BecameChargeback: became}, nil
+	return Case{BillingDispute: row, BecameChargeback: became, Noticed: existing.ObservedVia == "pull" && row.ObservedVia == "notice"}, nil
 }
 
 // Link names the payments that took the case's money back (reversal) and

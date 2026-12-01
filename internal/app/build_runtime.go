@@ -386,6 +386,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 
 	runtime.Disputes = disputes.New(database, clock)
+	runtime.Disputes.Log = logger
 	runtime.Disputes.Limits = runtime.disputeRatioLimit
 	if serviceInstances.WebhookDispatcher != nil {
 		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes
@@ -394,6 +395,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// Arm the late-bound resolvers built above (#788): they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtime.DestructiveAdmissions = runtime.NewDestructiveAdmissions(clock)
+	runtime.Disputes.Admissions, runtime.Disputes.Postures = runtime.DestructiveAdmissions, runtime.Posture()
+	runtime.Disputes.Lifecycle = runtime.SubscriptionLifecycleService
 	// Redirect PSPs and bank challenges come back to the payment page itself.
 	serviceInstances.InvoiceAttemptService.SetCheckoutOrigin(runtime.CheckoutOrigin)
 	serviceInstances.InvoiceAttemptService.SetReturnOrigins(runtime.ReturnOrigins)

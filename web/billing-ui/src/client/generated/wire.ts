@@ -1569,6 +1569,7 @@ export type MerchantConfigurationState = {
   alert_email?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
+  fraud_warning_refund?: "record" | "refund"
   arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
@@ -3024,6 +3025,7 @@ export type UpdateMerchantConfigurationParams = {
   alert_email?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
+  fraud_warning_refund?: "record" | "refund"
   arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
