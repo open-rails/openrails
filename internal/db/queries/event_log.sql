@@ -90,7 +90,3 @@ DELETE FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::u
 SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
 
--- name: GetEventPaymentRefs :one
--- What a payment's host fact names besides the payment.
-SELECT customer_id, subscription_id, invoice_id FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid;

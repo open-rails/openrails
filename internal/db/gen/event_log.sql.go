@@ -176,30 +176,6 @@ func (q *Queries) GetEventLogStream(ctx context.Context, merchantID uuid.UUID) (
 	return i, err
 }
 
-const getEventPaymentRefs = `-- name: GetEventPaymentRefs :one
-SELECT customer_id, subscription_id, invoice_id FROM billing.payments
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetEventPaymentRefsParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
-}
-
-type GetEventPaymentRefsRow struct {
-	CustomerID     uuid.UUID
-	SubscriptionID *uuid.UUID
-	InvoiceID      *uuid.UUID
-}
-
-// What a payment's host fact names besides the payment.
-func (q *Queries) GetEventPaymentRefs(ctx context.Context, arg GetEventPaymentRefsParams) (GetEventPaymentRefsRow, error) {
-	row := q.db.QueryRow(ctx, getEventPaymentRefs, arg.MerchantID, arg.PaymentID)
-	var i GetEventPaymentRefsRow
-	err := row.Scan(&i.CustomerID, &i.SubscriptionID, &i.InvoiceID)
-	return i, err
-}
-
 const getExpiredEventLogBoundary = `-- name: GetExpiredEventLogBoundary :one
 SELECT position,id FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND recorded_at<$2::timestamptz

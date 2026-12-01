@@ -2574,14 +2574,16 @@ pkg openrails/billing, type InvoiceContact struct
 pkg openrails/billing, type InvoiceContact struct, Email string `json:"email"`
 pkg openrails/billing, type InvoiceContact struct, Name string `json:"name"`
 pkg openrails/billing, type InvoiceHostEvent struct
+pkg openrails/billing, type InvoiceHostEvent struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type InvoiceHostEvent struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type InvoiceHostEvent struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type InvoiceHostEvent struct, InvoiceID InvoiceID `json:"invoice_id"`
-pkg openrails/billing, type InvoiceHostEvent struct, Number *int64 `json:"number"`
-pkg openrails/billing, type InvoiceHostEvent struct, PaymentID *PaymentID `json:"payment_id"`
+pkg openrails/billing, type InvoiceHostEvent struct, Number *int64 `json:"number,omitempty"`
+pkg openrails/billing, type InvoiceHostEvent struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
 pkg openrails/billing, type InvoiceHostEvent struct, PaymentStatus InvoicePaymentStatus `json:"payment_status"`
+pkg openrails/billing, type InvoiceHostEvent struct, Reason DeclineReason `json:"reason,omitempty"`
+pkg openrails/billing, type InvoiceHostEvent struct, SettlementSource string `json:"settlement_source,omitempty"`
 pkg openrails/billing, type InvoiceHostEvent struct, Status InvoiceStatus `json:"status"`
-pkg openrails/billing, type InvoiceHostEvent struct, Total int64 `json:"total,string"`
 pkg openrails/billing, type InvoiceID [16]byte
 pkg openrails/billing, type InvoiceLine struct
 pkg openrails/billing, type InvoiceLine struct, AccessDurationHours *int `json:"access_duration_hours"`

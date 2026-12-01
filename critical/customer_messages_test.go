@@ -23,17 +23,115 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/adapters/smtpmail"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
 const receiptEvent = "one_off_purchase_completed"
+
+func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S32/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
+		a, p := newPaymentWorld(t, lowAt600)
+		product, price := publicSale(t, a, "typed-facts", 10_000_000, nil)
+		publicPurchase(t, a, p, price.ID, 1, 10_000_000, "typed-paid")
+		declined := openPurchase(t, a, price.ID, 1)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/pay", a.aliceToken,
+			billing.PayInvoiceParams{ExpectedTotal: 10_000_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}},
+			map[string]string{"Idempotency-Key": "typed-declined"})
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/cancel", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		meterForCapture(t, a.world)
+		customer, _ := fundedCustomer(t, a.world)
+		spend(t, a.alpha, customer, "typed-low", 400)
+		spend(t, a.alpha, customer, "typed-depleted", 600)
+		_, err := a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"library:read", "library:write"})})
+		require.NoError(t, err)
+
+		events := eventLog(t, a.alpha)
+		requireTypedHostFacts(t, events)
+		seen := map[billing.HostEventType]bool{}
+		for _, event := range events {
+			if event.Source == "host" {
+				seen[billing.HostEventType(event.Type)] = true
+			}
+		}
+		for _, kind := range []billing.HostEventType{billing.HostEventPaymentSettled, billing.HostEventInvoiceCompleted, billing.HostEventInvoicePaymentFailed,
+			billing.HostEventInvoiceCanceled, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted, billing.HostEventProductEntitlementsChanged} {
+			require.True(t, seen[kind], "missing %s", kind)
+		}
+	})
+}
+
+func requireTypedHostFacts(t *testing.T, events []billing.Event) {
+	t.Helper()
+	types := map[billing.HostEventType]func() any{
+		billing.HostEventPaymentSettled:             func() any { return new(billing.PaymentSettledEvent) },
+		billing.HostEventInvoiceCompleted:           func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceRequiresAction:      func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoicePaymentFailed:       func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceCanceled:            func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceExpired:             func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceVoided:              func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventDelinquencyGrace:           func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventDelinquencyEntered:         func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventDelinquencyCleared:         func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventBalanceLow:                 func() any { return new(billing.BalanceHostEvent) },
+		billing.HostEventBalanceDepleted:            func() any { return new(billing.BalanceHostEvent) },
+		billing.HostEventProductEntitlementsChanged: func() any { return new(billing.ProductEntitlementsChangedEvent) },
+		billing.HostEventMandateRevoked:             func() any { return new(billing.MandateHostEvent) },
+		billing.HostEventPSPStale:                   func() any { return new(billing.PSPHostEvent) },
+		billing.HostEventPSPRecovered:               func() any { return new(billing.PSPHostEvent) },
+		billing.HostEventDestructiveHoldOpened:      func() any { return new(billing.DestructiveHoldEvent) },
+		billing.HostEventDestructiveHoldCleared:     func() any { return new(billing.DestructiveHoldEvent) },
+	}
+	for _, event := range events {
+		if event.Source != "host" {
+			continue
+		}
+		t.Logf("fact %s %s", event.Type, event.Data)
+		constructor, ok := types[billing.HostEventType(event.Type)]
+		require.True(t, ok, "unknown host type %s", event.Type)
+		payload := constructor()
+		require.NoError(t, json.Unmarshal(event.Data, payload), "%s", event.Type)
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		var original, encoded map[string]any
+		require.NoError(t, json.Unmarshal(event.Data, &original))
+		require.NoError(t, json.Unmarshal(raw, &encoded))
+		for key, value := range original {
+			if key == "account_id" || key == "account_issuer" {
+				continue
+			}
+			require.Contains(t, encoded, key, "%s", event.Type)
+			require.Equal(t, value, encoded[key], "%s %s", event.Type, key)
+		}
+	}
+}
+
+func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
+	t.Helper()
+	var events []billing.Event
+	params := billing.EventListParams{Limit: 500}
+	for {
+		page, err := client.ListEvents(t.Context(), params)
+		require.NoError(t, err)
+		events = append(events, page.Events...)
+		if !page.HasMore {
+			return events
+		}
+		params.After = page.NextCursor
+	}
+}
 
 func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries", func(t *testing.T) {

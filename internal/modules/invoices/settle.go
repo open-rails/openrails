@@ -263,11 +263,11 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	extra := map[string]any{"number": number}
+	data := billing.InvoiceHostEvent{Number: &number}
 	if paymentID != nil {
-		extra["payment_id"] = paymentID.String()
+		data.PaymentID = (*billing.PaymentID)(paymentID)
 	}
-	return OutcomeComplete, s.event(ctx, q, &invoice.BillingInvoice, "invoice.completed", now, extra)
+	return OutcomeComplete, s.event(ctx, q, &invoice.BillingInvoice, "invoice.completed", now, data)
 }
 
 // reclaim takes a closed invoice's claims again: it reports false when what a
@@ -570,7 +570,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresPaymentMethod)
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason})
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
 }
 
 // Pending records that the invoice's live attempt waits for the customer
@@ -596,7 +596,7 @@ func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, s
 	if err != nil {
 		return err
 	}
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, nil)
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
 }
 
 // Remittance is money the merchant received for an invoice outside OpenRails.

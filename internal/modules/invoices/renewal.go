@@ -192,7 +192,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if err := books.ApplyInvoice(ctx, d, invoiceID, nil); err != nil {
 		return err
 	}
-	if err := invoiceEvent(ctx, q, &invoice, "invoice.completed", now, map[string]any{"number": number, "payment_id": payment.String()}); err != nil {
+	if err := invoiceEvent(ctx, q, &invoice, "invoice.completed", now, billing.InvoiceHostEvent{Number: &number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
 		return err
 	}
 	return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
@@ -227,7 +227,7 @@ func RenewalUnpaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresPaymentMethod)
-	return invoiceEvent(ctx, q, &invoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason})
+	return invoiceEvent(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
 }
 
 // renewalEnded reports a renewal invoice whose subscription ended.
@@ -247,12 +247,12 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
-	extra := map[string]any{}
+	data := billing.InvoiceHostEvent{}
 	if payment != nil {
 		invoice.PaymentStatus = string(billing.InvoicePaymentSucceeded)
-		extra["payment_id"] = payment.String()
+		data.PaymentID = (*billing.PaymentID)(payment)
 	}
-	if err := invoiceEvent(ctx, q, invoice, "invoice.voided", now, extra); err != nil {
+	if err := invoiceEvent(ctx, q, invoice, "invoice.voided", now, data); err != nil {
 		return err
 	}
 	return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
@@ -276,5 +276,5 @@ func RenewalAwaitsCustomer(ctx context.Context, q *gen.Queries, merchantID, invo
 		return false, err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresAction)
-	return true, invoiceEvent(ctx, q, &invoice, "invoice.requires_action", now, nil)
+	return true, invoiceEvent(ctx, q, &invoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
 }

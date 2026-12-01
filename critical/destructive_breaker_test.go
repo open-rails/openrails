@@ -376,6 +376,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NotNil(t, resolved.ResolvedAt)
 		require.Equal(t, billing.FindingStatus("auto_fixed"), resolved.Status)
 		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldCleared))
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 
 		// An ended trip has nothing to reset.
 		status, raw := a.request(t, "POST", "/v1/merchant/destructive-holds/"+hold.ID.String()+"/clear", a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
