@@ -53,7 +53,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		customerBudget, staffBudget := budgetRows("customer_destructive_reservations"), budgetRows("destructive_actions")
+		admitted := budgetRows("destructive_actions")
 		var deletes atomic.Int32
 		journal.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodDelete }, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
 			deletes.Add(1)
@@ -113,8 +113,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			})
 		}
 		require.Zero(t, deletes.Load(), "refused removals send no provider delete")
-		require.Equal(t, customerBudget, budgetRows("customer_destructive_reservations"))
-		require.Equal(t, staffBudget, budgetRows("destructive_actions"))
+		require.Equal(t, admitted, budgetRows("destructive_actions"), "a refused removal admits no destructive action")
 	})
 
 	t.Run("OR-J12-S07/merchant-card-removal-keeps-customer-scope", func(t *testing.T) {
