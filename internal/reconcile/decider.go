@@ -297,6 +297,9 @@ type Decision struct {
 	// for first-party evidence, which rests on what OpenRails knows of the
 	// PSP.
 	ReadAt time.Time
+	// StatedStart is the start the read's provider record states, nil when
+	// it states none: the read settles a row's unknown start to it.
+	StatedStart *time.Time
 }
 
 // DunsDecline reports that OpenRails' dunning owns the retries after this
@@ -336,6 +339,13 @@ func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
 	if snap := ev.Snapshot; snap != nil {
 		d.ReadAt = snap.FetchedAt
+		for _, r := range snap.Subscriptions {
+			if r.StartedAt != nil && rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+				at := r.StartedAt.UTC()
+				d.StatedStart = &at
+				break
+			}
+		}
 	}
 	return d
 }
