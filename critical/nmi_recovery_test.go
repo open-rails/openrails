@@ -619,6 +619,11 @@ func TestNMIRecovery(t *testing.T) {
 		for _, profile := range []string{"provider_reversed", "provider_unrecorded"} {
 			t.Run(profile, func(t *testing.T) {
 				a, p, sub := nmiMembership(t)
+				// The import's history is read before the cycle comes due, as
+				// it is once a book lands: what NMI holds of the cycle is the
+				// verifier's to read.
+				fleet := startFleet(t, a.world)
+				settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
 				due := *sub.CurrentPeriodEndsAt
 				net := int64(2000)
 				if profile == "provider_reversed" {
@@ -633,7 +638,6 @@ func TestNMIRecovery(t *testing.T) {
 				require.NoError(t, p.persist(t.Context()))
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
-				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == profile }, 20*time.Second, 20*time.Millisecond)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
