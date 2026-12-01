@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -40,6 +41,75 @@ func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionI
 }
 
 func TestDunning(t *testing.T) {
+	t.Run("OR-J16-S87/a-deleted-merchant-retries-no-one-until-it-is-restored", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "past_due")
+		directory := embedded.Graph(a.engine).Runtime.Merchants
+		heldBy := func() (bool, string) {
+			t.Helper()
+			var held bool
+			var reason *string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rebills_held, reason FROM "+booksTable(a.world, "merchant_controls")+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&held, &reason))
+			if reason == nil {
+				return held, ""
+			}
+			return held, *reason
+		}
+		live := func(on bool) {
+			t.Helper()
+			var err error
+			if on {
+				_, err = directory.Restore(t.Context(), a.alpha.MerchantID())
+			} else {
+				_, err = directory.SoftDelete(t.Context(), a.alpha.MerchantID())
+			}
+			require.NoError(t, err)
+		}
+		sales := func() int {
+			n := 0
+			for _, c := range p.core.Calls() {
+				if strings.HasSuffix(c.Path, "/transact.php") {
+					n++
+				}
+			}
+			return n
+		}
+		// Deleted, the merchant refuses its customers' cancels: its passes
+		// retry no one meanwhile.
+		live(false)
+		before := sales()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		var queued int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "provider_intents")+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill'",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&queued))
+		require.Zero(t, queued, "no retry is queued for a deleted merchant")
+		require.Equal(t, before, sales(), "no retry is charged for a deleted merchant")
+		held, reason := heldBy()
+		require.True(t, held, "the deletion holds the merchant's rebills")
+		require.Contains(t, reason, "deleted")
+		// Restored, its rebills are released and its retry runs on the next pass.
+		live(true)
+		held, _ = heldBy()
+		require.False(t, held)
+		hold := p.core.Hold(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/transact.php") }, nmimock.HoldRequest)
+		defer hold.Release()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-hold.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the restored merchant's retry never charged")
+		}
+		hold.Release()
+		nmiRenewalReadback(t, a, p, sub)
+	})
 	t.Run("OR-J16-S01/retryable-decline-recovers-on-bounded-weekly-schedule", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt

@@ -453,6 +453,11 @@
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"
     },
     {
+      "id": "OR-J16-S87",
+      "journey": "J16",
+      "name": "Deleting a merchant holds its rebills, as every route refuses its customers' cancels: no retry is queued or charged; restoring it releases that hold and the retry runs on the next pass"
+    },
+    {
       "id": "OR-J16-S01",
       "journey": "J16",
       "name": "Retryable decline recovers within bounded dunning policy"

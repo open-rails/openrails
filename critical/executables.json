@@ -285,6 +285,9 @@
     "OR-J15-S30": [
       "TestBackgroundJobs/OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry"
     ],
+    "OR-J16-S87": [
+      "TestDunning/OR-J16-S87/a-deleted-merchant-retries-no-one-until-it-is-restored"
+    ],
     "OR-J16-S01": [
       "TestDunning/OR-J16-S01/retryable-decline-recovers-on-bounded-weekly-schedule"
     ],

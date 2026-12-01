@@ -84,8 +84,15 @@ func (s *Service) DirectoryEntry(ctx context.Context, id billing.MerchantID) (*b
 	return &m, nil
 }
 
-// SoftDelete tombstones a merchant; deleting a deleted one changes nothing.
+// SoftDelete holds a merchant's rebills, then tombstones it; deleting a
+// deleted one changes nothing.
 func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
+	if _, err := s.database.GenDirectory().GetPlatformMerchant(ctx, id.UUID()); err != nil {
+		return nil, directoryError(id, err)
+	}
+	if err := s.holdRebillsForDeletion(ctx, id); err != nil {
+		return nil, err
+	}
 	row, err := s.database.GenDirectory().SoftDeletePlatformMerchant(ctx, id.UUID())
 	if err != nil {
 		return nil, directoryError(id, err)
@@ -96,8 +103,8 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 	return &m, nil
 }
 
-// Restore clears a merchant's tombstone; restoring an active one changes
-// nothing. A retired merchant is billing.ErrConflict, and a name another
+// Restore clears a merchant's tombstone and releases the rebill hold its
+// deletion set; restoring an active one changes nothing. A retired merchant is billing.ErrConflict, and a name another
 // merchant took meanwhile billing.ErrMerchantNameTaken.
 func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	q := s.database.GenDirectory()
@@ -115,7 +122,7 @@ func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.
 	s.changed(id)
 	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status)
 	m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
-	return &m, nil
+	return &m, s.releaseDeletionHold(ctx, id)
 }
 
 // directoryMerchant is a directory row with the display name its

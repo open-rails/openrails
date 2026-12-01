@@ -37,6 +37,12 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   `merchant_slug_aliases`. `GetBySlug` resolves a current or unexpired former name.
 - **Soft delete.** `Service.SoftDelete` and `Service.Restore` keep every record; route
   gates refuse a merchant that is not live (`merchant_unresolved`).
+  Its customers cannot cancel there, so `SoftDelete` first holds its rebills
+  (`rebills_held`, recorded in `change_log`): no retry, engine renewal, usage
+  collection or Solana pull it starts runs, while cancels, refunds and what
+  customers start still do. `Restore` releases that hold when it is still the
+  last change; a hold an operator placed stays. A provider-run subscription (an
+  NMI schedule, Stripe, CCBill) bills at its provider whatever OpenRails does.
 - **Retirement.** `Service.RetireUnused` refuses any activity (`MerchantHasActivity`),
   another group or a reserved name, tombstones the row and releases its group;
   `CompletePendingGroupReleases` retries a failed release.
