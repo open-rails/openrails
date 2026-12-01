@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -256,7 +257,16 @@ func settleImport(t *testing.T, w *world) {
 	}
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
 		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
-	require.NoError(t, refresh.Work(t.Context(), &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}))
+	// A pass that snoozes runs again, as its worker would.
+	for range 5 {
+		err := refresh.Work(t.Context(), &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}})
+		var snooze *rivertype.JobSnoozeError
+		if !errors.As(err, &snooze) {
+			require.NoError(t, err)
+			return
+		}
+	}
+	t.Fatal("the provider refresh kept snoozing")
 }
 
 // worldVerifier is the Verifier as the runtime's workers build it.
