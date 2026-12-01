@@ -116,9 +116,14 @@ func twoProducts(t *testing.T) {
 	_, err = a.alpha.CancelSubscription(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
-	changed, err := a.alpha.ChangeSubscription(t.Context(), "s30-alice-upgrade", aliceBasic.ID, billing.ChangeSubscriptionParams{PriceID: &premiumPrice, Reason: "Alice upgrades"})
-	require.NoError(t, err)
-	require.Equal(t, "succeeded", changed.Status)
+	// Her own upgrade applies now; a staff change waits for the renewal.
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceBasic.ID.String()+"/change", a.aliceToken,
+		map[string]any{"price_id": premiumPrice}, map[string]string{"Idempotency-Key": "s30-alice-upgrade"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var changed billing.SubscriptionChange
+	require.NoError(t, json.Unmarshal(raw, &changed))
+	require.Equal(t, "succeeded", changed.Status, string(raw))
+	require.Equal(t, "now", changed.Effective, string(raw))
 	a.clock.Advance(time.Hour)
 
 	require.EqualValues(t, 2, total("members"), "Alice still holds plans")
