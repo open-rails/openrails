@@ -123,6 +123,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var saved billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &saved))
+		require.Equal(t, billing.PaymentMethodActive, saved.Status, "the save answers the card as stored")
 		require.True(t, saved.DefaultEligible)
 		require.NotEmpty(t, saved.Mandates)
 
