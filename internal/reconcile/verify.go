@@ -454,7 +454,8 @@ func byPSP(subs []*models.Subscription) [][]*models.Subscription {
 // unverified, read from a provider (engine rows are resolved by the
 // collection engine), and with no queued read of an import or roster walk,
 // which owns the row: it is not read twice, nor its charges placed before
-// the read accepts the terms they bill.
+// the read accepts the terms they bill. A queued read that failed waits out
+// its backoff, and the Verifier's reads may settle its row meanwhile.
 func loadUnverified(ctx context.Context, database *db.DB, mid billing.MerchantID, ids []uuid.UUID) ([]*models.Subscription, error) {
 	live, err := database.Gen(ctx).ListUnverifiedSubscriptionIDsIn(ctx, gen.ListUnverifiedSubscriptionIDsInParams{MerchantID: mid.UUID(), Ids: ids})
 	if err != nil {
