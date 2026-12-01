@@ -93,7 +93,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 		require.Zero(t, c.count(t, "provider_intents", "true"), "no provider write, the account updater's included, is queued")
 	})
-	t.Run("OR-J60-S14/a-read-writes-mrr-history-at-what-the-provider-charged-and-flags-a-price-that-differs", func(t *testing.T) {
+	t.Run("OR-J60-S14/a-read-writes-mrr-history-at-what-the-provider-charged-and-flags-a-price-that-differs-once", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-60 * claimDay).Truncate(time.Second)
 		end := start.Add(21 * claimDay)
@@ -116,6 +116,20 @@ func TestBatchedProviderReads(t *testing.T) {
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
 				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled, CanceledAt: &canceled}})
 		}
+		// Cal and Dan are live on the same price, NMI billing them $12.00 a
+		// week too: one cause.
+		joined, paid := c.now.Add(-10*claimDay).Truncate(time.Second), c.now.Add(4*claimDay).Truncate(time.Second)
+		for _, who := range []string{"cal", "dan"} {
+			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "12.00", Days: 7, Created: joined, NextBilling: paid, Order: "legacy-" + vault})
+			c.p.core.AddScheduleSale(id, joined)
+			c.p.core.AddScheduleSale(id, joined.Add(7*claimDay))
+			customer := billing.CustomerID(uuid.New())
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + who, Customer: customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: id, StartedAt: joined, PaidThrough: &paid, AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "legacy-" + id,
+					Amount: 12_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: paid}})
+		}
 		res := c.importBook(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 
@@ -123,8 +137,8 @@ func TestBatchedProviderReads(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.import_recovery")
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "status = 'succeeded'") == 6 && c.count(t, "psp_reads", "true") == 0
-		}, 2*time.Minute, 100*time.Millisecond, "each schedule's three charges are read and its read settled")
+			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "true") == 0
+		}, 2*time.Minute, 100*time.Millisecond, "each ended schedule's three charges are read and every read settled")
 
 		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID)
 		beaID := uuid.UUID(onlySubscription(t, c.a.alpha, bea.customer).ID)
@@ -141,10 +155,12 @@ func TestBatchedProviderReads(t *testing.T) {
 			require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_before = $3 AND mrr_after = 0 AND occurred_at = $4", m.id, m.mrr, end),
 				"%s leaves at its end", m.id)
 		}
-		// An operator is told Ann's price differs from what NMI charges; Bea's does not.
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND subject_key = $2 AND resolved_at IS NULL"+
-			" AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND evidence->'provider'->>'cycle' = '168H'", "subscription:"+annID.String()))
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND subject_key = $2", "subscription:"+beaID.String()))
+		// An operator is told once that the price's live subscriptions are
+		// billed otherwise: one finding for the cause, counting both; an ended
+		// one's history and Bea's agreeing terms raise none.
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND subject_key LIKE 'price:%:12000000:USD:168H'"+
+			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
 	})
 }
 
