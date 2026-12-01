@@ -173,7 +173,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
 | [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 3 | `customer_contacts` |
-| [customer_low_balance_lines.sql](../internal/db/queries/customer_low_balance_lines.sql) | 2 | `customer_low_balance_lines` |
+| [customer_low_balance.sql](../internal/db/queries/customer_low_balance.sql) | 1 | `customers` |
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 3 | `customer_messages` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
@@ -265,7 +265,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 
 - `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
-- `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
+- `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`

@@ -192,6 +192,8 @@ type BillingCustomer struct {
 	InvoiceTax              []byte
 	InvoiceBillingContacts  []byte
 	InvoiceMemo             *string
+	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
+	LowBalanceAmounts []byte
 }
 
 // A customer's email, name and username as the merchant's directory last reported them (SCIM, its import or the customer's sign-in), used to address and show it.
@@ -218,16 +220,6 @@ type BillingCustomerLimitOverride struct {
 	CustomerID uuid.UUID
 	LimitKey   string
 	Capacity   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// A customer's own low-balance threshold per currency for balance notices; without a row the merchant's default applies.
-type BillingCustomerLowBalanceLine struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Amount     int64
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
