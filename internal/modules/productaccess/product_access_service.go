@@ -223,12 +223,14 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 	return true, err
 }
 
-// ErrSubscriptionAccess refuses to revoke a window of a subscription that
+// subscriptionAccessRefusal refuses to revoke a window of a subscription that
 // still bills: its next renewal would grant the access again while the
 // customer kept paying. Canceling the subscription with its access revoked
 // ends both at once, at the provider too.
-var ErrSubscriptionAccess = apperr.New(http.StatusConflict, billing.CodeResourceConflict,
-	"This access belongs to a subscription that still bills; cancel the subscription with its access revoked instead.")
+func subscriptionAccessRefusal(sub billing.SubscriptionID) error {
+	return apperr.New(http.StatusConflict, billing.CodeResourceConflict, fmt.Sprintf(
+		"This access belongs to subscription %s, which still bills; cancel it with its access revoked instead (a provider-billed one needs destructive provider actions armed).", sub))
+}
 
 // refuseLiveSubscriptionWindow refuses a subscription period's or its renewal
 // grace's window while the subscription is live and not canceled.
@@ -248,7 +250,7 @@ func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *mode
 		return err
 	}
 	if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
-		return ErrSubscriptionAccess
+		return subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
 	}
 	return nil
 }

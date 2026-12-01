@@ -258,6 +258,7 @@ func TestBillingPass(t *testing.T) {
 			status, raw := a.request(t, http.MethodPost, "/v1/admin/product-access/"+ws[0].ID.String()+"/revoke", a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "account under review"})
 			require.Equal(t, http.StatusConflict, status, "%s: %s", source, raw)
 			require.Contains(t, string(raw), `"code":"resource_conflict"`)
+			require.Contains(t, string(raw), sub.ID.String(), "the refusal names the subscription to cancel")
 		}
 		require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "a refused revoke changes nothing")
 
