@@ -50,7 +50,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, q
 		err = expired()
 	}
 	if errors.Is(err, shared.ErrInvalidQuery) {
-		param := "types"
+		param := "type"
 		if query.Limit < 0 || query.Limit > shared.MaxLimit {
 			param = "limit"
 		}

@@ -260,7 +260,7 @@ func TestEventLog(t *testing.T) {
 			message string
 		}{
 			{billing.EventListParams{Limit: 501}, "limit", "limit must be between 1 and 500"},
-			{billing.EventListParams{Types: types}, "types", fmt.Sprintf("at most %d types", eventloghelpers.MaxTypes)},
+			{billing.EventListParams{Types: types}, "type", fmt.Sprintf("at most %d types", eventloghelpers.MaxTypes)},
 		} {
 			for _, client := range []*openrails.Client{a.alphaRemote, a.alpha} {
 				_, err := client.ListEvents(t.Context(), tc.query)
