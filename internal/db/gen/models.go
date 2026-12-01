@@ -214,16 +214,6 @@ type BillingCustomerContact struct {
 	UpdatedAt time.Time
 }
 
-// A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
-type BillingCustomerLimitOverride struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Capacity   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
 // A customer's own low-balance threshold per currency for balance notices; without a row the merchant's default applies.
 type BillingCustomerLowBalanceLine struct {
 	MerchantID uuid.UUID
@@ -803,16 +793,13 @@ type BillingLedgerUnit struct {
 	CreatedAt  time.Time
 }
 
-// One staff adjustment or reset of a customer's limit window. Retention: rows are deleted 61 days after created_at.
-type BillingLimitAdjustment struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	SourceID       string
-	LimitKey       string
-	Kind           string
-	Amount         int64
-	WindowStartsAt time.Time
-	CreatedAt      time.Time
+// A staff reset of a customer's calendar limit window. Retention: rows are deleted 61 days after reset_at.
+type BillingLimitReset struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	SourceID   string
+	LimitKey   string
+	ResetAt    time.Time
 }
 
 // How much of a usage limit a customer has used in each window (e.g. this hour or this billing period), against the capacity it had. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.
@@ -825,10 +812,8 @@ type BillingLimitWindow struct {
 	WindowStartsAt time.Time
 	// NULL for a lifetime or rate limit.
 	WindowEndsAt *time.Time
-	// Capacity at the last write, before adjustments; reads use the live capacity.
+	// Capacity at the last write; reads use the live capacity.
 	Capacity int64
-	// Capacity staff added to this window only (negative takes it away).
-	Adjusted int64
 	// When usage and holds first reached capacity.
 	ReachedAt *time.Time
 	CreatedAt time.Time

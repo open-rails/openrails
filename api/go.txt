@@ -12,7 +12,6 @@ pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
 pkg openrails, method (*Client) AcknowledgeFindings(context.Context, billing.AcknowledgeFindingsParams) (*billing.FindingResults, error)
 pkg openrails, method (*Client) ActingFor(auth.Invoker) (*Client, error)
-pkg openrails, method (*Client) AdjustCustomerLimit(context.Context, billing.CustomerID, billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error)
 pkg openrails, method (*Client) ApplyCatalog(context.Context, *catalog.Application) (*billing.CatalogApplicationReceipt, error)
 pkg openrails, method (*Client) ApplyPSPImport(context.Context, billing.PSPImportID) (*billing.PSPImport, error)
 pkg openrails, method (*Client) ApprovePendingActions(context.Context, billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)
@@ -1430,10 +1429,6 @@ pkg openrails/billing, type AccountingSettings struct, Basis AccountingBasis `js
 pkg openrails/billing, type AccountingSettings struct, Timezone string `json:"timezone,omitempty"`
 pkg openrails/billing, type AcknowledgeFindingsParams struct
 pkg openrails/billing, type AcknowledgeFindingsParams struct, IDs []FindingID `json:"ids"`
-pkg openrails/billing, type AdjustCustomerLimitParams struct
-pkg openrails/billing, type AdjustCustomerLimitParams struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type AdjustCustomerLimitParams struct, Limit string `json:"limit"`
-pkg openrails/billing, type AdjustCustomerLimitParams struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type AdminAccess struct
 pkg openrails/billing, type AdminAccess struct, Admin AccessLevel `json:"admin"`
 pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permission `json:"application_permissions"`
@@ -1986,7 +1981,6 @@ pkg openrails/billing, type CustomerSettings struct
 pkg openrails/billing, type CustomerSettings struct, BillingPolicy *string `json:"billing_policy"`
 pkg openrails/billing, type CustomerSettings struct, CreditLimits []CreditLimit `json:"credit_limits"`
 pkg openrails/billing, type CustomerSettings struct, InvoiceProfile *InvoiceProfile `json:"invoice_profile"`
-pkg openrails/billing, type CustomerSettings struct, Limits []LimitOverride `json:"limits"`
 pkg openrails/billing, type CustomerSettings struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines"`
 pkg openrails/billing, type CustomerSettings struct, TrustLevels []TrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerSettings struct, UsageBilling []UsageBillingAccount `json:"usage_billing,omitempty"`
@@ -2752,10 +2746,6 @@ pkg openrails/billing, type Limit struct, UpdatedAt time.Time `json:"updated_at"
 pkg openrails/billing, type LimitCapacity struct
 pkg openrails/billing, type LimitCapacity struct, Capacity int64 `json:"capacity,string"`
 pkg openrails/billing, type LimitCapacity struct, Limit string `json:"limit"`
-pkg openrails/billing, type LimitOverride struct
-pkg openrails/billing, type LimitOverride struct, Capacity int64 `json:"capacity,string"`
-pkg openrails/billing, type LimitOverride struct, Inherit bool `json:"inherit,omitempty"`
-pkg openrails/billing, type LimitOverride struct, Limit string `json:"limit"`
 pkg openrails/billing, type LimitSet struct
 pkg openrails/billing, type LimitSet struct, BalanceDenyCode DenyCode `json:"balance_deny_code"`
 pkg openrails/billing, type LimitSet struct, Capacities []LimitCapacity `json:"capacities"`
@@ -4428,7 +4418,6 @@ pkg openrails/billing, type UpdateCustomerParams struct
 pkg openrails/billing, type UpdateCustomerParams struct, BillingPolicy catalog.Field[string] `json:"billing_policy,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, CreditLimits []CreditLimit `json:"credit_limits,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, InvoiceProfile catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
-pkg openrails/billing, type UpdateCustomerParams struct, Limits []LimitOverride `json:"limits,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, TrustLevels []TrustLevel `json:"trust_levels,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`

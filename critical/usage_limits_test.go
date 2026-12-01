@@ -454,11 +454,15 @@ limits:
 			return result
 		}
 		fresh := reset()
+		require.Equal(t, upgraded.Capacity, fresh.Capacity)
 		require.Equal(t, ptr(resetAt), fresh.WindowStartsAt)
 		require.Equal(t, upgraded.ResetsAt, fresh.ResetsAt)
 		require.Zero(t, fresh.Used)
 		require.EqualValues(t, 9, fresh.Held)
 		require.EqualValues(t, 91, fresh.Remaining)
+		_, err := a.alphaRemote.ResetCustomerLimit(t.Context(), customer,
+			billing.ResetCustomerLimitParams{Limit: "free_month", SourceID: params.SourceID})
+		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 
 		// This capture belongs to the previous boundary even though the reset
 		// and its admission occurred in the same second.

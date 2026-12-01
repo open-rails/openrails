@@ -691,6 +691,8 @@ func TestLeaseVersions(t *testing.T) {
 func TestLimitArchive(t *testing.T) {
 	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
+		now := source.clock.Now().UTC()
+		advanceTo(source, time.Date(now.Year(), now.Month(), 15, 12, 0, 0, 0, time.UTC))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
