@@ -3473,6 +3473,15 @@
     "OR-J61-S14": [
       "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
+    "OR-J61-S15": [
+      "TestImportBook/OR-J61-S15/a-held-reads-row-ends-where-the-book-says"
+    ],
+    "OR-J61-S16": [
+      "TestImportBook/OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported"
+    ],
+    "OR-J61-S17": [
+      "TestImportBook/OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through"
+    ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
     ],

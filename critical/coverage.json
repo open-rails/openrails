@@ -5418,6 +5418,21 @@
       "name": "An import a read dates without a paid period derives no access, even for a product whose access never ends: an ended one gains none, and a live one keeps only the window its landing opened"
     },
     {
+      "id": "OR-J61-S15",
+      "journey": "J61",
+      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+    },
+    {
+      "id": "OR-J61-S16",
+      "journey": "J61",
+      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+    },
+    {
+      "id": "OR-J61-S17",
+      "journey": "J61",
+      "name": "Arming reads a held row again on the verifier's hourly retry and ends it at its paid-through instant, keeping access until then"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
