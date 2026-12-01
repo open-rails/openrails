@@ -18,16 +18,32 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// limitReader reads one customer's limits on q at now.
-func (s *Service) limitReader(q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) limits.Customer {
-	return limits.Customer{Q: q, Events: s.rt.EventStore, MerchantID: merchantID, CustomerID: customerID, Now: now,
+// limitReader reads the stored tiers and product allowances from the same
+// connection as the limit windows.
+func (s *Service) limitReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (limits.Customer, error) {
+	money := s.moneyService().WithDatabase(database)
+	levels, err := money.CustomersTrustLevels(ctx, []uuid.UUID{customerID})
+	if err != nil {
+		return limits.Customer{}, err
+	}
+	tiers := []string{merchantconfig.DefaultTrustLevel}
+	currencies := map[string]string{}
+	for _, level := range levels[customerID] {
+		if !slices.Contains(tiers, level.TrustLevel) {
+			tiers = append(tiers, level.TrustLevel)
+		}
+		currencies[string(level.Currency)] = level.TrustLevel
+	}
+	return limits.Customer{Q: q, Events: s.rt.EventStore, MerchantID: merchantID, CustomerID: customerID,
+		Tiers: tiers, CurrencyTiers: currencies, Now: now,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
-			return s.moneyService().PricingPeriod(ctx, q, merchantID, customerID, unit, at)
-		}}
+			return money.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
+		}}, nil
 }
 
 // ListCustomerLimits is where the customer stands on every declared limit
@@ -49,7 +65,11 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer identity.Cust
 	database := s.rt.DB
 	err = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
-		items, err := s.limitReader(q, mid.UUID(), customer.UUID(), s.now()).List(ctx)
+		reader, err := s.limitReader(ctx, database, q, mid.UUID(), customer.UUID(), s.now())
+		if err != nil {
+			return err
+		}
+		items, err := reader.List(ctx)
 		if err != nil {
 			return err
 		}
@@ -108,7 +128,10 @@ func (s *Service) ResetCustomerLimit(ctx context.Context, customer identity.Cust
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
-		reader := s.limitReader(q, mid.UUID(), customer.UUID(), now)
+		reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer.UUID(), now)
+		if err != nil {
+			return err
+		}
 		// A retry returns the current standing without opening a new boundary.
 		priorKey, err := q.GetLimitReset(ctx, gen.GetLimitResetParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(),
 			SourceID: sourceID, Since: now.Add(-retention.LimitResets)})

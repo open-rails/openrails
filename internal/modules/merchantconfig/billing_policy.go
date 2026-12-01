@@ -66,17 +66,6 @@ func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.Billing
 		return models.BillingPolicy{}, fmt.Errorf("%s: outstanding_cap_amount must be non-negative", label)
 	}
 	out.OutstandingCapAmount = p.OutstandingCapAmount
-	windows, err := NormalizeBudgetWindows(label, "spend_windows", p.SpendWindows)
-	if err != nil {
-		return models.BillingPolicy{}, err
-	}
-	for i, w := range windows {
-		if w.WindowSeconds > MaxSpendWindowSeconds {
-			return models.BillingPolicy{}, fmt.Errorf("%s: spend_windows[%d].window_seconds must be at most %d (%d days)", label, i, MaxSpendWindowSeconds, MaxSpendWindowSeconds/86400)
-		}
-	}
-	out.SpendWindows = windows
-
 	if strings.TrimSpace(p.CollectionCycleBoundary) != "" {
 		return models.BillingPolicy{}, fmt.Errorf(
 			"%s: collection_cycle_boundary cannot be per-policy — a customer's statement periods must tile its lifetime with no gap or overlap, and rebinding is a live runtime lever, so a mid-cycle change would bill a stretch twice or never. Set invoice.billing_period_boundary on the merchant instead", label)

@@ -3809,7 +3809,7 @@ COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-ba
 CREATE TABLE billing.limit_windows (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' OR limit_key ~ '^spend:[0-9a-f]{64}$'),
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
     window_starts_at timestamptz NOT NULL,
     window_ends_at timestamptz,
     capacity bigint NOT NULL,
@@ -3821,7 +3821,7 @@ CREATE TABLE billing.limit_windows (
     CONSTRAINT limit_windows_window_check CHECK (window_ends_at IS NULL OR window_ends_at > window_starts_at)
 );
 COMMENT ON TABLE billing.limit_windows IS 'How much of a usage limit a customer has used in each window (e.g. this hour or this billing period), against the capacity it had. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.';
-COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A declared limit''s key, or spend:<hash> for a billing policy''s spend window.';
+COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A catalog limit''s key.';
 COMMENT ON COLUMN billing.limit_windows.window_starts_at IS '1970-01-01 for the one row of a lifetime or rate limit.';
 COMMENT ON COLUMN billing.limit_windows.window_ends_at IS 'NULL for a lifetime or rate limit.';
 COMMENT ON COLUMN billing.limit_windows.capacity IS 'Capacity at the last write; reads use the live capacity.';
@@ -3868,7 +3868,7 @@ CREATE TABLE billing.lease_in_flight (
     merchant_id uuid NOT NULL,
     lease_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK ((limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance') OR limit_key ~ '^spend:[0-9a-f]{64}$'),
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
     amount bigint NOT NULL CHECK (amount > 0),
     updated_at timestamptz NOT NULL DEFAULT now(),

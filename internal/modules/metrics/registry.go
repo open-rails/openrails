@@ -772,7 +772,7 @@ var families = map[Family]familySpec{
 			"customer": `lw.customer_id::text`,
 		},
 		// Spend windows are policy, not declared limits.
-		BaseWhere: `lw.reached_at IS NOT NULL AND lw.limit_key NOT LIKE 'spend:%'`,
+		BaseWhere: `lw.reached_at IS NOT NULL`,
 	},
 	FamSubsSnapshot: {
 		Kind: "snapshot",

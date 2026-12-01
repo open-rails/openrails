@@ -258,22 +258,12 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
+# BillingPolicies set arrears, collection and failed-usage terms.
 billing_policies:
     # Name is the policy's, which bindings name.
   - name: ""
     # OutstandingCapAmount (micros) is the credit line on unpaid arrears of a bound customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
     outstanding_cap_amount: "0"
-    # SpendWindows are the rolling NEW-spend ceilings, refused with budget_exceeded.
-    spend_windows:
-        # Key names the window.
-      - key: ""
-        # WindowSeconds is the rolling window, at most 31 days.
-        window_seconds: 0
-        # Limit is the spend allowed per window, in Currency's units.
-        limit: "0"
-        # Currency is the window's; empty is the request's.
-        currency: ""
     # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
     collection_threshold_amount: "0"
     # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.

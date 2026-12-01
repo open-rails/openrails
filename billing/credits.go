@@ -469,9 +469,6 @@ type BillingPolicy struct {
 	// it, and a request past it is refused with outstanding_cap_reached. Zero
 	// defers to the merchant's usage terms.
 	OutstandingCapAmount int64 `json:"outstanding_cap_amount,omitempty,string"`
-	// SpendWindows are the rolling NEW-spend ceilings, refused with
-	// budget_exceeded.
-	SpendWindows []BudgetWindow `json:"spend_windows,omitempty"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
 	// override the merchant-wide invoice policy for customers bound here; nil defers
 	// to it. DelinquencyAmountFloor is in

@@ -31,10 +31,6 @@ const (
 // now.
 func LeaseLiveSince(now time.Time) time.Time { return now.Add(-LeaseLifetime) }
 
-// SpendKeyPrefix names a billing policy's spend window among limit windows:
-// spend: and its hashed identity.
-const SpendKeyPrefix = "spend:"
-
 // Claim is what a request asks of one limit: Cost units in Window, against
 // the product's allowance or a spend window's capacity. Opens is true when
 // usage opens a session or first-use window. Ungranted preserves usage

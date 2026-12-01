@@ -83,8 +83,6 @@ const (
 	// DenyDelinquentUnpaidInvoice: a debt has outlived the merchant's grace
 	// window.
 	DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
-	// DenyBudgetExceeded: a spend-cap window is full.
-	DenyBudgetExceeded DenyCode = "budget_exceeded"
 	// DenyDelegatedSpendNotAllowed: only the customer's own credential spends
 	// its balance, not a delegated invoker.
 	DenyDelegatedSpendNotAllowed DenyCode = "delegated_spend_not_allowed"

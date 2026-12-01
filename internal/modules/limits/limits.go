@@ -15,7 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Definition is a declared limit as stored.
@@ -23,6 +25,7 @@ type Definition struct {
 	Key       string
 	ProductID uuid.UUID
 	Product   string
+	Tier      string
 	Meter     string
 	Capacity  int64
 	Unit      string
@@ -38,7 +41,8 @@ type Row struct {
 	Key           string
 	ProductID     uuid.UUID
 	ProductKey    string
-	MeterKey      *string
+	Tier          string
+	MeterKey      string
 	Capacity      int64
 	Unit          string
 	ResetKind     string
@@ -52,16 +56,13 @@ type Row struct {
 
 // Decode reads a stored limit.
 func (r Row) Decode() (Definition, error) {
-	d := Definition{Key: r.Key, ProductID: r.ProductID, Product: r.ProductKey, Capacity: r.Capacity, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
+	d := Definition{Key: r.Key, ProductID: r.ProductID, Product: r.ProductKey, Tier: r.Tier, Meter: r.MeterKey, Capacity: r.Capacity, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 	d.Reset.Kind = catalog.ResetKind(r.ResetKind)
 	if r.WindowSeconds != nil {
 		d.Reset.WindowSeconds = int(*r.WindowSeconds)
 	}
 	if r.ResetAnchor != nil {
 		d.Reset.Anchor = catalog.ResetAnchor(*r.ResetAnchor)
-	}
-	if r.MeterKey != nil {
-		d.Meter = *r.MeterKey
 	}
 	return d, nil
 }
@@ -111,20 +112,22 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // already read), the rest from PostgreSQL. ExceptLease leaves one lease's
 // in-flight report out of what it reads as held.
 type Customer struct {
-	Q           *gen.Queries
-	Events      *eventstore.Store
-	Loaded      []eventstore.LimitRow
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Period      PeriodFunc
-	Now         time.Time
-	ExceptLease *uuid.UUID
+	Q             *gen.Queries
+	Events        *eventstore.Store
+	Loaded        []eventstore.LimitRow
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Tiers         []string
+	CurrencyTiers map[string]string
+	Period        PeriodFunc
+	Now           time.Time
+	ExceptLease   *uuid.UUID
 }
 
 // capacities are the customer's allowances from live products.
 func (c Customer) capacities(ctx context.Context) (map[string]int64, error) {
 	out := map[string]int64{}
-	products, err := c.Q.ListCustomerProductLimitCapacities(ctx, gen.ListCustomerProductLimitCapacitiesParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
+	products, err := c.Q.ListCustomerLimitCapacities(ctx, gen.ListCustomerLimitCapacitiesParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now, Tiers: c.Tiers})
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +199,15 @@ func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]
 	out := make([]billing.CustomerLimit, 0, len(defs))
 	for _, def := range defs {
 		capacity, granted := capacities[def.Key]
+		if def.Tier != "" && def.Meter == catalog.RatedSpendMeter && c.CurrencyTiers != nil {
+			tier := c.CurrencyTiers[def.Unit]
+			if tier == "" {
+				tier = merchantconfig.DefaultTrustLevel
+			}
+			if tier != def.Tier {
+				capacity, granted = 0, false
+			}
+		}
 		if subject && !granted {
 			continue
 		}
@@ -319,84 +331,10 @@ func (c Customer) holder() Holder {
 // ("" for a host-stated request): a limit in the currency counts every one,
 // a named-unit limit those its counts read. A live product grants the customer's allowance.
 func Applies(def Definition, meters map[string]Meter, currency, eventType string) bool {
-	if syntax.LimitUnitCurrency(def.Unit) {
-		return def.Unit == currency
+	if def.Meter == catalog.RatedSpendMeter {
+		return moneyutil.ValidateCurrency(currency) == nil
 	}
 	return eventType != "" && Counts(def, meters, eventType)
-}
-
-// Claims are what a request makes of the declared limits the customer is
-// subject to: every limit in its currency claims amount, and every limit
-// whose counts read its usage claims the units the usage counts. A
-// host-stated request with no usage claims no named-unit limit; its capture
-// counts there.
-func (c Customer) Claims(ctx context.Context, defs []Definition, meters map[string]Meter, currency string, amount int64, usage *Usage) ([]Claim, error) {
-	eventType := ""
-	if usage != nil {
-		eventType = usage.EventType
-	}
-	claims, err := c.claims(ctx, defs, meters, currency, eventType)
-	if err != nil {
-		return nil, err
-	}
-	for i := range claims {
-		claims[i].Cost = amount
-		if claims[i].Unit != currency {
-			def, _ := find(defs, claims[i].Key)
-			if claims[i].Cost, err = Units(def, meters, *usage); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return claims, nil
-}
-
-// ClaimsFor are the claims a request of eventType in currency makes, with
-// no cost: a hold renewed for its invokers counts what it counted.
-func (c Customer) ClaimsFor(ctx context.Context, defs []Definition, meters map[string]Meter, currency, eventType string) ([]Claim, error) {
-	return c.claims(ctx, defs, meters, currency, eventType)
-}
-
-func (c Customer) claims(ctx context.Context, defs []Definition, meters map[string]Meter, currency, eventType string) ([]Claim, error) {
-	c.Now = c.Now.UTC()
-	var applicable []Definition
-	for _, def := range defs {
-		if Applies(def, meters, currency, eventType) {
-			applicable = append(applicable, def)
-		}
-	}
-	if len(applicable) == 0 {
-		return nil, nil
-	}
-	capacities, err := c.capacities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	latest, err := c.latest(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Claim, 0, len(applicable))
-	for _, def := range applicable {
-		capacity, granted := capacities[def.Key]
-		if !granted {
-			continue
-		}
-		var newest *Stored
-		if s, ok := latest[def.Key]; ok {
-			newest = &s
-		}
-		w, err := c.window(ctx, def, newest)
-		if err != nil {
-			return nil, err
-		}
-		claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: capacity, Overrun: def.Overrun}
-		if !w.Open {
-			claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
-		}
-		out = append(out, claim)
-	}
-	return out, nil
 }
 
 // Windows places usage in its limit window. Calendar allowances count while
@@ -429,7 +367,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 				Stored: newest != nil && newest.StartsAt.Equal(window.StartsAt)}
 			continue
 		}
-		if !granted && newest == nil {
+		if !granted && newest == nil && def.Tier == "" {
 			continue
 		}
 		w, err := c.window(ctx, def, newest)
@@ -478,13 +416,4 @@ func (c Customer) Next(ctx context.Context, def Definition, w Window) (*Window, 
 		return &next, err
 	}
 	return nil, nil
-}
-
-func find(defs []Definition, key string) (Definition, bool) {
-	for _, d := range defs {
-		if d.Key == key {
-			return d, true
-		}
-	}
-	return Definition{}, false
 }

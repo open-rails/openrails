@@ -15,13 +15,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
-	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A view is where one customer stands on every limit its requests in one
@@ -45,25 +45,27 @@ type viewKey struct {
 
 // viewBuild is one view as the sync builds it.
 type viewBuild struct {
-	key   viewKey
-	cap   money.AdmissionCapacity
-	view  billing.View
-	lines map[string]bool
+	key        viewKey
+	cap        money.AdmissionCapacity
+	view       billing.View
+	lines      map[string]bool
+	tier       billing.EffectiveTrustLevel
+	spendRates map[string]float64
 }
 
 // viewing is what one sync's views read, in their snapshot.
 type viewing struct {
-	run      *syncRun
-	ctx      context.Context
-	q        *gen.Queries
-	money    *money.MoneyService
-	admitter *admission.Admitter
-	usage    *storeUsage
-	defs     []limits.Definition
-	meters   map[string]limits.Meter
-	builds   map[viewKey]*viewBuild
-	order    []viewKey
-	rates    map[viewKey]int64
+	run    *syncRun
+	ctx    context.Context
+	q      *gen.Queries
+	money  *money.MoneyService
+	usage  *storeUsage
+	defs   []limits.Definition
+	meters map[string]limits.Meter
+	builds map[viewKey]*viewBuild
+	order  []viewKey
+	rates  map[viewKey]int64
+	tiers  map[viewKey]billing.EffectiveTrustLevel
 }
 
 // views answers each ViewParams with its limit set (null once the sync is
@@ -90,8 +92,8 @@ func (r *syncRun) views(ctx context.Context) error {
 			return err
 		}
 		d := r.DB.NewWithPgxTx(tx)
-		v := &viewing{run: r, ctx: ctx, q: gen.New(tx), money: r.Money.WithDatabase(d), admitter: r.Admitter.Bind(d),
-			builds: map[viewKey]*viewBuild{}}
+		v := &viewing{run: r, ctx: ctx, q: gen.New(tx), money: r.Money.WithDatabase(d),
+			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
 		v.usage = &storeUsage{v: v, store: r.DB.EventStore()}
 		if err := v.answer(); err != nil {
 			return err
@@ -240,8 +242,18 @@ func (r *syncRun) checkView(vp billing.ViewParams) error {
 	return nil
 }
 
-// build is the view of one customer and currency: balance, and every
-// declared limit the customer is granted in the currency or a named unit.
+func (v *viewing) tier(key viewKey) (billing.EffectiveTrustLevel, error) {
+	if tier, ok := v.tiers[key]; ok {
+		return tier, nil
+	}
+	tier, err := v.money.TrustLevel(v.ctx, identity.CustomerID(key.customer), key.currency)
+	if err == nil {
+		v.tiers[key] = tier
+	}
+	return tier, err
+}
+
+// build reads one balance and the metered limits its customer is granted.
 func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if b := v.builds[k]; b != nil {
 		return b, nil
@@ -251,23 +263,52 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
+	tier, err := v.tier(k)
+	if err != nil {
+		return nil, err
+	}
+	available, _, _ := admission.Balance(capacity)
+	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: k.currency,
-			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Held: capacity.Unposted(), Remaining: admission.Available(capacity),
+			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Held: capacity.Unposted(), Remaining: available,
 			DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
-	if len(v.defs) > 0 {
-		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer, Now: r.now, ExceptLease: &r.lease.ID,
+	var eligible []limits.Definition
+	var tierNames []string
+	for _, def := range v.defs {
+		selected := tier
+		if def.Meter == catalog.RatedSpendMeter {
+			if moneyutil.ValidateCurrency(k.currency) != nil {
+				continue
+			}
+			if def.Tier != "" {
+				selected, err = v.tier(viewKey{customer: k.customer, currency: def.Unit})
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if def.Tier != "" && def.Tier != selected.TrustLevel {
+			continue
+		}
+		if def.Tier != "" && !slices.Contains(tierNames, def.Tier) {
+			tierNames = append(tierNames, def.Tier)
+		}
+		eligible = append(eligible, def)
+	}
+	if len(eligible) > 0 {
+		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
+			Tiers: tierNames, Now: r.now, ExceptLease: &r.lease.ID,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
-		claims, err := reader.Windows(ctx, v.defs)
+		claims, err := reader.Windows(ctx, eligible)
 		if err != nil {
 			return nil, err
 		}
-		for _, def := range v.defs {
+		for _, def := range eligible {
 			c, ok := claims[def.Key]
-			if !ok || c.Ungranted || syntax.LimitUnitCurrency(def.Unit) && def.Unit != k.currency {
+			if !ok || c.Ungranted {
 				continue
 			}
 			next, err := reader.Next(ctx, def, c.Window)
@@ -281,10 +322,12 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			if err != nil {
 				return nil, err
 			}
+			line.Meter = def.Meter
 			b.view.Limits = append(b.view.Limits, line)
 			b.lines[def.Key] = true
 		}
 	}
+
 	v.builds[k] = b
 	v.order = append(v.order, k)
 	return b, nil
@@ -315,46 +358,39 @@ func (v *viewing) line(customer uuid.UUID, c limits.Claim, next *limits.Window) 
 	return out, nil
 }
 
-// limitSet resolves what a request with the ViewParams' attributes claims,
-// adding its spend windows to the view.
+// limitSet selects the built view's limits which measure this request.
 func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.LimitSet, error) {
-	r := v.run
-	req := admission.AdmitRequest{CustomerID: identity.CustomerID(vp.CustomerID), Invoker: strings.TrimSpace(vp.Invoker),
-		InvokerType: string(cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer)), TrustLevel: strings.TrimSpace(deref(vp.TrustLevel)),
-		Roles: vp.Roles, Resource: strings.TrimSpace(deref(vp.Resource)), Currency: b.key.currency}
-	set, err := v.admitter.ResolveSet(v.ctx, v.q, req, eventType, b.cap, r.now)
+	refusal, err := v.run.Admitter.Check(v.ctx, identity.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
+		cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer), b.key.currency)
 	if err != nil {
 		return nil, err
 	}
-	out := &billing.LimitSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency), TrustLevel: set.Trust.TrustLevel, TrustLevelSource: set.Trust.Source,
-		Limits: []string{catalog.BalanceLimit}, Capacities: []billing.LimitCapacity{}}
-	if set.Refusal != nil {
-		out.Refusal = &billing.Refusal{DenyCode: set.Refusal.DenyCode}
-		if set.Refusal.RetryAfterSeconds > 0 {
-			retry := set.Refusal.RetryAfterSeconds
-			out.Refusal.RetryAfterSeconds = &retry
-		}
+	out := &billing.LimitSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
+		TrustLevel: b.tier.TrustLevel, TrustLevelSource: b.tier.Source, Refusal: refusal,
+		Limits: []string{catalog.BalanceLimit}, SpendRates: map[string]float64{}}
+	if refusal != nil {
 		return out, nil
 	}
-	out.CreditLine, out.BalanceDenyCode = set.CreditLine, set.BalanceRefusal()
-	for _, c := range set.Spend {
-		if !b.lines[c.Key] {
-			end := *c.Window.EndsAt
-			next := limits.Window{StartsAt: end, EndsAt: new(end.Add(end.Sub(c.Window.StartsAt)))}
-			line, err := v.line(b.key.customer, c, &next)
-			if err != nil {
-				return nil, err
+	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	for _, def := range v.defs {
+		if !b.lines[def.Key] || !limits.Applies(def, v.meters, b.key.currency, eventType) {
+			continue
+		}
+		if def.Meter == catalog.RatedSpendMeter && def.Unit != b.key.currency {
+			rate, ok := b.spendRates[def.Unit]
+			if !ok {
+				if v.run.FX == nil {
+					return nil, fmt.Errorf("FX conversion required for %s -> %s", b.key.currency, def.Unit)
+				}
+				q, err := v.run.FX.Quote(v.ctx, b.key.currency, def.Unit)
+				if err != nil {
+					return nil, err
+				}
+				rate, b.spendRates[def.Unit] = q.Rate, q.Rate
 			}
-			b.view.Limits = append(b.view.Limits, line)
-			b.lines[c.Key] = true
+			out.SpendRates[def.Unit] = rate
 		}
-		out.Limits = append(out.Limits, c.Key)
-		out.Capacities = append(out.Capacities, billing.LimitCapacity{Limit: c.Key, Capacity: c.Capacity})
-	}
-	for _, c := range set.Limits {
-		if b.lines[c.Key] {
-			out.Limits = append(out.Limits, c.Key)
-		}
+		out.Limits = append(out.Limits, def.Key)
 	}
 	return out, nil
 }
@@ -373,7 +409,7 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 	}
 	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
-		if syntax.LimitUnitCurrency(def.Unit) || !limits.Counts(def, v.meters, eventType) {
+		if def.Meter == catalog.RatedSpendMeter || !limits.Counts(def, v.meters, eventType) {
 			continue
 		}
 		m := v.meters[def.Meter]
