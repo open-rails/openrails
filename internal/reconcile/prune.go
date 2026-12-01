@@ -440,7 +440,9 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 		if _, e = tq.MarkDestructiveRunReversed(ctx, gen.MarkDestructiveRunReversedParams{MerchantID: mid, ID: runID, Now: now, ReversedBy: actor}); e != nil {
 			return fmt.Errorf("mark run reversed: %w", e)
 		}
-		if _, e = tq.ResolvePrunedBooksFindings(ctx, gen.ResolvePrunedBooksFindingsParams{MerchantID: mid, RunID: runID.String()}); e != nil {
+		if _, e = findings.CloseWith(ctx, tq, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.ResolvePrunedBooksFindings(ctx, gen.ResolvePrunedBooksFindingsParams{MerchantID: mid, RunID: runID.String()})
+		}); e != nil {
 			return fmt.Errorf("resolve the books' prune findings: %w", e)
 		}
 		return nil

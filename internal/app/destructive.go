@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
@@ -70,7 +71,9 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	} else {
 		eventType = billing.HostEventDestructiveHoldCleared
 		at = *hold.ClearedAt
-		if err := q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: hold.ClearedBy.Issuer + ":" + hold.ClearedBy.ID, Reason: hold.ClearReason}); err != nil {
+		if _, err := findings.CloseWith(ctx, q, hold.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: hold.ClearedBy.Issuer + ":" + hold.ClearedBy.ID, Reason: hold.ClearReason})
+		}); err != nil {
 			return err
 		}
 		if hold.Scope == destructive.ScopeErasure {

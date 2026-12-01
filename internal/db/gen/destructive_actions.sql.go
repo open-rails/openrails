@@ -1055,9 +1055,10 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 	return err
 }
 
-const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :exec
+const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :many
 UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=$1::timestamptz,resolved_by=$2::text,operator_notes=$3::text,updated_at=$1::timestamptz
 WHERE merchant_id=$4::uuid AND finding_type='life.destructive.hold' AND cause_key=$5::text AND status IN ('requires_review','reconcile_required')
+RETURNING id
 `
 
 type ResolveDestructiveHoldFindingParams struct {
@@ -1068,15 +1069,30 @@ type ResolveDestructiveHoldFindingParams struct {
 	HoldID     string
 }
 
-func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) error {
-	_, err := q.db.Exec(ctx, resolveDestructiveHoldFinding,
+func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolveDestructiveHoldFinding,
 		arg.Now,
 		arg.Actor,
 		arg.Reason,
 		arg.MerchantID,
 		arg.HoldID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const startDestructiveAction = `-- name: StartDestructiveAction :one

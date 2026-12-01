@@ -40,3 +40,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND transaction_id = sqlc.arg(transaction_id)::text AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT 1;
+
+-- name: RequeueParkedStripeFeeReads :exec
+-- A parked read (due at infinity) whose unread finding a person cleared is
+-- read again now, its failures forgotten.
+UPDATE billing.stripe_fee_reads r SET due_at = now(), attempts = 0, last_error = NULL
+FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(refs)::text[]) AS k (psp_id, ref)
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = k.psp_id AND r.ref = k.ref AND r.due_at = 'infinity';

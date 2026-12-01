@@ -82,9 +82,10 @@ INSERT INTO billing.host_outbox(merchant_id,event_type,subject_type,subject_id,o
 VALUES(sqlc.arg(merchant_id)::uuid,sqlc.arg(event_type)::text,'destructive_hold',sqlc.arg(hold_id)::uuid,sqlc.arg(occurred_at)::timestamptz,sqlc.arg(data)::jsonb,sqlc.arg(dedupe_key)::text)
 ON CONFLICT(merchant_id,dedupe_key) DO NOTHING;
 
--- name: ResolveDestructiveHoldFinding :exec
+-- name: ResolveDestructiveHoldFinding :many
 UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required');
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required')
+RETURNING id;
 
 -- name: DestructiveArchiveBarrier :one
 -- What keeps a merchant's book from moving, empty when nothing does: a

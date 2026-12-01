@@ -6438,7 +6438,7 @@ COMMENT ON COLUMN billing.reconciliation_findings.dismissed_at IS 'When a person
 COMMENT ON COLUMN billing.reconciliation_findings.episode IS 'The finding''s episode: 1 when first opened, one more each time it opens again after closing.';
 COMMENT ON COLUMN billing.reconciliation_findings.opened_at IS 'When the current episode opened.';
 COMMENT ON COLUMN billing.reconciliation_findings.previous_resolved_at IS 'When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).';
-COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.';
+COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records the finding holds in finding_subjects, kept by internal/findings; the finding closes when the last clears.';
 COMMENT ON COLUMN billing.reconciliation_findings.alert_pending_at IS 'When this episode''s alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.';
 COMMENT ON COLUMN billing.reconciliation_findings.notified_episode IS 'The episode last alerted (or claimed silently); the episode is alerted while it equals episode.';
 COMMENT ON COLUMN billing.reconciliation_findings.acknowledged_episode IS 'The episode a person acknowledged; acknowledged while it equals episode.';
@@ -6484,100 +6484,6 @@ COMMENT ON COLUMN billing.finding_subjects.subject_key IS 'The affected record: 
 COMMENT ON COLUMN billing.finding_subjects.evidence IS 'The record''s own evidence as last seen.';
 CREATE INDEX finding_subjects_open_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
     WHERE cleared_at IS NULL;
-
--- A finding's open records keep its count; the last to clear closes it.
-CREATE FUNCTION billing.shift_finding_subject_counts(p_merchants uuid[], p_findings uuid[], p_deltas integer[]) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-    UPDATE billing.reconciliation_findings f
-       SET subject_count = f.subject_count + d.delta,
-           status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-           resolution = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-           resolved_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-           alert_pending_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
-           updated_at = now()
-      FROM unnest(p_merchants, p_findings, p_deltas) AS d (merchant_id, finding_id, delta)
-     WHERE f.merchant_id = d.merchant_id AND f.id = d.finding_id AND d.delta <> 0;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_deleted() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, -count(*)::integer AS delta FROM old_subjects WHERE cleared_at IS NULL GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_inserted() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, count(*)::integer AS delta FROM new_subjects WHERE cleared_at IS NULL GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_updated() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, sum(delta)::integer AS delta FROM (
-              SELECT merchant_id, finding_id, 1 AS delta FROM new_subjects WHERE cleared_at IS NULL
-              UNION ALL
-              SELECT merchant_id, finding_id, -1 FROM old_subjects WHERE cleared_at IS NULL) x
-          GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
--- A parked read that kept failing waits behind its record on books.fee.unread
--- or books.payout.unread; the record clearing reads it again.
-CREATE FUNCTION billing.requeue_stripe_fee_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.stripe_fee_reads SET due_at = now(), attempts = 0, last_error = NULL
-     WHERE merchant_id = NEW.merchant_id AND psp_id::text = split_part(NEW.subject_key, '/', 1)
-       AND ref = substr(NEW.subject_key, length(split_part(NEW.subject_key, '/', 1)) + 2) AND due_at = 'infinity';
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.requeue_stripe_payout_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.stripe_payout_reads SET due_at = now(), attempts = 0, last_error = NULL
-     WHERE merchant_id = NEW.merchant_id AND psp_id::text = split_part(NEW.subject_key, '/', 1)
-       AND payout_id = split_part(NEW.subject_key, '/', 2) AND due_at = 'infinity';
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER finding_subjects_count_deleted AFTER DELETE ON billing.finding_subjects
-    REFERENCING OLD TABLE AS old_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_deleted();
-CREATE TRIGGER finding_subjects_count_inserted AFTER INSERT ON billing.finding_subjects
-    REFERENCING NEW TABLE AS new_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_inserted();
-CREATE TRIGGER finding_subjects_count_updated AFTER UPDATE ON billing.finding_subjects
-    REFERENCING OLD TABLE AS old_subjects NEW TABLE AS new_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_updated();
-CREATE TRIGGER finding_subjects_requeue_stripe_fee_read AFTER UPDATE OF cleared_at ON billing.finding_subjects
-    FOR EACH ROW WHEN (NEW.finding_type = 'books.fee.unread' AND OLD.cleared_at IS NULL AND NEW.cleared_at IS NOT NULL)
-    EXECUTE FUNCTION billing.requeue_stripe_fee_read();
-CREATE TRIGGER finding_subjects_requeue_stripe_payout_read AFTER UPDATE OF cleared_at ON billing.finding_subjects
-    FOR EACH ROW WHEN (NEW.finding_type = 'books.payout.unread' AND OLD.cleared_at IS NULL AND NEW.cleared_at IS NOT NULL)
-    EXECUTE FUNCTION billing.requeue_stripe_payout_read();
-
--- A finding that closes, by any path, clears the records it holds.
-CREATE FUNCTION billing.clear_closed_finding_subjects() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
-     WHERE merchant_id = NEW.merchant_id AND finding_id = NEW.id AND cleared_at IS NULL;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER reconciliation_findings_clear_subjects AFTER UPDATE OF status ON billing.reconciliation_findings
-    FOR EACH ROW WHEN (OLD.status IN ('reconcile_required', 'requires_review') AND NEW.status NOT IN ('reconcile_required', 'requires_review'))
-    EXECUTE FUNCTION billing.clear_closed_finding_subjects();
 
 -- ---------------------------------------------------------------------------
 -- MRR

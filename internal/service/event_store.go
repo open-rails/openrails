@@ -11,8 +11,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -98,6 +98,6 @@ func (s *Service) removeDormantUsage(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err = q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id, FindingType: eventstore.DormantFindingType, SubjectKey: eventstore.DormantFindingSubject})
+	_, err = findings.ResolveConfig(ctx, q, id, eventstore.DormantFindingType, eventstore.DormantFindingSubject)
 	return err
 }

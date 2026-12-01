@@ -458,7 +458,9 @@ func clearRecord(ctx context.Context, q *gen.Queries, mid uuid.UUID, findingType
 
 // resolveCause closes the finding of a cause on a PSP with its records.
 func resolveCause(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID, findingType, cause string) error {
-	_, err := q.AutoResolveProviderFinding(ctx, gen.AutoResolveProviderFindingParams{MerchantID: mid, FindingType: findingType, PspID: pspID, CauseKey: cause})
+	_, err := findings.CloseWith(ctx, q, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.AutoResolveProviderFinding(ctx, gen.AutoResolveProviderFindingParams{MerchantID: mid, FindingType: findingType, PspID: pspID, CauseKey: cause})
+	})
 	return err
 }
 

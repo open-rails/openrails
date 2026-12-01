@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -445,9 +446,11 @@ func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolut
 	if actor != "" {
 		actorPtr = &actor
 	}
-	n, err := q.ResolveProposal(ctx, gen.ResolveProposalParams{
-		MerchantID: mid, ID: id, Resolution: resolution, OperatorNotes: notesPtr, ResolvedBy: actorPtr,
-		ApprovalRunID: run, ResolutionEvidence: marshal(evidence), Now: now, FromDismissed: fromDismissed,
+	n, err := findings.CloseWith(ctx, q, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveProposal(ctx, gen.ResolveProposalParams{
+			MerchantID: mid, ID: id, Resolution: resolution, OperatorNotes: notesPtr, ResolvedBy: actorPtr,
+			ApprovalRunID: run, ResolutionEvidence: marshal(evidence), Now: now, FromDismissed: fromDismissed,
+		})
 	})
 	if err != nil {
 		return err

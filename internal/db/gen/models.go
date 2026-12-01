@@ -587,7 +587,7 @@ type BillingEventlogStream struct {
 	MerchantID    *uuid.UUID
 }
 
-// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with its finding.
+// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.
 type BillingFindingSubject struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
@@ -2064,13 +2064,13 @@ type BillingRebillCycle struct {
 	Quantity *int32
 }
 
-// Durable reconciliation findings ledger. Stable identity per (merchant, finding_type, psp_id, subject_key): pull.*, catalog.price.unmapped and life.subscription.unattributed findings name the PSP whose read raised them. Statuses: reconcile_required, requires_review, auto_fixed, fixed, ignored. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+// Findings: one incident per cause, keyed by (merchant, finding_type, psp_id, cause_key), with the records it affects in finding_subjects. internal/findings registers each type (severity, class issue/info/proposal, cause, resolver, alert). Statuses: reconcile_required and requires_review (open), auto_fixed, fixed, ignored (a dismissed or foreign proposal only). A finding closes when its last record clears, and clears its records when it closes. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingReconciliationFinding struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
 	FindingType string
 	Rail        *string
-	// pull.*, catalog.price.unmapped and life.subscription.unattributed findings: the PSP whose read raised the finding. Part of the identity; absence can be proven only by a complete read of this PSP.
+	// The PSP the cause is on, when it is on one; part of the identity. A pull.* finding names the PSP whose read raised it: absence can be proven only by a complete read of this PSP.
 	PspID *uuid.UUID
 	// What one finding stands for within (merchant, finding_type, psp_id): empty for one finding per type and PSP, else the named cause (a plan, a price, an import) or, for a finding of one record, the record.
 	CauseKey          string
@@ -2084,17 +2084,17 @@ type BillingReconciliationFinding struct {
 	LastSeenAt  time.Time
 	ResolvedAt  *time.Time
 	Resolution  *string
-	// Operator-entered notes attached when a finding is fixed or ignored manually.
+	// Operator-entered notes attached when a finding is resolved manually, and the failures of an approve.
 	OperatorNotes *string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	// Machine-readable finding evidence. Optional nested keys: provider, local, remote, intent, resolution.
 	Evidence []byte
-	// Authenticated admin identity stamped on manual resolution (approve/ignore via the findings queue); NULL for automatic resolutions.
+	// Authenticated admin identity stamped on manual resolution (approve or resolve via the findings queue, or a proposal's approve or dismiss); NULL for automatic resolutions.
 	ResolvedBy *string
-	// Last time this OPEN finding pushed an operator notification; NULL = not yet notified this open episode. Cleared to NULL on every resolution so a reopened finding notifies again.
+	// When the finding last alerted.
 	NotifiedAt *time.Time
-	// Severity at last notification; a further increase while still open re-fires, re-observation at the same/lower severity does not.
+	// The severity notified_episode alerted (or was claimed) at; a graver one alerts again.
 	NotifiedSeverity *string
 	// A pull.* proposal's change: its kind, subject, from and to, effects, the basis it was computed against, when its evidence was observed, the provider evidence and what approving it executes. NULL on findings only dismissing resolves.
 	Change []byte
@@ -2114,7 +2114,7 @@ type BillingReconciliationFinding struct {
 	OpenedAt time.Time
 	// When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).
 	PreviousResolvedAt *time.Time
-	// Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.
+	// Open records the finding holds in finding_subjects, kept by internal/findings; the finding closes when the last clears.
 	SubjectCount int32
 	// When this episode's alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.
 	AlertPendingAt *time.Time

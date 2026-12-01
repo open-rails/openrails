@@ -159,3 +159,22 @@ func (q *Queries) ListDueStripeFeeReads(ctx context.Context, rowLimit int32) ([]
 	}
 	return items, nil
 }
+
+const requeueParkedStripeFeeReads = `-- name: RequeueParkedStripeFeeReads :exec
+UPDATE billing.stripe_fee_reads r SET due_at = now(), attempts = 0, last_error = NULL
+FROM unnest($2::uuid[], $3::text[]) AS k (psp_id, ref)
+WHERE r.merchant_id = $1::uuid AND r.psp_id = k.psp_id AND r.ref = k.ref AND r.due_at = 'infinity'
+`
+
+type RequeueParkedStripeFeeReadsParams struct {
+	MerchantID uuid.UUID
+	PspIds     []uuid.UUID
+	Refs       []string
+}
+
+// A parked read (due at infinity) whose unread finding a person cleared is
+// read again now, its failures forgotten.
+func (q *Queries) RequeueParkedStripeFeeReads(ctx context.Context, arg RequeueParkedStripeFeeReadsParams) error {
+	_, err := q.db.Exec(ctx, requeueParkedStripeFeeReads, arg.MerchantID, arg.PspIds, arg.Refs)
+	return err
+}

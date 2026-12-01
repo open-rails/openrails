@@ -115,7 +115,7 @@ WITH cy AS (
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $12::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
 )
-SELECT cf.*
+SELECT cf.id, cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
 FROM cf
 WHERE ($1::text[] IS NULL OR cf.owner = ANY($1::text[]))
   AND ($2::text[] IS NULL OR cf.first_outcome = ANY($2::text[]))
@@ -286,7 +286,7 @@ WITH cy AS (
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
      WHERE c.id = ANY($5::uuid[])
 )
-SELECT cf.*
+SELECT cf.id, cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
 FROM cf
 ORDER BY cf.due_at DESC, cf.id DESC
 `
