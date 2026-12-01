@@ -28,7 +28,8 @@ func TestPersonalAccessTokens(t *testing.T) {
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
 		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
 			Name: "ci", GroupID: a.alpha.MerchantID().String(),
-			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))},
+			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage)),
+				mustPermission(t, string(billing.MerchantPendingActionsRead)), mustPermission(t, string(billing.MerchantPendingActionsManage))},
 		})
 		require.NoError(t, err)
 
