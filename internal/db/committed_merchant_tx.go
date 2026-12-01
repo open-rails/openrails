@@ -42,7 +42,7 @@ func (p *Pool) CommittedMerchantTx(ctx context.Context, id billing.MerchantID, f
 	if current, ok := merchant.FromContext(ctx); ok && current != id {
 		return fmt.Errorf("db: committed merchant transaction has a different merchant scope")
 	}
-	if scope, ok := ctx.Value(merchantScopeKey{}).(*merchantScope); ok &&
+	if scope, ok := scopeOf(ctx); ok &&
 		(scope.pool != p.raw || scope.tenantID != id.String() || scope.schema != p.rw.schema()) {
 		return fmt.Errorf("db: committed merchant transaction has an incompatible merchant scope")
 	}
