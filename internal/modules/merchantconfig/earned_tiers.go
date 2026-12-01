@@ -127,7 +127,11 @@ func PaymentTierInputs(ctx context.Context, q *gen.Queries, merchant uuid.UUID, 
 			return nil, err
 		}
 		for _, row := range rows {
-			out[TierAccount{row.CustomerID, row.Currency}] = TierPaymentInputs{row.NetPaidAmount, row.FirstPaidAt}
+			in := TierPaymentInputs{NetPaidAmount: row.NetPaidAmount}
+			if row.HasFirstPaid {
+				in.FirstPaidAt = new(row.FirstPaidAt.UTC())
+			}
+			out[TierAccount{row.CustomerID, row.Currency}] = in
 		}
 	}
 	return out, nil

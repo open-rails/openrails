@@ -25,7 +25,9 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET currency = EXCLUD
 -- Settled receipts and the signed reversals of rail or merchant receipts.
 -- The first payment stays the earliest settled positive receipt.
 SELECT k.customer_id::uuid AS customer_id, k.currency::text AS currency,
-    COALESCE(t.net_paid_amount, 0)::bigint AS net_paid_amount, t.first_paid_at::timestamptz AS first_paid_at
+    COALESCE(t.net_paid_amount, 0)::bigint AS net_paid_amount,
+    COALESCE(t.first_paid_at, 'epoch'::timestamptz)::timestamptz AS first_paid_at,
+    (t.first_paid_at IS NOT NULL)::boolean AS has_first_paid
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS k(customer_id uuid, currency text)
 LEFT JOIN LATERAL (
     SELECT sum(p.amount) AS net_paid_amount,
