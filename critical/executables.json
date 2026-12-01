@@ -1481,16 +1481,16 @@
       "TestBillingPass/OR-J04-S48/job-progress-fails-a-day-overdue-and-clears-on-a-clean-pass"
     ],
     "OR-J25-S40": [
-      "TestBalanceLooks/OR-J25-S40",
-      "TestBalanceLooks/OR-J25-S40/usage-that-crosses-the-line-queues-its-look",
-      "TestBalanceLooks/OR-J25-S40/a-revocation-that-crosses-the-line-commits-its-look",
-      "TestBalanceLooks/OR-J25-S40/a-lapse-that-crosses-the-line-commits-its-look"
+      "TestBalanceActions/OR-J25-S40",
+      "TestBalanceActions/OR-J25-S40/usage-and-its-alert-commit-together-before-clickhouse",
+      "TestBalanceActions/OR-J25-S40/revocation-commits-its-alert",
+      "TestBalanceActions/OR-J25-S40/expiry-commits-its-alert-at-the-lot-deadline"
     ],
     "OR-J25-S41": [
-      "TestBalanceLooks/OR-J25-S41/a-debit-that-crosses-no-line-queues-nothing"
+      "TestBalanceActions/OR-J25-S41/a-debit-that-crosses-no-line-enqueues-no-alert"
     ],
     "OR-J25-S42": [
-      "TestBalanceLooks/OR-J25-S42/a-look-that-fails-is-taken-by-the-next-billing-pass"
+      "TestBalanceActions/OR-J25-S42/an-alert-write-failure-rolls-back-the-deduction"
     ],
     "OR-J37-S70": [
       "TestInvoiceExpiryClock/OR-J37-S70/transfer-after-invoice-expiry-goes-to-review-before-the-pass"
@@ -1577,13 +1577,13 @@
       "TestBillingPass/OR-J04-S38/a-pass-that-starts-while-one-runs-exits"
     ],
     "OR-J25-S37": [
-      "TestBalanceLooks/OR-J25-S37/a-pass-that-waited-behind-a-look-leaves-the-watch-it-moved"
+      "TestLowBalanceAmounts/OR-J25-S37/funding-supersedes-the-earlier-low-balance-deadline"
     ],
     "OR-J25-S43": [
-      "TestBalanceLooks/OR-J25-S43/a-look-at-a-balance-without-pending-usage-needs-no-event-store"
+      "TestBalanceActions/OR-J25-S43/expiry-without-pending-usage-needs-no-event-store"
     ],
     "OR-J25-S44": [
-      "TestBalanceLooks/OR-J25-S44/a-revocation-or-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired"
+      "TestBalanceActions/OR-J25-S44/depletion-tells-the-host-and-the-customer-and-expiry-has-a-reason"
     ],
     "OR-J29-S37": [
       "TestDueWork/OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck"
@@ -2302,7 +2302,7 @@
       "TestUsageRecovery/OR-J24-S63/an-erasure-run-again-after-stopping-part-way-clears-the-events-and-leaves-history-alone"
     ],
     "OR-J24-S65": [
-      "TestUsageRecovery/OR-J24-S65/a-merchants-configuration-first-read-inside-a-balance-look-loads"
+      "TestUsageRecovery/OR-J24-S65/a-merchants-configuration-first-read-inside-credit-expiry-loads"
     ],
     "OR-J45-S02": [
       "TestDeclineCauses/OR-J45-S02/an-nmi-catch-all-decline-is-classified-by-the-issuers-code",
@@ -3140,7 +3140,7 @@
       "TestLowBalanceAmounts/OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant"
     ],
     "OR-J25-S50": [
-      "TestBalanceLooks/OR-J25-S50/a-revocation-that-empties-a-balance-with-a-running-charge-still-sends-the-host-balance-depleted"
+      "TestBalanceActions/OR-J25-S50/a-revocation-that-empties-a-running-balance-tells-the-host"
     ],
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"

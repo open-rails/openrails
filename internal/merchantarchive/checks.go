@@ -61,7 +61,6 @@ var excludedTables = map[string]string{
 	"price_keys":                    "derived: a restore rebuilds it from the restored prices and their links",
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
-	"balance_watches":               "derived: when a watched balance is next looked at; restore watches every prepaid balance and running charge again",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
@@ -118,7 +117,6 @@ var excludedColumns = map[string]string{
 	"price_keys":              "merchant_id product_id key revision created_at updated_at",
 	"customer_paid_totals":    "merchant_id customer_id currency net_paid_amount first_paid_at",
 	"network_activity_daily":  "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
-	"balance_watches":         "merchant_id customer_id currency next_check_at depletes_at low_notified_at depleted_at updated_at funded_at",
 	"ledger_type_totals":      "merchant_id book currency account_type psp_id bank_account_id credits_posted debits_posted",
 	"ledger_daily":            "merchant_id book currency account_type bucket_at transfer_type psp_id bank_account_id product_id credits debits",
 	"provider_listed_rebills": "merchant_id psp_id transaction_key subscription_key amount listed_at",
@@ -161,7 +159,6 @@ var omittedColumns = map[string]string{
 	"money_settings": "usage_due_at",
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
-	"balance_watches": "low_line_amount floor_amount look_each_change",
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -338,9 +337,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 		// A credit line moves what an arrears customer may spend, and may
 		// make it one: its watch follows, re-armed as by a funding.
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{
-			MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), Funded: true, Now: now,
-		}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency), true, false); err != nil {
 			return err
 		}
 	}

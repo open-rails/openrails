@@ -104,8 +104,8 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageErasureWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage erasure worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.BalanceLookWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
-		return fmt.Errorf("add balance look worker: %w", err)
+	if err := addWorker(workers, &riverjobs.BalanceDeadlineWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
+		return fmt.Errorf("add balance deadline worker: %w", err)
 	}
 	// A customer's convergence, queued by each mutation that changed it.
 	if err := addWorker(workers, &riverjobs.CustomerConvergeWorker{
@@ -228,7 +228,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// Every due scan, in turn, at the top of each hour. Renewals, retries,
 	// delinquency and lapses are critical: a day overdue fails job progress.
 	dunning := r.DunningWorker(clock)
-	balances := &riverjobs.BalanceWatchWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
+	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Log: r.Log}
@@ -241,7 +241,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindSubscriptionVerificationRetry, Run: r.Verifier.RetryDue},
-		{Kind: riverjobs.KindBalanceWatch, Run: balances.Pass, DueBy: balances.DueBy},
+		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass, DueBy: delinquency.DueBy},
 		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
 		{Kind: riverjobs.KindRevenueRecognition, Run: recognition.Pass, DueBy: recognition.DueBy},

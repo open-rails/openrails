@@ -162,7 +162,7 @@ var billingScanBudgets = map[string]time.Duration{
 	KindUsagePosting:                  DefaultTimeout,
 	KindDunning:                       DefaultTimeout,
 	KindSubscriptionVerificationRetry: DefaultTimeout,
-	KindBalanceWatch:                  DefaultTimeout,
+	KindCreditExpiry:                  DefaultTimeout,
 	KindDelinquency:                   DefaultTimeout,
 	KindInvoiceExpiry:                 DefaultTimeout,
 	KindRevenueRecognition:            DefaultTimeout,

@@ -150,6 +150,9 @@ func (l *Lots) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, unit stri
 	if err != nil {
 		return 0, fmt.Errorf("credits: list lapsed lots: %w", err)
 	}
+	if len(lapsed) == 0 {
+		return 0, nil
+	}
 	balance, err := l.money.EnsureCustomerBalance(ctx, customer, unit)
 	if err != nil {
 		return 0, err

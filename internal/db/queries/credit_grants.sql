@@ -84,6 +84,25 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
 ORDER BY expires_at ASC, id ASC;
 
+-- name: CreditExpiryDueBy :one
+-- CROSS-MERCHANT: an indexed due-work probe by lot expiry.
+SELECT EXISTS (
+    SELECT 1 FROM billing.credit_grants
+    WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
+      AND revoked_at IS NULL AND units_credited > units_debited
+);
+
+-- name: ListDueCreditExpiries :many
+-- CROSS-MERCHANT: a cursor over the lots that still own unexpired work.
+SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
+FROM billing.credit_grants
+WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
+  AND revoked_at IS NULL AND units_credited > units_debited
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR
+       (expires_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
+ORDER BY expires_at, merchant_id, id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- name: SyncCreditGrantRefunding :exec
 -- Written whenever a refund of the lot's payment is reserved, released or
 -- settled: what its pending refunds withdrew, their credit_refund legs less

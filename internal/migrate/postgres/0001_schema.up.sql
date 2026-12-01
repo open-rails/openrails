@@ -2950,6 +2950,8 @@ COMMENT ON COLUMN billing.credit_grants.units_refunding IS 'Units pending refund
 COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.';
 COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
 
+CREATE INDEX credit_grants_expiry_due_idx ON billing.credit_grants (expires_at, merchant_id, id)
+    WHERE expires_at IS NOT NULL AND revoked_at IS NULL AND units_credited > units_debited;
 CREATE UNIQUE INDEX credit_grants_customer_id_source_id_key ON billing.credit_grants (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
 COMMENT ON INDEX billing.credit_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
@@ -2961,7 +2963,7 @@ CREATE INDEX credit_grants_product_id_idx ON billing.credit_grants (merchant_id,
     WHERE product_id IS NOT NULL;
 CREATE INDEX credit_grants_live_idx ON billing.credit_grants (merchant_id, customer_id, unit, expires_at)
     WHERE revoked_at IS NULL AND units_credited > units_debited;
-COMMENT ON INDEX billing.credit_grants_live_idx IS 'Lots with units left: spending, expiry and balance watches read only these.';
+COMMENT ON INDEX billing.credit_grants_live_idx IS 'Lots with units left for spending and expiry.';
 CREATE INDEX credit_grants_refunding_idx ON billing.credit_grants (merchant_id, customer_id, unit)
     WHERE units_refunding > 0;
 CREATE INDEX credit_grants_unposted_idx ON billing.credit_grants (merchant_id, created_at, id)
@@ -4047,6 +4049,8 @@ COMMENT ON COLUMN billing.running_charges.reference IS 'The host''s name for the
 COMMENT ON COLUMN billing.running_charges.overdraft_amount IS 'How far below zero a prepaid customer''s capacity may reach; the smallest across its running charges applies.';
 COMMENT ON COLUMN billing.running_charges.posted_amount IS 'What the ledger has been posted through posted_through_at.';
 
+CREATE INDEX running_charges_active_idx ON billing.running_charges (merchant_id, id DESC)
+    WHERE stopped_at IS NULL;
 CREATE INDEX running_charges_customer_id_currency_idx ON billing.running_charges (merchant_id, customer_id, currency)
     WHERE stopped_at IS NULL;
 CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_id, customer_id, currency)
@@ -4054,36 +4058,6 @@ CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_i
 
 CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at');
-
-CREATE TABLE billing.balance_watches (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    next_check_at timestamptz,
-    depletes_at timestamptz,
-    low_notified_at timestamptz,
-    depleted_at timestamptz,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    funded_at timestamptz,
-    low_line_amount bigint,
-    floor_amount bigint,
-    look_each_change boolean NOT NULL DEFAULT true,
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT balance_watches_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.balance_watches IS 'When a customer''s balance is next looked at and what the last look found.';
-COMMENT ON COLUMN billing.balance_watches.next_check_at IS 'to_timestamp(0) once a change marks it due; NULL with nothing scheduled.';
-COMMENT ON COLUMN billing.balance_watches.depletes_at IS 'When capacity reaches zero at the current running charges and lot lapses, as last computed; NULL when nothing exact moves it.';
-COMMENT ON COLUMN billing.balance_watches.low_notified_at IS 'balance.low for the current crossing; a look above the line after a funding clears it.';
-COMMENT ON COLUMN billing.balance_watches.depleted_at IS 'balance.depleted for the current crossing; a look above zero after a funding clears it.';
-COMMENT ON COLUMN billing.balance_watches.funded_at IS 'A funding since the last notice; only funding re-arms a notice, and a notice clears it.';
-COMMENT ON COLUMN billing.balance_watches.low_line_amount IS 'The available amount (balance less held) at or under which the balance is low, as last found; NULL with no line.';
-COMMENT ON COLUMN billing.balance_watches.floor_amount IS 'The available amount at or under which the balance is depleted, as last found.';
-COMMENT ON COLUMN billing.balance_watches.look_each_change IS 'Every change is looked at: a running charge or lapsing lot moves the run-out, or no look has stored the lines yet.';
-
-CREATE INDEX balance_watches_depletes_at_idx ON billing.balance_watches (merchant_id, depletes_at);
-CREATE INDEX balance_watches_next_check_at_idx ON billing.balance_watches (next_check_at, merchant_id, customer_id, currency)
-    WHERE next_check_at IS NOT NULL;
 
 CREATE TABLE billing.customer_low_balance_lines (
     merchant_id uuid NOT NULL,

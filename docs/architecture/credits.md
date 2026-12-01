@@ -9,10 +9,8 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 - **Purchased lot**: `paid_amount` and `paid_currency` are set, and `payment_id` and `invoice_line_id` name what bought it. Face is the credit delivered; paid is the cash of the invoice line that bought it, always in a registry currency (`credit_grants_paid_currency_registry_check`): a pack of a merchant's unit is paid in any currency, its rate paid over units, bonus units included. A gift has neither; a lot imported without a payment is a gift unless the import declares a paid amount.
 - **Rate and lot money**: a paid lot's `units` are worth its `paid_amount` at the rate paid ÷ units, a pack's bonus included ($50 for 55 credits: $0.909 a credit). `deferred_credited - deferred_debited` is its money still deferred in the general ledger, kept by `books.Write` from the legs on its customer's `deferred_revenue_credit` in `paid_currency`. n units left are worth `paid - floor(paid × (units - n) ÷ units)` (`books.CreditLot.Worth`), so the last unit carries the remainder.
 - **Refunding**: `units_refunding`, what the pending refunds of a purchased lot's payment took off its balance when they were requested (`credits.Lots.SyncRefunding`): off the balance, their money still deferred until each refund settles.
-- **Available**: the balance less its pending usage and running-charge accrual (`ledger.ReadUnposted`; `billing.Balance.AvailableAmount`). A lapsed lot is in the balance until its expiry posts, which its look does at the lapse; spending never draws it.
+- **Available**: the balance less its pending usage and running-charge accrual (`ledger.ReadUnposted`; `billing.Balance.AvailableAmount`). A lapsed lot is in the balance until its expiry posts, which the expiry pass posts; spending never draws it.
 - **Grant state** (`billing.CreditGrantState`), the first that holds: `revoked`; `pending`, none of its units posted; `refund_pending`, pending refunds of its payment hold units off its balance; `refunded`, settled refunds or chargebacks took all of it, whatever its expiry; `expired`, past its expiry; `spent`, nothing left; `scheduled`, before it starts; else `active`. `refunded_amount` counts settled refunds and chargebacks; `refunding_amount` is what pending refunds hold off the balance until they settle (back on the lot if refused).
-- **Balance watch** (`balance_watches`): when to look at a customer's balance
-  next, and which low or depleted notice it has sent.
 
 ## How it works
 
@@ -40,7 +38,7 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Lapse
 
-A lot with `expires_at` is watched (`ledger.WatchLapsingCredit`), and its look is scheduled at the lapse. Spending stops at `expires_at` because the lot query excludes it; the balance holds the lot until its expiry posts (OR-J22-S50, OR-J04-S44). `credits.Lots.ExpireLapsedBy` then posts the remainder as `credit_expire` at (`credit_expire`, `credit_expiry`, lot id), after settling what accrued up to the lapse, and a paid lot's unreleased money as breakage, `deferred_revenue_credit` to `breakage_revenue` (`credit_breakage`). Callers include the balance watch (`MoneyService.WatchBalanceInTx`), the daily posting, an invoice paid from the balance, a reversal and a released refund (`MarkFailed`).
+A lot with `expires_at` schedules a balance deadline. The credit-expiry phase of the hourly billing pass retries remaining due lots. Spending stops at `expires_at` because the lot query excludes it; the balance holds the lot until its expiry posts (OR-J22-S50, OR-J04-S44). `credits.Lots.ExpireLapsedBy` then posts the remainder as `credit_expire` at (`credit_expire`, `credit_expiry`, lot id), after settling what accrued up to the lapse, and a paid lot's unreleased money as breakage, `deferred_revenue_credit` to `breakage_revenue` (`credit_breakage`). Callers include the balance deadline (`MoneyService.CheckBalanceDeadline`), the daily posting, an invoice paid from the balance, a reversal and a released refund (`MarkFailed`).
 
 ### Revocation
 
@@ -57,27 +55,11 @@ A lot with `expires_at` is watched (`ledger.WatchLapsingCredit`), and its look i
 - A paid lot the general ledger never booked (its payment brought no cash to apply: `books.credit.unapplied`) has no deferred money: its reversal withdraws its units to `units_refunded` and records its share at once, posts no money of the lot's, and raises `books.credit.unbooked` (once per lot); `books.PostReversal` books the reversal's cash against the payment.
 - A pack of a merchant's unit is reversed the same way: its cash share is the general ledger's, in its `paid_currency`, recorded once as each reversal applies, and its units go to `units_refunded` in the unit. The cash for units the lot spent comes, pro rata, from what its money still funds (`ListCreditLotRevenue`): each revenue schedule of a unit-priced line takes a price reduction with catch-up (recognised to `refunds` or `chargebacks`, the rest out of `deferred_revenue`), usage revenue the contra; a line not applied yet gives up its deferred revenue, and its application funds the schedule with what remains. A won dispute brings back, pro rata, what its reversal took (`books.Books.changeSchedule`), at the lot's reversal coordinate like its other legs: its contra part at `money_recognized_restore:<reversal>`, its deferred part at `money_recognized_deferred_restore:<reversal>`. A pack the general ledger never booked is reversed as any unbooked lot (above).
 
-### Balance watch
+### Balance alerts
 
-`WatchChange` queues an `openrails.balance_look` job when a transfer crosses a
-line, or on every change while the watch has `look_each_change` (a running charge
-or a lapsing lot); `openrails.balance_watch` takes watches due by `next_check_at`.
-`WatchBalanceInTx` expires lapsed lots, sends `balance.low` or `balance.depleted`
-once per crossing (a funding re-arms them) and sets the next look: at a lot's
-lapse or where a running charge's accrual crosses a line. It posts no running
-charge: the daily posting does.
-A depletion sends `balance.depleted` to the host and `balance_depleted` to the
-customer whatever emptied the balance (spending, a lapse, a refund, a chargeback
-or a revocation). A look that itself expired
-the lot that emptied it sends `balance_depleted` with reason `expired`.
-A lot that another posting expired first (a usage posting expires lapsed lots
-too) gets the generic text.
-A balance is low once what the customer may spend is at or under an amount:
-its own (`customer_low_balance_lines`), else the merchant's
-`balance_notices.low_amounts` for the currency, else none; it is depleted at
-zero capacity. Usage and transfers are judged as they happen; time moves a
-balance only through a running charge's fixed rate and a lot's lapse, so a look
-is scheduled for the exact instant either crosses a line.
+Go checks the available balance at the end of the transaction that changes it. A balance is low at or under the customer's override, the merchant's currency default, or no line when neither is configured. It is depleted at zero capacity. The transaction opens the alert and records the host and customer events together. Funding that restores capacity re-arms the relevant alert.
+
+The credit expiry pass selects due lots by their own expiry times and posts the remaining units. A depletion caused by that posting records the reason `expired`. Running charges schedule a check at an exact projected crossing. The worker reads the current balance at that instant.
 
 ## Interfaces
 
@@ -152,7 +134,7 @@ Checks:
 - A new grant state, funding source or catalog field adds a value without renaming one.
 
 ### 6. Data lifecycle
-`credit_grants`, `credit_grant_events` and `usage_receipts` are permanent; `usage_totals` are rows deleted once their period's late usage window closed; `balance_watches`, `customer_low_balance_lines` and `usage_pending` are state.
+`credit_grants`, `credit_grant_events` and `usage_receipts` are permanent; `usage_totals` are rows deleted once their period's late usage window closed; `customer_low_balance_lines`, `notification_issue_revisions` and `usage_pending` are state.
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
@@ -160,10 +142,10 @@ Checks:
 - A restore inserts lots with their counters, money included; `check_billing_restore_credit_grants` proves them against the restored legs and events at commit.
 
 ### 7. Work scales with activity
-Looks are queued by crossings; due watches are read by `balance_watches_next_check_at_idx` and daily usage postings by `usage_pending_due_at_idx`. A balance reads its account, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transfers: exhausted and revoked lots leave `credit_grants_live_idx`, and refunding units are read by `credit_grants_refunding_idx`.
+The credit expiry pass uses `credit_grants_expiry_due_idx`; daily usage postings use `usage_pending_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its account, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transfers: exhausted and revoked lots leave `credit_grants_live_idx`, and refunding units are read by `credit_grants_refunding_idx`.
 
 Checks:
-- `ListDueBalanceWatches` and `ListDueUsagePending` filter on the due instant and page in key order.
+- `ListDueCreditExpiries` and `ListDueUsagePending` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
 Customers buy credit only through checkout (`POST /v1/me/invoices`: the `purchase` bucket and card-testing checks). `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `AdjustCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Lease syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
@@ -202,7 +184,7 @@ Checks:
 - OR-J40-S10 a $50 pack of 55 credits releases exactly $10 for 11 credits and the remainder with its last; OR-J40-S11 expiry, revocation and reinstatement; OR-J40-S12 a gift spend, and owed repaid from a gift and from a bonus pack; OR-J40-S13 refunds of spent and unspent credit and a won dispute (`TestCreditBooks`).
 - Also: OR-J24-S22 and OR-J04-S44 (a lapsed lot is never drawn); OR-J23-S14
   (an open ticket holds its windows, not the balance); OR-J24-S71 (usage past
-  the balance posts owed); OR-J25-S37, OR-J25-S40 to S42 (balance looks); OR-J25-S47 to S49 (low amounts, exact running-charge crossings);
+  the balance posts owed); OR-J25-S37, OR-J25-S40 to S42 (balance alerts); OR-J25-S47 to S49 (low amounts, exact running-charge crossings);
   OR-J34-S01 to S04 (revocation ceilings).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 

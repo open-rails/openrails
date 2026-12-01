@@ -22,6 +22,8 @@ const (
 	StageLedger Stage = iota + 1
 	// StageMRR keeps MRR history.
 	StageMRR
+	// StageBalanceActions evaluates the balances the transaction changed.
+	StageBalanceActions
 	// StageEventLog numbers the transaction's events into their streams.
 	// Work queued for any stage once it has run is refused.
 	StageEventLog

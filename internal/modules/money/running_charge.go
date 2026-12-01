@@ -178,10 +178,10 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), dayAfter(zone, startedAt), now); err != nil {
 		return nil, false, err
 	}
-	if err := txSvc.watchBalance(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency)); err != nil {
+	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
 		return nil, false, err
 	}
-	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
+	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), false, false); err != nil {
 		return nil, false, err
 	}
 	charge, err = runningChargeFromRow(row, now)
@@ -288,7 +288,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 	if err != nil {
 		return nil, err
 	}
-	if err := txSvc.watchBalance(ctx, q, merchantID.UUID(), customer.UUID(), row.Currency); err != nil {
+	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), row.Currency, false, false); err != nil {
 		return nil, err
 	}
 	return runningChargeFromRow(row, now)
@@ -387,13 +387,11 @@ func (s *MoneyService) ListRunningCharges(ctx context.Context, params billing.Ru
 		if args.Running != nil && !*args.Running {
 			return nil
 		}
-		depleted, err := s.db.Gen(ctx).ListDepletedRunningCharges(ctx, gen.ListDepletedRunningChargesParams{
-			MerchantID: args.MerchantID, Now: now, CustomerID: args.CustomerID, AfterID: args.AfterID, RowLimit: args.RowLimit,
+		return s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			scan := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now)
+			rows, err = scan.listDepletedCharges(ctx, args)
+			return err
 		})
-		for _, row := range depleted {
-			rows = append(rows, row.BillingRunningCharge)
-		}
-		return err
 	}); err != nil {
 		return page, err
 	}
@@ -406,6 +404,60 @@ func (s *MoneyService) ListRunningCharges(ctx context.Context, params billing.Ru
 		items = append(items, *charge)
 	}
 	return pagination.Cut(items, limit, func(c billing.RunningCharge) any { return runningChargeCursor{ID: c.ID.UUID()} }), nil
+}
+
+// listDepletedCharges walks active candidates until a full page of matches or
+// the end. A skipped candidate advances only the internal scan cursor.
+func (s *MoneyService) listDepletedCharges(ctx context.Context, page gen.ListRunningChargesParams) ([]gen.BillingRunningCharge, error) {
+	const batchSize = 200
+	type account struct {
+		customer uuid.UUID
+		currency string
+	}
+	q := s.db.Gen(ctx)
+	args := gen.ListActiveRunningChargesParams{
+		MerchantID: page.MerchantID, CustomerID: page.CustomerID, AfterID: page.AfterID, RowLimit: batchSize,
+	}
+	rows := make([]gen.BillingRunningCharge, 0, page.RowLimit)
+	for len(rows) < int(page.RowLimit) {
+		batch, err := q.ListActiveRunningCharges(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		depleted := make(map[account]bool, len(batch))
+		for _, row := range batch {
+			key := account{row.CustomerID, row.Currency}
+			match, seen := depleted[key]
+			if !seen {
+				bal, err := s.deriveBalance(ctx, q, row.MerchantID, row.CustomerID, row.Currency)
+				if err != nil {
+					return nil, err
+				}
+				charges, err := runningCharges(ctx, q, bal)
+				if err != nil {
+					return nil, err
+				}
+				view, err := s.viewBalance(ctx, q, bal, charges)
+				if err != nil {
+					return nil, err
+				}
+				match = view.project(lowBalanceLine{}).depleted
+				depleted[key] = match
+			}
+			if match {
+				rows = append(rows, row)
+				if len(rows) == int(page.RowLimit) {
+					return rows, nil
+				}
+			}
+		}
+		if len(batch) < batchSize {
+			break
+		}
+		lastID := batch[len(batch)-1].ID
+		args.AfterID = &lastID
+	}
+	return rows, nil
 }
 
 // runningChargeFromRow is the charge as of now: a running one has charged its

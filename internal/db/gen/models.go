@@ -11,30 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// When a customer's balance is next looked at and what the last look found.
-type BillingBalanceWatch struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// to_timestamp(0) once a change marks it due; NULL with nothing scheduled.
-	NextCheckAt *time.Time
-	// When capacity reaches zero at the current running charges and lot lapses, as last computed; NULL when nothing exact moves it.
-	DepletesAt *time.Time
-	// balance.low for the current crossing; a look above the line after a funding clears it.
-	LowNotifiedAt *time.Time
-	// balance.depleted for the current crossing; a look above zero after a funding clears it.
-	DepletedAt *time.Time
-	UpdatedAt  time.Time
-	// A funding since the last notice; only funding re-arms a notice, and a notice clears it.
-	FundedAt *time.Time
-	// The available amount (balance less held) at or under which the balance is low, as last found; NULL with no line.
-	LowLineAmount *int64
-	// The available amount at or under which the balance is depleted, as last found.
-	FloorAmount *int64
-	// Every change is looked at: a running charge or lapsing lot moves the run-out, or no look has stored the lines yet.
-	LookEachChange bool
-}
-
 // A payout destination a PSP names, recorded by the first payout read naming it. Retention: permanent, never pruned.
 type BillingBankAccount struct {
 	MerchantID uuid.UUID

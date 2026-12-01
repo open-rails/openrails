@@ -247,11 +247,6 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		return nil, err
 	}
 	run.insert(ctx)
-	// The balances its usage moved are watched, outside the transaction: a
-	// watch it misses (a crash between) looks at its own next instant.
-	if err := s.Money.WatchUsage(ctx, s.DB, run.settled.Changed()); err != nil && s.DB.Log != nil {
-		s.DB.Log.WarnContext(ctx, "lease sync: watching the balances its usage moved failed; each looks at its next instant", logx.Err(err))
-	}
 	// A failure here leaves the sync committed: its answer is lost, and the
 	// gate's resend answers the receipts and fresh views.
 	if err := run.views(ctx); err != nil {
@@ -391,12 +386,29 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 		return nil, err
 	}
 	r.prefix = r.usagePrefix()
+	if r.prefix.first < r.prefix.end {
+		customers := make([]uuid.UUID, 0, r.prefix.end-r.prefix.first)
+		for _, item := range r.p.Usage[r.prefix.first:r.prefix.end] {
+			if item.CustomerID.IsZero() || r.Allows != nil && !r.Allows(item.CustomerID) {
+				continue
+			}
+			customers = append(customers, item.CustomerID.UUID())
+		}
+		if err := r.q.LockBalanceCustomers(r.ctx, gen.LockBalanceCustomersParams{
+			MerchantID: r.merchant, CustomerIds: customers,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	r.spend = map[string]*admission.SpendPolicy{}
 	r.result = &billing.SyncLeasesResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.LeaseUsageResult{Refused: []billing.LeaseUsageRefusal{}}}
 	// Usage settles first, always.
 	through, receipts, err := r.settle()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.money.FinishUsageActions(r.ctx, r.q, r.settled.Changed()); err != nil {
 		return nil, err
 	}
 	closedAt := r.lease.ClosedAt

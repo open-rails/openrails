@@ -14,6 +14,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
@@ -287,9 +288,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		// A running charge restored is watched again, due at once.
-		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
+		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
+		if err != nil {
 			return err
+		}
+		for _, account := range accounts {
+			args := balancedeadline.Args{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+				return err
+			}
 		}
 		// Every customer with an open usage invoice, in grace or delinquent, is
 		// evaluated again at once.
