@@ -47,7 +47,7 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	if receipt.Status != statusQueued && receipt.Status != statusSending {
 		return nil
 	}
-	m := message{Receipt: receipt}
+	m := messageForDelivery{Receipt: receipt}
 	e, err := q.GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{
 		MerchantID: args.MerchantID, ID: "ntf_" + receipt.SourceID.String(),
 	})
@@ -66,7 +66,7 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	return err
 }
 
-type message struct {
+type messageForDelivery struct {
 	delivery.Receipt
 	Data       []byte
 	OccurredAt *time.Time
@@ -78,7 +78,7 @@ const maxRecipient = 320
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
 
-func (s *Service) send(ctx context.Context, m message, last bool) error {
+func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
@@ -232,7 +232,7 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 // claim marks the message sending to recipient unless the customer was sent
 // RateCap messages in the last RateWindow; then it is rate_limited, and the
 // merchant has a finding. False when it does not send.
-func (s *Service) claim(ctx context.Context, m message, recipient string) (bool, error) {
+func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient string) (bool, error) {
 	now := s.Clock.Now().UTC()
 	claimed := false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -272,7 +272,7 @@ type settled struct {
 // after a timeout too.
 const settleTimeout = 10 * time.Second
 
-func (s *Service) settle(ctx context.Context, m message, v settled) error {
+func (s *Service) settle(ctx context.Context, m messageForDelivery, v settled) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
 	q := s.DB.Gen(ctx)
@@ -297,7 +297,7 @@ func (s *Service) senderAccepted(ctx context.Context, from string) {
 
 // senderRefused raises the merchant's finding for a mail server that refused
 // its sender; the message is retried.
-func (s *Service) senderRefused(ctx context.Context, m message, from string, err error, reply *textproto.Error, now time.Time) error {
+func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from string, err error, reply *textproto.Error, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
 	step := "MAIL FROM"
