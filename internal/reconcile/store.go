@@ -163,6 +163,7 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 		FindingType:       string(f.Type),
 		SubjectKey:        f.SubjectKey,
 		Status:            string(f.Status),
+		Severity:          string(f.Severity),
 		RecommendedAction: action,
 		Evidence:          findingEvidence(f),
 		RunID:             &runID,

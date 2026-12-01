@@ -198,7 +198,7 @@ type nmiRead struct {
 func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscriptionID) }
 
 // nmiReadCounts are one batch's NMI requests, by kind, as the batch logs them.
-type nmiReadCounts struct{ records, searches, alone, vaultSales, vaultCards int }
+type nmiReadCounts struct{ records, searches, alone, vaultCards int }
 
 func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead {
 	// A bootstrap's reads yield to the account's live ones.
@@ -264,10 +264,9 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 		}
 		r.out.Snapshot = snap
 	}
-	n.readEarlierSales(ctx, held, &counts)
 	n.readCards(ctx, held, &counts)
 	n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
-		"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vault_sale_searches", counts.vaultSales, "vaults_read_alone", counts.vaultCards)
+		"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vaults_read_alone", counts.vaultCards)
 	return out
 }
 
@@ -389,41 +388,6 @@ func searchSchedules(ctx context.Context, client *nmi.NMIClient, refs []nmiSched
 		out[id] = txns
 	}
 	return out, failed
-}
-
-// readEarlierSales reads, once per vault, the sales of each schedule whose
-// subscription's start is unknown, for an approved one before the day its
-// schedule began.
-func (n *nmiPSPReader) readEarlierSales(ctx context.Context, reads []*nmiRead, counts *nmiReadCounts) {
-	sales := map[string][]nmi.CycleTransaction{}
-	failed := map[string]error{}
-	for _, r := range reads {
-		vault := strings.TrimSpace(r.record.CustomerVaultID)
-		if r.out.Err != nil || r.sub.StartedAt != nil || r.out.Terms.StartedAt == nil || vault == "" {
-			continue
-		}
-		txns, read := sales[vault]
-		if !read && failed[vault] == nil {
-			counts.vaultSales++
-			var err error
-			if txns, err = n.client.ReadCycleTransactions(ctx, nmi.CycleScope{VaultID: vault}, historyFloor); err != nil {
-				failed[vault] = err
-			} else {
-				sales[vault] = txns
-			}
-		}
-		if err := failed[vault]; err != nil {
-			r.out.Err = fmt.Errorf("nmi vault sales: %w", err)
-			continue
-		}
-		day := r.out.Terms.StartedAt.UTC().Truncate(24 * time.Hour)
-		for _, t := range txns {
-			if t.Approved && t.Action == "sale" && !t.At.IsZero() && t.At.Before(day) {
-				r.out.Earlier = &RemoteTransaction{TransactionID: t.TransactionID, Type: TransactionTypeSale, Success: true, OccurredAt: t.At, CustomerRef: vault}
-				break
-			}
-		}
-	}
 }
 
 // vaultCard is one card of a vault: what linking a subscription needs and

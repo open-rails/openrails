@@ -36,7 +36,7 @@ func twoProducts(t *testing.T) {
 	// which a payment may not pass.
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
 	monthly := func(amount int64) billing.CreatePriceParams {
-		return billing.CreatePriceParams{UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	}
 	tier := func(key string, rank int, amount int64) billing.PriceID {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("s30-plans"), TierRank: rank, Entitlements: []string{"s30-plans:paid"}})

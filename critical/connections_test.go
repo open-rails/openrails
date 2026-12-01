@@ -55,7 +55,7 @@ func TestConnections(t *testing.T) {
 
 		// A webhook whose signature fails is counted, and is not liveness.
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.a.server.URL+"/v1/webhooks/nmi/critical-gateway",
-			bytes.NewReader([]byte(`{"event_id":"evt_forged","event_type":"transaction.sale.success","event_body":{}}`)))
+			bytes.NewReader([]byte(`{"event_id":"evt_forged","event_type":"transaction.sale.success","event_body":{"merchant":{"id":"critical-gateway"}}}`)))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Webhook-Signature", "t=1,s=00")

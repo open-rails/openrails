@@ -20,7 +20,7 @@ UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timesta
         THEN GREATEST(s.updated_at, sqlc.arg(read_at)::timestamptz) ELSE s.updated_at END
   FROM charges c
  WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
-   AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(read_at)::timestamptz)
+   AND (s.provider_read_at IS NULL OR s.provider_read_at <= sqlc.arg(read_at)::timestamptz)
 RETURNING s.*;
 
 -- name: ReadSubscriptionImportRecords :many

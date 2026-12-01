@@ -89,7 +89,13 @@ func PriceIdentity(ctx context.Context, q *gen.Queries, merchantID, productID uu
 	if err != nil {
 		return 0, "", false, err
 	}
-	return basis.Revision, EscapeKey(basis.ProductKey) + ":" + EscapeKey(key) + ":v" + strconv.FormatInt(basis.Revision+1, 10), true, nil
+	return basis.Revision, PriceID(basis.ProductKey, key, basis.Revision), true, nil
+}
+
+// PriceID is the public id of a price at revision: its product's key, its key
+// and its version, one past the revision.
+func PriceID(productKey, key string, revision int64) string {
+	return EscapeKey(productKey) + ":" + EscapeKey(key) + ":v" + strconv.FormatInt(revision+1, 10)
 }
 
 // EscapeKey percent-encodes every byte of key but A-Z, a-z, 0-9, '-', '.',

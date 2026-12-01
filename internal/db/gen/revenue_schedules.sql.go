@@ -737,15 +737,10 @@ func (q *Queries) ListUnscheduledCreditReleases(ctx context.Context, merchantID 
 }
 
 const listUnscheduledInvoiceLines = `-- name: ListUnscheduledInvoiceLines :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT l.invoice_id, l.id AS invoice_line_id, o.currency, l.amount,
-       (l.source IS NOT DISTINCT FROM 'provider_adjustment')::boolean AS adjustment,
-       COALESCE(o.created_at < s.at AND o.completed_at < s.at, true)::boolean AS before_books
+       (l.source IS NOT DISTINCT FROM 'provider_adjustment')::boolean AS adjustment
 FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
-CROSS JOIN started s
 LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 WHERE l.merchant_id = $1::uuid AND o.status = 'complete' AND o.origin <> 'usage' AND o.total > 0 AND l.amount > 0
   AND (l.credit_grant IS NULL OR l.credit_grant = 'null'::jsonb)
@@ -760,13 +755,10 @@ type ListUnscheduledInvoiceLinesRow struct {
 	Currency      string
 	Amount        int64
 	Adjustment    bool
-	BeforeBooks   bool
 }
 
-// A completed bill's line that sells revenue (not credit or usage) but has no
-// revenue schedule: a provider's tax and shipping line among them, which is
-// never scheduled. before_books is a line whose invoice was made and completed
-// before the merchant's books started.
+// A completed revenue line with no revenue schedule. A provider's tax and
+// shipping line is included for the caller to report as an adjustment.
 func (q *Queries) ListUnscheduledInvoiceLines(ctx context.Context, merchantID uuid.UUID) ([]ListUnscheduledInvoiceLinesRow, error) {
 	rows, err := q.db.Query(ctx, listUnscheduledInvoiceLines, merchantID)
 	if err != nil {
@@ -782,7 +774,6 @@ func (q *Queries) ListUnscheduledInvoiceLines(ctx context.Context, merchantID uu
 			&i.Currency,
 			&i.Amount,
 			&i.Adjustment,
-			&i.BeforeBooks,
 		); err != nil {
 			return nil, err
 		}

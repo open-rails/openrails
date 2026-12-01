@@ -261,8 +261,8 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 		p := LocalPrice{
 			ID:                    row.ID,
 			ProductID:             row.ProductID,
-			Amount:                row.Amount,
-			Currency:              row.Currency,
+			Amount:                models.DerefInt64(row.Amount),
+			Currency:              models.DerefStr(row.Currency),
 			Archived:              row.Archived,
 			ProviderAccessDefault: row.ProviderAccessDefault,
 		}

@@ -220,6 +220,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			PriceID:            a.PriceID,
 			Rails:              localRailNames(a.Provider),
 			PspID:              a.PspID,
+			CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
 		})
 	})
 	if err != nil {

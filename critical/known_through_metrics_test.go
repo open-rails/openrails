@@ -26,6 +26,57 @@ func readThrough(t *testing.T, a *authorityWorld, key string, at time.Time) {
 	staleKnownThrough(t, a, key, &at, at)
 }
 
+// disconnectPSP restarts alpha's engine with PSP key's credentials removed,
+// as an operator removing them does, and serves it: the PSP cannot be read.
+func disconnectPSP(t *testing.T, a *authorityWorld, key string) {
+	t.Helper()
+	require.NoError(t, a.engine.Close(t.Context()))
+	m := cfgMerchant(a.cfg, "alpha")
+	psps := billing.PSPs{}
+	for k, c := range m.PSPs {
+		if k == key {
+			c.Secrets = nil
+		}
+		psps[k] = c
+	}
+	m.PSPs = psps
+	setCfgMerchant(&a.cfg, "alpha", m)
+	var err error
+	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	require.NoError(t, err)
+	a.applyLimits()
+	a.alpha, err = declaredMerchant(a.engine, "alpha")
+	require.NoError(t, err)
+	a.beta, err = declaredMerchant(a.engine, "beta")
+	require.NoError(t, err)
+	a.local, err = a.engine.LocalMerchant(a.alpha.MerchantID())
+	require.NoError(t, err)
+	a.serve(t)
+	a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
+	a.betaRemote = a.remote(t, a.beta.MerchantID(), a.betaKey.Secret)
+	require.False(t, pspReadable(t, a.alpha, key))
+	// Its catch-up finds it cannot be read: stale from now.
+	require.NoError(t, worldVerifier(a.world).CatchUp(t.Context(), a.alpha.MerchantID(), pspIDOf(t, a.alpha, key).UUID()))
+}
+
+// readThenStale is alpha's NMI book imported and read at its as_of, its
+// credentials removed since, and passed 24 days later, NMI having renewed
+// every member meanwhile.
+func readThenStale(t *testing.T) (*authorityWorld, legacyNMIBook) {
+	t.Helper()
+	a, p := newNMIWorld(t)
+	b := importNMIBook(t, a, p, 3*24*time.Hour, 10*24*time.Hour)
+	disconnectPSP(t, a, "nmi")
+	fleet := quietFleet(t, a.world)
+	catchUpsSettled(t, fleet)
+	a.clock.Advance(24 * 24 * time.Hour)
+	p.core.RunDue()
+	require.NoError(t, p.persist(t.Context()))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	catchUpsSettled(t, fleet)
+	return a, b
+}
+
 func staleKnownThrough(t *testing.T, a *authorityWorld, key string, readAt *time.Time, failed time.Time) {
 	t.Helper()
 	var psp billing.PSPID
@@ -105,9 +156,9 @@ func pspIDOf(t *testing.T, client *openrails.Client, key string) billing.PSPID {
 }
 
 // staleAndLive is alpha with an imported book on a connected NMI PSP, read
-// through now; with stale, a second book on nmi, without credentials and read
-// 24 days after its as_of (the connected one is then live). NMI renewed every
-// member meanwhile.
+// through now; with stale, a second book first, on nmi, read at its as_of
+// and its credentials removed since (the connected one is then live). NMI
+// renewed every member meanwhile.
 func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacyNMIBook) {
 	t.Helper()
 	// The world's card vault names nmi: without a stale book, nmi is the
@@ -121,7 +172,8 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 		m.PSPs = billing.PSPs{liveKey: openrails.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		if stale {
-			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest}.PSPConfig()
+			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-stale-key",
+				WebhookSigningSecret: "critical-stale-webhook", TokenizationKey: "critical-stale-collect"}.PSPConfig()
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
@@ -129,6 +181,9 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 		nmi = importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour, 10*24*time.Hour)
 	}
 	live = importNMIBookAs(t, a, p, liveKey, 3*24*time.Hour)
+	if stale {
+		disconnectPSP(t, a, "nmi")
+	}
 	fleet := quietFleet(t, a.world)
 	catchUpsSettled(t, fleet)
 	if stale {
@@ -282,10 +337,22 @@ func TestKnownThroughMetrics(t *testing.T) {
 	})
 
 	t.Run("OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure", func(t *testing.T) {
-		a, p := newNMIWorld(t, unconnectedNMIs("nmi", "legacy"))
+		// legacy's book is never read: it adds nothing to any figure, and the
+		// figures summing it are unknown. nmi's is read at its as_of, its
+		// credentials removed since.
+		a, p := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs = billing.PSPs{
+				"nmi": openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+					WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig(),
+				"legacy": openrails.NMIPSP{GatewayID: "critical-legacy", Environment: billing.EnvironmentTest}.PSPConfig(),
+			}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
 		legacy := importNMIBookAs(t, a, p, "legacy", 5*24*time.Hour)
 		a.clock.Advance(24 * time.Hour)
 		b := importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour)
+		disconnectPSP(t, a, "nmi")
 		fleet := quietFleet(t, a.world)
 		catchUpsSettled(t, fleet)
 		readThrough(t, a, "nmi", b.asOf)
@@ -335,7 +402,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 	})
 
 	t.Run("OR-J42-S44/a-stale-psps-metrics-are-the-best-data-known-marked-never-read-as-churn", func(t *testing.T) {
-		a, _, b, _ := staleImport(t)
+		a, b := readThenStale(t)
 		// nmi was last read at its book's as_of and cannot be read since.
 		readThrough(t, a, "nmi", b.asOf)
 		now := a.clock.Now().UTC()

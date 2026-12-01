@@ -2630,8 +2630,8 @@ type ReconcileListPricesWithPSPLinksParams struct {
 type ReconcileListPricesWithPSPLinksRow struct {
 	ID                    uuid.UUID
 	ProductID             uuid.UUID
-	Amount                int64
-	Currency              string
+	Amount                *int64
+	Currency              *string
 	AccessDurationHours   *int32
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32

@@ -217,7 +217,7 @@ func membersByState(t *testing.T) {
 	boundary := monthsAgo(1)
 	start := boundary.Add(-3 * day).Add(6 * time.Hour)
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(start.Sub(w.clock.Now())) })
-	weekly := billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}
+	weekly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}}
 	plan, other := mrrPlan(t, a.alpha, "members-weekly", weekly), mrrPlan(t, a.alpha, "members-other", weekly)
 	user := func() string { return signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken }
 	carolToken, daveToken, frankToken := user(), user(), user()

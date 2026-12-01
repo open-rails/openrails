@@ -130,7 +130,7 @@
     {
       "id": "OR-J05-S03",
       "journey": "J05",
-      "name": "Apply catalog respects revision and manual-edit ownership"
+      "name": "Stale catalog objects keep their newer revisions while unrelated changes apply"
     },
     {
       "id": "OR-J05-S04",
@@ -180,7 +180,7 @@
     {
       "id": "OR-J05-S13",
       "journey": "J05",
-      "name": "Prune keeps a price refused during preparation live with its ownership unchanged, prunes an omitted file-owned price, and does not record the document as applied"
+      "name": "A provider refusal leaves existing and omitted prices alone and the document retryable"
     },
     {
       "id": "OR-J05-S14",
@@ -713,9 +713,14 @@
       "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; a gate never reports the balance in flight"
     },
     {
-      "id": "OR-J22-S02",
+      "id": "OR-J22-S62",
       "journey": "J22",
-      "name": "A revocation posts settled usage first, so the lot funds it and only the rest is revoked"
+      "name": "Staff can create and read credit lots; the manual revocation and reinstatement routes are absent"
+    },
+    {
+      "id": "OR-J22-S63",
+      "journey": "J22",
+      "name": "A chargeback of expired credit moves its original lot's units from expiry to refunded; winning the dispute restores them to expiry"
     },
     {
       "id": "OR-J22-S03",
@@ -925,7 +930,7 @@
     {
       "id": "OR-J24-S47",
       "journey": "J24",
-      "name": "A sync that commits and stops before its insert is charged once and counted nowhere in the store; its resend answers the receipts and inserts nothing, and the next item counts once in raw usage, history and its spend window"
+      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate lease never reads incomplete quotas"
     },
     {
       "id": "OR-J24-S48",
@@ -955,7 +960,7 @@
     {
       "id": "OR-J24-S53",
       "journey": "J24",
-      "name": "A SCIM user erasure clears its usage events' invoker and metadata, leaves usage history (which names no invoker) as it was, and keeps quantities and money"
+      "name": "A SCIM erasure clears invoker and metadata from delivered and pending usage, including a late replay, and preserves billing history and amounts"
     },
     {
       "id": "OR-J24-S54",
@@ -995,7 +1000,7 @@
     {
       "id": "OR-J24-S65",
       "journey": "J24",
-      "name": "A merchant's configuration first read inside a balance look's transaction loads on its own: the look expires the lapsed lot and the pass succeeds"
+      "name": "A merchant's configuration first read inside credit expiry loads in its transaction and the pass succeeds"
     },
     {
       "id": "OR-J25-S01",
@@ -1540,7 +1545,7 @@
     {
       "id": "OR-J23-S08",
       "journey": "J23",
-      "name": "A customer is subject only to the limits a live product or override gives it capacity in, and its capacity is their sum"
+      "name": "Each live product gives its own allowance and losing the product ends that allowance"
     },
     {
       "id": "OR-J23-S09",
@@ -1625,7 +1630,7 @@
     {
       "id": "OR-J23-S35",
       "journey": "J23",
-      "name": "A limit counting two meters by weight (output four times input, a large model's output six more) admits and refuses at the weighted total, and settles each count rounded half up"
+      "name": "A product quota and the Go SDK count only its selected meter"
     },
     {
       "id": "OR-J23-S36",
@@ -2328,11 +2333,6 @@
       "name": "A refund refused after its lot lapsed expires the credit it gives back, and its money breaks"
     },
     {
-      "id": "OR-J22-S53",
-      "journey": "J22",
-      "name": "A reinstated lot that lapses is watched again and expires"
-    },
-    {
       "id": "OR-J22-S54",
       "journey": "J22",
       "name": "A grant that has already expired or overflows the ledger is refused as invalid; an identical replay after its expiry still replays"
@@ -2351,11 +2351,6 @@
       "id": "OR-J22-S57",
       "journey": "J22",
       "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
-    },
-    {
-      "id": "OR-J22-S58",
-      "journey": "J22",
-      "name": "A reinstatement posts the usage of the revoked time first, from the lots live then, as a revocation does: the reinstated lot funds none of it; in a merchant's unit, where nothing is owed, that usage is forgiven"
     },
     {
       "id": "OR-J26-S54",
@@ -2670,17 +2665,17 @@
     {
       "id": "OR-J25-S40",
       "journey": "J25",
-      "name": "Usage, a revocation or a lapse that takes a balance to its line queues the balance's look and its notice lands within seconds"
+      "name": "A deduction or expiry crossing a line records an alert with its balance change"
     },
     {
       "id": "OR-J25-S41",
       "journey": "J25",
-      "name": "Usage that leaves a balance above its line queues no look"
+      "name": "Usage that leaves a balance above its line records no alert"
     },
     {
       "id": "OR-J25-S42",
       "journey": "J25",
-      "name": "A balance look that fails leaves its watch due and the next billing pass delivers its notice"
+      "name": "An alert write failure rolls back the deduction"
     },
     {
       "id": "OR-J37-S70",
@@ -2765,17 +2760,17 @@
     {
       "id": "OR-J25-S37",
       "journey": "J25",
-      "name": "A billing pass that waited behind a balance's look leaves the watch that look moved on"
+      "name": "Funding supersedes an earlier projected low-balance deadline"
     },
     {
       "id": "OR-J25-S43",
       "journey": "J25",
-      "name": "While ClickHouse is out of reach a balance look at a customer without pending usage expires its lapsed lot"
+      "name": "Credit expiry settles a lot with no pending usage while ClickHouse is out of reach"
     },
     {
       "id": "OR-J25-S44",
       "journey": "J25",
-      "name": "A revocation or refund that empties a balance tells the host and the customer; a lapse tells the customer its credits expired"
+      "name": "A refund that empties a balance tells the host and the customer; a lapse tells the customer its credits expired"
     },
     {
       "id": "OR-J29-S37",
@@ -2835,7 +2830,7 @@
     {
       "id": "OR-J22-S10",
       "journey": "J22",
-      "name": "A credit lot's view equals its ledger counters after spend, expiry, revocation, refund and restore, and the ledger audit names a lot whose counters drift"
+      "name": "A credit lot's view equals its ledger counters after spend, expiry, refund and restore, and the ledger audit names a lot whose counters drift"
     },
     {
       "id": "OR-J22-S11",
@@ -3495,7 +3490,7 @@
     {
       "id": "OR-J53-S28",
       "journey": "J53",
-      "name": "Alice cancels twenty days ago, Bob cancels and resumes an hour later, the merchant cancels Carol eight days ago, and a host's book holds a cancel decided twenty-five days ago and one no one dated: the voluntary churn tile's chart draws each day's cancel decisions by when they were made, Alice's, Carol's and the dated legacy one, the resumed and the undated on no day"
+      "name": "Alice cancels twenty days ago, Bob cancels and resumes an hour later, the merchant cancels Carol eight days ago, and a host's book holds a cancel decided twenty-five days ago and one no one dated: the voluntary churn tile's chart draws each day's cancel decisions by when they were made, Alice's, Carol's, the dated one of the book and the undated one on its end, the resumed on no day; the book's are unknown until its provider is read"
     },
     {
       "id": "OR-J53-S29",
@@ -3865,7 +3860,7 @@
     {
       "id": "OR-J41-S15",
       "journey": "J41",
-      "name": "ledger-audit warns of revenue lines completed before the books started and of a provider's tax line, skips a merchant's own unit, and fails a line completed since"
+      "name": "ledger-audit fails unscheduled revenue at any date, warns of a provider's tax and skips a merchant's own unit"
     },
     {
       "id": "OR-J41-S16",
@@ -3900,7 +3895,7 @@
     {
       "id": "OR-J41-S23",
       "journey": "J41",
-      "name": "A refund of a payment from before the books is never refused; its sign breach is a finding"
+      "name": "The first unposted receipt fails ledger-audit and a refund of it still posts with a sign finding"
     },
     {
       "id": "OR-J41-S24",
@@ -3950,7 +3945,7 @@
     {
       "id": "OR-J41-S33",
       "journey": "J41",
-      "name": "A usage invoice's payment, the merchant's first receipt, starts the books, so a reversal of it stored past the poster is named"
+      "name": "A usage invoice payment posts correctly and a reversal of it stored without posting fails the audit"
     },
     {
       "id": "OR-J41-S34",
@@ -3985,7 +3980,7 @@
     {
       "id": "OR-J40-S11",
       "journey": "J40",
-      "name": "A lapsed pack's unreleased money is breakage, a revoked pack's is forfeited, and reinstating it reverses the forfeit and lets it be revoked again"
+      "name": "A lapsed pack releases the value of its unused credit to breakage; a gift has no money to release"
     },
     {
       "id": "OR-J40-S12",
@@ -4000,7 +3995,7 @@
     {
       "id": "OR-J40-S14",
       "journey": "J40",
-      "name": "An archive with a reinstated pack and a pack from before the credit books restores, each lot keeping its money"
+      "name": "An archive preserves the ledger amounts of a partly spent pack and a pack whose price never deferred"
     },
     {
       "id": "OR-J40-S15",
@@ -4023,11 +4018,6 @@
       "name": "Refunds in pieces strand no deferred money, and a merchant-unit lot refunds its units in the unit and its money in its paid currency"
     },
     {
-      "id": "OR-J40-S19",
-      "journey": "J40",
-      "name": "A revocation retried under its idempotency key after a reinstatement replays, and a lapsed lot is not reinstated"
-    },
-    {
       "id": "OR-J40-S25",
       "journey": "J40",
       "name": "A credit lot applied beyond its payment's cash fails ledger-audit, as a bill's lines would"
@@ -4040,22 +4030,7 @@
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "Staff partial and full refunds of revoked or spent purchased credit return 409 resource_conflict and move nothing"
-    },
-    {
-      "id": "OR-J40-S60",
-      "journey": "J40",
-      "name": "A Stripe payout is read with its balance transactions and bank account expanded and its reserve lines a hundred at a time, at the pinned API version, writing nothing; its cents post as exact micros"
-    },
-    {
-      "id": "OR-J40-S61",
-      "journey": "J40",
-      "name": "A payout leaves cash clearing for cash in transit and lands in its bank account on its arrival date in the accounting timezone; its reserve line is held and a later one released; a payout that fails after landing and one canceled before come back; a read again posts nothing new; a read that keeps failing waits for books.payout.unread; a provider figure at a source of unknown basis is refused"
-    },
-    {
-      "id": "OR-J40-S62",
-      "journey": "J40",
-      "name": "After a known history of a sale, a reserve held and released, two payouts landing and a manual payout failing, each day in the accounting timezone moves each payout account as the history says, each day's legs balance, and ledger-audit is clean; the merchant's archive carries its bank accounts and payout books to an empty deployment"
+      "name": "Staff partial and full refunds of spent purchased credit return 409 resource_conflict and move nothing"
     },
     {
       "id": "OR-J04-S80",
@@ -4418,6 +4393,11 @@
       "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
     },
     {
+      "id": "OR-J40-S66",
+      "journey": "J40",
+      "name": "A Stripe payout notice is acknowledged without a provider payout read; the charge fee posts and a fresh database has no payout queue or bank accounts"
+    },
+    {
       "id": "OR-J40-S64",
       "journey": "J40",
       "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
@@ -4765,7 +4745,7 @@
     {
       "id": "OR-J24-S86",
       "journey": "J24",
-      "name": "A store that refuses a sync's insert after its commit is tried again: once it takes the usage each item counts once; one that refuses every try still answers the receipts and charges each item once, counting none of them, and a resend inserts nothing"
+      "name": "A lost ClickHouse acknowledgment and a prolonged insert refusal both recover. Each settled item contributes once to money, raw usage, history and limits"
     },
     {
       "id": "OR-J24-S87",
@@ -4811,6 +4791,11 @@
       "id": "OR-J14-S15",
       "journey": "J14",
       "name": "A renewal submitted long after admission starts verification with the handler backoff"
+    },
+    {
+      "id": "OR-J14-S16",
+      "journey": "J14",
+      "name": "Three worker processes on a shared billing database settle one NMI renewal"
     },
     {
       "id": "OR-J04-S90",
@@ -4895,7 +4880,7 @@
     {
       "id": "OR-J25-S50",
       "journey": "J25",
-      "name": "A revocation that empties a balance with a running charge still sends the host balance.depleted"
+      "name": "An expiring credit lot with a running charge sends the host a depletion event"
     },
     {
       "id": "OR-J06-S87",
@@ -5020,7 +5005,7 @@
     {
       "id": "OR-J15-S87",
       "journey": "J15",
-      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's pace: at most two in flight and about three a second, shared through Redis, and both finish"
+      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's bulk pace: at most four in flight and ten a second, shared through Redis, and both finish"
     },
     {
       "id": "OR-J15-S88",
@@ -5431,6 +5416,11 @@
       "id": "OR-J38-S122",
       "journey": "J38",
       "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"
+    },
+    {
+      "id": "OR-J23-S51",
+      "journey": "J23",
+      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
     }
   ]
 }

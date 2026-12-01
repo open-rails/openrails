@@ -104,7 +104,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{Skip: true}, nil
 	}
 	currency := moneyutil.NormalizeCurrency(receipt.Currency)
-	if receipt.Amount <= 0 || currency != price.Currency {
+	if receipt.Amount <= 0 || price.Currency == nil || currency != *price.Currency {
 		return History{}, nil
 	}
 	rail := string(sub.Rail)

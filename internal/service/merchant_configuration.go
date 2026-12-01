@@ -211,7 +211,7 @@ func (s *Service) refuseAssignedPolicyRemoval(ctx context.Context, mid billing.M
 
 // putUnitChange writes settings that remove or rescale units under the
 // units lock every catalog write takes, refusing them while a balance, price,
-// credit policy or rate card counts one of changed.
+// credit policy counts one of changed.
 func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.Set, error)) (merchantdocs.Set, error) {
 	var set merchantdocs.Set
 	err := s.rt.DB.MerchantTx(ctx, func(txCtx context.Context, tx pgx.Tx) error {
@@ -225,7 +225,7 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 		}
 		for _, code := range changed {
 			if slices.Contains(inUse, code) {
-				return apperr.Invalidf("unit %s counts balances, prices, credit or rate cards: it cannot be removed or rescaled", code).WithParam("settings.currencies")
+				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.currencies")
 			}
 		}
 		set, err = put(ctx)

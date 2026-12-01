@@ -185,7 +185,9 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.NoError(t, err)
 	// NMI-owned prices are retained legacy schedules, not new checkout
 	// products: the schedule and its receipt exist at NMI before the import.
-	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour)
+	// NMI states its next charge as a calendar date: the period ends at that
+	// day's start.
+	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour).UTC().Truncate(24*time.Hour)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	scheduleID, initial := nmiMember(t, p, &book, price.ID, customer, "known-nmi-membership", configure...)
@@ -214,7 +216,6 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.NotNil(t, sub.CurrentPeriodEndsAt)
 	require.Equal(t, started, *sub.CurrentPeriodStartsAt)
 	require.Equal(t, due, *sub.CurrentPeriodEndsAt)
-	require.Equal(t, 7*24*time.Hour, sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt))
 	return sub, initial
 }
 
@@ -242,9 +243,11 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
 // PSP's queued reads, the Verifier's read of every row still unverified (its
-// listener's work on the book's notifications), then a provider refresh,
-// which accepts each live schedule's terms from its provider's record, run
-// again as River runs a job that snoozes until it has read through now.
+// listener's work on the book's notifications), each stale PSP's catch-up,
+// which ends the episode the book opened once its reads are done, then a
+// provider refresh, which accepts each live schedule's terms from its
+// provider's record, run again as River runs a job that snoozes until it has
+// read through now (a long cycle's period reads back many windows).
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
@@ -253,14 +256,33 @@ func settleImport(t *testing.T, w *world) {
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
-		_, err := verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
-		require.NoError(t, err)
+		// Read until its queue drains (a roster gap it lands is read next);
+		// then the catch-up its job queues ends the book's stale episode.
+		var wait *time.Duration
+		for range 10 {
+			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
+			require.NoError(t, err)
+			if wait == nil || *wait > 0 {
+				break
+			}
+		}
+		// A disarmed PSP runs no catch-up.
+		if wait == nil && psp.Armed {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
+	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	for _, psp := range psps.Items {
+		if !psp.Freshness.Current {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
+	}
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
 		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
 	job := &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}
-	for range 20 {
+	for range 60 {
 		err := refresh.Work(t.Context(), job)
 		var snooze *rivertype.JobSnoozeError
 		if !errors.As(err, &snooze) {
@@ -268,7 +290,7 @@ func settleImport(t *testing.T, w *world) {
 			return
 		}
 	}
-	t.Fatal("the provider refresh still snoozes after 20 runs")
+	t.Fatal("the provider refresh still snoozes after 60 runs")
 }
 
 // worldVerifier is the Verifier as the runtime's workers build it.

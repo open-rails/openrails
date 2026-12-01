@@ -4,22 +4,38 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
+    product: starter
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
     overrun: admit_while_positive
-    counts: [{meter: work}] # adds quantity × weight ÷ per; both default to 1
   monthly:
+    product: starter
+    capacity: '100000'
+    meter: work
     unit: units
     reset: {kind: billing_period}
-    counts: [{meter: work}]
 products:
-  starter: {display_name: Starter, limits: {hourly: "1000", monthly: "100000"}}
+  starter: {display_name: Starter}
   usage:
     display_name: Usage
-    rate_cards: [{meter: work, price: {model: per_unit, currency: USD, per_unit: {unit_amount: "100"}}}]
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing:
+            model: per_unit
+            per_unit:
+              unit_amount: '100'
   credits-10:
     display_name: $10 of usage
     credit_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
     prices:
-      purchase: {amount: 10 USD}
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 10 USD
 # guide:end
