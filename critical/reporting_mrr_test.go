@@ -304,7 +304,7 @@ func recurringMeasures(t *testing.T) {
 	at(on(2))
 	startFleet(t, a.world)
 	disputed.notice(t, "evt_mrr_chargeback", "charge.dispute.created", disputed.dispute("dp_mrr", "needs_response", "chargeback", "fraudulent"))
-	require.Equal(t, "chargeback", *subscriptionState(t, a, membership.ID, "canceled").CancelType)
+	require.Equal(t, billing.CancelTypeChargeback, *subscriptionState(t, a, membership.ID, "canceled").CancelType)
 	ended := month(3).Add(19*24*time.Hour + 12*time.Hour)
 	at(ended)
 	merchantEnds(second.ID)

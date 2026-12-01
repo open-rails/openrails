@@ -208,13 +208,17 @@ func TestPublicEntitlements(t *testing.T) {
 			t.Helper()
 			_, err := converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
+			// One finding of the cause; each window a record of it, with the
+			// status it was last seen with.
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			records, err := a.alpha.ListFindingSubjects(t.Context(), findings.Items[0].ID, billing.FindingSubjectListParams{IncludeCleared: true})
+			require.NoError(t, err)
 			statuses := map[string]billing.FindingStatus{}
-			for _, status := range []billing.FindingStatus{"reconcile_required", "requires_review", "auto_fixed"} {
-				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch", Status: status})
-				require.NoError(t, err)
-				for _, f := range findings.Items {
-					statuses[f.SubjectKey] = f.Status
-				}
+			for _, r := range records.Items {
+				status, _ := r.Evidence["status"].(string)
+				statuses[r.SubjectKey] = billing.FindingStatus(status)
 			}
 			return statuses
 		}

@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/accesslog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -504,9 +506,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, &june, sched.Next)
 		accessRow := func(set string, args ...any) {
 			t.Helper()
-			_, err := a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2",
-				append([]any{a.alpha.MerchantID().UUID(), access.UUID()}, args...)...)
-			require.NoError(t, err)
+			writeAccess(t, a.world, access.UUID(), set, args...)
 		}
 
 		// Access cut short to 5 June and restored, as a destructive run and its
@@ -769,11 +769,13 @@ func TestRevenueRecognition(t *testing.T) {
 			require.NoError(t, err)
 			return found.Items
 		}
+		// One finding per run and type, each pruned record behind it.
 		payments := findings("books.payment.pruned", "")
-		require.Len(t, payments, 2)
+		require.Len(t, payments, 1)
+		require.ElementsMatch(t, []string{"payment:" + sold.Payment.ID.String(), "payment:" + renewed.Payment.ID.String()}, findingRecords(t, w.alpha, payments[0].ID))
 		subscriptions := findings("books.subscription.pruned", "")
 		require.Len(t, subscriptions, 1)
-		require.Equal(t, "subscription:"+sub.String(), subscriptions[0].SubjectKey)
+		require.Equal(t, []string{"subscription:" + sub.String()}, findingRecords(t, w.alpha, subscriptions[0].ID))
 		require.Len(t, glFor(t, w, "payment", sold.Payment.ID.String()), 2, "the books keep what they booked until a person decides")
 
 		// The prune undone: its findings close.
@@ -782,7 +784,7 @@ func TestRevenueRecognition(t *testing.T) {
 			return err
 		}))
 		require.Empty(t, append(findings("books.payment.pruned", ""), findings("books.subscription.pruned", "")...), "none stays open")
-		require.Len(t, findings("books.payment.pruned", "fixed"), 2)
+		require.Len(t, findings("books.payment.pruned", "fixed"), 1)
 		require.Len(t, findings("books.subscription.pruned", "fixed"), 1)
 	})
 
@@ -1251,6 +1253,20 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 			w.alpha.MerchantID().UUID(), customer, product, price, status, rail, policy, ref, psp, start, end, ended, cancel).Scan(&id)
 	}))
 	return id
+}
+
+// writeAccess sets an access window's columns as a writer with no product
+// path does (a destructive run, its undo): the statement, then what every
+// writer of access records in its transaction.
+func writeAccess(t *testing.T, w *world, access uuid.UUID, set string, args ...any) {
+	t.Helper()
+	mid := w.alpha.MerchantID().UUID()
+	require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
+		if _, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2", append([]any{mid, access}, args...)...); err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, mid, []uuid.UUID{access})
+	}))
 }
 
 // recordBill records a verified provider bill as each rail's observer does.

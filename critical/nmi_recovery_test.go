@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -238,9 +239,10 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 }
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
-// PSP's queued reads, then a provider refresh, which accepts each live
-// schedule's terms from its provider's record and reads what is still
-// unverified.
+// PSP's queued reads, the Verifier's read of every row still unverified (its
+// listener's work on the book's notifications), then a provider refresh,
+// which accepts each live schedule's terms from its provider's record, run
+// again as River runs a job that snoozes until it has read through now.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
@@ -254,9 +256,19 @@ func settleImport(t *testing.T, w *world) {
 		_, err := verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
 		require.NoError(t, err)
 	}
+	require.NoError(t, verifier.Pass(t.Context(), mid))
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
 		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
-	require.NoError(t, refresh.Work(t.Context(), &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}))
+	job := &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}
+	for range 20 {
+		err := refresh.Work(t.Context(), job)
+		var snooze *rivertype.JobSnoozeError
+		if !errors.As(err, &snooze) {
+			require.NoError(t, err)
+			return
+		}
+	}
+	t.Fatal("the provider refresh still snoozes after 20 runs")
 }
 
 func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) {
