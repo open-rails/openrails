@@ -12,28 +12,87 @@ import (
 	"github.com/google/uuid"
 )
 
+const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
+SELECT s.customer_id, s.currency, c.billing_policy, s.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at,
+    s.credit_limit_override, s.credit_limit_amount, s.usage_minimum_invoice_amount
+FROM billing.money_settings s
+JOIN billing.customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
+LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = s.merchant_id AND pt.customer_id = s.customer_id AND pt.currency = s.currency
+WHERE s.merchant_id = $1::uuid AND s.currency = ANY($2::text[])
+  AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
+ORDER BY s.customer_id, s.currency
+`
+
+type ListAccountPolicyInputsParams struct {
+	MerchantID uuid.UUID
+	Currencies []string
+	CustomerID *uuid.UUID
+}
+
+type ListAccountPolicyInputsRow struct {
+	CustomerID                uuid.UUID
+	Currency                  string
+	BillingPolicy             *string
+	Tier                      *string
+	NetPaidAmount             int64
+	FirstPaidAt               *time.Time
+	CreditLimitOverride       bool
+	CreditLimitAmount         int64
+	UsageMinimumInvoiceAmount *int64
+}
+
+// What binds the billing policy of the merchant's accounts in the currencies
+// (or one customer's): the customer's assignment, its explicit tier and paid
+// totals, and the account's own credit line and minimum.
+func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPolicyInputsParams) ([]ListAccountPolicyInputsRow, error) {
+	rows, err := q.db.Query(ctx, listAccountPolicyInputs, arg.MerchantID, arg.Currencies, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAccountPolicyInputsRow
+	for rows.Next() {
+		var i ListAccountPolicyInputsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.BillingPolicy,
+			&i.Tier,
+			&i.NetPaidAmount,
+			&i.FirstPaidAt,
+			&i.CreditLimitOverride,
+			&i.CreditLimitAmount,
+			&i.UsageMinimumInvoiceAmount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomersTrust = `-- name: ListCustomersTrust :many
 SELECT k.customer_id, k.currency, ms.tier AS explicit_tier,
-    billing.trust_tier($1::jsonb, k.currency, ms.tier, pt.net_paid_amount, pt.first_paid_at, $2::timestamptz)::text AS trust_level,
     COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
 FROM (
     SELECT s.customer_id, s.currency FROM billing.money_settings s
-    WHERE s.merchant_id = $3::uuid AND s.customer_id = ANY($4::uuid[]) AND s.tier IS NOT NULL
+    WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[]) AND s.tier IS NOT NULL
     UNION
     SELECT t.customer_id, t.currency FROM billing.customer_paid_totals t
-    WHERE t.merchant_id = $3::uuid AND t.customer_id = ANY($4::uuid[])
+    WHERE t.merchant_id = $1::uuid AND t.customer_id = ANY($2::uuid[])
 ) k
 LEFT JOIN billing.money_settings ms
-  ON ms.merchant_id = $3::uuid AND ms.customer_id = k.customer_id AND ms.currency = k.currency
+  ON ms.merchant_id = $1::uuid AND ms.customer_id = k.customer_id AND ms.currency = k.currency
 LEFT JOIN billing.customer_paid_totals pt
-  ON pt.merchant_id = $3::uuid AND pt.customer_id = k.customer_id AND pt.currency = k.currency
+  ON pt.merchant_id = $1::uuid AND pt.customer_id = k.customer_id AND pt.currency = k.currency
 ORDER BY k.customer_id, k.currency
-LIMIT $5::int
+LIMIT $3::int
 `
 
 type ListCustomersTrustParams struct {
-	Trust       []byte
-	Now         time.Time
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
 	RowLimit    int32
@@ -43,21 +102,14 @@ type ListCustomersTrustRow struct {
 	CustomerID    uuid.UUID
 	Currency      string
 	ExplicitTier  *string
-	TrustLevel    string
 	NetPaidAmount int64
 	FirstPaidAt   *time.Time
 }
 
-// The customers' trust tiers in each currency they hold an explicit level
-// or paid totals in, by customer and currency.
+// What the customers' trust tiers are read from in each currency they hold an
+// explicit level or paid totals in, by customer and currency.
 func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrustParams) ([]ListCustomersTrustRow, error) {
-	rows, err := q.db.Query(ctx, listCustomersTrust,
-		arg.Trust,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerIds,
-		arg.RowLimit,
-	)
+	rows, err := q.db.Query(ctx, listCustomersTrust, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +121,6 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 			&i.CustomerID,
 			&i.Currency,
 			&i.ExplicitTier,
-			&i.TrustLevel,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
 		); err != nil {
@@ -85,42 +136,32 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 
 const listCustomersTrustIn = `-- name: ListCustomersTrustIn :many
 SELECT c.customer_id::uuid AS customer_id, ms.tier AS explicit_tier,
-    billing.trust_tier($1::jsonb, $2::text, ms.tier, pt.net_paid_amount, pt.first_paid_at, $3::timestamptz)::text AS trust_level,
     COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
-FROM unnest($4::uuid[]) AS c(customer_id)
+FROM unnest($1::uuid[]) AS c(customer_id)
 LEFT JOIN billing.money_settings ms
-  ON ms.merchant_id = $5::uuid AND ms.customer_id = c.customer_id AND ms.currency = $2::text
+  ON ms.merchant_id = $2::uuid AND ms.customer_id = c.customer_id AND ms.currency = $3::text
 LEFT JOIN billing.customer_paid_totals pt
-  ON pt.merchant_id = $5::uuid AND pt.customer_id = c.customer_id AND pt.currency = $2::text
+  ON pt.merchant_id = $2::uuid AND pt.customer_id = c.customer_id AND pt.currency = $3::text
 `
 
 type ListCustomersTrustInParams struct {
-	Trust       []byte
-	Currency    string
-	Now         time.Time
 	CustomerIds []uuid.UUID
 	MerchantID  uuid.UUID
+	Currency    string
 }
 
 type ListCustomersTrustInRow struct {
 	CustomerID    uuid.UUID
 	ExplicitTier  *string
-	TrustLevel    string
 	NetPaidAmount int64
 	FirstPaidAt   *time.Time
 }
 
-// The customers' trust tier in one currency, one row per customer named:
-// the explicit level and the paid totals the merchant's rules read, in one
-// read (billing.trust_tier; trust is merchantconfig.Settings.TrustParam).
+// What the customers' trust tier in one currency is read from, one row per
+// customer named: the explicit level and the paid totals the merchant's rules
+// read (merchantconfig.Settings.TrustTier).
 func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTrustInParams) ([]ListCustomersTrustInRow, error) {
-	rows, err := q.db.Query(ctx, listCustomersTrustIn,
-		arg.Trust,
-		arg.Currency,
-		arg.Now,
-		arg.CustomerIds,
-		arg.MerchantID,
-	)
+	rows, err := q.db.Query(ctx, listCustomersTrustIn, arg.CustomerIds, arg.MerchantID, arg.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +172,6 @@ func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTru
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.ExplicitTier,
-			&i.TrustLevel,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
 		); err != nil {

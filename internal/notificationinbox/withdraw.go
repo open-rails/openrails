@@ -62,11 +62,12 @@ func Recipient(ctx context.Context, d *db.DB, customer uuid.UUID) (*config.Notif
 // ordering: it shares the merchant's ordering lock until the transaction ends
 // and refuses while a billing archive restore awaits the ordering snapshot.
 func RequireOrdering(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID) error {
-	if err := gen.New(tx).ShareNotificationOrdering(ctx, merchantID); err != nil {
+	q := gen.New(tx)
+	if err := q.ShareNotificationOrdering(ctx, merchantID); err != nil {
 		return err
 	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing.notification_channel_state WHERE merchant_id=$1 AND restore_required)`, merchantID).Scan(&pending); err != nil {
+	pending, err := q.InboxRestoreRequired(ctx, merchantID)
+	if err != nil {
 		return err
 	}
 	if pending {
@@ -108,11 +109,7 @@ func Withdraw(ctx context.Context, d *db.DB, customerID uuid.UUID, keys []string
 				// A delivered or queued publication always created this source
 				// row in the same transaction. Ordinary successful payments must
 				// not enqueue withdrawals for notices that never existed.
-				var revision int64
-				err := tx.QueryRow(ctx, `UPDATE billing.notification_issue_revisions
-SET revision=revision+1,withdrawn=true,source_event=NULL
-WHERE merchant_id=$1 AND customer_id=$2 AND issue_key=$3 AND NOT withdrawn RETURNING revision`,
-					mid.UUID(), customerID, key).Scan(&revision)
+				revision, err := gen.New(tx).WithdrawNotificationIssue(ctx, gen.WithdrawNotificationIssueParams{MerchantID: mid.UUID(), CustomerID: customerID, IssueKey: key})
 				if errors.Is(err, pgx.ErrNoRows) {
 					continue
 				}

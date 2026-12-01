@@ -67,8 +67,11 @@ Without the default manifest the server boots control-plane only.
   concurrent claim reports the winner with `Created: false`.
 - A hosted product's `MerchantCreation` adds reserved names, a pattern and, with a positive `FreeAllowance`, `operator.MerchantCreationAdmission` (a verified email, then past the allowance `HasVaultedPaymentMethod`). Open self-registration is refused without it (`validate` in `server/internal/controlplane/service.go`).
 - `MerchantScope` is a live merchant's group scope; route gates ask `Can` there or in
-  the root scope. Roles: `MerchantRoles` (`viewer`, `support`, `owner`) plus custom
-  roles (`MerchantRolesRead`, `MerchantRolesManage`).
+  the root scope. Roles: `MerchantRoles` (`owner` and the presets of `billing.TeamRoles`,
+  declared from their permissions in `controlplane/catalog.go`) plus custom roles for
+  restricted API keys (`MerchantRolesRead`, `MerchantRolesManage`). The console's Team
+  assigns one preset per person and has no role editor; the root group's people are
+  **Server → Server operators**, apart from every merchant's team.
 - AuthKit's routes mount selectively: `IntentionalRouteGroups`, registration when
   enabled, and `trustedIssuerRouteGroups` (token endpoint, SCIM directory) for a
   resource server. Browser OIDC and AuthKit's admin surface are never mounted.
@@ -202,8 +205,7 @@ Checks:
 
 - **Server fixture.** `critical/server-fixture` is built once as a test binary (`OPENRAILS_CRITICAL_SERVER_BINARY`) around `server.New` and driven over HTTP and a command channel (`newStandaloneWorld`): OR-J01-S09, OR-J01-S16, OR-J01-S27, S28 and S30 to S32, OR-J04-S76, OR-J07-S01 to S03, OR-J07-S05, OR-J32-S01 to S04. It runs with the console disabled unless a scenario asks (OR-J01-S32), and with the second factor off unless one asks (OR-J01-S28).
 - **CLI.** The built binary (`OPENRAILS_CRITICAL_CLI_BINARY`, `hostCLI`) runs
-  OR-J04-S41, OR-J22-S04, OR-J31-S03, OR-J31-S10, OR-J32-S05, OR-J38-S21 and
-  OR-J38-S72, OR-J06-S84, OR-J06-S85, and the archive tests' `billing prepare-target`.
+  OR-J04-S41, OR-J22-S04, OR-J31-S03, OR-J31-S10, OR-J32-S05, OR-J38-S72, OR-J06-S84, OR-J06-S85, and the archive tests' `billing prepare-target`.
 - **Console.** `run-server` with the console serves the staff scenarios over HTTP (OR-J01-S34 to S40), and `web/console/critical` drives the built console in Chromium against it (OR-J01-S41: setup link, owner, first merchant, payment provider step), its public URL the loopback address it listens on.
 - **Image smoke** (`smoke-image` in `.github/workflows/docker-publish.yaml`): CVE scan,
   arm64 build, `version`, `migrate pg`, then `run-server` from environment only until

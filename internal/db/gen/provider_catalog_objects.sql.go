@@ -94,8 +94,8 @@ type ListPSPBoundProviderRefsParams struct {
 
 type ListPSPBoundProviderRefsRow struct {
 	Ref                   string
-	Amount                int64
-	Currency              string
+	Amount                *int64
+	Currency              *string
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 }
@@ -137,7 +137,7 @@ SELECT o.kind, o.ref, o.product_ref, o.name, o.active, o.deleted_at, o.amount, o
     (SELECT count(*) FROM billing.parked_provider_subscriptions pk WHERE pk.merchant_id = o.merchant_id AND pk.psp_id = o.psp_id
         AND pk.reason = 'price_unmapped' AND pk.price_ref = o.ref AND pk.released_at IS NULL AND NOT pk.import_owned)::int AS parked,
     COALESCE((SELECT f.id FROM billing.reconciliation_findings f WHERE f.merchant_id = o.merchant_id AND f.finding_type = 'catalog.price.unmapped'
-        AND f.psp_id = o.psp_id AND f.subject_key = o.ref AND f.resolved_at IS NULL), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS finding
+        AND f.psp_id = o.psp_id AND f.cause_key = o.ref AND f.resolved_at IS NULL), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS finding
 FROM billing.provider_catalog_objects o
 LEFT JOIN billing.provider_catalog_objects product ON product.merchant_id = o.merchant_id AND product.psp_id = o.psp_id
     AND product.kind = 'product' AND product.ref = o.product_ref
@@ -145,7 +145,7 @@ LEFT JOIN billing.price_psp_bindings b ON o.kind = 'price' AND b.merchant_id = o
     AND (b.plan_id = o.ref OR b.price_ref = o.ref)
 LEFT JOIN billing.prices mapped ON mapped.merchant_id = b.merchant_id AND mapped.id = b.price_id AND mapped.provider_owned AND mapped.deleted_at IS NULL
 LEFT JOIN (
-    SELECT r.data->>'plan' AS plan, count(*) AS subscriptions FROM billing.psp_import_records r
+    SELECT r.data->>'plan' AS plan, count(*) AS subscriptions FROM billing.import_records r
     WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.kind = 'subscription'
     GROUP BY 1
 ) named ON o.kind = 'price' AND named.plan = o.ref

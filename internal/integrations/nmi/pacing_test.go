@@ -75,6 +75,120 @@ func TestAccountReadsArePaced(t *testing.T) {
 	}
 }
 
+// A bootstrap's bulk reads yield: a live read made while they queue is sent
+// at the account's next instant, ahead of every bulk read still waiting.
+func TestBulkReadsYieldToLiveReads(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	client := pacedClient(t, gateway, uuid.New())
+	var mu sync.Mutex
+	var done []string
+	finish := func(who string, err error) {
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		done = append(done, who)
+		mu.Unlock()
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() { finish("bulk", client.ProbeCredentials(nmi.Bulk(t.Context()))) })
+	}
+	time.Sleep(450 * time.Millisecond)
+	start := time.Now()
+	finish("live", client.ProbeCredentials(t.Context()))
+	if waited := time.Since(start); waited > 700*time.Millisecond {
+		t.Fatalf("the live read waited %s behind the bulk reads", waited)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	after := 0
+	for i := len(done) - 1; i >= 0 && done[i] == "bulk"; i-- {
+		after++
+	}
+	if after < 3 {
+		t.Fatalf("bulk reads sent after the live read: %d of 12 (%v)", after, done)
+	}
+}
+
+// A bootstrap's bulk reads go ten a second, up to four at once, until NMI
+// first refuses the account for its rate limit; from then on they go at the
+// steady read pace, one at a time.
+func TestBulkReadsSlowAfterARefusal(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	gateway.Intercept(func(r *http.Request) bool { return true }, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+		time.Sleep(250 * time.Millisecond)
+		return serve(), nil
+	})
+	client := pacedClient(t, gateway, uuid.New())
+	burst := func(n int) []nmimock.Arrival {
+		mark := len(gateway.Arrivals())
+		var wg sync.WaitGroup
+		for range n {
+			wg.Go(func() {
+				if err := client.ProbeCredentials(nmi.Bulk(t.Context())); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		return gateway.Arrivals()[mark:]
+	}
+
+	fast := burst(8)
+	most := 0
+	for i, a := range fast {
+		most = max(most, a.InFlight)
+		if i > 0 && a.At.Sub(fast[i-1].At) < time.Second/10-20*time.Millisecond {
+			t.Fatalf("bulk read %d arrived %s after the last", i, a.At.Sub(fast[i-1].At))
+		}
+	}
+	if most < 2 || most > 4 {
+		t.Fatalf("bulk reads in flight at most %d, not two to four", most)
+	}
+	if span := fast[len(fast)-1].At.Sub(fast[0].At); span >= 7*time.Second/3 {
+		t.Fatalf("eight bulk reads took %s: not faster than the steady pace", span)
+	}
+
+	gateway.TooManyRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, 1, time.Second)
+	refused := burst(1)
+	if len(refused) != 2 || !refused[0].Fault {
+		t.Fatalf("the refused read and its retry: %+v", refused)
+	}
+
+	slow := burst(5)
+	for i, a := range slow {
+		if a.InFlight > 1 {
+			t.Fatalf("bulk read %d arrived with %d in flight after the refusal", i, a.InFlight)
+		}
+		if i > 0 && a.At.Sub(slow[i-1].At) < time.Second/3-20*time.Millisecond {
+			t.Fatalf("bulk read %d arrived %s after the last, after the refusal", i, a.At.Sub(slow[i-1].At))
+		}
+	}
+}
+
+// A read that meets the account's backoff past the read wait is not held in
+// process: it answers at once with the instant it may be sent, so its job
+// can sleep until then.
+func TestReadBackoffAnswersItsInstant(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	client := pacedClient(t, gateway, uuid.New())
+	gateway.TooManyRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, 1, 10*time.Minute)
+	start := time.Now()
+	_, err := client.ReadSchedules(nmi.Bulk(t.Context()), []string{"1001"})
+	var backoff *nmi.Backoff
+	if !errors.As(err, &backoff) || !errors.Is(err, nmi.ErrRateLimited) {
+		t.Fatalf("a read past its backoff answers its instant: %v", err)
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Fatalf("the read waited %s in process", waited)
+	}
+	if backoff.Until.Before(start.Add(9 * time.Minute)) {
+		t.Fatalf("the backoff ends at %s, not Retry-After's ten minutes", backoff.Until)
+	}
+}
+
 // A sale NMI answers with its rate limit was not processed: never a decline,
 // and the account waits before its next request.
 func TestRateLimitedSaleIsNotDispatched(t *testing.T) {

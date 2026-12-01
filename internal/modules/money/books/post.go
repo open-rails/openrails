@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -46,7 +47,7 @@ func (a Account) merchantWide() bool { return a.Book == General && a.Scope != Cu
 
 // EnsureAccount get-or-creates one account of the chart in a currency, with
 // the chart's book, class and sign rules: a customer-scoped type names its
-// customer, a PSP-scoped one its PSP, bank_cash its bank account. created
+// customer, a PSP-scoped one its PSP. created
 // reports this call made it; one a concurrent writer created first is read
 // back. A merchant-wide general-ledger account is Open's to create; one
 // created here, inside the caller's transaction, raises OpenedLateFindingType
@@ -56,10 +57,10 @@ func EnsureAccount(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r Re
 	if !ok {
 		return uuid.Nil, false, fmt.Errorf("books: unknown account type %q", r.Type)
 	}
-	if (acct.Scope == Customer) != (r.Customer != nil) || (acct.Scope == PSP) != (r.PSP != nil) || (acct.Scope == Bank) != (r.Bank != nil) {
+	if (acct.Scope == Customer) != (r.Customer != nil) || (acct.Scope == PSP) != (r.PSP != nil) {
 		return uuid.Nil, false, fmt.Errorf("books: a %s account is %s-scoped", r.Type, acct.Scope)
 	}
-	get := gen.GetLedgerAccountParams{MerchantID: merchant, AccountType: string(r.Type), Currency: currency, CustomerID: r.Customer, PspID: r.PSP, BankAccountID: r.Bank}
+	get := gen.GetLedgerAccountParams{MerchantID: merchant, AccountType: string(r.Type), Currency: currency, CustomerID: r.Customer, PspID: r.PSP}
 	row, err := q.GetLedgerAccount(ctx, get)
 	if err == nil {
 		return row.ID, false, nil
@@ -90,18 +91,14 @@ func openedLate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r Ref, 
 		subject += "/" + r.PSP.String()
 		evidence["psp_id"] = r.PSP.String()
 	}
-	if r.Bank != nil {
-		subject += "/" + r.Bank.String()
-		evidence["bank_account_id"] = r.Bank.String()
-	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
 	action := "A posting created this general-ledger account inside its own transaction, where a concurrent first posting waits on it. Open the books where its currency or PSP becomes sellable (books.Open)."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchant, FindingType: OpenedLateFindingType, SubjectKey: subject,
-		Severity: "low", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("books: raise %s: %w", OpenedLateFindingType, err)
@@ -113,7 +110,7 @@ func openedLate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r Ref, 
 func insertAccount(ctx context.Context, q *gen.Queries, merchant uuid.UUID, acct Account, currency string, r Ref) (bool, error) {
 	_, err := q.InsertLedgerAccount(ctx, gen.InsertLedgerAccountParams{
 		MerchantID: merchant, Book: string(acct.Book), Class: string(acct.Class),
-		CustomerID: r.Customer, PspID: r.PSP, BankAccountID: r.Bank, AccountType: string(acct.Type), Currency: currency,
+		CustomerID: r.Customer, PspID: r.PSP, AccountType: string(acct.Type), Currency: currency,
 		DebitsMustNotExceedCredits: acct.DebitsMustNotExceedCredits,
 		CreditsMustNotExceedDebits: acct.CreditsMustNotExceedDebits,
 	})
@@ -129,8 +126,7 @@ func insertAccount(ctx context.Context, q *gen.Queries, merchant uuid.UUID, acct
 // Open makes a merchant's general ledger whole in a short transaction of its
 // own: in every currency its catalog prices in, every currency named and
 // every currency already open, every merchant-wide account, each of its PSPs'
-// own accounts, and each bank account's bank cash in the bank account's
-// currency. A merchant's own unit is not money and is skipped. It
+// own accounts. A merchant's own unit is skipped. It
 // runs where a currency or PSP becomes sellable, outside any business
 // transaction, so no first posting waits on another's uncommitted account;
 // once whole it only reads.
@@ -151,32 +147,20 @@ func Open(ctx context.Context, pool *db.Pool, merchant uuid.UUID, currencies ...
 	if err != nil {
 		return fmt.Errorf("books: read the PSPs: %w", err)
 	}
-	banks, err := q.ListGeneralLedgerBankAccounts(ctx, merchant)
-	if err != nil {
-		return fmt.Errorf("books: read the bank accounts: %w", err)
-	}
 	type key struct {
-		t         AccountType
-		currency  string
-		psp, bank uuid.UUID
+		t        AccountType
+		currency string
+		psp      uuid.UUID
 	}
 	have := map[key]bool{}
 	var money []string
 	for _, a := range open {
-		var psp, bank uuid.UUID
+		var psp uuid.UUID
 		if a.PspID != nil {
 			psp = *a.PspID
 		}
-		if a.BankAccountID != nil {
-			bank = *a.BankAccountID
-		}
-		have[key{AccountType(a.AccountType), a.Currency, psp, bank}] = true
+		have[key{AccountType(a.AccountType), a.Currency, psp}] = true
 		money = append(money, a.Currency)
-	}
-	for _, b := range banks {
-		if CheckCurrency(b.Currency) == nil {
-			money = append(money, b.Currency)
-		}
 	}
 	for _, c := range append(sellable, currencies...) {
 		if CheckCurrency(c) == nil {
@@ -195,19 +179,13 @@ func Open(ctx context.Context, pool *db.Pool, merchant uuid.UUID, currencies ...
 			switch {
 			case !a.merchantWide():
 			case a.Scope == System:
-				if !have[key{a.Type, c, uuid.Nil, uuid.Nil}] {
+				if !have[key{a.Type, c, uuid.Nil}] {
 					want = append(want, missing{a, c, Ref{Type: a.Type}})
 				}
 			case a.Scope == PSP:
 				for _, p := range psps {
-					if !have[key{a.Type, c, p, uuid.Nil}] {
+					if !have[key{a.Type, c, p}] {
 						want = append(want, missing{a, c, Ref{Type: a.Type, PSP: &p}})
-					}
-				}
-			case a.Scope == Bank:
-				for _, b := range banks {
-					if b.Currency == c && !have[key{a.Type, c, uuid.Nil, b.ID}] {
-						want = append(want, missing{a, c, Ref{Type: a.Type, Bank: &b.ID}})
 					}
 				}
 			}
@@ -251,13 +229,12 @@ func New(q *gen.Queries, merchant uuid.UUID) *Books {
 	return &Books{q: q, merchant: merchant}
 }
 
-// Ref names an account: its type, and the customer, PSP or bank account its
+// Ref names an account: its type, and the customer or PSP its
 // scope needs.
 type Ref struct {
 	Type     AccountType
 	Customer *uuid.UUID
 	PSP      *uuid.UUID
-	Bank     *uuid.UUID
 }
 
 // Posting is one general-ledger transfer.
@@ -279,7 +256,8 @@ type Posting struct {
 	Invoker, Resource *string
 }
 
-// Post appends one general-ledger transfer, once at its coordinate. applied
+// Post appends one general-ledger transfer through Write, once at its
+// coordinate. applied
 // is false when the coordinate already posted the same transfer: nothing
 // moved, and the row is the one that landed. A different transfer there is
 // ErrCoordinateReused.
@@ -296,33 +274,30 @@ func (b *Books) Post(ctx context.Context, p Posting) (tr gen.BillingLedgerTransf
 		return tr, false, err
 	}
 	at := p.EffectiveAt.UTC().Truncate(time.Microsecond)
-	tr, err = b.q.InsertGeneralLedgerTransfer(ctx, gen.InsertGeneralLedgerTransferParams{
-		MerchantID: b.merchant, DebitAccountID: debit, CreditAccountID: credit,
+	tr, applied, err = Write(ctx, b.q, gen.InsertLedgerTransferParams{
+		MerchantID: b.merchant, Book: string(General), DebitAccountID: debit, CreditAccountID: credit,
 		Amount: p.Amount, Currency: p.Currency, TransferType: string(p.Type),
 		Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
 		CreditGrantID: p.CreditGrant, CustomerID: p.Customer, InvokerID: p.Invoker, Resource: p.Resource,
-		InvoiceID: p.Invoice, InvoiceLineID: p.InvoiceLine, ProductID: p.Product, EffectiveAt: at, RevenueScheduleID: p.RevenueSchedule,
+		InvoiceID: p.Invoice, InvoiceLineID: p.InvoiceLine, ProductID: p.Product, EffectiveAt: &at, RevenueScheduleID: p.RevenueSchedule,
 	})
-	if err == nil {
-		return tr, true, nil
+	if err != nil || applied {
+		return tr, applied, err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		tr, err = b.q.GetLedgerTransferAtCoordinate(ctx, gen.GetLedgerTransferAtCoordinateParams{
-			MerchantID: b.merchant, Book: string(General), CustomerID: p.Customer, Currency: p.Currency, TransferType: string(p.Type),
-			Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
-			CreditGrantID: p.CreditGrant, InvoiceLineID: p.InvoiceLine,
-		})
-		if err != nil {
-			return tr, false, fmt.Errorf("books: resolve transfer at %s: %w", p.Coord, err)
-		}
-		if tr.DebitAccountID != debit || tr.CreditAccountID != credit || tr.Amount != p.Amount || !tr.EffectiveAt.Equal(at) ||
-			!sameUUID(tr.InvoiceID, p.Invoice) || !sameUUID(tr.ProductID, p.Product) || !sameUUID(tr.RevenueScheduleID, p.RevenueSchedule) ||
-			!sameText(tr.InvokerID, p.Invoker) || !sameText(tr.Resource, p.Resource) {
-			return tr, false, fmt.Errorf("%w at %s", ErrCoordinateReused, p.Coord)
-		}
-		return tr, false, nil
+	tr, err = b.q.GetLedgerTransferAtCoordinate(ctx, gen.GetLedgerTransferAtCoordinateParams{
+		MerchantID: b.merchant, Book: string(General), CustomerID: p.Customer, Currency: p.Currency, TransferType: string(p.Type),
+		Operation: string(p.Coord.Operation), Source: p.Coord.Source, SourceID: p.Coord.SourceID,
+		CreditGrantID: p.CreditGrant, InvoiceLineID: p.InvoiceLine,
+	})
+	if err != nil {
+		return tr, false, fmt.Errorf("books: resolve transfer at %s: %w", p.Coord, err)
 	}
-	return tr, false, err
+	if tr.DebitAccountID != debit || tr.CreditAccountID != credit || tr.Amount != p.Amount || !tr.EffectiveAt.Equal(at) ||
+		!sameUUID(tr.InvoiceID, p.Invoice) || !sameUUID(tr.ProductID, p.Product) || !sameUUID(tr.RevenueScheduleID, p.RevenueSchedule) ||
+		!sameText(tr.InvokerID, p.Invoker) || !sameText(tr.Resource, p.Resource) {
+		return tr, false, fmt.Errorf("%w at %s", ErrCoordinateReused, p.Coord)
+	}
+	return tr, false, nil
 }
 
 func (p Posting) check() error {

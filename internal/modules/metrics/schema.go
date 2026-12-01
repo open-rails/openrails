@@ -65,7 +65,7 @@ func Schema() SchemaDoc {
 			Name: m.Name, Class: m.Class, Unit: m.Unit,
 			Group: m.Group, Direction: m.Direction, Thresholds: thresholds,
 			Description: m.Description, Formula: m.Formula,
-			Dims: m.Dims, DimValues: dimValues, Money: m.Money, UTCDays: m.utcDays(), Program: m.Program, Per: m.Per,
+			Dims: m.Dims, DimValues: dimValues, Money: m.Money, UTCDays: m.utcDays(), Program: m.Program, Per: m.Per, PerProduct: m.PerProduct,
 		})
 	}
 	for i := range Dimensions {
@@ -109,7 +109,7 @@ func Schema() SchemaDoc {
 			},
 		},
 		{
-			Intent: "deferred revenue and prepaid credit liability at each month's start",
+			Intent: "deferred revenue and prepaid credit liability as each month ends",
 			Query: Query{
 				Measures: []string{"balance"},
 				By:       []string{"time", "account"},

@@ -5,6 +5,8 @@ import (
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // Periodic is one recurring pass, queued by its Args' InsertOpts. Its kind is
@@ -24,12 +26,17 @@ var Periodics = []Periodic{
 	{Args: BillingPassArgs{}, Every: BillingPassInterval, Hourly: true},
 	// Health findings and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
+	// Findings whose episode's alert is due: each alerts once, after its
+	// digest window.
+	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
 	// Daily ledger integrity and posting findings for every merchant.
 	{Args: LedgerIntegrityArgs{}, Every: LedgerIntegrityInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.
 	{Args: StripeWebhookReconcileArgs{}, Every: StripeWebhookReconcileInterval},
+	// Queues every armed NMI PSP's read of its new transactions.
+	{Args: reconcile.PSPTransactionsArgs{}, Every: reconcile.PSPTransactionsInterval},
 }
 
 // topOfHour is the cron schedule 0 * * * * in UTC.

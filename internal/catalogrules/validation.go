@@ -3,12 +3,10 @@ package catalogrules
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/currency"
 )
 
 // Meter is a meter's definition: what it counts and how it aggregates.
@@ -100,17 +98,8 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 		return fmt.Errorf("%s: price is required", where)
 	}
 	price.Model = catalog.Model(strings.ToLower(strings.TrimSpace(string(price.Model))))
-	if price.Currency != "" {
-		price.Currency = catalog.Currency(strings.ToUpper(strings.TrimSpace(string(price.Currency))))
-		if !validRateCurrency(string(price.Currency)) && !currency.IsUnitCode(string(price.Currency)) {
-			return fmt.Errorf("%s: currency must be an ISO money currency or a merchant's unit", where)
-		}
-	}
 
 	blocks := 0
-	if price.Flat != nil {
-		blocks++
-	}
 	if price.PerUnit != nil {
 		blocks++
 	}
@@ -131,13 +120,6 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 	}
 
 	switch price.Model {
-	case catalog.ModelFlat:
-		if price.Flat == nil {
-			return fmt.Errorf("%s: model flat requires flat block", where)
-		}
-		if price.Flat.Amount <= 0 {
-			return fmt.Errorf("%s: flat price requires a positive amount", where)
-		}
 	case catalog.ModelPerUnit:
 		if price.PerUnit == nil {
 			return fmt.Errorf("%s: model per_unit requires per_unit block", where)
@@ -191,7 +173,7 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 			return fmt.Errorf("%s: free_units must be >= 0", where)
 		}
 	default:
-		return fmt.Errorf("%s: model must be one of flat/per_unit/tiered/package/dynamic, got %q", where, price.Model)
+		return fmt.Errorf("%s: model must be one of per_unit/tiered/package/dynamic, got %q", where, price.Model)
 	}
 	return nil
 }
@@ -204,9 +186,6 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 func ValidateUsagePrice(where string, price *catalog.RatePrice) error {
 	if err := ValidateRatePrice(where, price); err != nil {
 		return err
-	}
-	if price.Model == catalog.ModelFlat {
-		return fmt.Errorf("%s: flat prices cannot be attached to a meter", where)
 	}
 	if price.Model == catalog.ModelTiered && price.Tiered.Mode == catalog.TierModeVolume {
 		for i, t := range price.Tiered.Tiers {
@@ -350,86 +329,6 @@ func validateMatrix(where string, matrix *catalog.Matrix) error {
 	for key, cell := range matrix.Cells {
 		if cell.UnitAmount < 0 || cell.MaximumAmount < 0 {
 			return fmt.Errorf("%s: matrix cell %q amounts must be >= 0", where, key)
-		}
-	}
-	return nil
-}
-
-// validRateCurrency accepts a three-letter upper-case code.
-func validRateCurrency(value string) bool {
-	if len(value) != 3 {
-		return false
-	}
-	for _, r := range value {
-		if r < 'A' || r > 'Z' {
-			return false
-		}
-	}
-	return true
-}
-
-// ValidateRateCard normalizes and validates one rate card: a flat fee with no
-// meter, or a usage price on a meter, which states no payment term. Meters
-// are checked to exist by the caller.
-func ValidateRateCard(where string, rc *catalog.RateCard) error {
-	if rc.Meter != "" {
-		if err := syntax.ValidateApplicationKey(rc.Meter, "meter"); err != nil {
-			return fmt.Errorf("%s: %w", where, err)
-		}
-	}
-	rc.PaymentTerm = catalog.PaymentTerm(strings.ToLower(strings.TrimSpace(string(rc.PaymentTerm))))
-	switch rc.PaymentTerm {
-	case "", catalog.PaymentInAdvance, catalog.PaymentInArrears:
-	default:
-		return fmt.Errorf("%s: payment_term must be %q or %q", where, catalog.PaymentInAdvance, catalog.PaymentInArrears)
-	}
-	if err := ValidateRatePrice(where, &rc.Price); err != nil {
-		return err
-	}
-	if rc.Price.Model == catalog.ModelFlat {
-		if rc.Meter != "" {
-			return fmt.Errorf("%s: a flat rate card must not reference a meter", where)
-		}
-		if rc.Allowance != nil {
-			return fmt.Errorf("%s: a flat rate card cannot have an allowance", where)
-		}
-		return nil
-	}
-	if rc.Meter == "" {
-		return fmt.Errorf("%s: a %s rate card requires a meter", where, rc.Price.Model)
-	}
-	if rc.PaymentTerm != "" {
-		return fmt.Errorf("%s: a metered rate card states no payment_term: its charges are posted when usage is recorded", where)
-	}
-	if err := ValidateUsagePrice(where, &rc.Price); err != nil {
-		return err
-	}
-	return ValidateUsageAllowance(where, rc.Price, rc.Allowance)
-}
-
-// ValidateLimitCount validates a limit's count of an exact meter key:
-// weight and per default to 1. Meters are checked to exist by the caller.
-func ValidateLimitCount(where string, c *catalog.LimitCount) error {
-	if c.Meter == "" {
-		return fmt.Errorf("%s: a limit's count requires a meter", where)
-	}
-	if err := syntax.ValidateApplicationKey(c.Meter, "meter"); err != nil {
-		return fmt.Errorf("%s: %w", where, err)
-	}
-	if c.Weight < 0 || c.Per < 0 {
-		return fmt.Errorf("%s: weight and per must be positive", where)
-	}
-	c.Weight, c.Per = max(c.Weight, 1), max(c.Per, 1)
-	if c.Filter != nil {
-		if err := ValidateFilter(where, &c.Filter); err != nil {
-			return err
-		}
-		for key, values := range c.Filter {
-			slices.Sort(values)
-			c.Filter[key] = values
-		}
-		if len(c.Filter) == 0 {
-			c.Filter = nil
 		}
 	}
 	return nil

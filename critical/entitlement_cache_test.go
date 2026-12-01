@@ -264,7 +264,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		publicGrant(t, a, "cache-held", 24)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "cache-purchase", DisplayName: "Cache purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"purchase:owned"}})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "cache-purchase", UnitAmount: 9_990_000, Currency: "USD", AccessDurationHours: ptr(24)})
+		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "cache-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000, AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		both := billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"library:read", "purchase:owned"}}

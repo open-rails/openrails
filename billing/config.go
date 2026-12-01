@@ -55,8 +55,8 @@ type Config struct {
 	// Vault names the mounts of Deps.Vault, which turns Vault on: a KV mount
 	// makes Vault hold merchant configuration.
 	Vault VaultConfig `yaml:"vault"`
-	// CardVault is the operator's card vault, on when any field is set;
-	// unset refuses settings.card_vault platform.
+	// CardVault is the operator's hosted card vault, on when any field is
+	// set; unset, no PSP can store its cards in it.
 	CardVault CardVaultConfig `yaml:"card_vault"`
 	// HyperSwitch is the host's trusted HyperSwitch deployment, on when any
 	// field is set.
@@ -142,9 +142,9 @@ type VaultConfig struct {
 	TransitMount string `yaml:"transit_mount"`
 }
 
-// CardVaultConfig is the operator's card vault for this deployment's
-// posture, a Basis Theory tenant: merchants with settings.card_vault platform
-// store new cards in it, each in its own partition. Its keys are in Vault, at
+// CardVaultConfig is the operator's hosted card vault for this deployment's
+// posture, a Basis Theory tenant: a PSP whose custodian is PlatformCustodian
+// stores its new cards in it, each merchant in its own partition. Its keys are in Vault, at
 // <kv_mount>/<scope_prefix>/platform_vault/<tenant_id>.
 type CardVaultConfig struct {
 	// TenantID is the vendor's tenant id.

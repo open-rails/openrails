@@ -18,13 +18,13 @@ import {
 } from "#orck/admin/components/ui/dropdown-menu"
 import type { Finding } from "#orck/client/generated/wire"
 import { timeAgo } from "#orck/admin/lib/format"
-import { useMerchantConfig, useMetrics } from "#orck/admin/lib/capabilities"
+import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
-// The bell is the findings queue: the open findings that need a person. A
-// finding leaves it when it is resolved, by an operator or by itself. Its
-// count is a metrics query, shown only to staff holding Metrics. It is read
-// when the bell opens, on return to the page and on navigation, never on a
-// timer.
+// The bell is the issues queue: the open issues that need a person, one per
+// cause, neither acknowledged nor snoozed. An issue leaves it when it is
+// resolved, by an operator or by itself, or acknowledged or snoozed. It is
+// read when the bell opens, on return to the page and on navigation, never on
+// a timer.
 export function NotificationBell() {
   const { text: adminText } = useAdminUI()
 
@@ -34,11 +34,10 @@ export function NotificationBell() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [open, setOpen] = React.useState(false)
-  const metrics = useMetrics()
   const merchantConfig = useMerchantConfig()
   const { data: count = 0 } = useQuery({
     ...adminQueries.unreadNotifications(),
-    enabled: merchantConfig && metrics,
+    enabled: merchantConfig,
   })
   const { data, isFetching: loading } = useQuery(
     adminQueries.notifications(merchantConfig && open)
@@ -57,7 +56,7 @@ export function NotificationBell() {
     read.current = pathname
     reread()
   }, [pathname, reread])
-  const items = data?.data ?? []
+  const items = (data?.data ?? []).filter((f) => !f.acknowledged_at)
   if (!merchantConfig) return null
 
   const onItemClick = (f: Finding) => {
@@ -149,10 +148,11 @@ export function NotificationBell() {
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center justify-between gap-2">
                     <span className="truncate text-sm font-medium">
-                      {f.finding_type}
+                      {f.label}
+                      {f.subject_count > 1 ? ` (${f.subject_count})` : ""}
                     </span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {timeAgo(f.created_at)}
+                      {timeAgo(f.opened_at)}
                     </span>
                   </span>
                   {f.recommended_action && (

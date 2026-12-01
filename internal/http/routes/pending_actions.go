@@ -6,9 +6,9 @@ import (
 	"github.com/open-rails/openrails/internal/http/router"
 )
 
-// pendingActionsRoutes are what OpenRails would do for the merchant were its
-// controls open, and the provider operations waiting for them, which a
-// person approves or denies.
+// pendingActionsRoutes are the merchant's one inbox of decisions: what
+// OpenRails would do were its controls open, the provider operations waiting
+// for them, and the changes it proposes and will not make without a person.
 var pendingActionsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/forecast", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetForecast", Level: LevelRead, Permission: needPendingActionsRead,
 		Doc: "GetForecast is everything OpenRails would do for the merchant at params.At (now when none) were its writes full, " +
@@ -37,4 +37,19 @@ var pendingActionsRoutes = []Route{
 			"signed in, or the in-process host, denies.",
 		Request: billing.PendingActionDecisionParams{}, Responses: []Reply{{200, billing.PendingActionDecision{}}}, Errors: codes("expected_count_mismatch", "invalid_param", "permission_required", "person_required", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.DenyPendingActions(e.staffCan)) }},
+	{Method: GET, Path: "/v1/merchant/pending-actions/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead, Permission: needPendingActionsRead,
+		Doc: "ListProposals pages the changes OpenRails will not make without a person: what a read of the merchant's " +
+			"providers found. Open ones unless Status is set, most severe first, then oldest; params narrow them to a PSP, " +
+			"a change kind or what raised them.",
+		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
+	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true, IdempotencyKey: true,
+		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run " +
+			"that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; " +
+			"a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is " +
+			"required: a retry with it answers the first call's results.",
+		Request: billing.ApproveProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("finding_not_actionable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "person_required", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApproveProposals(e.staffCan)) }},
+	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/dismiss", Group: MerchantConfig, Auth: AuthMerchant, Name: "DismissProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true,
+		Doc: "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person " +
+			"signed in, or the in-process host, dismisses.",
+		Request: billing.DismissProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.DismissProposals)},
 }

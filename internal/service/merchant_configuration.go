@@ -65,7 +65,6 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	}
 	return &billing.MerchantConfigurationState{
 		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
-		PlatformVault: billing.PlatformVaultState{Available: s.rt.Merchants.PlatformVaultAvailable()},
 	}, nil
 }
 
@@ -142,22 +141,28 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-					customer, err := s.rt.DB.Gen(ctx).FindInvalidUsageMinimum(ctx, gen.FindInvalidUsageMinimumParams{MerchantID: mid.UUID(), Currency: string(cur.Currency), DefaultCredit: cur.CreditLimit, DefaultMinimum: cur.MinimumInvoiceAmount, Policies: settings.PoliciesParam(), Now: s.now()})
-					if errors.Is(err, pgx.ErrNoRows) {
-						return nil
-					}
+					accounts, err := s.rt.DB.Gen(ctx).ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: []string{string(cur.Currency)}})
 					if err != nil {
 						return err
 					}
-					return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", customer, cur.Currency).WithParam("settings.usage_billing")
+					now := s.now()
+					for _, a := range accounts {
+						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.Tier, a.NetPaidAmount, a.FirstPaidAt, now)
+						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitOverride, a.CreditLimitAmount, cur.CreditLimit)
+						minimum := cur.MinimumInvoiceAmount
+						if a.UsageMinimumInvoiceAmount != nil {
+							minimum = *a.UsageMinimumInvoiceAmount
+						}
+						if limit > 0 && minimum > limit {
+							return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", a.CustomerID, cur.Currency).WithParam("settings.usage_billing")
+						}
+					}
+					return nil
 				})
 				if err != nil {
 					return nil, err
 				}
 			}
-		}
-		if err := s.rt.Merchants.CheckCardVault(ctx, mid, next, set.PSPs); err != nil {
-			return nil, err
 		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
 		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.Currencies, settings.Currencies); len(changed) > 0 {
@@ -206,7 +211,7 @@ func (s *Service) refuseAssignedPolicyRemoval(ctx context.Context, mid billing.M
 
 // putUnitChange writes settings that remove or rescale units under the
 // units lock every catalog write takes, refusing them while a balance, price,
-// credit policy or rate card counts one of changed.
+// credit policy counts one of changed.
 func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.Set, error)) (merchantdocs.Set, error) {
 	var set merchantdocs.Set
 	err := s.rt.DB.MerchantTx(ctx, func(txCtx context.Context, tx pgx.Tx) error {
@@ -220,7 +225,7 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 		}
 		for _, code := range changed {
 			if slices.Contains(inUse, code) {
-				return apperr.Invalidf("unit %s counts balances, prices, credit or rate cards: it cannot be removed or rescaled", code).WithParam("settings.currencies")
+				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.currencies")
 			}
 		}
 		set, err = put(ctx)
@@ -267,12 +272,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.BillingPeriodBoundary != "" {
 		current.BillingPeriodBoundary = patch.BillingPeriodBoundary
 	}
-	if patch.CardVault != "" {
-		current.CardVault = patch.CardVault
-	}
-	if patch.ChargePSPs != nil {
-		current.ChargePSPs = patch.ChargePSPs
-	}
 	if patch.AlertEmail != nil {
 		current.AlertEmail = patch.AlertEmail
 	}
@@ -293,6 +292,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.DunningPolicy != nil {
 		current.DunningPolicy = patch.DunningPolicy
+	}
+	if patch.ResumedAttemptsPerDay != nil {
+		current.ResumedAttemptsPerDay = patch.ResumedAttemptsPerDay
 	}
 	if patch.Checkout != nil {
 		current.Checkout = patch.Checkout

@@ -220,6 +220,12 @@ export const en = {
     removeConfirm: "Remove card",
     removed: "Card removed.",
     removeFailed: "Card removal could not be confirmed. Please try again.",
+    removePending:
+      "Card removal is pending. The card can’t be used for payments.",
+    removeNeedsSupport:
+      "Support needs to finish removing this card. Contact support with reference {reference}.",
+    retryRemoval: "Retry removal",
+    contactSupport: "Contact support",
     inUse:
       "This card pays for an active subscription. Switch that subscription to another card first.",
   },

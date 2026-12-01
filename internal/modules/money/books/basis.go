@@ -20,19 +20,16 @@ const (
 const (
 	// StripeBalanceTransaction is a Stripe balance transaction (txn_).
 	StripeBalanceTransaction = "stripe_balance_transaction"
-	// StripePayout is a Stripe payout (po_).
-	StripePayout = "stripe_payout"
 )
 
 // sources are the provider figures' coordinate sources and their basis.
 var sources = map[string]Basis{
 	StripeBalanceTransaction: Exact,
-	StripePayout:             Exact,
 }
 
 // providerFigures are the transfer types that record a figure a provider
 // reports; each posts at a source of known basis.
-var providerFigures = []TransferType{ProcessorFee, ChargebackFee, PayoutSent, CashDeposited, ReserveHeld, ReserveReleased}
+var providerFigures = []TransferType{ProcessorFee, ChargebackFee}
 
 // SourceBasis is the basis of the provider figures posted at a coordinate
 // source.

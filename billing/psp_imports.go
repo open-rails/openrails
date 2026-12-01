@@ -80,7 +80,7 @@ const (
 	// credential the pull needs is not declared.
 	PSPImportNotReadable PSPImportErrorCode = "psp_not_readable"
 	// PSPImportRosterImplausible: the NMI roster listed under a tenth of the
-	// PSP's live subscriptions; the import proposed nothing.
+	// PSP's live subscriptions; the import staged nothing.
 	PSPImportRosterImplausible PSPImportErrorCode = "pull_roster_implausible"
 )
 
@@ -99,17 +99,25 @@ const (
 type PSPImportRecordState string
 
 const (
-	// PSPImportUnmatched: no rule, mapping or link names its customer.
+	// PSPImportUnmatched: no rule or link names its customer.
 	PSPImportUnmatched PSPImportRecordState = "unmatched"
-	// PSPImportConflict: rules name different customers; Reason lists them.
+	// PSPImportConflict: rules name different customers, or what OpenRails
+	// holds contradicts it; Reason says how.
 	PSPImportConflict PSPImportRecordState = "conflict"
 	PSPImportLinked   PSPImportRecordState = "linked"
-	PSPImportImported PSPImportRecordState = "imported"
+	// PSPImportLanded: an apply landed it (a customer and its cards).
+	PSPImportLanded PSPImportRecordState = "landed"
+	// PSPImportAwaitingSchedule: a subscription a book named only by one of
+	// its charges, until a read of its provider finds its schedule.
+	PSPImportAwaitingSchedule PSPImportRecordState = "awaiting_schedule"
+	// PSPImportAwaitingRead: a subscription landed, awaiting a read of its
+	// provider; PSPImportRead once one settled it.
+	PSPImportAwaitingRead PSPImportRecordState = "awaiting_read"
+	PSPImportRead         PSPImportRecordState = "read"
+	// PSPImportUnresolved: a read of its provider could not find it.
+	PSPImportUnresolved PSPImportRecordState = "unresolved"
 	// PSPImportBlocked: linked, but it did not land; Reason says why.
 	PSPImportBlocked PSPImportRecordState = "blocked"
-	// PSPImportHeld: OpenRails already holds the object; Customer is its
-	// holder. Its differences are the import's proposals, never landed.
-	PSPImportHeld PSPImportRecordState = "held"
 )
 
 // PSPImportRuleVia is where a rule looks a fact's value up.
@@ -119,8 +127,6 @@ const (
 	// PSPImportViaDirectory matches an email or username against the
 	// merchant's directory: exactly one customer must hold it.
 	PSPImportViaDirectory PSPImportRuleVia = "directory"
-	// PSPImportViaMapping reads the merchant's mapping named by Mapping.
-	PSPImportViaMapping PSPImportRuleVia = "mapping"
 	// PSPImportViaCustomerID takes the value itself as the customer id.
 	PSPImportViaCustomerID PSPImportRuleVia = "customer_id"
 )
@@ -133,7 +139,6 @@ type PSPImportRule struct {
 	Fact    string           `json:"fact"`
 	Pattern string           `json:"pattern,omitempty"`
 	Via     PSPImportRuleVia `json:"via"`
-	Mapping string           `json:"mapping,omitempty"`
 }
 
 // DefaultPSPImportRules link a staged object by the directory's email: the
@@ -183,20 +188,8 @@ type PSPImport struct {
 	ErrorCode      *PSPImportErrorCode `json:"error_code"`
 	Rules          []PSPImportRule     `json:"rules"`
 	Counts         []PSPImportCount    `json:"counts"`
-	// Proposals counts what its pull proposed about what OpenRails holds.
-	Proposals PSPImportProposals `json:"proposals"`
-	CreatedAt time.Time          `json:"created_at"`
-	UpdatedAt time.Time          `json:"updated_at"`
-}
-
-// PSPImportProposals counts an import's proposals: Open ones wait for a
-// person, of which Corrections are the ones its Apply approves.
-type PSPImportProposals struct {
-	Open        int `json:"open"`
-	Corrections int `json:"corrections"`
-	Approved    int `json:"approved"`
-	Dismissed   int `json:"dismissed"`
-	Superseded  int `json:"superseded"`
+	CreatedAt      time.Time           `json:"created_at"`
+	UpdatedAt      time.Time           `json:"updated_at"`
 }
 
 // PSPImportFact is one identity fact a provider holds for an object.
@@ -267,23 +260,4 @@ type PSPImportPriceLink struct {
 type LinkPSPImportParams struct {
 	Links  []PSPImportLink      `json:"links,omitempty"`
 	Prices []PSPImportPriceLink `json:"prices,omitempty"`
-}
-
-// PSPImportMapping maps one of the merchant's own identifiers to a customer;
-// a null customer deletes it.
-type PSPImportMapping struct {
-	Mapping  string      `json:"mapping"`
-	Key      string      `json:"key"`
-	Customer *CustomerID `json:"customer"`
-}
-
-// SetPSPImportMappingsParams writes up to MaxBatchItems mappings.
-type SetPSPImportMappingsParams struct {
-	Mappings []PSPImportMapping `json:"mappings"`
-}
-
-// PSPImportMappingsResult counts the mappings written and deleted.
-type PSPImportMappingsResult struct {
-	Set     int `json:"set"`
-	Deleted int `json:"deleted"`
 }

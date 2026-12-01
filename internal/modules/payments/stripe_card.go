@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -63,13 +64,21 @@ func SnapshotPaymentCard(ctx context.Context, database *db.DB, txnIDs []string, 
 	if err != nil {
 		return err
 	}
-	if err := database.Gen(ctx).SnapshotPaymentCards(ctx, gen.SnapshotPaymentCardsParams{PspID: pspID,
+	q := database.Gen(ctx)
+	filled, err := q.SnapshotPaymentCards(ctx, gen.SnapshotPaymentCardsParams{PspID: pspID,
 		MerchantID:     merchantID.UUID(),
 		CardBrand:      card.Brand,
 		CardLast4:      card.Last4,
 		TransactionIds: txnIDs,
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("snapshot payment card: %w", err)
+	}
+	// A brand moves a card sale to its network's activity.
+	for _, f := range filled {
+		if err := paymentlog.ChangedFrom(ctx, q, merchantID.UUID(), f.ID, func(p *gen.BillingPayment) { p.CardBrand, p.CardLast4 = f.OldCardBrand, nil }); err != nil {
+			return fmt.Errorf("snapshot payment card: %w", err)
+		}
 	}
 	return nil
 }

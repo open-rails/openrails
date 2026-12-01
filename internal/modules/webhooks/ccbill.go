@@ -21,7 +21,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
@@ -40,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -1604,16 +1604,9 @@ func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) 
 	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
-	f, err := d.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: sub.MerchantID,
-		FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
-	if db.IsNotFound(err) || err == nil && f.ResolvedAt != nil {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	_, err = d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
-	return err == nil, err
+	// An open record of it is the open finding; clearing it closes that.
+	n, err := findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ccbillReactivationUnappliedFinding, "subscription:"+sub.ID.String())
+	return err == nil && n > 0, err
 }
 
 // handleRenewalFailure mirrors a declined CCBill rebill. CCBill owns its
@@ -1726,7 +1719,7 @@ func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
 		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
 		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
-		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity, Terms: &attempts.CycleTerms{Amount: &amount, Currency: sub.Price.Currency}},
+		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Terms: &attempts.CycleTerms{Amount: amount, Currency: sub.Price.Currency}},
 	})
 }
 

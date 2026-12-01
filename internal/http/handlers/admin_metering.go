@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	billingservice "github.com/open-rails/openrails/internal/service"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 func ListMeters(r *httprequest.Request) {
@@ -38,8 +37,7 @@ func GetMeter(r *httprequest.Request) {
 	r.JSON(http.StatusOK, meter)
 }
 
-// SetMeter declares the meter under the path's key, with its rate card when
-// the body names one (null removes it).
+// SetMeter declares the meter under the path's key.
 func SetMeter(r *httprequest.Request) {
 	var params billing.SetMeterParams
 	if !r.BindJSON(&params) {
@@ -54,28 +52,11 @@ func SetMeter(r *httprequest.Request) {
 		writeMeteringValidationError(r, billing.CodeUsageMeterInvalid, err)
 		return
 	}
-	var card *billingservice.UsageRateCardInput
-	if params.RateCard.Set && !params.RateCard.Null {
-		rc := params.RateCard.Value
-		if rc.ProductID.IsZero() {
-			writeMeteringValidationError(r, billing.CodeUsageRateCardInvalid, errors.New("rate_card.product_id required"))
-			return
-		}
-		if rc.Filter == nil {
-			rc.Filter = map[string][]string{}
-		}
-		if err := moneyutil.ValidateBalanceCurrency(string(rc.Price.Currency)); err != nil {
-			writeMeteringValidationError(r, billing.CodeUsageRateCardInvalid, err)
-			return
-		}
-		productID := rc.ProductID.UUID()
-		card = &billingservice.UsageRateCardInput{ProductID: &productID, MeterKey: meter.Key, Filter: rc.Filter, Price: rc.Price, Allowance: rc.Allowance}
-	}
 	svc, ok := newAdminBillingService(r)
 	if !ok {
 		return
 	}
-	if err := svc.SetUsageMeter(r.Request.Context(), meter, card, params.RateCard.Set && params.RateCard.Null, params.ExpectedRevision); err != nil {
+	if err := svc.SetUsageMeter(r.Request.Context(), meter, params.ExpectedRevision); err != nil {
 		writeMeteringError(r, err)
 		return
 	}
@@ -123,16 +104,10 @@ func writeMeteringError(r *httprequest.Request, err error) {
 	switch {
 	case errors.Is(err, billingservice.ErrUsageMeterNotFound):
 		status, code = http.StatusNotFound, billing.CodeUsageMeterNotFound
-	case errors.Is(err, billingservice.ErrDefaultRateCardNotFound):
-		status, code = http.StatusNotFound, billing.CodeDefaultRateCardNotFound
-	case errors.Is(err, billingservice.ErrRateCardProductNotFound):
-		status, code = http.StatusNotFound, billing.CodeRateCardProductNotFound
-	case errors.Is(err, billingservice.ErrUsageRateCardInvalid):
-		status, code = http.StatusBadRequest, billing.CodeUsageRateCardInvalid
 	case errors.Is(err, billingservice.ErrMeterInUse):
 		status, code = http.StatusConflict, billing.CodeMeterInUse
-	case errors.Is(err, billingservice.ErrMeterRateCardConflict):
-		status, code = http.StatusConflict, billing.CodeMeterRateCardConflict
+	case errors.Is(err, billingservice.ErrMeterPriceConflict):
+		status, code = http.StatusConflict, billing.CodeMeterPriceConflict
 	default:
 		writeRefusal(r, err, "metering operation failed")
 		return

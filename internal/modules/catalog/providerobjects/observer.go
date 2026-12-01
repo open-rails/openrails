@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -366,7 +367,7 @@ func (o *Observer) Bound(ctx context.Context, psp merchants.PSPScope) ([]*Object
 	}
 	out := make([]*Object, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, Stated(r.Ref, r.Amount, r.Currency, psp.Rail != "nmi", intOf(r.BillingIntervalHours), intOf(r.BillingIntervalMonths)))
+		out = append(out, Stated(r.Ref, models.DerefInt64(r.Amount), models.DerefStr(r.Currency), psp.Rail != "nmi", intOf(r.BillingIntervalHours), intOf(r.BillingIntervalMonths)))
 	}
 	return out, nil
 }

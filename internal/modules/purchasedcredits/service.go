@@ -175,7 +175,7 @@ func (s *Service) lockBalance(ctx context.Context, q *gen.Queries, mid, customer
 	if err != nil {
 		return 0, 0, err
 	}
-	unposted, err := q.GetUnpostedAmounts(ctx, gen.GetUnpostedAmountsParams{MerchantID: mid, CustomerID: customer, Currency: currency, AsOf: s.now()})
+	unposted, err := ledger.ReadUnposted(ctx, q, mid, customer, currency, s.now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}

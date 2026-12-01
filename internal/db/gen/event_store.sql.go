@@ -15,18 +15,20 @@ import (
 const attachEventStore = `-- name: AttachEventStore :one
 
 WITH recorded AS (
-    INSERT INTO billing.event_store (singleton, store_id)
-    VALUES (true, $1::uuid)
-    ON CONFLICT (singleton) DO NOTHING
-    RETURNING store_id
+    UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = now()
+    WHERE singleton AND event_store_id IS NULL
+    RETURNING event_store_id
 )
-SELECT store_id FROM recorded
+SELECT event_store_id::uuid AS store_id FROM recorded
 UNION ALL
-SELECT e.store_id FROM billing.event_store e WHERE e.singleton AND NOT EXISTS (SELECT 1 FROM recorded)
+SELECT b.event_store_id::uuid FROM billing.book_identity b
+WHERE b.singleton AND b.event_store_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM recorded)
 `
 
-// billing.event_store: deployment-global, no merchant scope.
-// Records the store's identity on first attach and answers the one recorded.
+// The event store's identity lives on billing.book_identity: deployment-global,
+// no merchant scope.
+// Records the store's identity on first attach and answers the one recorded;
+// none while another attach this statement waited on is not yet visible.
 func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, attachEventStore, storeID)
 	var store_id uuid.UUID
@@ -36,7 +38,7 @@ func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid
 
 const countMerchantUsageCatalog = `-- name: CountMerchantUsageCatalog :one
 SELECT (SELECT count(*) FROM billing.catalog_meters m WHERE m.merchant_id = $1::uuid)::bigint AS meters,
-       (SELECT count(*) FROM billing.catalog_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
+       (SELECT count(*) FROM billing.catalog_product_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
 `
 
 type CountMerchantUsageCatalogRow struct {
@@ -52,90 +54,12 @@ func (q *Queries) CountMerchantUsageCatalog(ctx context.Context, merchantID uuid
 	return i, err
 }
 
-const deleteDormantLimitAdjustments = `-- name: DeleteDormantLimitAdjustments :exec
-DELETE FROM billing.limit_adjustments WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantLimitAdjustments(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantLimitAdjustments, merchantID)
-	return err
-}
-
-const deleteDormantLimitOverrides = `-- name: DeleteDormantLimitOverrides :exec
-DELETE FROM billing.customer_limit_overrides WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantLimitOverrides(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantLimitOverrides, merchantID)
-	return err
-}
-
-const deleteDormantLimitWindows = `-- name: DeleteDormantLimitWindows :exec
-DELETE FROM billing.limit_windows WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantLimitWindows(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantLimitWindows, merchantID)
-	return err
-}
-
-const deleteDormantLimits = `-- name: DeleteDormantLimits :exec
-DELETE FROM billing.catalog_limits WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantLimits(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantLimits, merchantID)
-	return err
-}
-
-const deleteDormantMeters = `-- name: DeleteDormantMeters :exec
-DELETE FROM billing.catalog_meters WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantMeters(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantMeters, merchantID)
-	return err
-}
-
-const deleteDormantProductLimits = `-- name: DeleteDormantProductLimits :exec
-DELETE FROM billing.catalog_product_limits WHERE merchant_id = $1::uuid
-`
-
-func (q *Queries) DeleteDormantProductLimits(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantProductLimits, merchantID)
-	return err
-}
-
-const deleteDormantRateCards = `-- name: DeleteDormantRateCards :exec
-
-DELETE FROM billing.catalog_rate_cards WHERE merchant_id = $1::uuid
-`
-
-// Without an event store, applying a document that declares no usage removes
-// the merchant's dormant usage catalog, dependents first.
-func (q *Queries) DeleteDormantRateCards(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantRateCards, merchantID)
-	return err
-}
-
-const deleteDormantUsageOwners = `-- name: DeleteDormantUsageOwners :exec
-DELETE FROM billing.catalog_field_owners
-WHERE merchant_id = $1::uuid
-  AND (object IN ('meter', 'limit') OR (object = 'product' AND field IN ('rate_cards', 'limits')))
-`
-
-func (q *Queries) DeleteDormantUsageOwners(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteDormantUsageOwners, merchantID)
-	return err
-}
-
 const listUsageCatalogObjects = `-- name: ListUsageCatalogObjects :many
 SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
-    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
-    UNION ALL SELECT merchant_id, 'rate_cards'::text FROM billing.catalog_rate_cards
-    UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
+    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_product_limits
+    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived AND deleted_at IS NULL
 ) o
 GROUP BY o.merchant_id, o.kind
 ORDER BY o.merchant_id, o.kind
@@ -147,7 +71,7 @@ type ListUsageCatalogObjectsRow struct {
 	Objects    int64
 }
 
-// The meters, limits, rate cards and product limits each merchant keeps,
+// The meters, product limits and active metered prices each merchant keeps,
 // dormant on a deployment without an event store.
 func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatalogObjectsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageCatalogObjects)
@@ -170,7 +94,7 @@ func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatal
 }
 
 const lockEventStore = `-- name: LockEventStore :one
-SELECT store_id FROM billing.event_store WHERE singleton FOR UPDATE
+SELECT event_store_id::uuid AS store_id FROM billing.book_identity WHERE singleton AND event_store_id IS NOT NULL FOR UPDATE
 `
 
 // The attached store's identity, locked against another attach.
@@ -182,7 +106,7 @@ func (q *Queries) LockEventStore(ctx context.Context) (uuid.UUID, error) {
 }
 
 const reattachEventStore = `-- name: ReattachEventStore :exec
-UPDATE billing.event_store SET store_id = $1::uuid, attached_at = $2::timestamptz WHERE singleton
+UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = $2::timestamptz WHERE singleton
 `
 
 type ReattachEventStoreParams struct {

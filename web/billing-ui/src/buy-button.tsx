@@ -7,7 +7,11 @@ import { cn } from "cn"
 
 import type { BillingAppearance } from "#orck/appearance"
 import { isBillingError, localError, toBillingError } from "#orck/client/errors"
-import type { Invoice, InvoiceAttribution, Price } from "#orck/client/types"
+import type {
+  FixedPrice,
+  Invoice,
+  InvoiceAttribution,
+} from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
@@ -24,7 +28,7 @@ export interface BuyButtonProps {
    * Go Client's ListProducts, its prices as a buyer sees them:
    * `billing.BuyerPrices`). The browser never reads the catalog.
    */
-  price: Price
+  price: FixedPrice
   /** The button's text; by default the price's amount and terms. */
   label?: string
   /**
@@ -132,10 +136,7 @@ export function BuyButton({
       }
       const url = invoice.pay_url
       if (!url)
-        throw localError(
-          "invalid_response",
-          "the invoice answered no pay URL"
-        )
+        throw localError("invalid_response", "the invoice answered no pay URL")
       setPaying({ kind: "embedded", invoiceId: invoice.id, url })
     } catch (err) {
       if (isBillingError(err) && err.status === 401) onSignInRequired()

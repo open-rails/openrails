@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // The persisted operation name is retained for existing history. The payload
@@ -204,6 +205,9 @@ func (h *PlatformMethodDeleteHandler) complete(ctx context.Context, in gen.Billi
 		}
 		if n != 1 {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+		}
+		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, in.MerchantID, p.PaymentMethodID); err != nil {
+			return err
 		}
 		evidence, err := json.Marshal(platformDeletionEvidence(p))
 		if err != nil {

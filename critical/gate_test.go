@@ -29,16 +29,28 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
-    counts: [{meter: work}]
   daily:
+    product: plan
+    capacity: '60'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {hourly: "100", daily: "60"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // sessionPlan is tokenPlan with a session of 8 seconds, which ends within
@@ -48,22 +60,30 @@ meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   session:
+    product: pro
+    capacity: '1000'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: session, window_seconds: 8}
     overrun: admit_while_positive
-    counts:
-    - {meter: input-tokens, per: 1000, filter: {model: [small]}}
-    - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
   weekly:
+    product: pro
+    capacity: '1500'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
-    counts:
-    - {meter: input-tokens, per: 1000, filter: {model: [small]}}
-    - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
 products:
-  pro: {display_name: Pro, limits: {session: "1000", weekly: "1500"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  pro: {display_name: Pro}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 // tickPlan counts work units toward ten-second windows tiled from the epoch.
@@ -72,12 +92,22 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   tick:
+    product: plan
+    capacity: '5'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 10, anchor: subscription}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {tick: "5"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
 // gateWire is a remote gate's transport to OpenRails: it counts lease
@@ -468,16 +498,16 @@ func TestGate(t *testing.T) {
 			return billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": tokens}, Metadata: map[string]any{"model": "large"}}
 		}
 
-		long := gateAdmit(t, g, chat("long", 20_000))
+		long := gateAdmit(t, g, chat("long", 100))
 		time.Sleep(2500 * time.Millisecond)
-		require.NoError(t, long.Capture(t.Context(), capture(40_000)), "a ticket outlives many syncs with no deadline")
+		require.NoError(t, long.Capture(t.Context(), capture(200)), "a ticket outlives many syncs with no deadline")
 		gateFlush(t, g)
 		require.EqualValues(t, 200, customerLimit(t, a.alpha, customer, "session").Used)
 
 		// The session (8 s) ends before the capture settles.
-		late := gateAdmit(t, g, chat("late", 20_000))
+		late := gateAdmit(t, g, chat("late", 100))
 		a.clock.Advance(9 * time.Second)
-		require.NoError(t, late.Capture(t.Context(), capture(20_000)))
+		require.NoError(t, late.Capture(t.Context(), capture(100)))
 		gateFlush(t, g)
 		require.Nil(t, customerLimit(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")
 		require.EqualValues(t, 300, customerLimit(t, a.alpha, customer, "weekly").Used)

@@ -18,7 +18,7 @@ SELECT COALESCE(MIN(LEAST(accrued_at, COALESCE((metadata ->> 'period_starts_at')
     sqlc.arg(window_starts_at)::timestamptz)::timestamptz AS starts_at
 FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= sqlc.arg(window_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(window_ends_at)::timestamptz;
 
@@ -65,13 +65,11 @@ ON CONFLICT (merchant_id, customer_id, currency, source_type, source_id) DO NOTH
 -- name: AttachPendingOwedItemsToInvoice :execrows
 UPDATE billing.owed_items
 SET invoice_id = sqlc.arg(invoice_id)::uuid,
-    status = 'billed',
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)
   AND invoice_id IS NULL
-  AND status = 'pending'
   AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(period_ends_at)::timestamptz;
 
@@ -84,7 +82,7 @@ SELECT COALESCE(NULLIF(metadata ->> 'source', ''), source_type)::text AS source,
        COUNT(*)::bigint AS item_count
 FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
   AND accrued_at < sqlc.arg(period_ends_at)::timestamptz
 GROUP BY 1
@@ -183,7 +181,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- When the customer's unbilled usage in the currency began; none for none.
 SELECT accrued_at FROM billing.owed_items
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
 ORDER BY accrued_at
 LIMIT 1;
 

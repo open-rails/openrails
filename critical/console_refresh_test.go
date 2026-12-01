@@ -53,6 +53,18 @@ func TestConsoleRefresh(t *testing.T) {
 		require.Zero(t, counts["POST /v1/metrics/query"], "and no figure on its own")
 	})
 
+	t.Run("OR-J42-S55/a-product-picker-narrows-the-dashboard-to-the-products-picked", func(t *testing.T) {
+		a, fixture := twoProductConsole(t)
+		counts := consoleBrowser(t, a, fixture, nil, "console-product-picker-narrows-the-dashboard-to-a-product")
+		require.Empty(t, writes(counts), "picking products writes nothing")
+	})
+
+	t.Run("OR-J42-S56/member-tiles-count-each-products-holders-apart", func(t *testing.T) {
+		a, fixture := twoProductConsole(t)
+		counts := consoleBrowser(t, a, fixture, nil, "console-member-tiles-count-each-product-apart")
+		require.Empty(t, writes(counts), "reading members per product writes nothing")
+	})
+
 	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database, err := producerDB(a.pool, a.schema)
@@ -97,4 +109,34 @@ func TestConsoleRefresh(t *testing.T) {
 		require.NotZero(t, counts["GET /v1/merchant/psp-imports/"+imp.ID.String()])
 		require.Empty(t, writes(counts), "reading the import writes nothing")
 	})
+}
+
+// twoProductConsole is alpha selling Gold at $20 and Silver at $13 a month,
+// Alice holding both and Bob Gold, beside beta selling one product: the
+// product picker's fixture, each product's MRR and members in the page's
+// order.
+func twoProductConsole(t *testing.T) (*authorityWorld, map[string]any) {
+	t.Helper()
+	a, p := newPaymentWorld(t)
+	monthly := func(amount int64) billing.CreatePriceParams {
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(1)}}
+	}
+	gold, silver := mrrPlan(t, a.alpha, "Gold", monthly(20_000_000)), mrrPlan(t, a.alpha, "Silver", monthly(13_000_000))
+	buyAs(t, a, p, a.aliceToken, gold, 20_000_000, "picker-alice-gold")
+	buyAs(t, a, p, a.aliceToken, silver, 13_000_000, "picker-alice-silver")
+	buyAs(t, a, p, a.bobToken, gold, 20_000_000, "picker-bob-gold")
+	mrrPlan(t, a.beta, "Single", monthly(10_000_000))
+	a.clock.Advance(time.Hour)
+	perms := []billing.Permission{billing.MerchantMetricsRead, billing.MerchantConfigRead}
+	return a, map[string]any{
+		"tokens": map[string]string{
+			"staff":  consoleStaff(t, a, "console-picker", perms...),
+			"single": consoleStaffIn(t, a, a.betaGroup, "console-picker-single", perms...),
+		},
+		"products": []map[string]any{
+			{"id": productOf(t, a, gold), "name": "Gold", "mrr": "40", "members": 2},
+			{"id": productOf(t, a, silver), "name": "Silver", "mrr": "13", "members": 1},
+		},
+		"mrr": "53",
+	}
 }

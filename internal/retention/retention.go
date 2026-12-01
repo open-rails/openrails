@@ -26,8 +26,8 @@ const (
 const (
 	// EventLog is the event log's lifetime, independent of readers.
 	EventLog = 90 * Day
-	// SubscriptionTransitions keeps a subscription status change 25 months.
-	SubscriptionTransitions = 761 * Day
+	// SubscriptionChanges keeps a subscription's change log 25 months.
+	SubscriptionChanges = 761 * Day
 	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) and an
 	// operation log entry 25 months.
 	ProviderWrites = 761 * Day

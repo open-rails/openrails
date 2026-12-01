@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -43,74 +42,12 @@ func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string
 	st.args = append(st.args, currencies, cancel, paid)
 	st.sql = fmt.Sprintf("WITH forecast_rates AS (SELECT * FROM unnest($%d::text[], $%d::float8[], $%d::float8[]) AS r(currency, cancel, paid))\n", n+1, n+2, n+3) + st.sql
 	st.unknownNull = true
-	// The renewals no one has dated count from their MRR: read beside.
-	undated, err := compileFlow(plan, mid.UUID(), FamUndated, families[FamUndated], []*Measure{measureByName["undated_renewal_mrr"]})
-	if err != nil {
-		return err
-	}
-	mrr := map[string]*group{}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 			return fmt.Errorf("metrics %s: %w", st.family, err)
 		}
-		if err := scanStmt(ctx, tx, plan, undated, mrr); err != nil {
-			return fmt.Errorf("metrics %s: %w", undated.family, err)
-		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	// Months of the range still ahead of the query's instant.
-	start := plan.From
-	if plan.AsOf.After(start) {
-		start = plan.AsOf
-	}
-	months := math.Max(plan.To.Sub(start).Seconds(), 0) / monthSecs
-	cur := slices.Index(plan.Dims, "currency")
-	for _, u := range mrr {
-		amount := u.vals["undated_renewal_mrr"].n
-		if amount == 0 {
-			continue
-		}
-		currency := ""
-		if cur >= 0 {
-			currency = u.dims[cur]
-		} else if f := plan.Filters["currency"]; len(f) == 1 {
-			currency = f[0]
-		}
-		i := slices.Index(currencies, currency)
-		g := ensureGroup(groups, u.bucket, u.dims)
-		for _, leaf := range leaves {
-			v := g.vals[leaf.Name]
-			if i < 0 || cancel[i] == nil || paid[i] == nil {
-				v.unknown = true
-			} else if !v.unknown {
-				v.n += int64(math.Round(float64(amount) * undatedShare(months, *cancel[i], *paid[i])))
-			}
-			g.vals[leaf.Name] = v
-		}
-	}
-	return nil
-}
-
-// monthSecs is a forecast's month, 30.4375 days (monthSeconds).
-const monthSecs = 2629800.0
-
-// undatedShare is what a month's MRR of a subscription no one has dated is
-// expected to bring over months ahead: a renewal at each month's middle,
-// the last month's in proportion, each kept at (1 - cancel) to the months
-// until it and paid at paid to the power of its number.
-func undatedShare(months, cancel, paid float64) float64 {
-	n := math.Floor(months)
-	share := 0.0
-	for k := 0.0; k < n; k++ {
-		share += math.Pow(1-cancel, k+0.5) * math.Pow(paid, k+1)
-	}
-	if r := months - n; r > 0 {
-		share += r * math.Pow(1-cancel, n+r/2) * math.Pow(paid, n+1)
-	}
-	return share
 }
 
 // forecastRates is each currency's monthly cancel rate and the share of its
@@ -123,8 +60,10 @@ func (s *Service) forecastRates(ctx context.Context, plan *Plan) (currencies []s
 		Dims:     []string{"currency"}, From: plan.From, To: plan.To, Zone: plan.Zone, AsOf: plan.AsOf, Limit: MaxLimit,
 		Filters: map[string][]string{},
 	}
-	if f := plan.Filters["currency"]; f != nil {
-		sub.Filters["currency"] = f
+	for _, d := range []string{"currency", "product_id", "product_group"} {
+		if f := plan.Filters[d]; f != nil {
+			sub.Filters[d] = f
+		}
 	}
 	rows, err := s.run(ctx, &sub)
 	if err != nil {

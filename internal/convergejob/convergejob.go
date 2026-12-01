@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 const Kind = "openrails.customer_converge"
@@ -71,4 +72,26 @@ func Queue(ctx context.Context, d *db.DB, merchant billing.MerchantID, customer 
 		args.After = res.Job.ID
 	}
 	return fmt.Errorf("queue customer convergence: %d jobs already running for customer %s", maxChain, customer)
+}
+
+// maxEmailSharers bounds the customers one end queues by a shared email.
+const maxEmailSharers = 100
+
+// QueueEmailSharers queues, in d's transaction, the convergence of the
+// customers sharing customer's email (lowercased): one account in imported
+// data, whose duplicate records each run clears.
+func QueueEmailSharers(ctx context.Context, d *db.DB, merchant billing.MerchantID, customer uuid.UUID) error {
+	if d.Tx() == nil || merchant.IsZero() || customer == uuid.Nil {
+		return nil
+	}
+	sharers, err := d.Gen(ctx).ListEmailSharers(ctx, gen.ListEmailSharersParams{MerchantID: merchant.UUID(), CustomerID: customer, RowLimit: maxEmailSharers})
+	if err != nil {
+		return fmt.Errorf("customers sharing an email: %w", err)
+	}
+	for _, other := range sharers {
+		if err := Queue(ctx, d, merchant, other); err != nil {
+			return err
+		}
+	}
+	return nil
 }

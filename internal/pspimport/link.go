@@ -13,14 +13,14 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // Link stores the merchant's manual links and price picks, then relinks the
 // import in the background: its job links every staged record not yet
-// imported by the import's rules, marks the ones OpenRails holds held and
-// proposes again. The import is pulling until it has. An import a later
+// landed by the import's rules. The import is pulling until it has. An import a later
 // pull of its PSP superseded is not linked again.
 func (im *Importer) Link(ctx context.Context, id billing.PSPImportID, p billing.LinkPSPImportParams) (*billing.PSPImport, error) {
 	if len(p.Links) > billing.MaxBatchItems {
@@ -33,7 +33,7 @@ func (im *Importer) Link(ctx context.Context, id billing.PSPImportID, p billing.
 	if err != nil {
 		return nil, err
 	}
-	var out gen.BillingPspImport
+	var out gen.BillingImport
 	err = im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
@@ -68,8 +68,8 @@ func (im *Importer) Link(ctx context.Context, id billing.PSPImportID, p billing.
 // superseded refuses to link or apply an import once a later import of its
 // PSP pulled: that one read the provider since, and its proposals are the
 // current ones.
-func superseded(ctx context.Context, q *gen.Queries, row gen.BillingPspImport) error {
-	later, err := q.GetPSPImportSuccessor(ctx, gen.GetPSPImportSuccessorParams{MerchantID: row.MerchantID, PspID: row.PspID, CreatedAt: row.CreatedAt})
+func superseded(ctx context.Context, q *gen.Queries, row gen.BillingImport) error {
+	later, err := q.GetPSPImportSuccessor(ctx, gen.GetPSPImportSuccessorParams{MerchantID: row.MerchantID, PspID: pspOf(row), CreatedAt: row.CreatedAt})
 	if err != nil || len(later) == 0 {
 		return err
 	}
@@ -79,20 +79,20 @@ func superseded(ctx context.Context, q *gen.Queries, row gen.BillingPspImport) e
 // pickPrices stores the provider prices picked by hand for subscriptions
 // whose provider names no plan: each a live recurring provider price bound
 // to the import's PSP.
-func (im *Importer) pickPrices(ctx context.Context, q *gen.Queries, row gen.BillingPspImport, picks []billing.PSPImportPriceLink) error {
+func (im *Importer) pickPrices(ctx context.Context, q *gen.Queries, row gen.BillingImport, picks []billing.PSPImportPriceLink) error {
 	if len(picks) == 0 {
 		return nil
 	}
-	if planned[row.Rail] {
-		return apperr.Invalidf("prices: a %s subscription lands on the provider price mapping its plan; a price is picked only on a rail whose subscriptions name none (CCBill)", row.Rail).WithParam("prices")
+	if planned[railOf(row)] {
+		return apperr.Invalidf("prices: a %s subscription lands on the provider price mapping its plan; a price is picked only on a rail whose subscriptions name none (CCBill)", railOf(row)).WithParam("prices")
 	}
-	live, err := q.ListPSPProviderPricesOfPSP(ctx, gen.ListPSPProviderPricesOfPSPParams{MerchantID: row.MerchantID, PspID: row.PspID})
+	live, err := q.ListPSPProviderPricesOfPSP(ctx, gen.ListPSPProviderPricesOfPSPParams{MerchantID: row.MerchantID, PspID: pspOf(row)})
 	if err != nil {
 		return err
 	}
 	byRef := make(map[billing.PriceID]uuid.UUID, len(live))
 	for _, r := range live {
-		if termsOf(r.PublicID, r.Amount, r.Currency, r.BillingIntervalHours, r.BillingIntervalMonths).period() > 0 {
+		if termsOf(r.PublicID, models.DerefInt64(r.Amount), models.DerefStr(r.Currency), r.BillingIntervalHours, r.BillingIntervalMonths).period() > 0 {
 			byRef[billing.PriceID(r.PublicID)] = r.ID
 		}
 	}
@@ -149,28 +149,15 @@ type linkUpdate struct {
 
 // linker evaluates rules with its lookups cached for one pass.
 type linker struct {
-	im     *Importer
-	mid    billing.MerchantID
-	rail   string
-	rules  []rule
-	mapped map[string]map[string]uuid.UUID
-	dir    map[string][]uuid.UUID
-}
-
-// byIdentity: a mapping read by a provider subscription id matches keys by
-// the id's identity on the rail (a CCBill id without its leading zeros).
-func byIdentity(r rule) bool { return r.Fact == FactSubscriptionRef }
-
-// mappingCache names the cache of a rule's mapping reads.
-func mappingCache(r rule) string {
-	if byIdentity(r) {
-		return FactSubscriptionRef + "\x1f" + r.Mapping
-	}
-	return r.Mapping
+	im    *Importer
+	mid   billing.MerchantID
+	rail  string
+	rules []rule
+	dir   map[string][]uuid.UUID
 }
 
 // setManualLinks stores the records a person linked by hand.
-func setManualLinks(ctx context.Context, q *gen.Queries, row gen.BillingPspImport, links []billing.PSPImportLink) error {
+func setManualLinks(ctx context.Context, q *gen.Queries, row gen.BillingImport, links []billing.PSPImportLink) error {
 	if len(links) > 0 {
 		p := gen.SetPSPImportRecordManualLinksParams{MerchantID: row.MerchantID, ImportID: row.ID}
 		for i, l := range links {
@@ -194,42 +181,41 @@ func setManualLinks(ctx context.Context, q *gen.Queries, row gen.BillingPspImpor
 	return nil
 }
 
-// link links every staged record not yet imported by the import's rules and
-// manual links, then marks the ones OpenRails holds held. It returns the held
-// subscriptions.
-func (im *Importer) link(ctx context.Context, row gen.BillingPspImport) ([]heldSubscription, error) {
+// link links every staged record not yet landed by the import's rules and
+// manual links.
+func (im *Importer) link(ctx context.Context, row gen.BillingImport) error {
 	mid := billing.MerchantID(row.MerchantID)
 	var declared []billing.PSPImportRule
 	if err := json.Unmarshal(row.Rules, &declared); err != nil {
-		return nil, err
+		return err
 	}
 	rules, err := compileRules(declared)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	l := &linker{im: im, mid: mid, rail: row.Rail, rules: rules, mapped: map[string]map[string]uuid.UUID{}, dir: map[string][]uuid.UUID{}}
+	l := &linker{im: im, mid: mid, rail: railOf(row), rules: rules, dir: map[string][]uuid.UUID{}}
 	custOf := map[string]uuid.UUID{}
 	subOf := map[string]uuid.UUID{}
 	// conflicted are the customer and subscription refs whose rules disagree:
 	// what belongs to them is not linked either.
 	conflicted := map[string]bool{}
 	subsOfVault := map[string][]candidate{}
-	var unmatchedVaults []gen.BillingPspImportRecord
+	var unmatchedVaults []gen.BillingImportRecord
 
-	if err := l.pass(ctx, row, billing.PSPImportCustomer, func(r gen.BillingPspImportRecord) ([]candidate, string) { return nil, "" },
-		func(r gen.BillingPspImportRecord, u linkUpdate) {
+	if err := l.pass(ctx, row, billing.PSPImportCustomer, func(r gen.BillingImportRecord) ([]candidate, string) { return nil, "" },
+		func(r gen.BillingImportRecord, u linkUpdate) {
 			switch {
 			case u.customer != uuid.Nil:
-				custOf[r.Ref] = u.customer
+				custOf[refOf(r)] = u.customer
 			case u.state == billing.PSPImportUnmatched:
 				unmatchedVaults = append(unmatchedVaults, r)
 			case u.state == billing.PSPImportConflict:
-				conflicted["customer:"+r.Ref] = true
+				conflicted["customer:"+refOf(r)] = true
 			}
 		}); err != nil {
-		return nil, err
+		return err
 	}
-	if err := l.pass(ctx, row, billing.PSPImportSubscription, func(r gen.BillingPspImportRecord) ([]candidate, string) {
+	if err := l.pass(ctx, row, billing.PSPImportSubscription, func(r gen.BillingImportRecord) ([]candidate, string) {
 		vault := "customer:" + deref(r.CustomerRef)
 		if conflicted[vault] {
 			return nil, vault + " is in conflict"
@@ -238,33 +224,33 @@ func (im *Importer) link(ctx context.Context, row gen.BillingPspImport) ([]heldS
 			return []candidate{{c, vault}}, ""
 		}
 		return nil, ""
-	}, func(r gen.BillingPspImportRecord, u linkUpdate) {
+	}, func(r gen.BillingImportRecord, u linkUpdate) {
 		switch {
 		case u.customer != uuid.Nil:
-			subOf[r.Ref] = u.customer
+			subOf[refOf(r)] = u.customer
 			if vault := deref(r.CustomerRef); vault != "" {
-				subsOfVault[vault] = append(subsOfVault[vault], candidate{u.customer, "subscription:" + r.Ref})
+				subsOfVault[vault] = append(subsOfVault[vault], candidate{u.customer, "subscription:" + refOf(r)})
 			}
 		case u.state == billing.PSPImportConflict:
-			conflicted["subscription:"+r.Ref] = true
+			conflicted["subscription:"+refOf(r)] = true
 		}
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	// A vault no rule linked belongs to the customer all its subscriptions name.
 	var adopted []linkUpdate
 	for _, r := range unmatchedVaults {
-		subs := subsOfVault[r.Ref]
+		subs := subsOfVault[refOf(r)]
 		if len(subs) == 0 || len(distinct(subs)) != 1 {
 			continue
 		}
-		custOf[r.Ref] = subs[0].customer
+		custOf[refOf(r)] = subs[0].customer
 		adopted = append(adopted, linkUpdate{id: r.ID, state: billing.PSPImportLinked, customer: subs[0].customer, via: subs[0].via})
 	}
 	if err := im.writeLinks(ctx, row, adopted); err != nil {
-		return nil, err
+		return err
 	}
-	if err := l.pass(ctx, row, billing.PSPImportTransaction, func(r gen.BillingPspImportRecord) ([]candidate, string) {
+	if err := l.pass(ctx, row, billing.PSPImportTransaction, func(r gen.BillingImportRecord) ([]candidate, string) {
 		sub, vault := "subscription:"+deref(r.SubscriptionRef), "customer:"+deref(r.CustomerRef)
 		for _, parent := range []string{sub, vault} {
 			if conflicted[parent] {
@@ -279,24 +265,30 @@ func (im *Importer) link(ctx context.Context, row gen.BillingPspImport) ([]heldS
 			out = append(out, candidate{c, vault})
 		}
 		return out, ""
-	}, func(gen.BillingPspImportRecord, linkUpdate) {}); err != nil {
-		return nil, err
+	}, func(gen.BillingImportRecord, linkUpdate) {}); err != nil {
+		return err
 	}
-	return im.classify(ctx, row)
+	return nil
+}
+
+// landed reports a record an earlier apply landed: links leave it.
+func landed(r gen.BillingImportRecord) bool {
+	switch billing.PSPImportRecordState(r.State) {
+	case billing.PSPImportUnmatched, billing.PSPImportLinked, billing.PSPImportConflict, billing.PSPImportBlocked:
+		return false
+	}
+	return r.CustomerID != nil
 }
 
 // pass links one kind of record, page by page.
-func (l *linker) pass(ctx context.Context, row gen.BillingPspImport, kind billing.PSPImportRecordKind, parents func(gen.BillingPspImportRecord) ([]candidate, string), done func(gen.BillingPspImportRecord, linkUpdate)) error {
-	var page []gen.BillingPspImportRecord
+func (l *linker) pass(ctx context.Context, row gen.BillingImport, kind billing.PSPImportRecordKind, parents func(gen.BillingImportRecord) ([]candidate, string), done func(gen.BillingImportRecord, linkUpdate)) error {
+	var page []gen.BillingImportRecord
 	flush := func() error {
-		if err := l.prefetch(ctx, page); err != nil {
-			return err
-		}
 		updates := make([]linkUpdate, 0, len(page))
 		for _, r := range page {
 			u := linkUpdate{id: r.ID}
-			if r.State == string(billing.PSPImportImported) && r.CustomerID != nil {
-				u.state, u.customer = billing.PSPImportImported, *r.CustomerID
+			if landed(r) {
+				u.state, u.customer = billing.PSPImportRecordState(r.State), *r.CustomerID
 			} else {
 				cands, conflict := parents(r)
 				u, err := l.decide(ctx, r, cands, conflict)
@@ -312,7 +304,7 @@ func (l *linker) pass(ctx context.Context, row gen.BillingPspImport, kind billin
 		page = page[:0]
 		return l.im.writeLinks(ctx, row, updates)
 	}
-	err := l.im.eachRecord(ctx, row, kind, func(r gen.BillingPspImportRecord) error {
+	err := l.im.eachRecord(ctx, row, kind, func(r gen.BillingImportRecord) error {
 		page = append(page, r)
 		if len(page) >= stageBatch {
 			return flush()
@@ -327,7 +319,7 @@ func (l *linker) pass(ctx context.Context, row gen.BillingPspImport, kind billin
 
 // decide links one record: a manual link wins; otherwise every candidate a
 // rule or a parent object names must agree.
-func (l *linker) decide(ctx context.Context, r gen.BillingPspImportRecord, parents []candidate, parentConflict string) (linkUpdate, error) {
+func (l *linker) decide(ctx context.Context, r gen.BillingImportRecord, parents []candidate, parentConflict string) (linkUpdate, error) {
 	u := linkUpdate{id: r.ID, state: billing.PSPImportUnmatched}
 	if r.ManualCustomerID != nil {
 		u.state, u.customer, u.via = billing.PSPImportLinked, *r.ManualCustomerID, "manual"
@@ -351,10 +343,6 @@ func (l *linker) decide(ctx context.Context, r gen.BillingPspImportRecord, paren
 				continue
 			}
 			switch rule.Via {
-			case billing.PSPImportViaMapping:
-				if c, ok := l.mapped[mappingCache(rule)][key]; ok {
-					cands = append(cands, candidate{c, via})
-				}
 			case billing.PSPImportViaCustomerID:
 				if c, ok := customerIDKey(key); ok {
 					cands = append(cands, candidate{c, via})
@@ -398,61 +386,6 @@ func distinct(cands []candidate) map[uuid.UUID]bool {
 	return out
 }
 
-// prefetch loads the mappings a page of records looks up, one query per mapping.
-func (l *linker) prefetch(ctx context.Context, page []gen.BillingPspImportRecord) error {
-	type lookup struct {
-		rule rule
-		keys []string
-	}
-	lookups := map[string]*lookup{}
-	for _, r := range page {
-		var f facts
-		if err := json.Unmarshal(r.Facts, &f); err != nil {
-			return err
-		}
-		for _, rule := range l.rules {
-			if rule.Via != billing.PSPImportViaMapping {
-				continue
-			}
-			cache := mappingCache(rule)
-			for _, v := range f[rule.Fact] {
-				if k := rule.key(v); k != "" {
-					if _, cached := l.mapped[cache][k]; !cached {
-						if lookups[cache] == nil {
-							lookups[cache] = &lookup{rule: rule}
-						}
-						lookups[cache].keys = append(lookups[cache].keys, k)
-					}
-				}
-			}
-		}
-	}
-	q := l.im.DB.Gen(ctx)
-	for cache, lk := range lookups {
-		if l.mapped[cache] == nil {
-			l.mapped[cache] = map[string]uuid.UUID{}
-		}
-		if byIdentity(lk.rule) {
-			rows, err := q.LookupPSPImportSubscriptionMappings(ctx, gen.LookupPSPImportSubscriptionMappingsParams{MerchantID: l.mid.UUID(), Mapping: lk.rule.Mapping, Rail: l.rail, Keys: lk.keys})
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				l.mapped[cache][row.Key] = row.CustomerID
-			}
-			continue
-		}
-		rows, err := q.LookupPSPImportMappings(ctx, gen.LookupPSPImportMappingsParams{MerchantID: l.mid.UUID(), Mapping: lk.rule.Mapping, Keys: lk.keys})
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			l.mapped[cache][row.Key] = row.CustomerID
-		}
-	}
-	return nil
-}
-
 // directory is the customers whose directory email or username is key.
 func (l *linker) directory(ctx context.Context, fact, key string) ([]uuid.UUID, error) {
 	cacheKey := fact + "\x1f" + strings.ToLower(key)
@@ -475,7 +408,7 @@ func (l *linker) directory(ctx context.Context, fact, key string) ([]uuid.UUID, 
 	return found, nil
 }
 
-func (im *Importer) writeLinks(ctx context.Context, row gen.BillingPspImport, updates []linkUpdate) error {
+func (im *Importer) writeLinks(ctx context.Context, row gen.BillingImport, updates []linkUpdate) error {
 	if len(updates) == 0 {
 		return nil
 	}

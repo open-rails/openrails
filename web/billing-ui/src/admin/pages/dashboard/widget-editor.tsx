@@ -38,11 +38,12 @@ import {
 import { cn } from "#orck/admin/lib/utils"
 import { ownRange } from "./lib"
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
+import { awaitsProducts, productsInView } from "./products"
 import { sparkQuery, widgetQuery, type DashboardView } from "./range"
 import type { Registry } from "./registry"
 import { WidgetVizView } from "./widget-viz"
 
-const VIZ_LABELS: Record<WidgetViz, string> = {
+export const VIZ_LABELS: Record<WidgetViz, string> = {
   kpi: "KPI tile (value, change, sparkline)",
   forecast: "Forecast (a figure and the measures that reach it)",
   breakdown: "Breakdown (a count and its parts)",
@@ -53,6 +54,7 @@ const VIZ_LABELS: Record<WidgetViz, string> = {
   donut: "Donut chart",
   table: "Table",
   cohort: "Cohort heatmap",
+  matrix: "Matrix (a measure by two dimensions)",
   funnel: "Funnel (a count by ordered steps)",
   heading: "Section heading",
   programs: "Dispute programs",
@@ -116,17 +118,24 @@ export function WidgetEditor({
   const shown = widgetQuery(
     { ...initial, viz, query, fixed_range: fixedRange },
     view,
-    registry.takesCurrency
+    registry
   )
+  // A preview reads on its own: it waits to know what a picked tier group
+  // holds.
+  const waiting = awaitsProducts(query.measures, view, registry)
+  const products = React.useMemo(() => productsInView(undefined, view), [view])
   const {
     data: preview,
     error: previewQueryError,
     isFetching: previewing,
     refetch: refreshPreview,
-  } = useQuery({ ...adminQueries.widgetMetrics(shown), enabled: !heading })
+  } = useQuery({
+    ...adminQueries.widgetMetrics(shown),
+    enabled: !heading && !waiting,
+  })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(shown)),
-    enabled: !heading && viz === "kpi",
+    enabled: !heading && !waiting && viz === "kpi",
   })
   const previewError = previewQueryError
     ? previewQueryError instanceof ApiError
@@ -202,6 +211,8 @@ export function WidgetEditor({
                 draft={draft}
                 onChange={setDraft}
                 registry={registry}
+                range={shown.range}
+                products={view.offered}
               />
               <div className="flex items-start gap-3">
                 <Switch
@@ -254,6 +265,7 @@ export function WidgetEditor({
                       result={preview}
                       query={shown}
                       spark={spark.data}
+                      products={products}
                       registry={registry}
                     />
                   ) : (

@@ -35,12 +35,20 @@ SELECT
         AND s.deleted_at IS NULL)::bigint AS subscriptions_changed,
     (SELECT count(*)
        FROM billing.destructive_run_before_images b
+       JOIN billing.destructive_run_before_images sb
+         ON sb.merchant_id = b.merchant_id AND sb.destructive_run_id = b.destructive_run_id
+        AND sb.table_name = 'subscriptions' AND sb.row_id::text = b.before->>'source_id' AND sb.restored_at IS NULL
+       JOIN billing.subscriptions s
+         ON s.merchant_id = sb.merchant_id AND s.id = sb.row_id
+        AND s.lifecycle_rev = sb.after_lifecycle_rev AND s.deleted_at IS NULL
        JOIN billing.product_access e
          ON e.merchant_id = b.merchant_id AND e.id = b.row_id
       WHERE b.merchant_id = $1::uuid
         AND b.destructive_run_id = $2::uuid
         AND b.table_name = 'product_access'
-        AND e.deleted_at IS NULL)::bigint AS access_to_invalidate,
+        AND b.restored_at IS NULL
+        AND e.revoked_at IS NULL AND e.deleted_at IS NULL AND e.ends_at IS NOT NULL
+        AND (b.before->>'ends_at' IS NULL OR e.ends_at < (b.before->>'ends_at')::timestamptz))::bigint AS access_to_restore,
     (SELECT count(*)
        FROM billing.destructive_run_before_images b
        JOIN billing.subscriptions s
@@ -60,7 +68,7 @@ type CountConvergeRestorableForRunParams struct {
 type CountConvergeRestorableForRunRow struct {
 	Subscriptions           int64
 	SubscriptionsChanged    int64
-	AccessToInvalidate      int64
+	AccessToRestore         int64
 	SubscriptionsTombstoned int64
 }
 
@@ -74,7 +82,7 @@ func (q *Queries) CountConvergeRestorableForRun(ctx context.Context, arg CountCo
 	err := row.Scan(
 		&i.Subscriptions,
 		&i.SubscriptionsChanged,
-		&i.AccessToInvalidate,
+		&i.AccessToRestore,
 		&i.SubscriptionsTombstoned,
 	)
 	return i, err

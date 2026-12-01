@@ -3,87 +3,115 @@ package billingimport
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// bookNames is what a book's subscriptions name, read for all of them at
-// once before any lands.
+// bookNames is what the book's subscriptions, comps and purchases name, read
+// for all of them at once before any lands.
 type bookNames struct {
-	// prices are the storage ids of the prices named, by public id.
-	prices map[string]uuid.UUID
-	// methods are the stored instruments the book names but does not
-	// declare, by paymentMethodKey.
-	methods map[string]gen.ListPaymentMethodsByPSPRailRefsRow
-	// subscriptions are the rows the book's provider ids already name.
-	subscriptions map[subKey]gen.BillingSubscription
+	prices   map[billing.PriceID]*gen.BillingPrice
+	bindings map[[2]uuid.UUID]bool
+	products map[uuid.UUID]bool
 }
 
-func paymentMethodKey(psp uuid.UUID, rail, custRef, methodRef string) string {
-	return psp.String() + "\x1f" + rail + "\x1f" + custRef + "\x1f" + methodRef
+func (n bookNames) price(id billing.PriceID) (*gen.BillingPrice, bool) {
+	p, ok := n.prices[id]
+	return p, ok
 }
 
-// readSubscriptionNames reads what subs name. A row whose PSP does not
-// resolve is left to the import, which refuses it in its turn; declared
-// reports an instrument the book itself declares.
-func readSubscriptionNames(ctx context.Context, q *gen.Queries, merchant uuid.UUID, psps *pspResolver, subs []DeclaredSubscription, declared func(uuid.UUID, *PaymentMethodRef) bool) (bookNames, error) {
-	names := bookNames{prices: map[string]uuid.UUID{}, methods: map[string]gen.ListPaymentMethodsByPSPRailRefsRow{}}
-	var prices []string
-	var keys []subKey
-	methods := map[uuid.UUID]*gen.ListPaymentMethodsByPSPRailRefsParams{}
-	asked := map[string]bool{}
-	for _, s := range subs {
-		if !s.Price.IsZero() && !asked[s.Price.String()] {
-			asked[s.Price.String()] = true
-			prices = append(prices, s.Price.String())
+// bound reports whether the price binds exactly the PSP.
+func (n bookNames) bound(price, psp uuid.UUID) bool { return n.bindings[[2]uuid.UUID{price, psp}] }
+
+func (n bookNames) product(id uuid.UUID) bool { return n.products[id] }
+
+// readNames reads the prices, their PSP bindings and the products the book
+// names.
+func (l *landing) readNames(ctx context.Context) (bookNames, error) {
+	names := bookNames{prices: map[billing.PriceID]*gen.BillingPrice{}, bindings: map[[2]uuid.UUID]bool{}, products: map[uuid.UUID]bool{}}
+	var publics []string
+	asked := map[billing.PriceID]bool{}
+	products := map[uuid.UUID]bool{}
+	for _, s := range l.book.Subscriptions {
+		if !s.Price.IsZero() && !asked[s.Price] {
+			asked[s.Price] = true
+			publics = append(publics, s.Price.String())
 		}
-		psp, err := psps.resolve(s.PSP, string(s.Rail), "")
-		if err != nil {
-			continue
+		if !s.Product.IsZero() {
+			products[s.Product.UUID()] = true
 		}
-		keys = append(keys, subKey{psp, string(s.Rail), s.RailSubscriptionID})
-		m := s.PaymentMethod
-		if m == nil || declared(psp, m) {
-			continue
-		}
-		key := paymentMethodKey(psp, string(m.Rail), m.RailCustomerRef, m.RailMethodRef)
-		if asked[key] {
-			continue
-		}
-		asked[key] = true
-		arg := methods[psp]
-		if arg == nil {
-			arg = &gen.ListPaymentMethodsByPSPRailRefsParams{MerchantID: merchant, PspID: psp}
-			methods[psp] = arg
-		}
-		arg.Rails, arg.CustomerRefs, arg.MethodRefs = append(arg.Rails, string(m.Rail)), append(arg.CustomerRefs, m.RailCustomerRef), append(arg.MethodRefs, m.RailMethodRef)
 	}
-	if len(prices) > 0 {
-		rows, err := q.ListPriceStorageIDs(ctx, gen.ListPriceStorageIDsParams{MerchantID: merchant, Ids: prices})
+	for _, g := range l.book.AdminGrants {
+		if !g.Product.IsZero() {
+			products[g.Product.UUID()] = true
+		}
+	}
+	for _, p := range l.book.Purchases {
+		for _, line := range p.Lines {
+			if !line.Product.IsZero() {
+				products[line.Product.UUID()] = true
+			}
+		}
+	}
+	if len(publics) > 0 {
+		rows, err := l.q.ListPriceStorageIDs(ctx, gen.ListPriceStorageIDsParams{MerchantID: l.merchant, Ids: publics})
 		if err != nil {
 			return names, fmt.Errorf("resolve the book's prices: %w", err)
 		}
+		ids := make([]uuid.UUID, 0, len(rows))
 		for _, r := range rows {
-			names.prices[r.PublicID] = r.ID
+			p, err := l.q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: l.merchant, ID: r.ID})
+			if err != nil {
+				return names, fmt.Errorf("read price %s: %w", r.PublicID, err)
+			}
+			if p.Kind != string(catalog.PriceFixed) {
+				continue
+			}
+			names.prices[billing.PriceID(r.PublicID)] = &p
+			ids = append(ids, r.ID)
+		}
+		if len(ids) > 0 {
+			bindings, err := l.q.ListPricePSPBindings(ctx, gen.ListPricePSPBindingsParams{MerchantID: l.merchant, PriceIds: ids})
+			if err != nil {
+				return names, fmt.Errorf("read the book's price bindings: %w", err)
+			}
+			for _, b := range bindings {
+				names.bindings[[2]uuid.UUID{b.PriceID, b.PspID}] = true
+			}
 		}
 	}
-	for _, psp := range slices.SortedFunc(maps.Keys(methods), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }) {
-		rows, err := q.ListPaymentMethodsByPSPRailRefs(ctx, *methods[psp])
+	if len(products) > 0 {
+		ids := make([]uuid.UUID, 0, len(products))
+		for id := range products {
+			ids = append(ids, id)
+		}
+		rows, err := l.q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: l.merchant, Ids: ids})
 		if err != nil {
-			return names, fmt.Errorf("resolve the book's payment method refs: %w", err)
+			return names, fmt.Errorf("read the book's products: %w", err)
 		}
 		for _, r := range rows {
-			names.methods[paymentMethodKey(psp, r.AskedRail, r.AskedCustomerRef, r.AskedMethodRef)] = r
+			names.products[r.ID] = true
 		}
-	}
-	var err error
-	if names.subscriptions, err = subscriptionsByRef(ctx, q, merchant, keys); err != nil {
-		return names, fmt.Errorf("read the book's subscriptions: %w", err)
 	}
 	return names, nil
+}
+
+// recordsOf reads what earlier runs recorded of these source ids.
+func (l *landing) recordsOf(ctx context.Context, kind string, sources []string) (map[string]gen.BillingImportRecord, error) {
+	out := map[string]gen.BillingImportRecord{}
+	if len(sources) == 0 {
+		return out, nil
+	}
+	rows, err := l.q.ListImportRecordsBySource(ctx, gen.ListImportRecordsBySourceParams{MerchantID: l.merchant, Kind: kind, SourceIds: sources})
+	if err != nil {
+		return nil, fmt.Errorf("read the book's %s records: %w", kind, err)
+	}
+	for _, r := range rows {
+		out[r.SourceID] = r
+	}
+	return out, nil
 }
