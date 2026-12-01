@@ -11,25 +11,26 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/spf13/cobra"
 )
 
 func newDestructiveHoldsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "destructive-holds", Short: "Inspect and explicitly clear persistent destructive-action incidents", Long: `A destructive-action incident opens when staff exceed
-destructive_action_limits. It holds new provider requests for refunds,
-cancellations, removals, revocations, write-offs and substantive catalog or
-configuration changes until a person clears it: waiting, restarting, rotating
-a key or resolving a finding does not. Reads and the completion of effects
+	cmd := &cobra.Command{Use: "destructive-holds", Short: "Inspect and reset the destructive-action breaker's trips", Long: `The destructive-action breaker trips when a merchant's or the deployment's
+destructive actions pass their hourly or daily quota: customers' own cancels
+and card removals, staff, host and automation commands, and irreversible
+provider writes. While tripped, new destructive actions in its scope are
+refused and queued irreversible provider writes held; reads and effects
 already started continue.
 
-Review before clearing: find the actor in the findings queue, revoke its
-credential where appropriate, and reconcile pending effects
-("openrails intents"). Clearing ends one episode and records the operator and
-reason; pending or uncertain actions stay reserved and a further breach opens
-a new incident. Over HTTP the clear takes merchant configuration authority
-plus root:admin-rate-limits:unlock from a self-acting person other than the
-triggering actor.`}
+A trip ends by itself once its windows roll back under quota. Review before
+resetting it sooner: find what tripped it in the findings queue, revoke a
+credential where appropriate, and reconcile held writes ("openrails intents").
+A reset records the operator and reason and restarts the scope's windows. Over
+HTTP a merchant trip takes merchant:config:manage, a deployment trip
+root:admin-rate-limits:unlock, from a self-acting person other than the
+triggering actor. Contact-erasure holds are listed and cleared here too.`}
 	var limit int
 	var after string
 	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -42,7 +43,7 @@ triggering actor.`}
 			}
 		}
 		return withCLIDB(cmd, func(ctx context.Context, database *db.DB) error {
-			gate := destructive.NewAdmissions(database, nil, nil)
+			gate := destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations())
 			var cursor *uuid.UUID
 			if !id.IsZero() {
 				value := id.UUID()
@@ -66,7 +67,7 @@ triggering actor.`}
 	list.Flags().IntVar(&limit, "limit", 100, "maximum incidents, 1 to 100")
 	list.Flags().StringVar(&after, "after", "", "last incident ID from the preceding page")
 	var issuer, actor, reason string
-	clear := &cobra.Command{Use: "clear <merchant> <hold-id>", Short: "Clear one incident after review, retaining pending action reservations", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+	clear := &cobra.Command{Use: "clear <merchant> <hold-id>", Short: "Reset one breaker trip, or clear an erasure hold, after review", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(issuer) == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
 			return fmt.Errorf("operator-issuer, operator and reason are required")
 		}

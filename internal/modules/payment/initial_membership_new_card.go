@@ -22,7 +22,7 @@ func discardCard(ctx context.Context, logger *slog.Logger, cards *paymentmethods
 	if method == nil || cards == nil {
 		return
 	}
-	if err := cards.CleanupPaymentMethodBestEffort(context.WithoutCancel(ctx), method); err != nil {
+	if err := cards.DiscardDeclinedCard(context.WithoutCancel(ctx), method); err != nil {
 		logger.WarnContext(ctx, "discard declined card", logx.Err(err), "payment_method_id", method.ID)
 	}
 }

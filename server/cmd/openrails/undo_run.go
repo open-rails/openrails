@@ -36,12 +36,12 @@ func newUndoRunCmd() *cobra.Command {
 			"account-bound — the PSP, and every restore predicate is keyed on the run id inside a merchant-scoped\n" +
 			"connection. There is no widening knob.\n\n" +
 			"What it will NOT do, on purpose:\n" +
-			"  * restore an entitlement — the windows an approval run closed are INVALIDATED and Converge rebuilds\n" +
-			"    them from the append-only grant log. A restored effect can silently disagree with its grant\n" +
-			"  * touch the ledger, grants, status transitions, or the intent/webhook/findings logs\n" +
+			"  * restore revoked access — a window an approval run revoked or removed stays so; one it only bounded\n" +
+			"    gets its end back with its subscription\n" +
+			"  * touch the ledger, credit lots, status transitions, or the intent/webhook/findings logs\n" +
 			"  * pretend a provider write that already fired was undone; those are reported as irreversible divergence\n" +
 			"  * reverse a kind whose damage no local undo can reach (a merchant purge) — it says so instead\n\n" +
-			"A rollback is not a complete operation. `rollback -> pull -> converge` is. The re-derivation runs inside\n" +
+			"A rollback is not a complete operation. `rollback -> pull -> converge` is. Converge runs inside\n" +
 			"this command; the provider pull is the operator's next step and runs ADVISORY until enforcement is re-armed.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,

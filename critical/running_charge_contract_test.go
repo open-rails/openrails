@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -188,7 +189,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		balance(t, w.alpha, customer, 700, 0, 700)
 	})
 	t.Run("OR-J25-S04/depletion-notifies-host-and-explicit-stop-never-reopens", func(t *testing.T) {
-		w := runningChargeWorld(t)
+		w := newWorld(t, futureNoon)
 		customer, _ := fundedCustomer(t, w)
 		input := billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600, MinimumAmount: 1001}
 		_, err := w.alpha.StartRunningCharge(t.Context(), input)
@@ -207,8 +208,8 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, list.Items, 1)
 		require.Equal(t, input.Reference, list.Items[0].Reference)
-		fleet := startFleet(t, w)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		fleet := quietFleet(t, w)
+		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, customer, b.AsOf))
 		events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1)
@@ -228,5 +229,35 @@ func TestRunningChargeContracts(t *testing.T) {
 		events, err = w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1)
+	})
+	t.Run("depleted-pagination-skips-newer-active-charges-with-capacity", func(t *testing.T) {
+		w := newWorld(t, futureNoon)
+		start := func(reference string, rate int64) *billing.RunningCharge {
+			customer, _ := fundedCustomer(t, w)
+			charge, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: reference, CustomerID: customer, Currency: "USD", RatePerHour: rate})
+			require.NoError(t, err)
+			return charge
+		}
+		oldest := start("depleted-oldest", 3600)
+		newer := start("depleted-newer", 3600)
+		// A full candidate batch can precede the two depleted balances.
+		active, _ := fundedCustomer(t, w)
+		for i := range 201 {
+			_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: fmt.Sprintf("active-%d", i), CustomerID: active, Currency: "USD", RatePerHour: 1})
+			require.NoError(t, err)
+		}
+		w.clock.Advance(time.Hour)
+		params := billing.RunningChargeListParams{PageRequest: billing.PageRequest{Limit: 1}, Depleted: true}
+		first, err := w.alpha.ListRunningCharges(t.Context(), params)
+		require.NoError(t, err)
+		require.Len(t, first.Items, 1)
+		require.Equal(t, newer.ID, first.Items[0].ID)
+		require.NotEmpty(t, first.Next)
+		params.Cursor = first.Next
+		last, err := w.alpha.ListRunningCharges(t.Context(), params)
+		require.NoError(t, err)
+		require.Len(t, last.Items, 1)
+		require.Equal(t, oldest.ID, last.Items[0].ID)
+		require.Empty(t, last.Next)
 	})
 }

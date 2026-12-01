@@ -15,11 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-var (
-	ErrCreditGrantNotFound    = money.ErrCreditGrantNotFound
-	ErrCreditGrantUnavailable = money.ErrCreditGrantUnavailable
-	ErrCreditGrantHeld        = money.ErrCreditGrantHeld
-)
+var ErrCreditGrantNotFound = money.ErrCreditGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
 // maxInvokerBytes its invoker, as credit_grants does.
@@ -142,28 +138,6 @@ func (s *Service) GetCreditGrant(ctx context.Context, id billing.CreditGrantID) 
 	}
 	defer release()
 	return s.moneyService().GetCreditGrant(ctx, id.UUID())
-}
-
-// RevokeCreditGrant revokes a grant's unspent remainder on actor's behalf,
-// once per idempotencyKey when one is given.
-func (s *Service) RevokeCreditGrant(ctx context.Context, id billing.CreditGrantID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return s.moneyService().RevokeCreditGrant(ctx, id.UUID(), reason, idempotencyKey, actor)
-}
-
-// ReinstateCreditGrant reverses a grant's revocation on actor's behalf, once
-// per idempotencyKey when one is given.
-func (s *Service) ReinstateCreditGrant(ctx context.Context, id billing.CreditGrantID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return s.moneyService().ReinstateCreditGrant(ctx, id.UUID(), reason, idempotencyKey, actor)
 }
 
 // ListBalanceTransactions lists a customer's ledger in one currency, newest

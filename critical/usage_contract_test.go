@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/stretchr/testify/require"
@@ -76,8 +77,8 @@ func TestUsageContracts(t *testing.T) {
 		original := numbered(1, usageInput(customer, "before-price-edit", 2))
 		settleUsage(t, w.alpha, lease, original...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
-		params.RateCard.Value.Price.PerUnit.UnitAmount = 300
-		_, err := w.alpha.SetMeter(t.Context(), "compute", params)
+		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		_, err := w.alpha.CreatePrice(t.Context(), params)
 		require.NoError(t, err)
 		late := usageInput(customer, "late-after-price-edit", 2)
 		late.OccurredAt = w.clock.Now().Add(-time.Hour)
@@ -87,8 +88,7 @@ func TestUsageContracts(t *testing.T) {
 		replay := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: original})
 		require.Empty(t, replay.Usage.Refused)
 		balance(t, w.alpha, customer, 200, 800, 1000)
-		changed := params
-		changed.ValueProperty = "different-units"
+		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "different-units", Aggregation: catalog.AggregationSum}
 		_, err = w.alpha.SetMeter(t.Context(), "compute", changed)
 		require.ErrorIs(t, err, billing.ErrConflict, "settled usage pins the meter's reading")
 		var outside []billing.LeaseUsage
@@ -260,7 +260,7 @@ func TestUsageContracts(t *testing.T) {
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)
-		_, params := usageMeter(t, w.alpha, 100)
+		usageMeter(t, w.alpha, 100)
 		usageMeter(t, w.beta, 100)
 		customer, own := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		_, err := w.beta.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
@@ -278,8 +278,7 @@ func TestUsageContracts(t *testing.T) {
 			return nil
 		}))
 		t.Cleanup(func() { open.Do(func() { close(release) }) })
-		changed := params
-		changed.ValueProperty = "corrected-units"
+		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "corrected-units", Aggregation: catalog.AggregationSum}
 		corrected := make(chan error, 1)
 		go func() {
 			_, err := w.alpha.SetMeter(t.Context(), "compute", changed)

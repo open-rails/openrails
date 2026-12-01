@@ -136,7 +136,7 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 		previous = snapshot.Data.PreviousAttributes
 		eventID = event.SnapshotEvent // Same dedup key as the snapshot destination.
 	}
-	// A catalog or payout notice is only a wake-up: its job reads the object
+	// A catalog notice is only a wake-up: its job reads the object
 	// itself, and a deleted one answers 404 there.
 	object, _ := json.Marshal(map[string]string{"id": event.RelatedObject.ID, "object": resourceType})
 	if !thinWakeResource(resourceType) {
@@ -219,8 +219,6 @@ func thinStripeResource(event stripeThinEnvelope, eventType string) (string, str
 		kind, collection, prefix = "product", "products", "prod_"
 	case strings.HasPrefix(eventType, "price."):
 		kind, collection, prefix = "price", "prices", "price_"
-	case strings.HasPrefix(eventType, "payout."):
-		kind, collection, prefix = "payout", "payouts", "po_"
 	default:
 		return "", "", fmt.Errorf("unsupported stripe thin resource")
 	}
@@ -236,7 +234,7 @@ func thinStripeResource(event stripeThinEnvelope, eventType string) (string, str
 }
 
 func thinWakeResource(kind string) bool {
-	return kind == "product" || kind == "price" || kind == "payout"
+	return kind == "product" || kind == "price"
 }
 
 func validateThinStripeResource(raw []byte, id, kind string) error {

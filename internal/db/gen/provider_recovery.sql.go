@@ -59,7 +59,7 @@ func (q *Queries) PSPHasUnresolvedFinancialFindings(ctx context.Context, arg PSP
 
 const pSPRecoveryHistoryFloor = `-- name: PSPRecoveryHistoryFloor :one
 SELECT COALESCE(min(at), $1::timestamptz)::timestamptz AS oldest_at FROM (
-  SELECT COALESCE(current_period_starts_at, started_at, first_seen_at) AS at FROM billing.subscriptions
+  SELECT COALESCE(current_period_starts_at, started_at) AS at FROM billing.subscriptions
     WHERE merchant_id=$2::uuid AND psp_id=$3::uuid
       AND status IN ('active','past_due','awaiting_method','unverified') AND deleted_at IS NULL
   UNION ALL

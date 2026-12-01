@@ -46,7 +46,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 			r.InternalError("payment attempts could not be listed", err)
 			return
 		}
-		r.SuccessJSON(pagination.Map(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI))
+		r.SuccessJSON(withAttemptContacts(r, pagination.Map(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI)))
 		return
 	}
 	params := gen.ListPaymentAttemptsParams{
@@ -54,7 +54,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
 		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), CycleID: idOf(query.CycleID),
-		Since: instant(query.Since), Until: instant(query.Until),
+		TransactionIds: filled(query.TransactionID), Since: instant(query.Since), Until: instant(query.Until),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -67,7 +67,21 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(a gen.BillingPaymentAttempt) any { return pagination.TimeID{At: a.AttemptedAt, ID: a.ID} })
-	r.SuccessJSON(pagination.Map(page, paymentAttemptToAPI))
+	r.SuccessJSON(withAttemptContacts(r, pagination.Map(page, paymentAttemptToAPI)))
+}
+
+// withAttemptContacts names each attempt's customer by its directory
+// contact, in one lookup.
+func withAttemptContacts(r *httprequest.Request, page billing.ListPage[billing.PaymentAttempt]) billing.ListPage[billing.PaymentAttempt] {
+	customers := make([]billing.CustomerID, len(page.Items))
+	for i, a := range page.Items {
+		customers[i] = a.CustomerID
+	}
+	contacts := customerContacts(r, customers)
+	for i := range page.Items {
+		page.Items[i].CustomerContact = contacts[page.Items[i].CustomerID]
+	}
+	return page
 }
 
 // GetPaymentAttempt reads one payment attempt.

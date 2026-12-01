@@ -109,7 +109,7 @@ func Schema() SchemaDoc {
 			},
 		},
 		{
-			Intent: "deferred revenue and prepaid credit liability at each month's start",
+			Intent: "deferred revenue and prepaid credit liability as each month ends",
 			Query: Query{
 				Measures: []string{"balance"},
 				By:       []string{"time", "account"},

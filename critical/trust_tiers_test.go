@@ -226,7 +226,7 @@ func TestTrustTiers(t *testing.T) {
 
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", UnitAmount: 5_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
 		require.NoError(t, err)
 		invoice, err := a.alpha.CreateInvoice(t.Context(), "graduating-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)

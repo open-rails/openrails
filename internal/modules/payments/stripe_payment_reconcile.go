@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 
 	"context"
@@ -17,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // MirrorAttachedStripePaymentMethod fetches the instrument before mirroring it.
@@ -129,10 +131,17 @@ func ConvergeStripeCustomerPaymentState(
 				localMethodID = &id
 			}
 		}
-		if _, err := q.SetStripeSubscriptionPaymentMethod(ctx, gen.SetStripeSubscriptionPaymentMethodParams{MerchantID: queryMerchant.UUID(),
-			PaymentMethodID:    localMethodID,
-			PspID:              pspID,
-			RailSubscriptionID: railSubscriptionID,
+		ids, err := q.ListStripeSubscriptionIDsByRef(ctx, gen.ListStripeSubscriptionIDsByRefParams{MerchantID: queryMerchant.UUID(), PspID: pspID, RailSubscriptionID: railSubscriptionID})
+		if err != nil {
+			return fmt.Errorf("set stripe subscription %s payment method: %w", railSubscriptionID, err)
+		}
+		if _, err := subscriptionlog.Write(ctx, q, queryMerchant.UUID(), ids, stripeObservation("provider_card_observed"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.SetStripeSubscriptionPaymentMethod(ctx, gen.SetStripeSubscriptionPaymentMethodParams{MerchantID: queryMerchant.UUID(),
+				PaymentMethodID:    localMethodID,
+				PspID:              pspID,
+				RailSubscriptionID: railSubscriptionID,
+				Ids:                ids,
+			})
 		}); err != nil {
 			return fmt.Errorf("set stripe subscription %s payment method: %w", railSubscriptionID, err)
 		}
@@ -175,15 +184,30 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("remove detached stripe payment method: %w", err)
 	}
+	if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), method.ID); err != nil {
+		return nil, err
+	}
 	if _, err := mandates.EndForPaymentMethod(ctx, q, queryMerchant.UUID(), method.ID, mandates.EndPaymentMethodRemoved, time.Time{}); err != nil {
 		return nil, fmt.Errorf("end detached stripe payment method mandates: %w", err)
 	}
-	if _, err := q.ClearStripePaymentMethodSubscriptions(ctx, gen.ClearStripePaymentMethodSubscriptionsParams{MerchantID: queryMerchant.UUID(),
-		PspID:           pspID,
-		PaymentMethodID: method.ID,
+	ids, err := q.ListStripeSubscriptionIDsOnPaymentMethod(ctx, gen.ListStripeSubscriptionIDsOnPaymentMethodParams{MerchantID: queryMerchant.UUID(), PspID: pspID, PaymentMethodID: method.ID})
+	if err != nil {
+		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)
+	}
+	if _, err := subscriptionlog.Write(ctx, q, queryMerchant.UUID(), ids, stripeObservation("provider_card_detached"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.ClearStripePaymentMethodSubscriptions(ctx, gen.ClearStripePaymentMethodSubscriptionsParams{MerchantID: queryMerchant.UUID(),
+			PspID:           pspID,
+			PaymentMethodID: method.ID,
+			Ids:             ids,
+		})
 	}); err != nil {
 		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)
 	}
 	method.Status = paymentmethods.StatusRemoved
 	return method, nil
+}
+
+// stripeObservation attributes a card Stripe reported to the provider.
+func stripeObservation(decision string) subscriptionlog.Attribution {
+	return subscriptionlog.Attribution{Attribution: history.Attribution{Origin: "provider", Executor: "stripe_observation"}, Decision: decision}
 }

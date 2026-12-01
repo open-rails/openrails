@@ -47,7 +47,9 @@
 // the one transaction under the invoice) or an operation that never crossed its
 // fence. NMI subscription_collection also accepts an operator-attested empty
 // order, admitting a new attempt under the same obligation order. Submitted
-// invoice collections, manual rebills and prorations refuse release. Each
-// resolution records its actor and reason. Unresolved outcomes raise
+// invoice collections, manual rebills and prorations refuse release. An NMI
+// card removal accepts the card's vault id as its receipt once the current key
+// reads that vault without the card. Each resolution records its actor and
+// reason. Unresolved outcomes raise
 // life.submission.unresolved or life.sale.unresolved.
 package intents

@@ -11,17 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const beginBillingRestore = `-- name: BeginBillingRestore :one
-SELECT billing.begin_billing_restore($1::uuid)
-`
-
-func (q *Queries) BeginBillingRestore(ctx context.Context, merchantID uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, beginBillingRestore, merchantID)
-	var begin_billing_restore uuid.UUID
-	err := row.Scan(&begin_billing_restore)
-	return begin_billing_restore, err
-}
-
 const catalogApplicationsAfterRevisionExist = `-- name: CatalogApplicationsAfterRevisionExist :one
 SELECT EXISTS (
     SELECT 1 FROM billing.catalog_applications
@@ -50,42 +39,49 @@ func (q *Queries) CheckBillingRestoreLedger(ctx context.Context, merchantID uuid
 	return err
 }
 
-const finishBillingRestore = `-- name: FinishBillingRestore :exec
-SELECT billing.finish_billing_restore($1::uuid, $2::text, $3::bigint)
+const finishBillingRestoreReceipt = `-- name: FinishBillingRestoreReceipt :execrows
+UPDATE billing.maintenance_runs
+SET status = 'completed', finished_at = now(), summary = jsonb_build_object('digest', $1::text, 'rows', $2::bigint)
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'billing_restore' AND status = 'running'
 `
 
-type FinishBillingRestoreParams struct {
-	MerchantID uuid.UUID
+type FinishBillingRestoreReceiptParams struct {
 	Digest     string
 	Rows       int64
-}
-
-func (q *Queries) FinishBillingRestore(ctx context.Context, arg FinishBillingRestoreParams) error {
-	_, err := q.db.Exec(ctx, finishBillingRestore, arg.MerchantID, arg.Digest, arg.Rows)
-	return err
-}
-
-const getBillingRestoreReceipt = `-- name: GetBillingRestoreReceipt :one
-SELECT summary ->> 'digest' AS digest, CASE WHEN summary ? 'rows' THEN (summary ->> 'rows')::bigint END AS rows
-FROM billing.maintenance_runs
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetBillingRestoreReceiptParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-type GetBillingRestoreReceiptRow struct {
-	Digest *string
-	Rows   *int64
+func (q *Queries) FinishBillingRestoreReceipt(ctx context.Context, arg FinishBillingRestoreReceiptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishBillingRestoreReceipt,
+		arg.Digest,
+		arg.Rows,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-// CASE keeps rows nullable for sqlc (a fresh run has no summary).
-func (q *Queries) GetBillingRestoreReceipt(ctx context.Context, arg GetBillingRestoreReceiptParams) (GetBillingRestoreReceiptRow, error) {
-	row := q.db.QueryRow(ctx, getBillingRestoreReceipt, arg.MerchantID, arg.ID)
-	var i GetBillingRestoreReceiptRow
-	err := row.Scan(&i.Digest, &i.Rows)
+const getCompletedBillingRestore = `-- name: GetCompletedBillingRestore :one
+SELECT id, summary ->> 'digest' AS digest, (summary ->> 'rows')::bigint AS rows
+FROM billing.maintenance_runs
+WHERE merchant_id = $1::uuid AND kind = 'billing_restore' AND status = 'completed'
+`
+
+type GetCompletedBillingRestoreRow struct {
+	ID     uuid.UUID
+	Digest *string
+	Rows   int64
+}
+
+// The merchant's restore that landed, if one did: its digest and rows.
+func (q *Queries) GetCompletedBillingRestore(ctx context.Context, merchantID uuid.UUID) (GetCompletedBillingRestoreRow, error) {
+	row := q.db.QueryRow(ctx, getCompletedBillingRestore, merchantID)
+	var i GetCompletedBillingRestoreRow
+	err := row.Scan(&i.ID, &i.Digest, &i.Rows)
 	return i, err
 }
 
@@ -115,6 +111,18 @@ func (q *Queries) HighestRestoredInvoiceNumber(ctx context.Context, merchantID u
 	return column_1, err
 }
 
+const insertBillingRestoreReceipt = `-- name: InsertBillingRestoreReceipt :one
+INSERT INTO billing.maintenance_runs (merchant_id, kind, actor) VALUES ($1::uuid, 'billing_restore', 'merchantarchive')
+RETURNING id
+`
+
+func (q *Queries) InsertBillingRestoreReceipt(ctx context.Context, merchantID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertBillingRestoreReceipt, merchantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const liveMerchantExists = `-- name: LiveMerchantExists :one
 
 SELECT EXISTS (
@@ -138,7 +146,7 @@ WHERE id = $1::uuid AND status = 'active' AND deleted_at IS NULL
 FOR UPDATE
 `
 
-// The same row lock as begin_billing_restore. Check for a committed receipt
+// The same row lock as a restore's receipt. Check for a committed receipt
 // in a separate statement after this lock, so the read sees the latest commit.
 func (q *Queries) LockBillingRestoreTarget(ctx context.Context, merchantID uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockBillingRestoreTarget, merchantID)

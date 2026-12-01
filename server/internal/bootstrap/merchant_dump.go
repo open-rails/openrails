@@ -69,7 +69,11 @@ func dumpDeclaration(set merchantdocs.Set, slug string) billing.MerchantDocument
 		if out.PSPs == nil {
 			out.PSPs = map[string]billing.PSPConfig{}
 		}
-		out.PSPs[key] = billing.PSPConfig{Rail: billing.Rail(p.Rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID, Archived: p.Archived, Custodian: p.Custodian, Settings: maps.Clone(p.Settings)}
+		cfg := billing.PSPConfig{Rail: billing.Rail(p.Rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID, Archived: p.Archived, Custodian: p.Custodian, Settings: maps.Clone(p.Settings)}
+		if !p.TakesNewPayments {
+			cfg.TakesNewPayments = new(bool)
+		}
+		out.PSPs[key] = cfg
 	}
 	return out
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCCBillAccountingAmountBoundsImportPriceAndReceipt(t *testing.T) {
+func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	const subRef = "0123"
 	rebill := ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnRebill, Fields: []string{"REBILL", "999999", "0001", subRef, "2026-11-28", "0425", "10.00"}}
@@ -36,15 +36,15 @@ func TestCCBillAccountingAmountBoundsImportPriceAndReceipt(t *testing.T) {
 	remote := reconcile.CCBillRemoteTransaction(rebill)
 	require.Equal(t, "USD", remote.AccountingCurrency)
 	receipt := transactionData{TransactionID: remote.TransactionID, Type: "sale", Success: true, Decimal: remote.Amount, OccurredAt: remote.OccurredAt, Remote: &remote}
-	sub := gen.BillingPspImportRecord{
-		Kind: string(billing.PSPImportSubscription), Ref: subRef, ID: uuid.New(),
+	sub := gen.BillingImportRecord{
+		Kind: string(billing.PSPImportSubscription), ProviderRef: new(subRef), SourceID: "psp:" + subRef, ID: uuid.New(),
 		State: string(billing.PSPImportLinked), Data: marshal(signupData),
 	}
-	txn := gen.BillingPspImportRecord{
-		Kind: string(billing.PSPImportTransaction), Ref: receipt.TransactionID, ID: uuid.New(), SubscriptionRef: new(subRef),
+	txn := gen.BillingImportRecord{
+		Kind: string(billing.PSPImportTransaction), ProviderRef: new(receipt.TransactionID), ID: uuid.New(), SubscriptionRef: new(subRef),
 		State: string(billing.PSPImportLinked), Data: marshal(receipt),
 	}
-	observed := rebillsOf([]gen.BillingPspImportRecord{txn})[subRef]
+	observed := rebillsOf([]gen.BillingImportRecord{txn})[subRef]
 
 	// USD digits never select a EUR price, from a rebill or a signup.
 	l.pspPrices = map[uuid.UUID]priceTerms{us: usd, eu: eur}
@@ -55,23 +55,13 @@ func TestCCBillAccountingAmountBoundsImportPriceAndReceipt(t *testing.T) {
 	require.Empty(t, price.id)
 	require.Contains(t, reason, "USD accounting amount")
 
-	// A EUR price picked by hand lands the subscription, not the USD
-	// accounting amount as a EUR sale.
+	// A EUR price picked by hand lands the subscription; the USD accounting
+	// amount is no EUR sale, and the book records no money.
 	sub.ManualPriceID = &eu
 	customer := uuid.New()
-	d, err := l.declare([]customerGroup{{customer: customer, records: []gen.BillingPspImportRecord{sub, txn}}}, nil)
+	book, _, blocked, err := l.declare([]customerGroup{{customer: customer, records: []gen.BillingImportRecord{sub, txn}}})
 	require.NoError(t, err)
-	require.Len(t, d.book.Subscriptions, 1)
-	require.Equal(t, eur.id, d.book.Subscriptions[0].Price)
-	require.Empty(t, d.book.Transactions)
-	require.Equal(t, billing.PSPImportBlocked, d.outcomes[txn.ID].state)
-	require.Contains(t, d.outcomes[txn.ID].reason, "USD accounting amount")
-
-	sub.ManualPriceID = nil
-	l.pspPrices = map[uuid.UUID]priceTerms{us: usd}
-	d, err = l.declare([]customerGroup{{customer: customer, records: []gen.BillingPspImportRecord{sub, txn}}}, nil)
-	require.NoError(t, err)
-	require.Len(t, d.book.Transactions, 1)
-	require.EqualValues(t, "USD", d.book.Transactions[0].Currency)
-	require.Equal(t, usd.amount, d.book.Transactions[0].Amount)
+	require.Empty(t, blocked)
+	require.Len(t, book.Subscriptions, 1)
+	require.Equal(t, eur.id, book.Subscriptions[0].Price)
 }

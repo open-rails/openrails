@@ -9,13 +9,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // RevokeRefundedPaymentAccess revokes the refunded payment's paid window and
-// its renewal grace. Cancellation is a separate decision. actor is the staff
-// subject that asked for the refund; empty records the system.
-func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID, actor string) error {
+// its renewal grace. Cancellation is a separate decision.
+func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID) error {
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		mid, err := merchant.Require(ctx)
@@ -50,8 +50,8 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 				return err
 			}
 			action := "Refund recorded. Review this payment's access after the seat or plan change; unrelated paid access and renewal were preserved."
-			_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
-				MerchantID: mid.UUID(), FindingType: "consistency.refund_access", SubjectKey: billing.PaymentID(paymentID).String(), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			_, err = findings.Raise(ctx, q, findings.Observation{
+				MerchantID: mid.UUID(), FindingType: "consistency.refund_access", SubjectKey: billing.PaymentID(paymentID).String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 			})
 			return err
 		}
@@ -59,22 +59,13 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
 			return err
 		}
-		records, err := q.ListPaymentAccessGrants(ctx, gen.ListPaymentAccessGrantsParams{MerchantID: mid.UUID(), PaymentID: paymentID})
+		windows, err := q.ListPaymentAccess(ctx, gen.ListPaymentAccessParams{MerchantID: mid.UUID(), PaymentID: paymentID})
 		if err != nil {
 			return err
 		}
-		ledger := s.ledger(q, mid.UUID())
-		for _, g := range records {
-			ended, err := q.IsGrantTerminated(ctx, gen.IsGrantTerminatedParams{MerchantID: mid.UUID(), GrantID: g.ID})
-			if err != nil {
-				return err
-			}
-			if !ended {
-				if _, err := ledger.Revoke(ctx, g.ID, string(models.AccessRevokeRefund), actor); err != nil {
-					return err
-				}
-			}
-			if _, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: s.now().UTC(), RevokeReason: string(models.AccessRevokeRefund)}); err != nil {
+		access := s.access(q, mid.UUID())
+		for _, w := range windows {
+			if err := access.Retract(ctx, w.ID, s.now().UTC(), string(models.AccessRevokeRefund)); err != nil {
 				return err
 			}
 		}

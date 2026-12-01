@@ -30,6 +30,102 @@ func (q *Queries) DeleteStoredCardCheck(ctx context.Context, arg DeleteStoredCar
 	return result.RowsAffected(), nil
 }
 
+const listExpiringCardMerchants = `-- name: ListExpiringCardMerchants :many
+SELECT DISTINCT s.merchant_id FROM billing.subscriptions s
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+ AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+WHERE s.status = 'active' AND s.deleted_at IS NULL
+  AND s.current_period_ends_at > $1::timestamptz AND s.current_period_ends_at <= $2::timestamptz
+  AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
+  AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+  AND s.merchant_id > $3::uuid
+ORDER BY s.merchant_id
+LIMIT $4::int
+`
+
+type ListExpiringCardMerchantsParams struct {
+	Now             time.Time
+	Horizon         time.Time
+	AfterMerchantID uuid.UUID
+	MerchantLimit   int32
+}
+
+// The merchants with an active subscription renewing in (now, horizon]
+// whose card's month ends at or before the renewal: a page after the cursor.
+func (q *Queries) ListExpiringCardMerchants(ctx context.Context, arg ListExpiringCardMerchantsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listExpiringCardMerchants,
+		arg.Now,
+		arg.Horizon,
+		arg.AfterMerchantID,
+		arg.MerchantLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var merchant_id uuid.UUID
+		if err := rows.Scan(&merchant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, merchant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiringCardRenewals = `-- name: ListExpiringCardRenewals :many
+SELECT s.id FROM billing.subscriptions s
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+ AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+WHERE s.merchant_id = $1::uuid AND s.status = 'active' AND s.deleted_at IS NULL
+  AND s.current_period_ends_at > $2::timestamptz AND s.current_period_ends_at <= $3::timestamptz
+  AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
+  AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+  AND s.id > $4::uuid
+ORDER BY s.id
+LIMIT $5::int
+`
+
+type ListExpiringCardRenewalsParams struct {
+	MerchantID uuid.UUID
+	Now        time.Time
+	Horizon    time.Time
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// One merchant's active subscriptions renewing in (now, horizon] whose card's
+// month ends at or before the renewal, a page after the cursor.
+func (q *Queries) ListExpiringCardRenewals(ctx context.Context, arg ListExpiringCardRenewalsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listExpiringCardRenewals,
+		arg.MerchantID,
+		arg.Now,
+		arg.Horizon,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMarkedStoredCardChecks = `-- name: ListMarkedStoredCardChecks :many
 
 SELECT merchant_id, payment_method_id
@@ -139,13 +235,13 @@ func (q *Queries) PlanStoredCardCheck(ctx context.Context, arg PlanStoredCardChe
 	return result.RowsAffected(), nil
 }
 
-const resolveStoredCardVaultHold = `-- name: ResolveStoredCardVaultHold :execrows
+const resolveStoredCardVaultHold = `-- name: ResolveStoredCardVaultHold :many
 UPDATE billing.reconciliation_findings
-SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NULL AND subject_key = $3::text
+  AND psp_id IS NULL AND cause_key = $3::text
   AND status IN ('reconcile_required', 'requires_review')
+RETURNING id
 `
 
 type ResolveStoredCardVaultHoldParams struct {
@@ -155,12 +251,24 @@ type ResolveStoredCardVaultHoldParams struct {
 }
 
 // The vault answered again: its refused-key finding is over.
-func (q *Queries) ResolveStoredCardVaultHold(ctx context.Context, arg ResolveStoredCardVaultHoldParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveStoredCardVaultHold, arg.MerchantID, arg.FindingType, arg.SubjectKey)
+func (q *Queries) ResolveStoredCardVaultHold(ctx context.Context, arg ResolveStoredCardVaultHoldParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolveStoredCardVaultHold, arg.MerchantID, arg.FindingType, arg.SubjectKey)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const stampAccountUpdaterChecked = `-- name: StampAccountUpdaterChecked :execrows
@@ -227,7 +335,7 @@ const storedCardVaultHeld = `-- name: StoredCardVaultHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NULL AND subject_key = $3::text
+      AND psp_id IS NULL AND cause_key = $3::text
       AND status IN ('reconcile_required', 'requires_review')
 )::bool
 `

@@ -61,14 +61,9 @@ func accessTenure(r *httprequest.Request, customer billing.CustomerID) {
 		r.InternalError("failed to read access tenure", err)
 		return
 	}
-	out := billing.AccessTenure{AsOf: at.UTC(), Seconds: make(map[string]*int64, len(keys))}
+	out := billing.AccessTenure{AsOf: at.UTC(), Seconds: make(map[string]int64, len(keys))}
 	for _, row := range rows {
-		if row.StartUnknown {
-			out.Seconds[row.Entitlement] = nil
-			continue
-		}
-		seconds := row.Seconds
-		out.Seconds[row.Entitlement] = &seconds
+		out.Seconds[row.Entitlement] = row.Seconds
 	}
 	r.SuccessJSON(out)
 }

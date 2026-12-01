@@ -758,8 +758,9 @@ func TestDeclineCauses(t *testing.T) {
 		near(map[string]float64{"sent": 2.0 / 3, "missing": 0.5},
 			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "network_transaction_id"), "network_transaction_id", "first_try_rebill_approval_rate"))
 
-		// The overview shows them: the rates as tiles, the decline mix and the
-		// cuts in Payment health, every one answering.
+		// The overview shows them: the rates as tiles and the cuts in Payment
+		// health, every one answering; the decline mix by reason is Payments >
+		// Health's, which the tiles open.
 		widgets := dashboard.DefaultWidgets(billing.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
 		shown := map[string]billing.DashboardWidget{}
 		for _, w := range widgets {
@@ -769,9 +770,21 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, "kpi", shown[id].Viz, id)
 			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
 		}
+		// The first-try tile opens on the renewals paid at the first try and
+		// after retries, which Payment health charts by month; Retention has
+		// no rebill rate of its own.
+		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["renewals-paid"].Query.Measures)
+		require.NotContains(t, shown, "rebill-rate")
+		require.NotContains(t, shown, "first-try-rebill")
 		answers := overviewAnswers(t, a.alpha, widgets, "")
-		require.Equal(t, map[string]int64{"customer": 2, "issuer": 2, "fraud": 1},
-			split(t, answers["declines-by-cause"], "decline_cause", "attempts"), "the stacked mix is the declines by cause")
+		paid := false
+		for _, row := range answers["renewals-paid"] {
+			paid = paid || row["first_try_rebill_approval_rate"] != nil && row["rebill_rate"] != nil
+		}
+		require.True(t, paid, "both rates answer by month")
+		require.NotContains(t, shown, "declines-by-cause", "the decline mix is Payments > Health's alone")
 		for _, id := range []string{"authorization-by-psp", "authorization-by-brand", "authorization-by-bin", "authorization-by-token"} {
 			require.NotEmpty(t, answers[id], id)
 		}
@@ -817,7 +830,7 @@ func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*wo
 	a, p := newNMIWorld(t, configure...)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
 	require.NoError(t, err)
 	token := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
 	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}

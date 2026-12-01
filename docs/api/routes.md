@@ -2,13 +2,13 @@
 
 # Routes
 
-Every route of the HTTP API (200), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (205), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
 **Permission** is, for a staff or programmatic route, what its caller holds (`billing.Permissions`): the `merchant:` name in the scope of the merchant the request acts on, or the `root:` name in the Auth's root scope.
 
-**Notes**: `when` is the configuration that mounts the route; `sensitive` a customer operation that also needs a recent sign-in; `person` a merchant operation only a person signed in, or the in-process host, may take; `catalog update` a catalog edit or document application, which a document applied later skips where the edit set a field differently; `limit` the per-administrator operation limiter; `Idempotency-Key` a route that reads the header; `console only` optional assistance outside the merchant Go client; `event store` a route that answers `event_store_required` on a deployment without ClickHouse.
+**Notes**: `when` is the configuration that mounts the route; `sensitive` a customer operation that also needs a recent sign-in; `person` a merchant operation only a person signed in, or the in-process host, may take; `catalog update` a catalog edit or document application, which a document applied later skips where the edit set a field differently; `limit` the per-administrator operation limiter; `Idempotency-Key` a route that reads the header; `console only` optional assistance outside the merchant Go client; `event store` a route that answers `event_store_required` on a deployment without ClickHouse; `error metadata.x` a typed member a refusal's metadata may carry.
 
 ## Process
 
@@ -72,7 +72,7 @@ A customer acting on its own account.
 | GET | `/v1/me/payment-methods` | customer | — | — | 200 `ListPage<PaymentMethod>` |  |
 | POST | `/v1/me/payment-methods` | customer | — | `CreatePaymentMethodParams` | 201 `PaymentMethod` | `Idempotency-Key` |
 | PATCH | `/v1/me/payment-methods/{id}` | customer | — | `UpdatePaymentMethodParams` | 200 `PaymentMethod` |  |
-| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — |  |
+| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
 | POST | `/v1/me/payment-methods/{id}/confirm` | customer | — | `ConfirmPaymentMethodParams` | 200 `PaymentMethod` |  |
 | POST | `/v1/me/stripe/billing-portal-sessions` | customer | — | — | 200 `StripePortalSession` | when `stripe_portal` |
 | GET | `/v1/me/agreements` | customer | — | — | 200 `ListPage<Agreement>` |  |
@@ -89,6 +89,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/admin/invoices/{id}/waive-balance` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/admin/invoices/{id}/mark-uncollectible` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
 | GET | `/v1/admin/subscriptions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Subscription>` |  |
+| GET | `/v1/admin/subscriptions/dunning-plan` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DunningPlan` |  |
 | GET | `/v1/admin/subscriptions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Subscription` |  |
 | GET | `/v1/admin/subscriptions/{id}/history` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `SubscriptionHistory` |  |
 | POST | `/v1/admin/subscriptions/{id}/cancel` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CancelSubscriptionParams` | 200 `Subscription` |  |
@@ -105,16 +106,16 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/customers` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Customer>` |  |
 | GET | `/v1/admin/customers/{customer_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Customer` |  |
 | PATCH | `/v1/admin/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerParams` | 200 `CustomerSettingsResult` | limit `grant` |
+| GET | `/v1/admin/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
 | POST | `/v1/admin/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantBatchParams` | 201 `CreateCreditGrantBatchResult`<br>200 `CreateCreditGrantBatchResult` | limit `grant` |
 | GET | `/v1/admin/credit-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditGrant>` |  |
 | GET | `/v1/admin/credit-grants/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditGrant` |  |
-| POST | `/v1/admin/credit-grants/{id}/revoke` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RevokeCreditGrantParams` | 200 `CreditGrant` | `Idempotency-Key` |
-| POST | `/v1/admin/credit-grants/{id}/reinstate` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ReinstateCreditGrantParams` | 200 `CreditGrant` | `Idempotency-Key` |
 | GET | `/v1/admin/customers/{customer_id}/balance/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<BalanceTransaction>` |  |
 | GET | `/v1/admin/customers/{customer_id}/balance` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Balance` |  |
 | GET | `/v1/admin/customers/{customer_id}/usage` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Usage` | event store |
 | GET | `/v1/admin/customers/{customer_id}/usage/series` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `UsageSeries` | event store |
 | POST | `/v1/admin/customers/{customer_id}/limit-adjustments` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `AdjustCustomerLimitParams` | 200 `CustomerLimit` | limit `grant`; event store |
+| POST | `/v1/admin/customers/{customer_id}/limit-resets` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ResetCustomerLimitParams` | 200 `CustomerLimit` | limit `grant`; event store |
 | POST | `/v1/admin/payments` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RecordExternalPaymentParams` | 200 `Payment`<br>201 `Payment` | limit `off_channel` |
 | GET | `/v1/admin/payments` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Payment>` |  |
 | GET | `/v1/admin/payments/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Payment` |  |
@@ -126,16 +127,17 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/renewals` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Renewal>` |  |
 | GET | `/v1/admin/renewals/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Renewal` |  |
 | GET | `/v1/admin/customers/{customer_id}/payment-methods` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<PaymentMethod>` |  |
-| DELETE | `/v1/admin/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — |  |
+| DELETE | `/v1/admin/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
 | GET | `/v1/admin/customers/{customer_id}/messages` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerMessage>` |  |
 
 ## Catalog
 
-The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A document skips an object whose field an edit set differently; an edit may send `expected_revision` and is refused with `revision_mismatch` if the object moved on.
+The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A catalog document reports a conflict when its intended change has a stale object revision. Direct edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
 | POST | `/v1/catalog/apply` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `Application` | 200 `CatalogApplicationReceipt` | catalog update |
+| GET | `/v1/catalog/document` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Application` |  |
 | GET | `/v1/catalog/meters` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Meter>` |  |
 | GET | `/v1/catalog/meters/{key}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Meter` |  |
 | PUT | `/v1/catalog/meters/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetMeterParams` | 200 `Meter` | catalog update; event store |
@@ -169,6 +171,9 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | PUT | `/v1/merchant/custodians/{key}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetCustodianParams` | 200 `Custodian` | when `merchant_config_edits` |
 | GET | `/v1/merchant/custodians` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Custodian>` |  |
 | GET | `/v1/merchant/psps` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSP>` |  |
+| GET | `/v1/merchant/connections` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Connection>` |  |
+| GET | `/v1/merchant/provider-reads` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderRead>` |  |
+| POST | `/v1/merchant/provider-reads` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateProviderReadParams` | 202 `ProviderReadRequest` |  |
 | POST | `/v1/merchant/psps` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreatePSPParams` | 201 `PSP` | when `merchant_config_edits` |
 | GET | `/v1/merchant/psps/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSP` |  |
 | PATCH | `/v1/merchant/psps/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdatePSPParams` | 200 `PSP` | when `merchant_config_edits` |
@@ -193,7 +198,6 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/psp-imports/{id}/records` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImportRecord>` |  |
 | POST | `/v1/merchant/psp-imports/{id}/link` | merchant | `merchant:config:manage`<br>`root:config:manage` | `LinkPSPImportParams` | 202 `PSPImport` |  |
 | POST | `/v1/merchant/psp-imports/{id}/apply` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `PSPImport` | person |
-| POST | `/v1/merchant/psp-import-mappings` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetPSPImportMappingsParams` | 200 `PSPImportMappingsResult` |  |
 | GET | `/v1/merchant/provider-catalog` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderCatalogObject>` |  |
 | GET | `/v1/merchant/parked-subscriptions` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ParkedSubscription>` |  |
 | POST | `/v1/merchant/messages/preview` | merchant | `merchant:config:read`<br>`root:config:read` | `PreviewMessageParams` | 200 `MessagePreview` |  |
@@ -203,19 +207,20 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/merchant/findings` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
+| GET | `/v1/merchant/findings/summary` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `FindingSummary` |  |
+| POST | `/v1/merchant/findings/acknowledge` | merchant | `merchant:config:manage`<br>`root:config:manage` | `AcknowledgeFindingsParams` | 200 `FindingResults` |  |
+| POST | `/v1/merchant/findings/snooze` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SnoozeFindingsParams` | 200 `FindingResults` |  |
 | GET | `/v1/merchant/findings/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Finding` |  |
+| GET | `/v1/merchant/findings/{id}/subjects` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<FindingSubject>` |  |
 | POST | `/v1/merchant/provider-intents/cancel` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CancelProviderIntentsParams` | 200 `ProviderIntentCancelResult` | person |
-| GET | `/v1/merchant/proposals` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
-| POST | `/v1/merchant/proposals/approve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ApproveProposalsParams` | 200 `ProposalResults` | person; `Idempotency-Key` |
-| POST | `/v1/merchant/proposals/dismiss` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DismissProposalsParams` | 200 `ProposalResults` | person |
 | POST | `/v1/merchant/findings/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveFindingParams` | 200 `FindingResolution` |  |
 | GET | `/v1/merchant/forecast` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `Forecast` |  |
 | GET | `/v1/merchant/pending-actions` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<PendingAction>` |  |
 | POST | `/v1/merchant/pending-actions/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
 | POST | `/v1/merchant/pending-actions/deny` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
-| POST | `/v1/merchant/access-report` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | — | 202 `AccessReport` |  |
-| GET | `/v1/merchant/access-report` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `AccessReport` |  |
-| GET | `/v1/merchant/access-report/lines` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<AccessReportLine>` |  |
+| GET | `/v1/merchant/pending-actions/proposals` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<Finding>` |  |
+| POST | `/v1/merchant/pending-actions/proposals/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `ApproveProposalsParams` | 200 `ProposalResults` | person; `Idempotency-Key` |
+| POST | `/v1/merchant/pending-actions/proposals/dismiss` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `DismissProposalsParams` | 200 `ProposalResults` | person |
 | GET | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `ListPage<ProvisioningToken>` | when `customer_provisioning` |
 | POST | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `CreateProvisioningTokenParams` | 201 `CreatedProvisioningToken` | when `customer_provisioning` |
 | DELETE | `/v1/merchant/provisioning-tokens/{id}` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | — | 204 — | when `customer_provisioning` |

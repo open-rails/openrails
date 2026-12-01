@@ -2,7 +2,6 @@ package limits
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,10 +21,13 @@ import (
 // Definition is a declared limit as stored.
 type Definition struct {
 	Key       string
+	ProductID uuid.UUID
+	Product   string
+	Meter     string
+	Capacity  int64
 	Unit      string
 	Reset     catalog.LimitReset
 	Overrun   catalog.Overrun
-	Counts    []catalog.LimitCount
 	Revision  int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -34,12 +36,15 @@ type Definition struct {
 // Row is a stored limit's columns.
 type Row struct {
 	Key           string
+	ProductID     uuid.UUID
+	ProductKey    string
+	MeterKey      *string
+	Capacity      int64
 	Unit          string
 	ResetKind     string
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Counts        []byte
 	Revision      int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -47,7 +52,7 @@ type Row struct {
 
 // Decode reads a stored limit.
 func (r Row) Decode() (Definition, error) {
-	d := Definition{Key: r.Key, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
+	d := Definition{Key: r.Key, ProductID: r.ProductID, Product: r.ProductKey, Capacity: r.Capacity, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 	d.Reset.Kind = catalog.ResetKind(r.ResetKind)
 	if r.WindowSeconds != nil {
 		d.Reset.WindowSeconds = int(*r.WindowSeconds)
@@ -55,9 +60,8 @@ func (r Row) Decode() (Definition, error) {
 	if r.ResetAnchor != nil {
 		d.Reset.Anchor = catalog.ResetAnchor(*r.ResetAnchor)
 	}
-	d.Counts = []catalog.LimitCount{}
-	if err := json.Unmarshal(r.Counts, &d.Counts); err != nil {
-		return d, fmt.Errorf("limit %q counts: %w", r.Key, err)
+	if r.MeterKey != nil {
+		d.Meter = *r.MeterKey
 	}
 	return d, nil
 }
@@ -117,8 +121,7 @@ type Customer struct {
 	ExceptLease *uuid.UUID
 }
 
-// capacities are the customer's base capacity per limit: an override, else
-// the sum its live products give.
+// capacities are the customer's base allowances from live products and overrides.
 func (c Customer) capacities(ctx context.Context) (map[string]int64, error) {
 	out := map[string]int64{}
 	products, err := c.Q.ListCustomerProductLimitCapacities(ctx, gen.ListCustomerProductLimitCapacitiesParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
@@ -237,7 +240,20 @@ func (c Customer) window(ctx context.Context, def Definition, newest *Stored) (W
 			return Window{}, err
 		}
 	}
-	return Locate(def.Reset, newest, anchors, c.Now)
+	w, err := Locate(def.Reset, newest, anchors, c.Now)
+	if err != nil || !def.Reset.Kind.Calendar() {
+		return w, err
+	}
+	start, err := c.Q.LatestCalendarLimitReset(ctx, gen.LatestCalendarLimitResetParams{
+		MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: def.Key, CalendarStart: w.StartsAt, At: c.Now,
+	})
+	switch {
+	case err == nil:
+		w.StartsAt = start.UTC()
+	case errors.Is(err, pgx.ErrNoRows):
+		err = nil
+	}
+	return w, err
 }
 
 // stored is the row of window w, if it has one.
@@ -272,11 +288,11 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 		return line, nil
 	}
 	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun}
-	var row *gen.GetLimitWindowForUpdateRow
+	var row *gen.GetLimitWindowRow
 	if stored, err := c.stored(ctx, def.Key, w, newest); err != nil {
 		return line, err
 	} else if stored != nil {
-		row = &gen.GetLimitWindowForUpdateRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, Adjusted: stored.Adjusted, ReachedAt: stored.ReachedAt}
+		row = &gen.GetLimitWindowRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, Adjusted: stored.Adjusted, ReachedAt: stored.ReachedAt}
 	}
 	h := c.holder()
 	s, err := h.standing(ctx, claim, row)
@@ -392,13 +408,9 @@ func (c Customer) claims(ctx context.Context, defs []Definition, meters map[stri
 	return out, nil
 }
 
-// Windows are the current window and base capacity of each declared limit,
-// by key: a session or first-use window not yet open is the one a use now
-// would open (Opens). A limit the customer is not subject to is Ungranted
-// with no capacity, and only when its current window is open and has a row
-// a grant or an adjustment made: usage without a grant never opens or
-// creates a window, so a late buyer starts with the plan's whole capacity,
-// and a grant that lapses and returns within a window finds its usage.
+// Windows places usage in its limit window. Calendar allowances count while
+// ungranted, so a later product upgrade sees the usage already incurred.
+// The intake caller applies its batched reset receipts at each admitted instant.
 func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
 	c.Now = c.Now.UTC()
 	capacities, err := c.capacities(ctx)
@@ -415,6 +427,16 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 		var newest *Stored
 		if s, ok := latest[def.Key]; ok {
 			newest = &s
+		}
+		if def.Reset.Kind.Calendar() {
+			window, err := Locate(def.Reset, nil, Anchors{}, c.Now)
+			if err != nil {
+				return nil, err
+			}
+			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: window,
+				Capacity: capacity, Overrun: def.Overrun, Ungranted: !granted,
+				Stored: newest != nil && newest.StartsAt.Equal(window.StartsAt)}
+			continue
 		}
 		if !granted && newest == nil {
 			continue
@@ -458,7 +480,7 @@ func (c Customer) Next(ctx context.Context, def Definition, w Window) (*Window, 
 		return &next, nil
 	case catalog.ResetSession:
 		return &Window{}, nil
-	case catalog.ResetBillingPeriod:
+	case catalog.ResetWeek, catalog.ResetMonth, catalog.ResetBillingPeriod:
 		at := c
 		at.Now = *w.EndsAt
 		next, err := at.window(ctx, def, nil)

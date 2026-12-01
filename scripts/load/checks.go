@@ -504,7 +504,7 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			lapsed++
 		}
 		want := min(before, got.Amount)
-		conserved := got.SpentAmount+got.ExpiredAmount+got.RemainingAmount+got.RevokedAmount+got.RefundedAmount == got.Amount
+		conserved := got.SpentAmount+got.ExpiredAmount+got.RemainingAmount+got.RefundedAmount == got.Amount
 		if conserved && got.SpentAmount == want && got.RemainingAmount == 0 {
 			ok++
 		} else {

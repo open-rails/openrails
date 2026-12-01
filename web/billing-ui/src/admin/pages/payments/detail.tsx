@@ -12,7 +12,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fact } from "#orck/admin/components/fact-card"
 import { MissingRecord } from "#orck/admin/components/missing-record"
 import { FormFieldErrors } from "#orck/admin/components/form-field-errors"
-import { StatusBadge } from "#orck/admin/components/status-badge"
+import {
+  StatusBadge,
+  statusLabel,
+} from "#orck/admin/components/status-badge"
 import { Button } from "#orck/admin/components/ui/button"
 import {
   Card,
@@ -43,21 +46,26 @@ import { REFUNDABLE_RAILS } from "#orck/admin/lib/api/endpoints"
 import type { Payment } from "#orck/client/generated/wire"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
-  customerName,
+  customerLabel,
   formatCard,
-  formatNativeAmount,
   formatDate,
+  formatMoneyCode,
+  formatNativeAmount,
   nativeAmountFromInput,
   nativeAmountToInput,
-  shortId,
+  railLabel,
 } from "#orck/admin/lib/format"
 
-import { useAdminUpdates } from "#orck/admin/lib/capabilities"
+import {
+  useAdminUpdates,
+  useMerchantConfig,
+} from "#orck/admin/lib/capabilities"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 export function PaymentDetailPage() {
   const { text: adminText } = useAdminUI()
 
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, invoiceQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
   const { id = "" } = useParams()
@@ -70,6 +78,13 @@ export function PaymentDetailPage() {
   const { data: customer } = useQuery(
     adminQueries.customer(payment?.customer_id ?? "")
   )
+  const { data: invoices } = useQuery(
+    invoiceQueries.byIds(payment?.invoice_id ? [payment.invoice_id] : [])
+  )
+  const bought = invoices?.data[0]?.lines[0]?.description
+  const config = useMerchantConfig()
+  const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
+  const pspKey = psps?.data.find((p) => p.id === payment?.psp_id)?.key
 
   if (loading)
     return (
@@ -112,12 +127,33 @@ export function PaymentDetailPage() {
         </Button>
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-            {customer ? customerName(customer) : adminText("Payment")}
-            <StatusBadge status={payment.status} />
+            {formatMoneyCode(payment.amount, payment.currency)}
+            <StatusBadge
+              status={
+                payment.refunds.some((r) => r.kind === "chargeback")
+                  ? "disputed"
+                  : payment.status
+              }
+            />
           </h1>
+          <p className="text-sm text-muted-foreground">
+            {[
+              payment.kind === "charge" ? undefined : adminText(statusLabel(payment.kind)),
+              bought,
+              customerLabel(customer?.contact) || undefined,
+              formatDate(payment.created_at),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            {payment.id} · {payment.kind} · {payment.rail ?? payment.channel}
-            <AdminMessage id={" · txn"} /> {payment.transaction_id || "—"}
+            {payment.rail ? railLabel(payment.rail) : adminText(statusLabel(payment.channel))}
+            {pspKey ? ` · ${pspKey}` : ""}
+            {payment.transaction_id
+              ? ` · ${adminText("transaction")} ${payment.transaction_id}`
+              : ""}
+            {" · "}
+            <span className="font-mono">{payment.id}</span>
           </p>
         </div>
         {canUpdate && (
@@ -142,9 +178,7 @@ export function PaymentDetailPage() {
         </Fact>
         <Fact label={adminText("Customer")}>
           <Link className={link} to={`/customers/${payment.customer_id}`}>
-            {customer
-              ? customerName(customer)
-              : shortId(payment.customer_id, 16)}
+            <CustomerName contact={customer?.contact} />
           </Link>
         </Fact>
         <Fact label={adminText("Subscription")}>
@@ -153,7 +187,7 @@ export function PaymentDetailPage() {
               className={link}
               to={`/subscriptions/${payment.subscription_id}`}
             >
-              {shortId(payment.subscription_id, 16)}
+              {adminText("Open its subscription")}
             </Link>
           ) : (
             "—"
@@ -162,17 +196,13 @@ export function PaymentDetailPage() {
         <Fact label={adminText("Invoice")}>
           {payment.invoice_id ? (
             <Link className={link} to={`/invoices/${payment.invoice_id}`}>
-              {shortId(payment.invoice_id, 16)}
+              {bought ?? adminText("Open its invoice")}
             </Link>
           ) : (
             "—"
           )}
         </Fact>
         <Fact label={adminText("Card")}>{formatCard(payment.card)}</Fact>
-        <Fact label={adminText("Channel")}>
-          {payment.channel}
-          {payment.psp_id ? ` · PSP ${shortId(payment.psp_id, 13)}` : ""}
-        </Fact>
         <Fact label={adminText("Created")}>
           {formatDate(payment.created_at)}
         </Fact>
@@ -182,7 +212,7 @@ export function PaymentDetailPage() {
               className={link}
               to={`/payments/${payment.refunded_payment_id}`}
             >
-              {shortId(payment.refunded_payment_id, 16)}
+              {adminText("Open the charge")}
             </Link>
           </Fact>
         ) : null}
@@ -230,7 +260,7 @@ export function PaymentDetailPage() {
                   <TableRow key={r.id}>
                     <TableCell className="text-xs">
                       <Link className={link} to={`/payments/${r.id}`}>
-                        {shortId(r.id, 16)}
+                        {adminText(statusLabel(r.kind))}
                       </Link>
                     </TableCell>
                     <TableCell>

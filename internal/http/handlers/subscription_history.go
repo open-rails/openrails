@@ -58,7 +58,7 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	var cursor subscriptionHistoryCursor
 	present, err := pagination.Decode(request.Cursor, &cursor)
 	if err != nil || (present && (cursor.Version != 1 || cursor.Merchant != mid || cursor.Subscription != id.UUID() ||
-		cursor.At.IsZero() || cursor.ID == uuid.Nil || cursor.Source < 1 || cursor.Source > 4)) {
+		cursor.At.IsZero() || cursor.ID == uuid.Nil || cursor.Source < 1 || cursor.Source > 3)) {
 		writeRefusal(r, pagination.ErrInvalidCursor, "invalid history cursor")
 		return
 	}
@@ -91,18 +91,18 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			out.Attribution.OperationID = row.OperationID.String()
 		}
 	}
-	switch row.Source {
-	case 1:
+	switch {
+	case row.Source == 1 && row.Kind == "status":
 		out.Kind = "subscription_transition"
 		out.Transition = &billing.SubscriptionHistoryTransition{
-			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Kind, CancelType: row.CancelType,
+			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Reason, CancelType: billing.CancelType(row.CancelType),
 			FromPeriodEnd: row.FromPeriodEnd, ToPeriodEnd: row.ToPeriodEnd,
 		}
 		if row.FromStatus != "" {
 			status := billing.SubscriptionStatus(row.FromStatus)
 			out.Transition.FromStatus = &status
 		}
-	case 2:
+	case row.Source == 2:
 		out.Kind = "payment_attempt"
 		out.Attempt = &billing.SubscriptionHistoryAttempt{
 			ID: billing.PaymentAttemptID(row.ID), Kind: row.Kind, Outcome: billing.AttemptOutcome(row.Category), Reason: row.Reason,
@@ -131,7 +131,7 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 		if row.OperationID != nil {
 			out.Attempt.OperationID = row.OperationID.String()
 		}
-	case 3:
+	case row.Source == 3:
 		out.Kind = "provider_operation"
 		out.Operation = &billing.SubscriptionHistoryOperation{
 			Kind: row.Kind, Phase: row.Category, Attempt: int(row.Attempt), Reason: row.Reason,
@@ -139,7 +139,7 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 		if row.OperationID != nil {
 			out.Operation.ID = row.OperationID.String()
 		}
-	case 4:
+	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,
 			From: billing.SubscriptionHistoryBillingState{NextRetryAt: row.FromNextRetryAt, LastRetryAt: row.FromLastRetryAt, GraceEndsAt: row.FromGraceEndsAt},

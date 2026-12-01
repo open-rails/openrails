@@ -1,9 +1,9 @@
 -- name: UpsertRebillCycle :one
 -- The cycle for a subscription's period that came due at due_at.
-INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
+INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
 VALUES (sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(customer_id)::uuid,
     sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(owner)::text, sqlc.arg(due_at)::timestamptz,
-    sqlc.narg(amount)::bigint, sqlc.arg(currency)::text, sqlc.narg(quantity)::int)
+    sqlc.arg(amount)::bigint, sqlc.arg(currency)::text)
 ON CONFLICT (merchant_id, subscription_id, due_at) DO UPDATE SET due_at = EXCLUDED.due_at
 RETURNING id;
 
@@ -40,13 +40,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- is first. Outcome is collected, unobserved (a provider's cycle with no
 -- attempt and no recorded miss: nothing says how it ended), lost (closed by
 -- now uncollected) or open; a text filter matches any of its values; a page
--- continues after its cursor. A cycle's attempts include those a host
--- reported; a cycle with no terms (no amount) is not listed. The metrics
--- rebill_cycles family derives the same facts.
+-- continues after its cursor. The metrics rebill_cycles family derives the
+-- same facts.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -55,9 +54,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -91,17 +90,9 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= sqlc.arg(now)::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
@@ -124,9 +115,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListRebillCyclesByIDs :many
 -- The named cycles with ListRebillCycles' facts, latest due first.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -135,9 +126,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -171,17 +162,9 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= sqlc.arg(now)::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL

@@ -48,21 +48,13 @@ SELECT EXISTS (
       AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
 )::boolean;
 
--- name: PaymentPreventionRefunded :one
--- Whether a prevented dispute already returned the charge's money.
-SELECT EXISTS (
-    SELECT 1 FROM billing.disputes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-      AND kind = 'prevented' AND reversal_payment_id IS NOT NULL
-)::boolean;
-
 -- name: PSPHasOpenThresholdFinding :one
 -- Whether a dispute threshold finding of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND subject_key LIKE '%:' || sqlc.arg(month)::text
+      AND status IN ('reconcile_required', 'requires_review') AND cause_key LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
 
 -- name: GetAbsorbingPrevention :one
@@ -108,10 +100,10 @@ SELECT (EXISTS (
 
 -- name: ListOpenThresholdFindings :many
 -- The PSP's open dispute threshold findings: a past month's is finalized.
-SELECT subject_key FROM billing.reconciliation_findings
+SELECT cause_key FROM billing.reconciliation_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
   AND status IN ('reconcile_required', 'requires_review')
-ORDER BY subject_key;
+ORDER BY cause_key;
 
 -- name: UpdateDispute :one
 -- What a later report of a case says; the recorder decides each transition.
@@ -225,14 +217,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: CountCustomerChargebacks :one
 SELECT count(*)::bigint FROM billing.disputes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND kind = 'chargeback';
-
--- name: ListUnnotifiedFindings :many
--- Open findings of one type no alert has claimed yet.
-SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND status = 'requires_review' AND notified_at IS NULL
-ORDER BY created_at
-LIMIT 100;
 
 -- name: ListLiveSubscriptionsOnCard :many
 -- The customer's live subscriptions that charge one card.

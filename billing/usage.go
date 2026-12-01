@@ -49,7 +49,7 @@ type UsageParams struct {
 // take the stated amount; other models price the group of items settled
 // together, R(Q+Σq) - R(Q), and share it out by quantity: q is Quantity in
 // the meter's unit, Q the customer's quantity of the meter (and Cell)
-// earlier in the billing period, and R the rate card's price for a period.
+// earlier in the billing period, and R the metered Price's charge for a period.
 // Cell is the matrix cell it was priced in, null without a matrix.
 type UsageCharge struct {
 	MeterKey string        `json:"meter_key"`
@@ -60,7 +60,7 @@ type UsageCharge struct {
 }
 
 // ErrUsageNotPriced is usage a priced meter cannot price: its matrix
-// has no cell for the event's value, or no rate card of the event type is in
+// has no cell for the event's value, or no metered Price for the event type is in
 // its currency. A catalog gap is refused, never free.
 var ErrUsageNotPriced error = newCodedError(CodeUsageNotPriced, ErrInvalid)
 
@@ -99,7 +99,7 @@ type GetUsageParams struct {
 }
 
 // UsageRow is one group of a usage report: EventCount usage items and Amount
-// what they cost at their rate cards when taken, failed usage's charges
+// what they cost at their accepted prices when taken, failed usage's charges
 // included; in a merchant's own unit that includes any part a posting
 // forgave. Grouped by meter, Key is the meter key, Cell its
 // matrix cell (null without a matrix), EventCount the items it priced,

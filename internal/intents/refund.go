@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -145,7 +146,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if _, err := txDB.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String()); err != nil {
 			return err
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
@@ -157,11 +158,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 			return nil
 		}
 		if p.RevokeAccess {
-			var actor string
-			if intent.Subject != nil {
-				actor = *intent.Subject
-			}
-			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID, actor); err != nil {
+			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
 				return err
 			}
 		}
@@ -235,7 +232,7 @@ func (r refundReservations) recoverReceipt(ctx context.Context, intent gen.Billi
 		action := fmt.Sprintf("NMI cannot confirm the refund of %s on payment %s (%s). Nothing is resent, and the amount stays held so it cannot be refunded twice. Find this sale's refunds at NMI: if this refund went through, run `openrails intents resolve --intent %s --receipt <refund transaction id>`; if NMI shows no refund of the sale that OpenRails has not recorded, run `openrails intents resolve --intent %s --not-executed` with --actor and --reason.", moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, intent.ID, intent.ID)
 		wctx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
-		if _, err := r.DB.Gen(wctx).UpsertReconciliationFinding(wctx, gen.UpsertReconciliationFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+		if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 			r.DB.Log.ErrorContext(ctx, "nmi refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
 		}
 		return Ambiguous(reason)
@@ -276,7 +273,7 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 		if err := payments.NewPaymentService(txDB, r.Clock).MarkFailed(ctx, p.ReservationID); err != nil {
 			return err
 		}
-		_, err := txDB.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String()})
+		_, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")
