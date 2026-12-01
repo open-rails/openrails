@@ -52,7 +52,6 @@ const routes = [
   page("/ops/pending-actions", () =>
     import("./pages/pending-actions").then((m) => m.PendingActionsPage)
   ),
-  page("/ops/parked", () => import("./pages/parked").then((m) => m.ParkedPage)),
   page("/ops/connections", () =>
     import("./pages/ops/connections").then((m) => m.ConnectionsPage)
   ),

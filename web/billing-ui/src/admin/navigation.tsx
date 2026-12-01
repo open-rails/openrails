@@ -97,7 +97,6 @@ const billing: Entry[] = [
       },
       { title: "Connections", path: "/ops/connections", grant: config },
       { title: "PSP imports", path: "/ops/imports", grant: config },
-      { title: "Parked", path: "/ops/parked", grant: config },
     ],
   },
 ]

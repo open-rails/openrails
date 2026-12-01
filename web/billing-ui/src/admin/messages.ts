@@ -21,6 +21,9 @@ export const billingAdminMessages = {
   "Turn on Takes new payments for one in Settings › PSPs.":
     "Turn on Takes new payments for one in Settings › PSPs.",
   "Open PSPs": "Open PSPs",
+  "Subscriptions waiting for this plan": "Subscriptions waiting for this plan",
+  "None waiting.": "None waiting.",
+  "Waiting since ": "Waiting since ",
   "Card storage": "Card storage",
   "Card storage: ": "Card storage: ",
   "Changing this moves no saved card; existing cards and subscriptions keep where they are.":
@@ -279,12 +282,9 @@ export const billingAdminMessages = {
     "Not observed yet: read from the provider when mapped",
   "Notes (optional)": "Notes (optional)",
   "Notes (required)": "Notes (required)",
-  "Nothing is parked.": "Nothing is parked.",
   Object: "Object",
   "Offer as a tier-change target": "Offer as a tier-change target",
   "PSP imports": "PSP imports",
-  Parked: "Parked",
-  "Parked subscriptions": "Parked subscriptions",
   Plan: "Plan",
   "Plans its subscriptions name": "Plans its subscriptions name",
   "Price cleared: re-linking": "Price cleared: re-linking",

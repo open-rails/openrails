@@ -139,34 +139,22 @@ test("console-parked-signup-lands-after-mapping", async ({ page }) => {
   const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
   await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
   await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  // Its link opens the price's Map dialog on the catalog.
+  // The linked issue opens on the subscriptions its unmapped plan parks.
+  const parked = page.getByTestId("parked-on-plan")
+  await expect(parked.locator(`li[data-ref="${fx.subscription}"]`)).toBeVisible()
+  // Its link opens the price's Map dialog on the catalog; mapping lands them.
   await finding.getByRole("link", { name: "Map in catalog" }).click()
-  const linked = page.getByRole("dialog")
-  await expect(linked).toContainText("price_gold")
-  await expect(linked.getByTestId("map-terms")).toHaveText(
-    /^15\.00 usd \/ 1 mo$/i
-  )
-  await linked.getByRole("button", { name: "Cancel" }).click()
-  await expect(page).toHaveURL((url) => url.pathname === "/console/catalog")
-
-  await open(page, "/ops/parked")
-  const park = page.locator(`tr[data-ref="${fx.subscription}"]`)
-  await expect(park).toContainText("price_unmapped")
-  await expect(park).toContainText("price_gold")
-  await park.getByRole("button", { name: "Map to product" }).click()
   const map = page.getByRole("dialog")
+  await expect(map).toContainText("price_gold")
   await expect(map.getByTestId("map-terms")).toHaveText(/^15\.00 usd \/ 1 mo$/i)
   await map.getByLabel("Product").selectOption({ label: "gold (gold)" })
   await map.getByRole("button", { name: "Map", exact: true }).click()
   await expect(page.getByText("Price mapped")).toBeVisible()
   // Mapping wakes the parked subscription's converge; run it now.
   await act(page, "settle")
-  await page.getByLabel("Show released").check()
-  await expect(park).toContainText("Landed")
-  await expect(park.getByRole("link")).toBeVisible()
   // Stripe bills it and keeps the card: staff are offered no card change.
-  const landed = await park.getByRole("link").getAttribute("href")
-  await open(page, landed!.replace(/^\/console/, ""), "owner")
+  await open(page, "/subscriptions", "owner")
+  await page.locator("tbody tr").first().click()
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Active")
   await expect(
     page.getByRole("button", { name: "Change subscription" })
@@ -494,9 +482,6 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Link to customer" })
   ).toHaveCount(0)
-
-  await open(page, "/ops/parked", "reader")
-  await expect(page.getByText("Nothing is parked.")).toBeVisible()
 
   // Configuration without catalog manage: Map is there, disabled, naming
   // the permission it needs.

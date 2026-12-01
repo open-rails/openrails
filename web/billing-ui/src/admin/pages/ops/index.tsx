@@ -323,7 +323,12 @@ function FindingsTab() {
                   {expanded === f.id && (
                     <TableRow className="hover:bg-transparent">
                       <TableCell colSpan={canUpdate ? 8 : 7}>
-                        <AffectedRecords finding={f} />
+                        {f.finding_type === "catalog.price.unmapped" &&
+                        f.psp_id ? (
+                          <ParkedOnPlan finding={f} psp={f.psp_id} />
+                        ) : (
+                          <AffectedRecords finding={f} />
+                        )}
                       </TableCell>
                     </TableRow>
                   )}
@@ -345,6 +350,64 @@ function FindingsTab() {
           onClose={() => setResolving(null)}
         />
       )}
+    </div>
+  )
+}
+
+// ParkedOnPlan pages the subscriptions an unmapped provider plan parks: they
+// land once it is mapped to a product.
+function ParkedOnPlan({ finding, psp }: { finding: Finding; psp: string }) {
+  const { importQueries } = useAdminServices()
+  const pages = useCursorPages(finding.id, 25)
+  const { data, isPending, isFetching } = useQuery(
+    importQueries.parked(
+      { psp, price_ref: finding.cause_key },
+      pages.size,
+      pages.cursor || undefined
+    )
+  )
+  const rows = data?.data ?? []
+  if (isPending)
+    return (
+      <p className="text-sm text-muted-foreground">
+        <AdminMessage id={"Loading…"} />
+      </p>
+    )
+  return (
+    <div className="flex flex-col gap-2" data-testid="parked-on-plan">
+      <p className="text-xs font-medium text-muted-foreground uppercase">
+        <AdminMessage id={"Subscriptions waiting for this plan"} />
+      </p>
+      {!rows.length ? (
+        <p className="text-sm text-muted-foreground">
+          <AdminMessage id={"None waiting."} />
+        </p>
+      ) : (
+        <ul className="grid gap-1 text-xs">
+          {rows.map((park) => (
+            <li
+              key={park.id}
+              data-ref={park.subscription_ref}
+              className="flex flex-wrap justify-between gap-2"
+            >
+              <span className="[overflow-wrap:anywhere]">
+                {park.subscription_ref}
+                {park.customer_ref ? ` · ${park.customer_ref}` : ""}
+              </span>
+              <span className="text-muted-foreground">
+                <AdminMessage id={"Waiting since "} />
+                {formatDate(park.parked_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <CursorPager
+        pages={pages}
+        rows={rows.length}
+        nextCursor={data?.next_cursor}
+        busy={isFetching}
+      />
     </div>
   )
 }
