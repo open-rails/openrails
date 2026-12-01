@@ -198,6 +198,11 @@
       "name": "Catalog reapply preserves unchanged field owners; equal-state documents store no receipt or revision, no-op edits write no rows, product edits advance once per merchant and transaction, and unchanged conflicts only refresh the finding"
     },
     {
+      "id": "OR-J05-S18",
+      "journey": "J05",
+      "name": "A catalog's document (GetCatalogDocument) after console edits names each live key's live version, an archived key with two versions by its newest's id, a calendar price with no access, a CCBill provider price with its declared terms and a one-off with the interval it sells; applied back it changes, conflicts and warns nothing and creates or archives no price, and read again in process and over HTTP it is the same"
+    },
+    {
       "id": "OR-J06-S01",
       "journey": "J06",
       "name": "Valid PSP routing binds the intended account environment and currency"
@@ -1825,7 +1830,7 @@
     {
       "id": "OR-J38-S30",
       "journey": "J38",
-      "name": "A person pulls a PSP from the console, which shows the pull's phases to pulled; one record is linked by hand, the unmapped plan mapped as an archived price, and two applies land each subscription once, no provider write; the price page's Verify reads the provider price's verification"
+      "name": "A person pulls a PSP from the console, which shows the pull's phases to pulled; one record is linked by hand, the unmapped plan mapped from its product's node in the catalog as an archived price, and two applies land each subscription once, no provider write; the price page's Verify reads the provider price's verification"
     },
     {
       "id": "OR-J38-S31",
@@ -1840,12 +1845,12 @@
     {
       "id": "OR-J38-S33",
       "journey": "J38",
-      "name": "An unmapped price's finding routes to provider prices; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
+      "name": "An unmapped price's finding links to its Map dialog on the catalog and offers Dismiss, never Resolve; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
     },
     {
       "id": "OR-J38-S34",
       "journey": "J38",
-      "name": "A refused pull shows its credentials error and settings link with no records; a configuration reader sees every console page with no action and writes nothing; Map needs catalog manage"
+      "name": "A refused pull shows its credentials error and settings link with no records; a configuration reader sees every console page with no action and writes nothing; Map on an import's plans needs catalog manage"
     },
     {
       "id": "OR-J15-S08",
@@ -4716,6 +4721,11 @@
       "id": "OR-J38-S100",
       "journey": "J38",
       "name": "The console's sidebar is the viewport's height whatever the page: a short page does not shorten it, and a long page scrolled to its end leaves it at the top"
+    },
+    {
+      "id": "OR-J38-S101",
+      "journey": "J38",
+      "name": "The console's catalog is one tree shaped like its document: live products first and archived ones folded under Archived, each product's prices on sale before its folded archived ones, a provider price's PSP and FlexForm under it; a new price starts from the product's node, a price's change and its detail from its own, and the YAML tab shows the document (GET /v1/catalog/document) with live items first, writing nothing"
     },
     {
       "id": "OR-J38-S61",

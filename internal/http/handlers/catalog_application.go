@@ -47,3 +47,17 @@ func ApplyCatalog(r *httprequest.Request) {
 	}
 	r.JSON(http.StatusOK, receipt)
 }
+
+// GetCatalogDocument reads the catalog as the document ApplyCatalog takes.
+func GetCatalogDocument(r *httprequest.Request) {
+	svc, ok := newAdminBillingService(r)
+	if !ok {
+		return
+	}
+	document, err := svc.CatalogDocument(r.Request.Context())
+	if err != nil {
+		writeCatalogError(r, err)
+		return
+	}
+	r.JSON(http.StatusOK, document)
+}

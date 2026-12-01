@@ -51,6 +51,129 @@ func publicPurchase(t *testing.T, a *authorityWorld, p *providerLedger, price bi
 }
 
 func TestPublicCatalog(t *testing.T) {
+	t.Run("OR-J05-S18/the-catalog-document-applies-back-unchanged", func(t *testing.T) {
+		iw := bootImportWorld(t, "ccbill")
+		ctx, api := t.Context(), iw.alphaRemote
+		flex := "681cb38f-afb9-4665-931f-2b896072178a"
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  gold:
+    display_name: Gold
+    tier_group: plans
+    tier_rank: 2
+    entitlements: [member:gold]
+    prices:
+      monthly: {amount: 20 USD, billing_interval: 1 month}
+      weekly: {amount: 6 USD, billing_interval: 7 days, access_duration: 8 days}
+      launch: {amount: 15 USD, billing_interval: 1 month}
+    provider_prices:
+      ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
+      ccbill-pass: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000021", amount: 5 USD, billing_interval: 2 days, one_off: true}
+  bronze:
+    display_name: Bronze
+    tier_group: plans
+    tier_rank: 1
+    entitlements: [member:bronze]
+    prices:
+      monthly: {amount: 5 USD, billing_interval: 1 month}
+  pass:
+    display_name: Day pass
+    entitlements: [pass]
+    prices:
+      day: {amount: 1.50 USD, access_duration: 1 day}
+`))
+		require.NoError(t, err)
+		first, err := api.ApplyCatalog(ctx, document, billing.ApplyCatalogParams{})
+		require.NoError(t, err)
+		require.Empty(t, first.Conflicts)
+		require.Empty(t, first.Warnings)
+
+		// Edits after the document: Bronze archived, Gold described, Weekly at a
+		// new amount, Launch moved to a second version and archived, the pass
+		// archived.
+		products, err := api.ListProducts(ctx, billing.ProductListParams{Keys: []string{"gold", "bronze"}})
+		require.NoError(t, err)
+		ids := map[string]billing.ProductID{}
+		for _, p := range products.Items {
+			ids[p.Key] = p.ID
+		}
+		_, err = api.UpdateProduct(ctx, ids["bronze"], billing.UpdateProductParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		_, err = api.UpdateProduct(ctx, ids["gold"], billing.UpdateProductParams{Description: catalog.Value("The gold plan")})
+		require.NoError(t, err)
+		_, err = api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", UnitAmount: 7_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)})
+		require.NoError(t, err)
+		launch, err := api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", UnitAmount: 12_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		require.NoError(t, err)
+		_, err = api.UpdatePrice(ctx, launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		passes, err := api.ListPrices(ctx, billing.PriceListParams{ProductKey: "gold", Key: "ccbill-pass"})
+		require.NoError(t, err)
+		require.Len(t, passes.Items, 1)
+		_, err = api.UpdatePrice(ctx, passes.Items[0].ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		prices := func() map[billing.PriceID]bool {
+			t.Helper()
+			page, err := api.ListPrices(ctx, billing.PriceListParams{PageRequest: billing.PageRequest{Limit: 100}})
+			require.NoError(t, err)
+			require.Empty(t, page.Next)
+			out := map[billing.PriceID]bool{}
+			for _, p := range page.Items {
+				out[p.ID] = p.Archived
+			}
+			return out
+		}
+		before := prices()
+
+		exported, err := api.GetCatalogDocument(ctx)
+		require.NoError(t, err)
+		require.Equal(t, catalog.ApplicationSchemaVersion, exported.SchemaVersion)
+		gold := exported.Products["gold"]
+		require.Equal(t, catalog.Value("The gold plan"), gold.Description, "an edit is in it")
+		require.Equal(t, catalog.Value("plans"), gold.TierGroup)
+		require.Equal(t, catalog.Value(2), gold.TierRank)
+		require.Equal(t, catalog.Value([]string{"member:gold"}), gold.Entitlements)
+		require.False(t, gold.Archived.Set, "a live product leaves archived out")
+		require.Equal(t, catalog.Value(true), exported.Products["bronze"].Archived)
+		monthly := gold.Prices["monthly"]
+		require.Equal(t, catalog.Value(int64(20_000_000)), monthly.UnitAmount)
+		require.Equal(t, catalog.Value(catalog.Currency("USD")), monthly.Currency)
+		require.Equal(t, catalog.Value(1), monthly.BillingIntervalMonths)
+		require.False(t, monthly.AccessDurationHours.Set, "access follows the calendar month")
+		weekly := gold.Prices["weekly"]
+		require.Empty(t, weekly.ID, "a live key is its live version")
+		require.Equal(t, catalog.Value(int64(7_000_000)), weekly.UnitAmount)
+		require.Equal(t, catalog.Value(168), weekly.BillingIntervalHours)
+		require.Equal(t, catalog.Value(192), weekly.AccessDurationHours)
+		archived := gold.Prices["launch"]
+		require.Equal(t, string(launch.ID), archived.ID, "an archived key with two versions names its newest")
+		require.Equal(t, catalog.Value(true), archived.Archived)
+		require.Equal(t, catalog.Value(int64(12_000_000)), archived.UnitAmount)
+		require.Equal(t, catalog.ApplyProviderPrice{PSP: "ccbill", FlexID: flex, RecurringBillingOptionID: "0000000020", Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)},
+			gold.ProviderPrices["ccbill-monthly"], "CCBill cannot be asked: its terms are declared")
+		pass := gold.ProviderPrices["ccbill-pass"]
+		require.True(t, pass.OneOff)
+		require.Equal(t, ptr(48), pass.BillingIntervalHours, "a one-off's interval is the access CCBill sells")
+		require.Equal(t, catalog.Value(true), pass.Archived)
+		day := exported.Products["pass"].Prices["day"]
+		require.Equal(t, catalog.Value(24), day.AccessDurationHours)
+		require.False(t, day.BillingIntervalHours.Set)
+		local, err := iw.alpha.GetCatalogDocument(ctx)
+		require.NoError(t, err)
+		require.Equal(t, exported, local, "in process and over HTTP it is one document")
+
+		again, err := api.ApplyCatalog(ctx, exported, billing.ApplyCatalogParams{})
+		require.NoError(t, err)
+		require.False(t, again.Replayed)
+		require.Empty(t, again.Changes, "applying the document changes nothing")
+		require.Empty(t, again.Conflicts, "it agrees with every edit")
+		require.Empty(t, again.Warnings)
+		require.Equal(t, before, prices(), "no price is created, archived or restored")
+		after, err := api.GetCatalogDocument(ctx)
+		require.NoError(t, err)
+		require.Equal(t, exported, after)
+	})
+
 	t.Run("OR-J05-S17/catalog-writes-only-changed-state-and-ownership", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }

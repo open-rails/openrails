@@ -31,7 +31,7 @@ import type { PSP, PSPImport } from "#orck/client/generated/wire"
 import {
   MapButton,
   MapPriceDialog,
-} from "#orck/admin/pages/provider-prices/map-dialog"
+} from "#orck/admin/pages/catalog/map-dialog"
 import { importProgress, recordCount } from "./progress"
 import {
   ProgressText,

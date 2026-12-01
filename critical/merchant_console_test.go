@@ -232,6 +232,46 @@ func writes(counts map[string]int) map[string]int {
 }
 
 func TestMerchantConsole(t *testing.T) {
+	t.Run("OR-J38-S101/console-catalog-tree-folds-archived-and-shows-the-document", func(t *testing.T) {
+		iw := bootImportWorld(t, "ccbill")
+		flex := "681cb38f-afb9-4665-931f-2b896072178a"
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  gold:
+    display_name: Gold
+    entitlements: [member:gold]
+    prices:
+      monthly: {amount: 20 USD, billing_interval: 1 month}
+      launch: {amount: 15 USD, billing_interval: 1 month, archived: true}
+    provider_prices:
+      ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
+  bronze:
+    display_name: Bronze
+    entitlements: [member:bronze]
+    prices:
+      monthly: {amount: 5 USD, billing_interval: 1 month}
+`))
+		require.NoError(t, err)
+		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		require.NoError(t, err)
+		require.Empty(t, receipt.Conflicts)
+		require.Empty(t, receipt.Warnings)
+		products, err := iw.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"bronze"}})
+		require.NoError(t, err)
+		require.Len(t, products.Items, 1)
+		_, err = iw.alpha.UpdateProduct(t.Context(), products.Items[0].ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
+		require.NoError(t, err)
+		prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "gold", Key: "monthly"})
+		require.NoError(t, err)
+		require.Len(t, prices.Items, 1)
+
+		counts := consoleBrowser(t, iw.authorityWorld,
+			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "monthly": prices.Items[0].ID, "flex": flex},
+			nil, "console-catalog-tree-folds-archived-and-shows-the-document")
+		require.NotZero(t, counts["GET /v1/catalog/document"], "the YAML tab reads the catalog's document")
+		require.Empty(t, writes(counts), "browsing the tree and opening its dialogs writes nothing")
+	})
+
 	t.Run("OR-J38-S30/console-pull-link-map-apply-lands-once", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)

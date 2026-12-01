@@ -7,6 +7,7 @@ import type {
   AdminAccess,
   AlertWebhook,
   Allowance,
+  Application,
   CatalogApplicationReceipt,
   CreateAlertWebhookParams,
   CreatePSPParams,
@@ -578,6 +579,11 @@ export function createEndpoints(client: AdminClient) {
       ...(force ? { query: { force: "true" } } : {}),
     })
 
+  // getCatalogDocument reads the catalog as the document applyCatalog
+  // takes: applying it changes nothing.
+  const getCatalogDocument = (signal?: AbortSignal) =>
+    api<Application>("/catalog/document", { signal })
+
   // --- Ops ---
 
   // listFindings reads the findings queue; type is one finding type or a prefix
@@ -826,6 +832,7 @@ export function createEndpoints(client: AdminClient) {
     listPriceMigrations,
     cancelPriceMigration,
     applyCatalog,
+    getCatalogDocument,
     listFindings,
     getFinding,
     resolveFinding,

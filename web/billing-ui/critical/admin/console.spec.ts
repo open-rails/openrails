@@ -78,14 +78,18 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
     "via manual"
   )
 
-  await open(page, "/ops/provider-prices")
-  await expect(page.locator('tr[data-ref="gold"]')).toHaveCount(0)
-  const silver = page.locator('tr[data-ref="silver"]')
-  await expect(silver).toContainText("10.00 USD / 30 d")
-  await silver.getByRole("button", { name: "Map to product" }).click()
+  // The unmapped plan is mapped from its product's node in the catalog.
+  await open(page, "/catalog")
+  const silver = page.locator('li[data-node="product"][data-key="silver"]')
+  await silver.getByRole("button", { name: "Map provider price" }).click()
   const map = page.getByRole("dialog")
+  const plans = map.getByLabel("Provider price")
+  await expect(plans.locator('option[value="silver"]')).toContainText(
+    "10.00 USD / 30 d"
+  )
+  await expect(plans.locator('option[value="gold"]')).toHaveCount(0)
+  await plans.selectOption("silver")
   await expect(map.getByTestId("map-terms")).toHaveText("10.00 USD / 30 d")
-  await map.getByLabel("Product").selectOption({ label: "Silver (silver)" })
   await expect(map.getByTestId("map-entitlements")).toContainText(
     "member:silver"
   )
@@ -95,7 +99,12 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   ).not.toBeChecked()
   await map.getByRole("button", { name: "Map", exact: true }).click()
   await expect(page.getByText("Price mapped")).toBeVisible()
-  await expect(silver).toHaveCount(0)
+  // Not offered, it sits with Silver's archived prices.
+  const folded = silver.locator('li[data-node="archived"]')
+  await folded.getByRole("button", { name: "Archived (1)" }).click()
+  await expect(
+    folded.locator('li[data-node="price"][data-key="nmi-silver"]')
+  ).toContainText("nmi")
 
   await page.goto(detail)
   await expect(page.locator('tr[data-ref="silver"]')).not.toContainText(
@@ -171,10 +180,17 @@ test("console-parked-signup-lands-after-mapping", async ({ page }) => {
   const fx = await fixture<{ subscription: string; finding: string }>(page)
   await open(page, `/ops?finding=${fx.finding}`)
   const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
-  await expect(
-    finding.getByRole("link", { name: "Provider prices" })
-  ).toBeVisible()
   await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
+  // Its link opens the price's Map dialog on the catalog.
+  await finding.getByRole("link", { name: "Map in catalog" }).click()
+  const linked = page.getByRole("dialog")
+  await expect(linked).toContainText("price_gold")
+  await expect(linked.getByTestId("map-terms")).toHaveText(
+    /^15\.00 usd \/ 1 mo$/i
+  )
+  await linked.getByRole("button", { name: "Cancel" }).click()
+  await expect(page).toHaveURL((url) => url.pathname === "/console/catalog")
 
   await open(page, "/ops/parked")
   const park = page.locator(`tr[data-ref="${fx.subscription}"]`)
@@ -535,21 +551,12 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
     page.getByRole("button", { name: "Link to customer" })
   ).toHaveCount(0)
 
-  await open(page, "/ops/provider-prices", "reader")
-  await page.getByLabel("PSP").selectOption({ label: "nmi (nmi)" })
-  await expect(page.locator('tr[data-ref="gold"]')).toBeVisible()
-  await expect(
-    page.getByRole("button", { name: "Map to product" })
-  ).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
   await open(page, "/ops/parked", "reader")
   await expect(page.getByText("Nothing is parked.")).toBeVisible()
 
   // Configuration without catalog manage: Map is there, disabled, naming
   // the permission it needs.
-  await open(page, "/ops/provider-prices", "config")
-  await page.getByLabel("PSP").selectOption({ label: "nmi (nmi)" })
-  await expect(page.getByRole("note")).toContainText("merchant:catalog:manage")
+  await open(page, `/ops/imports/${fx.nmiImport}`, "config")
   const map = page
     .locator('tr[data-ref="gold"]')
     .getByRole("button", { name: "Map to product" })
@@ -1298,4 +1305,83 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
   )
   await expect.poll(async () => Math.round((await box()).y)).toBe(0)
   expect(Math.round((await box()).height)).toBe(400)
+})
+
+test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
+  page,
+}) => {
+  const fx = await fixture<{ monthly: string; flex: string }>(page)
+  await open(page, "/catalog")
+  const tree = page.locator('[data-tree="catalog"]')
+  const top = tree.locator(":scope > li")
+  // Live first: Gold, then the fold that holds archived Bronze.
+  await expect(top).toHaveCount(2)
+  await expect(top.first()).toHaveAttribute("data-key", "gold")
+  await expect(top.last()).toHaveAttribute("data-node", "archived")
+  const bronze = tree.locator('li[data-node="product"][data-key="bronze"]')
+  await expect(bronze).toHaveCount(0)
+  await top.last().getByRole("button", { name: "Archived (1)" }).click()
+  await expect(bronze).toHaveAttribute("data-state", "archived")
+
+  // Gold's prices on sale, by key; its archived price folds away.
+  const gold = top.first()
+  const prices = gold.locator(':scope > ul > li[data-node="price"]')
+  await expect(prices).toHaveCount(2)
+  await expect(prices.first()).toHaveAttribute("data-key", "ccbill-monthly")
+  await expect(prices.last()).toHaveAttribute("data-key", "monthly")
+  await expect(gold.locator('[data-key="entitlements"]')).toContainText(
+    "member:gold"
+  )
+  const launch = gold.locator('li[data-node="price"][data-key="launch"]')
+  await expect(launch).toHaveCount(0)
+  const folded = gold.locator(':scope > ul > li[data-node="archived"]')
+  await folded.getByRole("button", { name: "Archived (1)" }).click()
+  await expect(launch).toHaveAttribute("data-state", "archived")
+  await expect(launch).toContainText("15.00")
+
+  // Under the provider price: its PSP and the FlexForm.
+  const ccbill = prices.first()
+  await ccbill.getByRole("button", { name: "ccbill-monthly" }).click()
+  await expect(ccbill.locator('li[data-node="provider"]')).toContainText(
+    `flex_id=${fx.flex}`
+  )
+
+  // The price wizard starts from the product's node, and a price's change
+  // from its own.
+  await gold.getByRole("button", { name: "Add price" }).click()
+  const add = page.getByRole("dialog")
+  await expect(add).toContainText("New price for Gold")
+  await add.getByRole("button", { name: "Cancel" }).click()
+  await expect(add).toHaveCount(0)
+  const monthly = prices.last()
+  await monthly.getByRole("button", { name: "Change price" }).click()
+  const change = page.getByRole("dialog")
+  await expect(change).toContainText("Change price for Gold")
+  await page.keyboard.press("Escape")
+  await expect(change).toHaveCount(0)
+
+  // A price's node opens its detail.
+  await monthly.getByRole("link", { name: "Details" }).click()
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/console/catalog/prices/${encodeURIComponent(fx.monthly)}`
+  )
+  await expect(page.locator("h2", { hasText: fx.monthly })).toBeVisible()
+
+  // YAML is the document openrails catalog apply takes, live items first.
+  await open(page, "/catalog")
+  await page.getByRole("tab", { name: "YAML" }).click()
+  const yaml = page.getByTestId("catalog-yaml")
+  await expect(yaml).toContainText("schema_version: 1")
+  await expect(yaml).toContainText("display_name: Gold")
+  await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
+  await expect(yaml).toContainText('unit_amount: "20000000"')
+  await expect(yaml).toContainText("archived: true")
+  const text = (await yaml.textContent()) ?? ""
+  expect(text.indexOf("\n  gold:")).toBeGreaterThan(0)
+  expect(text.indexOf("\n  gold:")).toBeLessThan(text.indexOf("\n  bronze:"))
+  expect(text.indexOf("\n      monthly:")).toBeLessThan(
+    text.indexOf("\n      launch:")
+  )
+  await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
 })

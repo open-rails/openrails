@@ -109,6 +109,9 @@
     "OR-J05-S17": [
       "TestPublicCatalog/OR-J05-S17/catalog-writes-only-changed-state-and-ownership"
     ],
+    "OR-J05-S18": [
+      "TestPublicCatalog/OR-J05-S18/the-catalog-document-applies-back-unchanged"
+    ],
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
     ],
@@ -3032,6 +3035,9 @@
     ],
     "OR-J38-S100": [
       "TestMerchantConsole/OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page"
+    ],
+    "OR-J38-S101": [
+      "TestMerchantConsole/OR-J38-S101/console-catalog-tree-folds-archived-and-shows-the-document"
     ],
     "OR-J24-S76": [
       "TestUsageSeries/OR-J24-S76/an-hourly-series-across-a-clock-change-has-each-of-the-days-hours"

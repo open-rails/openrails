@@ -77,8 +77,7 @@ const billing: Entry[] = [
     icon: PackageIcon,
     grant: catalog,
     items: [
-      { title: "Products", path: "/catalog" },
-      { title: "Prices", path: "/catalog/prices" },
+      { title: "Products and prices", path: "/catalog" },
       { title: "Metering", path: "/catalog/metering", grant: metering },
     ],
   },
@@ -98,7 +97,6 @@ const billing: Entry[] = [
       { title: "Signals", path: "/ops/signals", grant: metrics },
       { title: "Proposals", path: "/ops/proposals", grant: config },
       { title: "PSP imports", path: "/ops/imports", grant: config },
-      { title: "Provider prices", path: "/ops/provider-prices", grant: config },
       { title: "Parked", path: "/ops/parked", grant: config },
     ],
   },

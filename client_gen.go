@@ -128,6 +128,20 @@ func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Applicat
 	return &out, nil
 }
 
+// GetCatalogDocument reads the merchant's catalog as the document
+// ApplyCatalog takes, so applying it changes nothing. Each product, price
+// key, meter and limit is there with the fields that are not empty; a price
+// key is its current version, and an archived key with earlier versions
+// names that version by id. Without the event store it leaves out meters,
+// limits and rate cards.
+func (c *Client) GetCatalogDocument(ctx context.Context) (*catalog.Application, error) {
+	var out catalog.Application
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/document"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListMeters returns one page of the merchant's meters, by key.
 func (c *Client) ListMeters(ctx context.Context, params billing.PageRequest) (*billing.ListPage[billing.Meter], error) {
 	var out billing.ListPage[billing.Meter]
