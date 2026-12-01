@@ -179,7 +179,7 @@ func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int 
 func unverifiedTransitions(t *testing.T, w *world, id billing.SubscriptionID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "subscription_status_transitions"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "subscription_changes"}.Sanitize()+
 		" WHERE subscription_id = $1 AND to_status = 'unverified'", id.UUID()).Scan(&n))
 	return n
 }

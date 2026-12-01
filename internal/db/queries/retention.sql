@@ -30,15 +30,10 @@ FROM (
         AND rc.due_at < sqlc.arg(attempt_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT st.merchant_id AS mid
-       FROM billing.subscription_status_transitions st
-      WHERE (sqlc.narg(after)::uuid IS NULL OR st.merchant_id > sqlc.narg(after)::uuid)
-        AND st.occurred_at < sqlc.arg(transition_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT st.merchant_id AS mid FROM billing.subscription_billing_changes st
-      WHERE (sqlc.narg(after)::uuid IS NULL OR st.merchant_id > sqlc.narg(after)::uuid)
-        AND st.occurred_at < sqlc.arg(transition_cutoff)::timestamptz
+    (SELECT DISTINCT sc.merchant_id AS mid
+       FROM billing.subscription_changes sc
+      WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
+        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
@@ -144,14 +139,14 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- name: DeclareRetentionSweep :exec
 SELECT set_config('openrails.retention_table', sqlc.arg(table_name)::text, true);
 
--- name: DeleteSubscriptionTransitionsPastRetention :execrows
-DELETE FROM billing.subscription_status_transitions
+-- name: DeleteSubscriptionChangesPastRetention :execrows
+DELETE FROM billing.subscription_changes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT st.id FROM billing.subscription_status_transitions st
-    WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND st.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY st.occurred_at
+    SELECT sc.id FROM billing.subscription_changes sc
+    WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
+    ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -229,19 +224,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     WHERE ol.merchant_id = sqlc.arg(merchant_id)::uuid
       AND ol.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
     ORDER BY ol.occurred_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
-
-
--- name: DeleteSubscriptionBillingChangesPastRetention :execrows
-DELETE FROM billing.subscription_billing_changes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT st.id FROM billing.subscription_billing_changes st
-    WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND st.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY st.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 

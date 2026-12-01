@@ -351,8 +351,8 @@ func sectionWidgets(board *billing.Dashboard, title string) []string {
 // failed reading read.
 func statusHistory(t *testing.T, w *world, sub billing.SubscriptionID) []string {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT COALESCE(from_status, ''), to_status, occurred_at FROM "+pgx.Identifier{w.schema, "subscription_status_transitions"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY occurred_at, id", w.alpha.MerchantID().UUID(), sub.UUID())
+	rows, err := w.pool.Query(t.Context(), "SELECT COALESCE(from_status, ''), to_status, occurred_at FROM "+pgx.Identifier{w.schema, "subscription_changes"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' ORDER BY occurred_at, id", w.alpha.MerchantID().UUID(), sub.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []string

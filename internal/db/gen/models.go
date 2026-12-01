@@ -2298,33 +2298,6 @@ type BillingSubscription struct {
 	ProviderReadAt *time.Time
 }
 
-// Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
-type BillingSubscriptionBillingChange struct {
-	MerchantID           uuid.UUID
-	ID                   uuid.UUID
-	SubscriptionID       uuid.UUID
-	OccurredAt           time.Time
-	Kind                 string
-	Decision             *string
-	FromPaymentMethodID  *uuid.UUID
-	ToPaymentMethodID    *uuid.UUID
-	FromNextRetryAt      *time.Time
-	ToNextRetryAt        *time.Time
-	FromLastRetryAt      *time.Time
-	ToLastRetryAt        *time.Time
-	FromRetryAttempts    *int32
-	ToRetryAttempts      *int32
-	FromTransientRetries *int32
-	ToTransientRetries   *int32
-	FromGraceEndsAt      *time.Time
-	ToGraceEndsAt        *time.Time
-	MethodVersionID      *uuid.UUID
-	Origin               *string
-	Actor                *string
-	Executor             *string
-	OperationID          *uuid.UUID
-}
-
 // Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; else by its earliest evidence), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
@@ -2334,6 +2307,40 @@ type BillingSubscriptionCancellation struct {
 	// When the cancel was decided: as its source dates it, else the earliest evidence (its subscription's end, or when it was recorded).
 	DecidedAt  time.Time
 	ReversedAt *time.Time
+}
+
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, and retry-schedule changes. Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+type BillingSubscriptionChange struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	// When the change was made: a subscription write's by its writer's clock (the subscription's updated_at), an import's at the instant it records; a default-card or card-version change when recorded.
+	OccurredAt time.Time
+	Kind       string
+	Decision   *string
+	FromStatus *string
+	ToStatus   *string
+	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
+	CancelType              *string
+	FromCurrentPeriodEndsAt *time.Time
+	ToCurrentPeriodEndsAt   *time.Time
+	FromPaymentMethodID     *uuid.UUID
+	ToPaymentMethodID       *uuid.UUID
+	MethodVersionID         *uuid.UUID
+	FromNextRetryAt         *time.Time
+	ToNextRetryAt           *time.Time
+	FromLastRetryAt         *time.Time
+	ToLastRetryAt           *time.Time
+	FromRetryAttempts       *int32
+	ToRetryAttempts         *int32
+	FromTransientRetries    *int32
+	ToTransientRetries      *int32
+	FromGraceEndsAt         *time.Time
+	ToGraceEndsAt           *time.Time
+	Origin                  *string
+	Actor                   *string
+	Executor                *string
+	OperationID             *uuid.UUID
 }
 
 // What each subscription adds to MRR, written by its writer's transaction (mrrhistory.Track): its provider's stated terms, else its price's MRR for its seats, while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements and risk episodes last counted; a row that differs is settled before its transaction commits.
@@ -2363,26 +2370,6 @@ type BillingSubscriptionMrr struct {
 	RiskChangedAt *time.Time
 	// The end the movements last counted.
 	RecordedEndsAt *time.Time
-}
-
-// Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
-type BillingSubscriptionStatusTransition struct {
-	ID             uuid.UUID
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	FromStatus     *string
-	ToStatus       string
-	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
-	CancelType *string
-	// When the change was made, by its writer's clock (the subscription's updated_at): an import's at the instant it records.
-	OccurredAt              time.Time
-	Decision                *string
-	FromCurrentPeriodEndsAt *time.Time
-	ToCurrentPeriodEndsAt   *time.Time
-	Origin                  *string
-	Actor                   *string
-	Executor                *string
-	OperationID             *uuid.UUID
 }
 
 // One row per unverified subscription, kept by internal/subscriptionlog with the subscription's writes. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.

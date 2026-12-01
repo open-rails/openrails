@@ -182,7 +182,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
 		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts and the bank_accounts they name, grants, credit_grants, credit_grant_events, " +
-			"subscription_status_transitions and the configuration history (change_log) are not purged (the app role holds no DELETE on them) " +
+			"subscription_changes and the configuration history (change_log) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
 	}

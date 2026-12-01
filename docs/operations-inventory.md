@@ -248,7 +248,7 @@ The source scan found 594 named SQL statements in 105 files with an explicit qua
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `finding_subjects`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 16 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `subscription_billing_changes`, `subscription_status_transitions`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 16 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 5 | `reconciliation_findings`, `revenue_schedules` |
 | [reversals.sql](../internal/db/queries/reversals.sql) | 3 | `books_starts`, `finding_subjects`, `revenue_schedules` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
@@ -259,7 +259,7 @@ The source scan found 594 named SQL statements in 105 files with an explicit qua
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `reconciliation_findings`, `stored_card_checks` |
 | [stripe_fees.sql](../internal/db/queries/stripe_fees.sql) | 5 | `stripe_fee_reads` |
 | [stripe_payouts.sql](../internal/db/queries/stripe_payouts.sql) | 6 | `bank_accounts`, `stripe_payout_reads` |
-| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 14 | `finding_subjects`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_billing_changes`, `subscription_cancellations`, `subscription_status_transitions`, `subscription_verifications` |
+| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 14 | `finding_subjects`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
@@ -284,7 +284,7 @@ The migrations declare these 120 billing tables; usage events live in the event 
 - `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `rebill_cycles`, `reconciliation_findings`
 - `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
-- `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_billing_changes`, `subscription_cancellations`, `subscription_mrr`, `subscription_status_transitions`
+- `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_cancellations`, `subscription_changes`, `subscription_mrr`
 - `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals`, `webhook_events`
 - `webhook_health_daily`
 

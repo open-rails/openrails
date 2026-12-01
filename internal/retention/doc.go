@@ -10,8 +10,7 @@
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_status_transitions,
-// subscription_billing_changes, operation_log, payment_attempts and
+// Row periods: subscription_changes, operation_log, payment_attempts and
 // rebill_cycles 25 months; instruction-only
 // provider_intents 25 months after they last changed (the rest are
 // permanent); resolved reconciliation_findings 12 months; invoice_attempts that
@@ -37,7 +36,7 @@
 // in PostgreSQL, permanently, and no posting reads the store's rollups.
 //
 // The cleanup job (openrails.cleanup_expired_data) deletes 1,000 rows per
-// statement and at most 50,000 per merchant per pass. subscription_status_transitions refuses other
+// statement and at most 50,000 per merchant per pass. subscription_changes refuses other
 // deletes (billing.guard_retention_delete, keyed on the
 // openrails.retention_table setting).
 //

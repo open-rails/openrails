@@ -2082,6 +2082,9 @@
     "OR-J43-S09": [
       "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-reads-its-operations-from-the-operations-history"
     ],
+    "OR-J43-S16": [
+      "TestOperationsHistory/OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log"
+    ],
     "OR-J43-S10": [
       "TestOperationsHistory/OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions"
     ],

@@ -1739,41 +1739,58 @@ $$;
 CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy();
 
-CREATE TABLE billing.subscription_status_transitions (
-    id uuid NOT NULL DEFAULT uuidv7(),
+CREATE TABLE billing.subscription_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
     subscription_id uuid NOT NULL,
-    from_status text,
-    to_status text NOT NULL,
-    cancel_type text,
     occurred_at timestamptz NOT NULL DEFAULT now(),
+    kind text NOT NULL,
     decision text,
+    from_status text,
+    to_status text,
+    cancel_type text,
     from_current_period_ends_at timestamptz,
     to_current_period_ends_at timestamptz,
+    from_payment_method_id uuid,
+    to_payment_method_id uuid,
+    method_version_id uuid,
+    from_next_retry_at timestamptz,
+    to_next_retry_at timestamptz,
+    from_last_retry_at timestamptz,
+    to_last_retry_at timestamptz,
+    from_retry_attempts integer,
+    to_retry_attempts integer,
+    from_transient_retries integer,
+    to_transient_retries integer,
+    from_grace_ends_at timestamptz,
+    to_grace_ends_at timestamptz,
     origin text,
     actor text,
     executor text,
     operation_id uuid,
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT subscription_status_transitions_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (from_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
-    CONSTRAINT subscription_status_transitions_real_transition_check CHECK (
-        from_status IS DISTINCT FROM to_status
+    CONSTRAINT subscription_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
+    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule')),
+    CONSTRAINT subscription_changes_status_check CHECK ((kind = 'status') = (to_status IS NOT NULL)),
+    CONSTRAINT subscription_changes_real_transition_check CHECK (
+        kind <> 'status'
+        OR from_status IS DISTINCT FROM to_status
         OR from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at
     ),
+    CHECK (from_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
-COMMENT ON TABLE billing.subscription_status_transitions IS 'Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
-COMMENT ON COLUMN billing.subscription_status_transitions.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
-COMMENT ON COLUMN billing.subscription_status_transitions.occurred_at IS 'When the change was made, by its writer''s clock (the subscription''s updated_at): an import''s at the instant it records.';
+COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, and retry-schedule changes. Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
+COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
+COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
-CREATE INDEX subscription_status_transitions_occurred_at_idx ON billing.subscription_status_transitions (merchant_id, occurred_at);
-CREATE INDEX subscription_status_transitions_subscription_id_occurred_at_idx ON billing.subscription_status_transitions (merchant_id, subscription_id, occurred_at);
+CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at);
+CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes (merchant_id, subscription_id, occurred_at, id);
 
-CREATE TRIGGER immutable_subscription_status_transitions BEFORE UPDATE ON billing.subscription_status_transitions
+CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER retained_subscription_status_transitions BEFORE DELETE ON billing.subscription_status_transitions
+CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes
     FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days');
 
 CREATE TABLE billing.subscription_verifications (
@@ -1811,44 +1828,6 @@ COMMENT ON TABLE billing.psp_reads IS 'A subscription waiting for a read of its 
 COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: at once, or after a failed read''s backoff.';
 COMMENT ON COLUMN billing.psp_reads.attempts IS 'Failed reads; the backoff grows with it.';
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
-
-CREATE TABLE billing.subscription_billing_changes (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subscription_id uuid NOT NULL,
-    occurred_at timestamptz NOT NULL DEFAULT now(),
-    kind text NOT NULL,
-    decision text,
-    from_payment_method_id uuid,
-    to_payment_method_id uuid,
-    from_next_retry_at timestamptz,
-    to_next_retry_at timestamptz,
-    from_last_retry_at timestamptz,
-    to_last_retry_at timestamptz,
-    from_retry_attempts integer,
-    to_retry_attempts integer,
-    from_transient_retries integer,
-    to_transient_retries integer,
-    from_grace_ends_at timestamptz,
-    to_grace_ends_at timestamptz,
-    method_version_id uuid,
-    origin text,
-    actor text,
-    executor text,
-    operation_id uuid,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT subscription_billing_changes_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (kind IN ('card_selection', 'default_card', 'card_version', 'retry_schedule'))
-);
-COMMENT ON TABLE billing.subscription_billing_changes IS 'Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
-
-CREATE INDEX subscription_billing_changes_history_idx ON billing.subscription_billing_changes (merchant_id, subscription_id, occurred_at DESC, id DESC);
-CREATE INDEX subscription_billing_changes_retention_idx ON billing.subscription_billing_changes (merchant_id, occurred_at);
-
-CREATE TRIGGER immutable_subscription_billing_changes BEFORE UPDATE ON billing.subscription_billing_changes
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER retained_subscription_billing_changes BEFORE DELETE ON billing.subscription_billing_changes
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days');
 
 CREATE TABLE billing.scheduled_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

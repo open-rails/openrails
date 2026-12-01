@@ -404,52 +404,26 @@ func (q *Queries) DeleteResolvedFindingsBefore(ctx context.Context, arg DeleteRe
 	return result.RowsAffected(), nil
 }
 
-const deleteSubscriptionBillingChangesPastRetention = `-- name: DeleteSubscriptionBillingChangesPastRetention :execrows
-DELETE FROM billing.subscription_billing_changes
+const deleteSubscriptionChangesPastRetention = `-- name: DeleteSubscriptionChangesPastRetention :execrows
+DELETE FROM billing.subscription_changes
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT st.id FROM billing.subscription_billing_changes st
-    WHERE st.merchant_id = $1::uuid
-      AND st.occurred_at < now() - make_interval(days => $2::int)
-    ORDER BY st.occurred_at
+    SELECT sc.id FROM billing.subscription_changes sc
+    WHERE sc.merchant_id = $1::uuid
+      AND sc.occurred_at < now() - make_interval(days => $2::int)
+    ORDER BY sc.occurred_at
     LIMIT $3::int
 )
 `
 
-type DeleteSubscriptionBillingChangesPastRetentionParams struct {
+type DeleteSubscriptionChangesPastRetentionParams struct {
 	MerchantID    uuid.UUID
 	RetentionDays int32
 	RowLimit      int32
 }
 
-func (q *Queries) DeleteSubscriptionBillingChangesPastRetention(ctx context.Context, arg DeleteSubscriptionBillingChangesPastRetentionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSubscriptionBillingChangesPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteSubscriptionTransitionsPastRetention = `-- name: DeleteSubscriptionTransitionsPastRetention :execrows
-DELETE FROM billing.subscription_status_transitions
-WHERE merchant_id = $1::uuid
-  AND id IN (
-    SELECT st.id FROM billing.subscription_status_transitions st
-    WHERE st.merchant_id = $1::uuid
-      AND st.occurred_at < now() - make_interval(days => $2::int)
-    ORDER BY st.occurred_at
-    LIMIT $3::int
-)
-`
-
-type DeleteSubscriptionTransitionsPastRetentionParams struct {
-	MerchantID    uuid.UUID
-	RetentionDays int32
-	RowLimit      int32
-}
-
-func (q *Queries) DeleteSubscriptionTransitionsPastRetention(ctx context.Context, arg DeleteSubscriptionTransitionsPastRetentionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSubscriptionTransitionsPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
+func (q *Queries) DeleteSubscriptionChangesPastRetention(ctx context.Context, arg DeleteSubscriptionChangesPastRetentionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSubscriptionChangesPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -508,15 +482,10 @@ FROM (
         AND rc.due_at < $5::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT st.merchant_id AS mid
-       FROM billing.subscription_status_transitions st
-      WHERE ($1::uuid IS NULL OR st.merchant_id > $1::uuid)
-        AND st.occurred_at < $6::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT st.merchant_id AS mid FROM billing.subscription_billing_changes st
-      WHERE ($1::uuid IS NULL OR st.merchant_id > $1::uuid)
-        AND st.occurred_at < $6::timestamptz
+    (SELECT DISTINCT sc.merchant_id AS mid
+       FROM billing.subscription_changes sc
+      WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
+        AND sc.occurred_at < $6::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
@@ -619,7 +588,7 @@ type ListRetentionWorkMerchantsParams struct {
 	MerchantLimit            int32
 	OutboxCutoff             time.Time
 	AttemptCutoff            time.Time
-	TransitionCutoff         time.Time
+	SubscriptionChangeCutoff time.Time
 	InvoiceAttemptCutoff     time.Time
 	UnpaidInvoiceCutoff      time.Time
 	CounterCutoff            time.Time
@@ -645,7 +614,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.MerchantLimit,
 		arg.OutboxCutoff,
 		arg.AttemptCutoff,
-		arg.TransitionCutoff,
+		arg.SubscriptionChangeCutoff,
 		arg.InvoiceAttemptCutoff,
 		arg.UnpaidInvoiceCutoff,
 		arg.CounterCutoff,

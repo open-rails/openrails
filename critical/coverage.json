@@ -3673,6 +3673,11 @@
       "name": "A subscription's history reads its provider operations from the operations history, each entry once with its phase, kind, attempt and attribution"
     },
     {
+      "id": "OR-J43-S16",
+      "journey": "J43",
+      "name": "A declined renewal's move to past_due and the retry schedule it set are one write in the subscription's change log: its history reads both, at the one instant the write was dated"
+    },
+    {
       "id": "OR-J43-S10",
       "journey": "J43",
       "name": "A price key's moves to a new version, an archive and back are configuration history entries with the key's revision, and a price's history reads them"

@@ -227,6 +227,45 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		}
 	})
 
+	t.Run("OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		declined := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, declined.Dunning)
+
+		var transition, retry *billing.SubscriptionHistoryEntry
+		for page := (billing.PageRequest{Limit: 1}); ; {
+			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			require.NoError(t, err)
+			for _, e := range history.Events.Items {
+				switch {
+				case e.Transition != nil && e.Transition.ToStatus == billing.SubscriptionPastDue:
+					require.Nil(t, transition, "one transition to past_due")
+					transition = &e
+				case e.Change != nil && e.Change.Kind == "retry_schedule":
+					require.Nil(t, retry, "one retry schedule change")
+					retry = &e
+				}
+			}
+			if history.Events.Next == "" {
+				break
+			}
+			page.Cursor = history.Events.Next
+		}
+		require.NotNil(t, transition, "the decline's status change")
+		require.NotNil(t, retry, "and the retry schedule it set")
+		require.Equal(t, "subscription_transition", transition.Kind)
+		require.Equal(t, "subscription_billing_change", retry.Kind)
+		require.NotNil(t, retry.Change.To.NextRetryAt)
+		require.True(t, retry.Change.To.NextRetryAt.Equal(*declined.Dunning.NextRetryAt), "the schedule the subscription reads")
+		require.Nil(t, retry.Change.From.NextRetryAt, "set by the decline")
+		require.True(t, retry.At.Equal(transition.At), "one write, dated once by its writer")
+	})
+
 	t.Run("OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
