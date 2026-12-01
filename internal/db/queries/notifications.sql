@@ -1,23 +1,14 @@
 -- name: RecordNotification :one
--- A customer billing fact, once by its id, with its email message queued: none
--- when the fact's message was logged before. No row when the fact was recorded
--- before. Only billingfact.Record runs it, appending the fact to the event log
+-- A customer billing fact's email message, queued once by the fact's id: no
+-- row when its message was logged before or the fact is in the event log,
+-- erased or not. Only billingfact.Record runs it, appending the fact to the log
 -- and queueing the message's send job in the same transaction.
-WITH fact AS (
-    INSERT INTO billing.notification_events (id,merchant_id,customer_id,event_type,data,created_at)
-    VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,sqlc.arg(event_type)::text,COALESCE(sqlc.narg(data)::jsonb,'{}'::jsonb),
-    COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz,'0001-01-01 00:00:00+00'::timestamptz),now()))
-    ON CONFLICT(merchant_id,id) DO NOTHING
-    RETURNING merchant_id, id, customer_id, event_type, created_at
-), message AS (
-    INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
-    SELECT f.merchant_id, f.customer_id, f.id, f.event_type, 'email', 'queued', 0
-    FROM fact f
-    ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
-    RETURNING id
-)
-SELECT f.created_at, m.id AS message_id
-FROM fact f LEFT JOIN message m ON true;
+INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(event_type)::text, 'email', 'queued', 0
+WHERE NOT EXISTS (SELECT 1 FROM billing.eventlog_events
+                  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = 'ntf_' || sqlc.arg(id)::uuid::text)
+ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
+RETURNING id, created_at;
 
 -- The access ledger, rather than billing status, determines whether stopping a
 -- subscription actually ended membership. A future grant after a gap does not
@@ -41,8 +32,9 @@ FROM (
 ) AS windows;
 
 -- name: PremiumEndedNotificationExistsSince :one
-SELECT EXISTS(SELECT 1 FROM billing.notification_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid
-AND customer_id=sqlc.arg(customer_id)::uuid AND event_type='premium_ended' AND created_at>=sqlc.arg(since)::timestamptz)::boolean AS found;
+SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid
+AND subject_id=sqlc.arg(customer_id)::uuid::text AND event_type='premium_ended' AND source='notification'
+AND occurred_at>=sqlc.arg(since)::timestamptz)::boolean AS found;
 
 -- One merchant's account-notification ordering. Producers share it until they
 -- commit; an ordering export or restore holds it alone.

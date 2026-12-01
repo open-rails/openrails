@@ -150,8 +150,9 @@ func (q *Queries) LockNotificationOrdering(ctx context.Context, merchantID uuid.
 }
 
 const premiumEndedNotificationExistsSince = `-- name: PremiumEndedNotificationExistsSince :one
-SELECT EXISTS(SELECT 1 FROM billing.notification_events WHERE merchant_id=$1::uuid
-AND customer_id=$2::uuid AND event_type='premium_ended' AND created_at>=$3::timestamptz)::boolean AS found
+SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=$1::uuid
+AND subject_id=$2::uuid::text AND event_type='premium_ended' AND source='notification'
+AND occurred_at>=$3::timestamptz)::boolean AS found
 `
 
 type PremiumEndedNotificationExistsSinceParams struct {
@@ -199,52 +200,39 @@ func (q *Queries) PublishNotificationIssue(ctx context.Context, arg PublishNotif
 }
 
 const recordNotification = `-- name: RecordNotification :one
-WITH fact AS (
-    INSERT INTO billing.notification_events (id,merchant_id,customer_id,event_type,data,created_at)
-    VALUES($1::uuid,$2::uuid,$3::uuid,$4::text,COALESCE($5::jsonb,'{}'::jsonb),
-    COALESCE(NULLIF($6::timestamptz,'0001-01-01 00:00:00+00'::timestamptz),now()))
-    ON CONFLICT(merchant_id,id) DO NOTHING
-    RETURNING merchant_id, id, customer_id, event_type, created_at
-), message AS (
-    INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
-    SELECT f.merchant_id, f.customer_id, f.id, f.event_type, 'email', 'queued', 0
-    FROM fact f
-    ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
-    RETURNING id
-)
-SELECT f.created_at, m.id AS message_id
-FROM fact f LEFT JOIN message m ON true
+INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
+SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, 'email', 'queued', 0
+WHERE NOT EXISTS (SELECT 1 FROM billing.eventlog_events
+                  WHERE merchant_id = $1::uuid AND id = 'ntf_' || $3::uuid::text)
+ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
+RETURNING id, created_at
 `
 
 type RecordNotificationParams struct {
-	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
+	ID         uuid.UUID
 	EventType  string
-	Data       []byte
-	CreatedAt  time.Time
 }
 
 type RecordNotificationRow struct {
+	ID        uuid.UUID
 	CreatedAt time.Time
-	MessageID *uuid.UUID
 }
 
-// A customer billing fact, once by its id, with its email message queued: none
-// when the fact's message was logged before. No row when the fact was recorded
-// before. Only billingfact.Record runs it, appending the fact to the event log
+// A customer billing fact's email message, queued once by the fact's id: no
+// row when its message was logged before or the fact is in the event log,
+// erased or not. Only billingfact.Record runs it, appending the fact to the log
 // and queueing the message's send job in the same transaction.
 func (q *Queries) RecordNotification(ctx context.Context, arg RecordNotificationParams) (RecordNotificationRow, error) {
 	row := q.db.QueryRow(ctx, recordNotification,
-		arg.ID,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.ID,
 		arg.EventType,
-		arg.Data,
-		arg.CreatedAt,
 	)
 	var i RecordNotificationRow
-	err := row.Scan(&i.CreatedAt, &i.MessageID)
+	err := row.Scan(&i.ID, &i.CreatedAt)
 	return i, err
 }
 

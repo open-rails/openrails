@@ -55,7 +55,6 @@ var ownedTables = []string{
 	"mrr_risk_cases",
 	"mrr_risk_episodes",
 	"network_activity_daily",
-	"notification_events",
 	"notification_issue_revisions",
 	"invoice_lines",
 	"invoices",

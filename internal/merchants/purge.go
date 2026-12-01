@@ -38,7 +38,8 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (#334: each table has a STATIC generated count/purge query — no runtime
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	"notification_events", "customer_messages", "usage_deliveries",
+	// eventlog_events: the customers' notification facts; host facts expire.
+	"eventlog_events", "customer_messages", "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
@@ -59,8 +60,8 @@ var merchantOwnedTables = []string{
 // countMerchantRows dispatches to the table's generated count query.
 func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) (int64, error) {
 	switch table {
-	case "notification_events":
-		return q.CountMerchantNotificationEvents(ctx, id)
+	case "eventlog_events":
+		return q.CountMerchantNotificationFacts(ctx, id)
 	case "customer_messages":
 		return q.CountMerchantCustomerMessages(ctx, id)
 	case "usage_deliveries":
@@ -117,8 +118,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 // purgeMerchantRows dispatches to the table's generated purge query.
 func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) error {
 	switch table {
-	case "notification_events":
-		return q.PurgeMerchantNotificationEvents(ctx, id)
+	case "eventlog_events":
+		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case "customer_messages":
 		return q.PurgeMerchantCustomerMessages(ctx, id)
 	case "usage_deliveries":

@@ -74,6 +74,17 @@ func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEve
 	return err
 }
 
+const countMerchantNotificationFacts = `-- name: CountMerchantNotificationFacts :one
+SELECT count(*) FROM billing.eventlog_events WHERE merchant_id = $1::uuid AND source = 'notification'
+`
+
+func (q *Queries) CountMerchantNotificationFacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantNotificationFacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const ensureEventLogStream = `-- name: EnsureEventLogStream :exec
 INSERT INTO billing.eventlog_streams (merchant_id) VALUES ($1::uuid)
 ON CONFLICT DO NOTHING
@@ -402,4 +413,14 @@ func (q *Queries) PruneEventLog(ctx context.Context, arg PruneEventLogParams) (P
 	var i PruneEventLogRow
 	err := row.Scan(&i.Removed, &i.Position, &i.ID)
 	return i, err
+}
+
+const purgeMerchantNotificationFacts = `-- name: PurgeMerchantNotificationFacts :exec
+DELETE FROM billing.eventlog_events WHERE merchant_id = $1::uuid AND source = 'notification'
+`
+
+// A merchant purge deletes its customers' notification facts.
+func (q *Queries) PurgeMerchantNotificationFacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantNotificationFacts, merchantID)
+	return err
 }

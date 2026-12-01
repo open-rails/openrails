@@ -26,7 +26,7 @@ import (
 // (destructive.AdmitErasure): it names the token or application that asked.
 // The contact's values go at once either way: the directory can push them
 // again, so that part is reversible. What cannot be undone, the customer's
-// notification events and message log, runs at once within the scope's
+// notification facts and message log, runs at once within the scope's
 // budget, and otherwise waits for the queue (DrainErasures). SCIM answers 204
 // and then 404 for the User; a report older than the erasure loses to it.
 
@@ -119,9 +119,9 @@ func clearContact(ctx context.Context, q *gen.Queries, row gen.BillingCustomerCo
 }
 
 // RunErasure runs a started erasure and records its outcome with it: the
-// contact as withdraw clears it, and the customer's notification events and
-// their facts in the event log, message log and checkouts' attribution, which
-// a later provisioning does not take back.
+// contact as withdraw clears it, and the customer's notification facts in the
+// event log, message log and checkouts' attribution, which a later
+// provisioning does not take back.
 func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action destructive.Action) error {
 	user, episode, ok := erasureTarget(action)
 	if !ok {
@@ -139,9 +139,6 @@ func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action
 			if err := clearContact(ctx, q, row, episode, action.AdmittedAt); err != nil {
 				return err
 			}
-		}
-		if err := q.EraseCustomerNotificationEvents(ctx, gen.EraseCustomerNotificationEventsParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {
-			return err
 		}
 		if err := q.EraseCustomerMessages(ctx, gen.EraseCustomerMessagesParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {
 			return err

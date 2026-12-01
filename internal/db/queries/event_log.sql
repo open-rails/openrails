@@ -78,6 +78,13 @@ UPDATE billing.eventlog_events SET subject_id = NULL, data = '{}'::jsonb, erased
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
 
+-- name: CountMerchantNotificationFacts :one
+SELECT count(*) FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification';
+
+-- name: PurgeMerchantNotificationFacts :exec
+-- A merchant purge deletes its customers' notification facts.
+DELETE FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification';
+
 -- name: GetEventCustomerIssuer :one
 -- The issuer an event's account snapshot names, '' when it has none.
 SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers

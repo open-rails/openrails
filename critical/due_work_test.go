@@ -34,8 +34,8 @@ func customerConvergeJobs(t *testing.T, w *world, customer billing.CustomerID) i
 func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-		" WHERE customer_id = $1 AND event_type = 'premium_ended'", customer.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'premium_ended'", customer.UUID().String()).Scan(&n))
 	return n
 }
 

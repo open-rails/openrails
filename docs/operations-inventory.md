@@ -183,7 +183,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `reconciliation_findings` |
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
-| [event_log.sql](../internal/db/queries/event_log.sql) | 4 | `eventlog_events`, `eventlog_streams` |
+| [event_log.sql](../internal/db/queries/event_log.sql) | 16 | `customers`, `eventlog_events`, `eventlog_streams`, `payments` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `catalog_meters`, `catalog_product_limits`, `event_store`, `prices` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `finding_subjects`, `reconciliation_findings` |
 | [grants.sql](../internal/db/queries/grants.sql) | 2 | `grants` |
@@ -210,8 +210,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
-| [notification_events.sql](../internal/db/queries/notification_events.sql) | 3 | `notification_events` |
-| [notifications.sql](../internal/db/queries/notifications.sql) | 14 | `customer_messages`, `merchant_controls`, `notification_events`, `notification_issue_revisions`, `product_access`, `subscriptions` |
+| [notifications.sql](../internal/db/queries/notifications.sql) | 14 | `customer_messages`, `eventlog_events`, `merchant_controls`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `reconciliation_findings` |
 | [payment_activity.sql](../internal/db/queries/payment_activity.sql) | 3 | `customer_paid_totals`, `network_activity_daily` |
@@ -275,7 +274,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`
 - `ledger_type_totals`, `ledger_units`, `limit_adjustments`, `limit_windows`, `maintenance_runs`, `mandates`, `merchant_controls`
 - `merchant_leases`, `merchant_slug_aliases`, `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
-- `mrr_risk_episodes`, `network_activity_daily`, `notification_events`, `notification_issue_revisions`, `operation_log`, `owed_items`
+- `mrr_risk_episodes`, `network_activity_daily`, `notification_issue_revisions`, `operation_log`, `owed_items`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `periodic_leases`
 - `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`
 - `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`

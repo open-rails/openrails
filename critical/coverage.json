@@ -4955,7 +4955,7 @@
     {
       "id": "OR-J39-S30",
       "journey": "J39",
-      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on"
+      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
     },
     {
       "id": "OR-J37-S76",

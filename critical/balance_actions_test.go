@@ -23,8 +23,8 @@ func lowAt600(w *world) {
 func lowNotices(t *testing.T, w *world, customer billing.CustomerID) int {
 	t.Helper()
 	var count int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-		" WHERE customer_id = $1 AND event_type = 'balance_low'", customer.UUID()).Scan(&count))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'balance_low'", customer.UUID().String()).Scan(&count))
 	return count
 }
 
@@ -59,8 +59,8 @@ func requireDepletedNotice(t *testing.T, w *world, customer billing.CustomerID, 
 	t.Helper()
 	require.Len(t, balanceFacts(t, w, customer, "balance.depleted"), 1)
 	var notices, matching, low int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND coalesce(data->>'reason', '') = $2), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-		" WHERE customer_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID(), reason).Scan(&notices, &matching, &low))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND coalesce(data->>'reason', '') = $2), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID().String(), reason).Scan(&notices, &matching, &low))
 	require.Equal(t, 1, notices)
 	require.Equal(t, 1, matching)
 	require.Zero(t, low)
@@ -150,7 +150,7 @@ func TestBalanceActions(t *testing.T) {
 	t.Run("OR-J25-S42/an-alert-write-failure-rolls-back-the-deduction", func(t *testing.T) {
 		w := setup(t)
 		customer, _ := fundForBalance(t, w, 1000, nil)
-		restore := storageFault(t, w, w.schema, "notification_events", "NEW.event_type = 'balance_low'")
+		restore := storageFault(t, w, w.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type = 'balance_low'")
 		request := usage(customer, "crossing-while-failing", 500)
 		_, err := w.alpha.SyncLeases(t.Context(), request)
 		require.Error(t, err)

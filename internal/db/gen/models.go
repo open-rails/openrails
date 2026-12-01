@@ -270,7 +270,7 @@ type BillingCustomerMessage struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// The notification_events id of the fact; kept after the event is pruned.
+	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
 	EventID   uuid.UUID
 	EventType string
 	Channel   string
@@ -1133,17 +1133,6 @@ type BillingNetworkActivityDaily struct {
 	FraudChargebackAmount int64
 	FraudReports          int64
 	FraudReportAmount     int64
-}
-
-// Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.
-type BillingNotificationEvent struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	EventType  string
-	Data       []byte
-	CreatedAt  time.Time
-	InsertedAt time.Time
 }
 
 // Producer ordering of account-notification issues.

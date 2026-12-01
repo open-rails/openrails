@@ -124,7 +124,6 @@ type CleanupResult struct {
 	EventLog int64
 
 	CustomerActionReservations int64
-	NotificationEvents         int64
 	Carts                      int64
 	IdempotencyKeys            int64
 	SolanaPayReferences        int64
@@ -154,7 +153,7 @@ type CleanupResult struct {
 }
 
 // Work is the one retention owner. A pass's first job runs the
-// deployment-wide sweeps (event log, notification journal, reservations,
+// deployment-wide sweeps (event log, reservations,
 // carts, idempotency keys, Solana Pay references and orphan
 // leases); every job then runs each retention sweep once per
 // merchant with due work, inside that merchant's scope and with the merchant
@@ -242,7 +241,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "periodic_leases", result.PeriodicLeases, "notification_events", result.NotificationEvents, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_transitions", result.SubscriptionTransitions, "subscription_billing_changes", result.SubscriptionBillingChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "periodic_leases", result.PeriodicLeases, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_transitions", result.SubscriptionTransitions, "subscription_billing_changes", result.SubscriptionBillingChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -262,21 +261,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 		result.EventLog += int64(n)
 		if n < cleanupDeleteBatch {
 			break
-		}
-	}
-
-	for batch := 0; batch < cleanupIndexedMaxBatches; batch++ {
-		n, err := w.DB.GenDirectory().PruneNotificationJournal(ctx, gen.PruneNotificationJournalParams{Cutoff: now.Add(-retention.EventLog), RowLimit: cleanupDeleteBatch})
-		if err != nil {
-			*cleanupErr = errors.Join(*cleanupErr, err)
-			break
-		}
-		result.NotificationEvents += n
-		if n < cleanupDeleteBatch {
-			break
-		}
-		if batch == cleanupIndexedMaxBatches-1 {
-			logger.WarnContext(ctx, "Cleanup: notification event retention reached its pass budget")
 		}
 	}
 

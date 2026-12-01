@@ -872,6 +872,15 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err, "a cursor resting on an erased fact reads on")
 		require.Len(t, next.Events, 1)
 		require.Equal(t, alice.String(), next.Events[0].Subject.ID)
+		database := embedded.Graph(a.engine).Runtime.DB
+		replay := models.NotificationEvent{ID: uuid.MustParse(strings.TrimPrefix(page.Events[0].ID, "ntf_")), CustomerID: erased.UUID(), EventType: receiptEvent}
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &replay)
+		}))
+		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
+		log, err := customerMessages(t, a.alpha, erased)
+		require.NoError(t, err)
+		require.Empty(t, log, "and queues no message")
 	})
 }
 

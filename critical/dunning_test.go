@@ -285,7 +285,7 @@ func TestDunning(t *testing.T) {
 			}
 		}
 		// The decline's notice is read; the dunning writer fails once it is.
-		restore := storageFault(t, a.world, a.schema, "notification_events", "NEW.event_type IN ('payment_method_failed', 'payment_method_update_required')")
+		restore := storageFault(t, a.world, a.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type IN ('payment_method_failed', 'payment_method_update_required')")
 		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: openrails.QueueBilling})
 		require.NoError(t, err)
 		require.Equal(t, river.EventKindJobFailed, finished(job.Job.ID))

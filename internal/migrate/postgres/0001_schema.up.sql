@@ -4151,37 +4151,6 @@ CREATE INDEX usage_receipts_forgiven_idx ON billing.usage_receipts (merchant_id,
 -- Notifications and events
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.notification_events (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id),
-    id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    event_type text NOT NULL,
-    data jsonb NOT NULL DEFAULT '{}',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    inserted_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT notification_events_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.notification_events IS 'Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.';
-
-CREATE INDEX notification_events_customer_idx ON billing.notification_events (merchant_id, customer_id, created_at, id);
-CREATE INDEX notification_events_delivery_idx ON billing.notification_events (inserted_at, merchant_id, id);
-CREATE INDEX notification_events_ended_idx ON billing.notification_events (merchant_id, customer_id, created_at)
-    WHERE event_type = 'premium_ended';
-
-CREATE FUNCTION billing.guard_notification_event() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF to_jsonb(OLD) IS DISTINCT FROM to_jsonb(NEW) THEN
-        RAISE EXCEPTION 'notification events are immutable' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER notification_event_immutable BEFORE UPDATE ON billing.notification_events
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_notification_event();
-
 CREATE TABLE billing.customer_messages (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -4203,7 +4172,7 @@ CREATE TABLE billing.customer_messages (
     CONSTRAINT customer_messages_addressed_check CHECK (status NOT IN ('sending', 'sent') OR recipient IS NOT NULL)
 );
 COMMENT ON TABLE billing.customer_messages IS 'One message to a customer about one billing fact on one channel, and its delivery. Retention: rows are deleted two years (731 days) after created_at.';
-COMMENT ON COLUMN billing.customer_messages.event_id IS 'The notification_events id of the fact; kept after the event is pruned.';
+COMMENT ON COLUMN billing.customer_messages.event_id IS 'The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact''s deduplication.';
 COMMENT ON COLUMN billing.customer_messages.status IS 'Settled by the send job: sent, or why not; readonly is never sent later.';
 COMMENT ON COLUMN billing.customer_messages.sent_at IS 'When the sender accepted the message.';
 
