@@ -115,7 +115,7 @@ func TestRevenueReversals(t *testing.T) {
 
 		// Six hours into the day's membership the charge is disputed: a
 		// quarter of it was earned, so 2.50 is the chargeback's contra and
-		// 7.50 leaves deferred revenue. The subscription's period stays open.
+		// 7.50 leaves deferred revenue. The membership ends there.
 		disputedAt := start.Add(6 * time.Hour)
 		a.clock.Advance(disputedAt.Sub(a.clock.Now()))
 		d := m.dispute("dp_books", "needs_response", "chargeback", "fraudulent")
@@ -129,10 +129,10 @@ func TestRevenueReversals(t *testing.T) {
 		}, glFor(t, a.world, "payment", c))
 		charged := scheduleOfLine(t, a.world, line)
 		require.Zero(t, charged.Funded)
-		require.Nil(t, charged.EndedAt)
+		require.Equal(t, &disputedAt, charged.EndedAt)
 
 		// Won: what the chargeback took comes back, pro rata. The membership
-		// stays active, so restored deferral is recognized during the period.
+		// stays ended, so the restored deferral is forfeited at once.
 		d["status"] = "won"
 		m.notice(t, "evt_books_won", "charge.dispute.closed", d)
 		reversals = m.reversals(t)
@@ -147,12 +147,12 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, []glRow{
 			{Type: "dispute_won", Operation: "dispute_won", Source: "payment", SourceID: won, Debit: "cash_clearing", DebitPSP: &psp, Credit: "chargebacks", Amount: 2_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
 			{Type: "dispute_won", Operation: "dispute_won_deferred", Source: "payment", SourceID: won, Debit: "cash_clearing", DebitPSP: &psp, Credit: "deferred_revenue", Amount: 7_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
+			{Type: "revenue_recognized", Operation: "dispute_won", Source: "payment", SourceID: won, Debit: "deferred_revenue", Credit: "subscription_revenue", Amount: 7_500_000, At: disputedAt, InvoiceLine: &line, Schedule: &sched.ID},
 		}, glFor(t, a.world, "payment", won))
 		restored := scheduleOfLine(t, a.world, line)
 		require.EqualValues(t, 10_000_000, restored.Funded)
-		require.EqualValues(t, 2_500_000, restored.Recognized)
-		require.Nil(t, restored.EndedAt)
-		require.NotNil(t, restored.Next)
+		require.EqualValues(t, 10_000_000, restored.Recognized)
+		require.Nil(t, restored.Next)
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 

@@ -551,10 +551,17 @@ func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx])
 		pollerDone = make(chan struct{})
 		go func() { defer close(pollerDone); r.SolanaPayPoller.Start(loopCtx) }()
 	}
+	var wakeDone chan struct{}
+	if r.Disputes != nil {
+		wakeDone = make(chan struct{})
+		go func() { defer close(wakeDone); r.Disputes.Run(loopCtx) }()
+	}
 	joinLoops := func() {
 		stopLoops()
-		if pollerDone != nil {
-			<-pollerDone
+		for _, done := range []chan struct{}{pollerDone, wakeDone} {
+			if done != nil {
+				<-done
+			}
 		}
 	}
 	if fleet != nil {
