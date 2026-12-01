@@ -120,19 +120,20 @@ func TestUnarmedCancels(t *testing.T) {
 	acceptedCancel := func(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) {
 		t.Helper()
 		customerCancel(t, a, sub)
-		var operations, reservations int
+		var operations int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'user'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&operations))
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customer_destructive_reservations"}.Sanitize()+
-			" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&reservations))
-		require.Zero(t, reservations, "customer cancellations spend no card-removal budget")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer_action_rate.exceeded"})
+		// Six cancels an hour are well under the merchant's quota.
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items)
+		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Empty(t, holds.Items)
 	}
 
-	t.Run("OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-spending-the-card-budget", func(t *testing.T) {
+	t.Run("OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker", func(t *testing.T) {
 		t.Run("nmi", func(t *testing.T) {
 			a, p := newNMIWorld(t)
 			customers, tokens := others(t, a)

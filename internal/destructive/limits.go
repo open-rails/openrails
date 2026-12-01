@@ -14,8 +14,10 @@ type Windows struct{ Hour, Day Quota }
 
 // Limits are the breaker's quotas on destructive actions, per merchant and
 // per deployment, and the erasure budget's floors. A deployment quota is
-// never under twice the largest merchant's, so no one merchant's trip, nor
-// its reset, trips every other merchant. Decline cleanups have quotas of their
+// never under twice the largest merchant's, so one merchant spending its whole
+// quota cannot trip every other merchant; one that is reset and spends it again
+// within the window brings the deployment to its quota, and root is alerted at
+// the next action anywhere. Decline cleanups have quotas of their
 // own. Contact erasures keep their own budget per merchant, whose floors rise
 // with its directory; past it they wait rather than fail.
 //

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -197,8 +198,8 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Equal(t, billing.SubscriptionUnverified, b.status(other))
 	})
 
-	t.Run("OR-J34-S34/a-staff-card-removal-spends-no-customer-action-budget", func(t *testing.T) {
-		a, journal := newNMIWorld(t)
+	t.Run("OR-J34-S34/a-card-removal-counts-once-whoever-asks", func(t *testing.T) {
+		a, journal := newNMIWorld(t, merchantHourly(2))
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
@@ -210,23 +211,40 @@ func TestDestructiveSafeguards(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &method))
 			return method
 		}
-		count := func(table, where string) int {
+		removals := func() int {
 			t.Helper()
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1 AND "+where, a.alpha.MerchantID().UUID()).Scan(&n))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'delete_payment_method'", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
 		method := save()
 		status, raw := a.request(t, http.MethodDelete, "/v1/admin/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Zero(t, count("customer_destructive_reservations", "true"), "a staff removal is no customer action")
-		require.Equal(t, 1, count("destructive_actions", "kind = 'delete_payment_method'"), "it is the staff member's admitted action")
+		require.Equal(t, 1, removals(), "a staff removal is the staff member's admitted action")
 
 		own := save()
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+own.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Equal(t, 1, count("customer_destructive_reservations", "kind = 'delete_payment_method'"), "the customer's own removal spends the customer budget")
-		require.Equal(t, 1, count("destructive_actions", "kind = 'delete_payment_method'"))
+		require.Equal(t, 1, removals(), "the customer's own removal is counted by its operation, not as an admitted action")
+
+		// Each counted once, its provider delete included: the hour's two are
+		// spent, and the next removal is refused.
+		third := save()
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+third.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Len(t, holds.Items, 1)
+		require.Equal(t, "merchant", holds.Items[0].Scope)
+		require.Equal(t, "delete_payment_method", holds.Items[0].Action)
+		require.EqualValues(t, 2, holds.Items[0].Observed)
+		require.EqualValues(t, 2, holds.Items[0].Ceiling)
+		kept, err := a.alpha.ListPaymentMethods(t.Context(), third.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		index := slices.IndexFunc(kept.Items, func(m billing.PaymentMethod) bool { return m.ID == third.ID })
+		require.NotEqual(t, -1, index, "the refused removal keeps the card")
+		require.Equal(t, billing.PaymentMethodActive, kept.Items[index].Status)
 	})
 }
 

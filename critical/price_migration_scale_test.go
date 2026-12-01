@@ -81,6 +81,12 @@ func nmiMigrationTarget(t *testing.T, c *claimWorld, source billing.PriceID) bil
 	return target.ID
 }
 
+// migrationQuotas fit one migration of 101 members an hour, not two.
+func migrationQuotas(l *destructive.Limits) {
+	l.Merchant = destructive.Windows{Hour: flat(150), Day: flat(300)}
+	l.Deployment = destructive.Windows{Hour: flat(300), Day: flat(600)}
+}
+
 func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S09/a-migrations-source-archive-is-a-catalog-edit-a-document-does-not-undo", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
@@ -132,11 +138,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S10/a-migration-admits-every-subscriber-before-reading-any-and-reaches-them-a-page-at-a-time", func(t *testing.T) {
 		const members = 101
-		c := newNMIAccounts(t, func(w *world) {
-			w.limits = func(l *destructive.Limits) {
-				*l = destructive.Limits{ActorPerHour: 150, ActorPerDay: 300, MerchantPerHour: 150, MerchantPerDay: 300, DeploymentPerHour: 300, DeploymentPerDay: 600, ErasurePerHour: l.ErasurePerHour, ErasurePerDay: l.ErasurePerDay}
-			}
-		})
+		c := newNMIAccounts(t, func(w *world) { w.limits = migrationQuotas })
 		a := c.a
 		c.price = nmiPlanPrice(t, c, "nmi", "weekly", "10.00", 7)
 		source := c.price
@@ -144,8 +146,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		customers := nmiMembers(t, c, members)
 		params := billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true,
 			FallbackPolicy: billing.MigrationCancelAtPeriodEnd, ArchiveSource: ptr(false)}
-		// Staff, whose destructive ceilings count it (the in-process host's own
-		// work is never counted).
+		// Staff's; the host's own would count the same.
 		staff := a.alphaRemote
 		preview, err := staff.PreviewPriceMigration(t.Context(), params)
 		require.NoError(t, err)
@@ -185,7 +186,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		}
 
 		// Another migration of the same cohort is refused whole past the
-		// actor's ceiling: nothing is recorded.
+		// merchant's hourly quota: nothing is recorded.
 		params.FallbackPolicy = billing.MigrationKeepGrandfathered
 		_, err = staff.CreatePriceMigration(t.Context(), params)
 		var refused *billing.StatusError
@@ -197,15 +198,15 @@ func TestPriceMigrationScale(t *testing.T) {
 	})
 
 	t.Run("OR-J19-S15", func(t *testing.T) {
-		// Staff whose hourly ceiling is or is one short of what the migration
-		// spends: two subscribers and the source it archives.
+		// A merchant whose hourly quota is or is one short of what the
+		// migration spends: two subscribers and the source it archives.
 		for _, c := range []struct {
 			name    string
 			ceiling int64
 		}{{"one-short", 2}, {"exactly", 3}} {
 			t.Run(c.name, func(t *testing.T) {
 				a, p, alice := purchasedMembershipWith(t, 24, func(w *world) {
-					w.limits = func(l *destructive.Limits) { l.ActorPerHour = c.ceiling }
+					w.limits = func(l *destructive.Limits) { l.Merchant.Hour = flat(c.ceiling) }
 				})
 				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
 				target := migrationPrice(t, a, alice, "ceiling-target", 30_000_000)
@@ -244,6 +245,9 @@ func TestPriceMigrationScale(t *testing.T) {
 		const members = 101
 		c := newClaimWorld(t)
 		a := c.a
+		// The host's migration of every member counts each: past the default
+		// quotas it would be refused.
+		a.setLimits(migrationQuotas)
 		source := c.price
 		target := nmiMigrationTarget(t, c, source)
 		nmiMembers(t, c, members)

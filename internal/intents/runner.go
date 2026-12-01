@@ -235,7 +235,7 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, mo
 	// The maintenance kill switch gates convergence/operator destruction. A
 	// canonical authenticated customer delete is their own stored-card decision,
 	// and a customer's accepted cancel their own billing decision; both still
-	// pass provider mode. Only card removals spend the customer budget.
+	// pass provider mode and the destructive-action breaker.
 	if WaitsOnArming(intent) && !requestedPaymentMethodDelete(ctx, intent) {
 		if armed == nil {
 			return ctx, handler, Hold{Kind: HoldDestructive, Reason: "destructive gate not wired; refusing destructive actions (fail closed)"}

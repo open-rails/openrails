@@ -7,14 +7,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/open-rails/openrails/internal/destructive"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/auth"
-	"github.com/open-rails/authkit/authtest"
-	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/stretchr/testify/require"
@@ -42,9 +37,11 @@ func destructiveAccess(t *testing.T, a *authorityWorld, id billing.ProductAccess
 	return page.Items[0]
 }
 
+// hostHeldAccess is the host's backend tripping alpha's breaker, five
+// revocations an hour: the sixth is refused and opens the trip.
 func hostHeldAccess(t *testing.T) (*authorityWorld, []billing.ProductAccessGrant, billing.DestructiveHold) {
 	t.Helper()
-	a := newAuthorityWorld(t)
+	a := newAuthorityWorld(t, merchantHourly(5))
 	grants := destructiveAccesses(t, a, 7, "hold-access")
 	for i := range 5 {
 		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
@@ -77,7 +74,7 @@ var holdReviewer = auth.Invoker{Issuer: "https://operator.critical.invalid", ID:
 func TestDestructiveControls(t *testing.T) {
 	t.Run("OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
-		require.Equal(t, "actor", hold.Scope)
+		require.Equal(t, "merchant", hold.Scope)
 		require.Equal(t, "revoke_access", hold.Action)
 		require.Equal(t, "hour", hold.Window)
 		require.EqualValues(t, 5, hold.Observed)
@@ -107,10 +104,8 @@ func TestDestructiveControls(t *testing.T) {
 		public, _ := json.Marshal(findings.Items[0])
 		require.NotContains(t, string(public), "trigger_actor")
 
-		// A deployment's configured lower actor limit holds the third revoke.
-		low := newAuthorityWorld(t, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.ActorPerHour = 2 }
-		})
+		// A deployment's configured lower merchant quota refuses the third revoke.
+		low := newAuthorityWorld(t, merchantHourly(2))
 		lowGrants := destructiveAccesses(t, low, 3, "low-access")
 		for i := range 2 {
 			require.NoError(t, low.alphaRemote.RevokeProductAccess(t.Context(), lowGrants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
@@ -120,13 +115,13 @@ func TestDestructiveControls(t *testing.T) {
 		lowHolds, err := low.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, lowHolds.Items, 1)
-		require.Equal(t, "actor", lowHolds.Items[0].Scope)
+		require.Equal(t, "merchant", lowHolds.Items[0].Scope)
 		require.EqualValues(t, 2, lowHolds.Items[0].Ceiling)
 	})
 	t.Run("OR-J34-S02/noninteractive-and-foreign-authority-cannot-clear-or-forge-actor", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
 		// The host's own handle names no person, and the person whose action
-		// opened the hold cannot clear it, however the host names them.
+		// opened the trip cannot reset it, however the host names them.
 		trigger, _, _ := holdEvidence(t, a, hold)
 		self, err := a.alpha.ActingFor(trigger)
 		require.NoError(t, err)
@@ -134,29 +129,13 @@ func TestDestructiveControls(t *testing.T) {
 			_, err := client.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
 			require.Error(t, err)
 		}
-		// A person with merchant configuration authority still needs the
-		// unlock permission; one the host never declared is held by no one.
+		// A person without the merchant's configuration authority cannot.
 		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
-		status, raw := a.request(t, "POST", clear, a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
+		support := consoleStaff(t, a, "support-person", billing.MerchantCustomerManage)
+		status, raw := a.request(t, "POST", clear, support, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		undeclared := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
-			roles := authkit.NewRoles(authkit.APIKeys)
-			merchant := roles.Persona(billing.MerchantGroupPersona, authkit.APIKeys, authkit.CustomRoles, authkit.RemoteApplications)
-			for _, permission := range billing.Permissions() {
-				switch {
-				case permission == billing.RootAdminRateLimitsUnlock:
-				case permission.Persona() == billing.MerchantGroupPersona:
-					merchant.Declare(string(permission))
-				default:
-					roles.Root.Declare(string(permission))
-				}
-			}
-			c.Roles = roles
-		})
-		status, raw = undeclared.request(t, "POST", clear, undeclared.aliceToken, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
-		require.Equal(t, http.StatusForbidden, status, string(raw))
-		require.Contains(t, string(raw), `"code":"permission_required"`)
+		// An application naming a person as its invoker is still refused.
 		path := "/v1/admin/product-access/" + grants[5].ID.String() + "/revoke"
 		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
 		require.Equal(t, 429, status, string(raw))
@@ -165,11 +144,14 @@ func TestDestructiveControls(t *testing.T) {
 		require.Len(t, stored.Items, 1)
 		require.Nil(t, stored.Items[0].ClearedAt)
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
-		// A different person holding root's permissions clears it over HTTP.
-		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
+		// A person holding the merchant's configuration authority resets it
+		// over HTTP: a merchant's trip needs no root unlock.
 		cleared, err := a.remote(t, a.alpha.MerchantID(), a.aliceToken).ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
 		require.NoError(t, err)
 		require.NotNil(t, cleared.ClearedAt)
+		_, _, clearedBy := holdEvidence(t, a, hold)
+		require.NotNil(t, clearedBy)
+		require.Equal(t, a.alice.ID, clearedBy.ID)
 	})
 	t.Run("OR-J34-S03/reviewed-clear-resumes-action-without-replaying-prior-effects", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
