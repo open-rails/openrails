@@ -469,12 +469,14 @@ func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func(conte
 	return set, nil
 }
 
-// writeRevision replaces the served revision of a refused document with its source revision.
+// writeRevision replaces the served revision of a refused document with its
+// source revision. A refused document nothing serves keeps its check-and-set:
+// an edit would rebuild it from nothing.
 func (c *Cache) writeRevision(id billing.MerchantID, name string, cas int64) int64 {
 	e := c.entry(id)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if revision, refused := e.set.RefusedRevisions[name]; refused && cas == e.set.Revisions()[name] {
+	if revision, refused := e.set.RefusedRevisions[name]; refused && cas > 0 && cas == e.set.Revisions()[name] {
 		return revision
 	}
 	return cas
