@@ -94,7 +94,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 
 	// derive.grant_effect.excess — a terminated grant whose effect was never
 	// retracted (a recorded revoke/expire that didn't propagate). Repair =
-	// MaterializeGrant (access revoke) or the lot's clawback. Grant and
+	// MaterializeGrant (access revoke). Grant and
 	// termination are both present, so this is AUTO propagation of a recorded
 	// decision, not the confirmed-absence case.
 	unretracted, err := gl.UnretractedTerminations(ctx, customer, convergeScanCap)
@@ -114,16 +114,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
 			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
 		})
-	}
-	revoked, err := lots.UnretractedRevocations(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan revoked credit lots: %w", err)
-	}
-	markTruncated(ctx, len(revoked), "derive.grant_effect.excess")
-	for i := range revoked {
-		lot := revoked[i]
-		out = append(out, creditLotFinding("derive.grant_effect.excess", ShapeExcess, lot, "terminated_grant",
-			func(ctx context.Context) error { return p.lockedMaterializeLot(ctx, scope, lot) }))
 	}
 	// derive.credit_refunding.mismatch — a purchased lot whose refunding
 	// units disagree with its payment's pending refunds (a refund row changed

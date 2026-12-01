@@ -14,29 +14,27 @@ import (
 
 const getCreditGrant = `-- name: GetCreditGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
 `
@@ -58,15 +56,12 @@ type GetCreditGrantRow struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	RevokedAt     *time.Time
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
 	Refunding     int64
-	RevokeReason  *string
 	Spent         int64
 	Expired       int64
-	Revoked       int64
 	Refunded      int64
 }
 
@@ -85,22 +80,19 @@ func (q *Queries) GetCreditGrant(ctx context.Context, arg GetCreditGrantParams) 
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.RevokedAt,
 		&i.CreatedAt,
 		&i.Credited,
 		&i.Remaining,
 		&i.Refunding,
-		&i.RevokeReason,
 		&i.Spent,
 		&i.Expired,
-		&i.Revoked,
 		&i.Refunded,
 	)
 	return i, err
 }
 
 const getCreditGrantBySourceID = `-- name: GetCreditGrantBySourceID :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
+SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND source_id = $3::text
 `
@@ -134,7 +126,6 @@ func (q *Queries) GetCreditGrantBySourceID(ctx context.Context, arg GetCreditGra
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.RevokedAt,
 		&i.UnitsCredited,
 		&i.UnitsDebited,
 		&i.UnitsRefunding,
@@ -145,38 +136,8 @@ func (q *Queries) GetCreditGrantBySourceID(ctx context.Context, arg GetCreditGra
 	return i, err
 }
 
-const getCreditGrantEventByKey = `-- name: GetCreditGrantEventByKey :one
-SELECT merchant_id, id, credit_grant_id, event, effective_at, reason, actor, created_at, request_key FROM billing.credit_grant_events
-WHERE merchant_id = $1::uuid AND credit_grant_id = $2::uuid
-  AND request_key = $3::text
-`
-
-type GetCreditGrantEventByKeyParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-	RequestKey    string
-}
-
-// The event a caller's key made, if any.
-func (q *Queries) GetCreditGrantEventByKey(ctx context.Context, arg GetCreditGrantEventByKeyParams) (BillingCreditGrantEvent, error) {
-	row := q.db.QueryRow(ctx, getCreditGrantEventByKey, arg.MerchantID, arg.CreditGrantID, arg.RequestKey)
-	var i BillingCreditGrantEvent
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CreditGrantID,
-		&i.Event,
-		&i.EffectiveAt,
-		&i.Reason,
-		&i.Actor,
-		&i.CreatedAt,
-		&i.RequestKey,
-	)
-	return i, err
-}
-
 const getCreditLot = `-- name: GetCreditLot :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
+SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -207,43 +168,12 @@ func (q *Queries) GetCreditLot(ctx context.Context, arg GetCreditLotParams) (Bil
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.RevokedAt,
 		&i.UnitsCredited,
 		&i.UnitsDebited,
 		&i.UnitsRefunding,
 		&i.CreatedAt,
 		&i.DeferredCredited,
 		&i.DeferredDebited,
-	)
-	return i, err
-}
-
-const getLatestCreditGrantEvent = `-- name: GetLatestCreditGrantEvent :one
-SELECT merchant_id, id, credit_grant_id, event, effective_at, reason, actor, created_at, request_key FROM billing.credit_grant_events
-WHERE merchant_id = $1::uuid AND credit_grant_id = $2::uuid
-ORDER BY created_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLatestCreditGrantEventParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-// A lot's latest revocation or reinstatement.
-func (q *Queries) GetLatestCreditGrantEvent(ctx context.Context, arg GetLatestCreditGrantEventParams) (BillingCreditGrantEvent, error) {
-	row := q.db.QueryRow(ctx, getLatestCreditGrantEvent, arg.MerchantID, arg.CreditGrantID)
-	var i BillingCreditGrantEvent
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CreditGrantID,
-		&i.Event,
-		&i.EffectiveAt,
-		&i.Reason,
-		&i.Actor,
-		&i.CreatedAt,
-		&i.RequestKey,
 	)
 	return i, err
 }
@@ -280,7 +210,7 @@ func (q *Queries) GetPaymentCashApplication(ctx context.Context, arg GetPaymentC
 }
 
 const getPurchasedCreditGrant = `-- name: GetPurchasedCreditGrant :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
+SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND paid_amount IS NOT NULL
 `
@@ -312,7 +242,6 @@ func (q *Queries) GetPurchasedCreditGrant(ctx context.Context, arg GetPurchasedC
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.RevokedAt,
 		&i.UnitsCredited,
 		&i.UnitsDebited,
 		&i.UnitsRefunding,
@@ -335,7 +264,7 @@ INSERT INTO billing.credit_grants (
     $13::uuid, $14::uuid, $15::text,
     $16::timestamptz, $17::timestamptz
 )
-RETURNING merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited
+RETURNING merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited
 `
 
 type InsertCreditGrantParams struct {
@@ -400,7 +329,6 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.RevokedAt,
 		&i.UnitsCredited,
 		&i.UnitsDebited,
 		&i.UnitsRefunding,
@@ -411,83 +339,29 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 	return i, err
 }
 
-const insertCreditGrantEvent = `-- name: InsertCreditGrantEvent :one
-WITH lot AS (
-    UPDATE billing.credit_grants
-    SET revoked_at = CASE WHEN $1::text = 'revoke' THEN $2::timestamptz END
-    WHERE merchant_id = $6::uuid AND id = $7::uuid
-      AND (revoked_at IS NULL) = ($1::text = 'revoke')
-    RETURNING merchant_id, id
-)
-INSERT INTO billing.credit_grant_events (merchant_id, credit_grant_id, event, effective_at, reason, actor, request_key)
-SELECT lot.merchant_id, lot.id, $1::text, $2::timestamptz,
-    $3::text, $4::text, $5::text
-FROM lot
-RETURNING merchant_id, id, credit_grant_id, event, effective_at, reason, actor, created_at, request_key
-`
-
-type InsertCreditGrantEventParams struct {
-	Event         string
-	EffectiveAt   time.Time
-	Reason        *string
-	Actor         *string
-	RequestKey    *string
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-// Sets or clears the lot's revoked_at with the event: a revoke of a revoked
-// lot or a reinstatement of a live one inserts nothing.
-func (q *Queries) InsertCreditGrantEvent(ctx context.Context, arg InsertCreditGrantEventParams) (BillingCreditGrantEvent, error) {
-	row := q.db.QueryRow(ctx, insertCreditGrantEvent,
-		arg.Event,
-		arg.EffectiveAt,
-		arg.Reason,
-		arg.Actor,
-		arg.RequestKey,
-		arg.MerchantID,
-		arg.CreditGrantID,
-	)
-	var i BillingCreditGrantEvent
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CreditGrantID,
-		&i.Event,
-		&i.EffectiveAt,
-		&i.Reason,
-		&i.Actor,
-		&i.CreatedAt,
-		&i.RequestKey,
-	)
-	return i, err
-}
-
 const listCreditGrantsByIDs = `-- name: ListCreditGrantsByIDs :many
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = ANY($2::uuid[])
 ORDER BY g.created_at DESC, g.id DESC
@@ -510,15 +384,12 @@ type ListCreditGrantsByIDsRow struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	RevokedAt     *time.Time
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
 	Refunding     int64
-	RevokeReason  *string
 	Spent         int64
 	Expired       int64
-	Revoked       int64
 	Refunded      int64
 }
 
@@ -544,15 +415,12 @@ func (q *Queries) ListCreditGrantsByIDs(ctx context.Context, arg ListCreditGrant
 			&i.Description,
 			&i.StartsAt,
 			&i.ExpiresAt,
-			&i.RevokedAt,
 			&i.CreatedAt,
 			&i.Credited,
 			&i.Remaining,
 			&i.Refunding,
-			&i.RevokeReason,
 			&i.Spent,
 			&i.Expired,
-			&i.Revoked,
 			&i.Refunded,
 		); err != nil {
 			return nil, err
@@ -663,44 +531,11 @@ func (q *Queries) ListCreditLotDrifts(ctx context.Context, merchantID uuid.UUID)
 	return items, nil
 }
 
-const listCreditLotRevocationDrifts = `-- name: ListCreditLotRevocationDrifts :many
-SELECT g.id FROM billing.credit_grants g
-LEFT JOIN LATERAL (SELECT e.event, e.effective_at FROM billing.credit_grant_events e
-    WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id
-    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON true
-WHERE g.merchant_id = $1::uuid
-  AND g.revoked_at IS DISTINCT FROM CASE WHEN e.event = 'revoke' THEN e.effective_at END
-ORDER BY g.id
-LIMIT 100
-`
-
-// Lots whose revoked_at disagrees with their latest revocation event: a
-// restore proves none.
-func (q *Queries) ListCreditLotRevocationDrifts(ctx context.Context, merchantID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listCreditLotRevocationDrifts, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCreditLotsMissingDeposit = `-- name: ListCreditLotsMissingDeposit :many
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
+SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND units_credited = 0 AND revoked_at IS NULL
+  AND units_credited = 0
 ORDER BY created_at, id
 LIMIT $3::int
 `
@@ -741,7 +576,6 @@ func (q *Queries) ListCreditLotsMissingDeposit(ctx context.Context, arg ListCred
 			&i.Description,
 			&i.StartsAt,
 			&i.ExpiresAt,
-			&i.RevokedAt,
 			&i.UnitsCredited,
 			&i.UnitsDebited,
 			&i.UnitsRefunding,
@@ -772,7 +606,7 @@ WITH candidates AS (
       AND ($3::uuid IS NULL OR r.customer_id = $3::uuid)
       AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL
 )
-SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.units_credited, g.units_debited, g.units_refunding, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_grants g
+SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.units_credited, g.units_debited, g.units_refunding, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_grants g
 JOIN candidates c ON c.id = g.id
 WHERE g.merchant_id = $1::uuid AND g.paid_amount IS NOT NULL
   AND g.units_refunding <> (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
@@ -824,7 +658,6 @@ func (q *Queries) ListCreditRefundingDrifts(ctx context.Context, arg ListCreditR
 			&i.Description,
 			&i.StartsAt,
 			&i.ExpiresAt,
-			&i.RevokedAt,
 			&i.UnitsCredited,
 			&i.UnitsDebited,
 			&i.UnitsRefunding,
@@ -845,7 +678,7 @@ func (q *Queries) ListCreditRefundingDrifts(ctx context.Context, arg ListCreditR
 const listCustomerCreditGrants = `-- name: ListCustomerCreditGrants :many
 
 WITH page AS (
-  SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.units_credited, g.units_debited, g.units_refunding, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_grants g
+  SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.units_credited, g.units_debited, g.units_refunding, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_grants g
   WHERE g.merchant_id = $1::uuid
     AND g.customer_id = $2::uuid
     AND ($3::text IS NULL OR g.unit = $3::text)
@@ -856,29 +689,27 @@ WITH page AS (
   LIMIT $7::int
 )
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
+       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
        g.units_refunding AS refunding,
-       revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
-       COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
+       COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
-LEFT JOIN LATERAL (
-  SELECT e.reason FROM billing.credit_grant_events e
-  WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id AND e.event = 'revoke' AND g.revoked_at IS NOT NULL
-  ORDER BY e.created_at DESC, e.id DESC LIMIT 1
-) revocation ON true
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire'
+                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
+                 OR expired_account.id IS NOT NULL) AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
+    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
+    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC
 `
@@ -905,21 +736,17 @@ type ListCustomerCreditGrantsRow struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	RevokedAt     *time.Time
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
 	Refunding     int64
-	RevokeReason  *string
 	Spent         int64
 	Expired       int64
-	Revoked       int64
 	Refunded      int64
 }
 
-// Customer support reads: the lot, its latest revocation, and what its legs
-// on its balance account did. refunded is net of restores, revoked of
-// reinstatements.
+// Customer support reads: the lot and the effects of its ledger legs. A
+// reversal of expired credit moves the units from expired to refunded.
 func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomerCreditGrantsParams) ([]ListCustomerCreditGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerCreditGrants,
 		arg.MerchantID,
@@ -949,15 +776,12 @@ func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomer
 			&i.Description,
 			&i.StartsAt,
 			&i.ExpiresAt,
-			&i.RevokedAt,
 			&i.CreatedAt,
 			&i.Credited,
 			&i.Remaining,
 			&i.Refunding,
-			&i.RevokeReason,
 			&i.Spent,
 			&i.Expired,
-			&i.Revoked,
 			&i.Refunded,
 		); err != nil {
 			return nil, err
@@ -974,7 +798,7 @@ const listLapsedCreditLots = `-- name: ListLapsedCreditLots :many
 SELECT id, expires_at::timestamptz AS expires_at, (units_credited - units_debited)::bigint AS remaining
 FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND revoked_at IS NULL AND units_credited > units_debited
+  AND unit = $3::text AND units_credited > units_debited
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
 ORDER BY expires_at ASC, id ASC
 `
@@ -1023,7 +847,7 @@ SELECT customer_id, expires_at::timestamptz AS expires_at
 FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND unit = $2::text
   AND customer_id = ANY($3::uuid[])
-  AND revoked_at IS NULL AND units_credited > units_debited
+  AND units_credited > units_debited
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
 ORDER BY customer_id, expires_at
 `
@@ -1068,74 +892,11 @@ func (q *Queries) ListLotLapses(ctx context.Context, arg ListLotLapsesParams) ([
 	return items, nil
 }
 
-const listRevokedCreditLotsWithUnits = `-- name: ListRevokedCreditLotsWithUnits :many
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, revoked_at, units_credited, units_debited, units_refunding, created_at, deferred_credited, deferred_debited FROM billing.credit_grants
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND revoked_at IS NOT NULL AND units_credited > units_debited
-ORDER BY created_at, id
-LIMIT $3::int
-`
-
-type ListRevokedCreditLotsWithUnitsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	RowLimit   int32
-}
-
-// derive.grant_effect.excess for lots: revoked with units still on the
-// balance. NULL customer_id = merchant-wide. Repair = the clawback.
-func (q *Queries) ListRevokedCreditLotsWithUnits(ctx context.Context, arg ListRevokedCreditLotsWithUnitsParams) ([]BillingCreditGrant, error) {
-	rows, err := q.db.Query(ctx, listRevokedCreditLotsWithUnits, arg.MerchantID, arg.CustomerID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingCreditGrant
-	for rows.Next() {
-		var i BillingCreditGrant
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.CustomerID,
-			&i.AccountID,
-			&i.Unit,
-			&i.Units,
-			&i.FundingSource,
-			&i.PaidAmount,
-			&i.PaidCurrency,
-			&i.Source,
-			&i.SourceID,
-			&i.Invoker,
-			&i.ProductID,
-			&i.InvoiceLineID,
-			&i.PaymentID,
-			&i.Description,
-			&i.StartsAt,
-			&i.ExpiresAt,
-			&i.RevokedAt,
-			&i.UnitsCredited,
-			&i.UnitsDebited,
-			&i.UnitsRefunding,
-			&i.CreatedAt,
-			&i.DeferredCredited,
-			&i.DeferredDebited,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSpendableCreditLots = `-- name: ListSpendableCreditLots :many
 SELECT id, units, expires_at, (units_credited - units_debited)::bigint AS available
 FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND revoked_at IS NULL AND units_credited > units_debited
+  AND unit = $3::text AND units_credited > units_debited
   AND starts_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
@@ -1156,7 +917,7 @@ type ListSpendableCreditLotsRow struct {
 	Available int64
 }
 
-// Live lots (started, not lapsed, not revoked) with units left, soonest
+// Live lots (started and unexpired) with units left, soonest
 // expiry first. A posting through an instant draws the lots that had not
 // lapsed just before it (live_at).
 func (q *Queries) ListSpendableCreditLots(ctx context.Context, arg ListSpendableCreditLotsParams) ([]ListSpendableCreditLotsRow, error) {

@@ -137,8 +137,6 @@ func mixedPendingRefund(t *testing.T) {
 		return ""
 	}
 	require.Equal(t, billing.BalanceTransactionRefundPending, refundType())
-	_, err = a.alpha.RevokeCreditGrant(t.Context(), "", paymentLot(t, a.alpha, m.customer, payment), billing.RevokeCreditGrantParams{Reason: "abuse"})
-	requireCode(t, err, billing.CodeCreditGrantHeld)
 
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
@@ -242,8 +240,6 @@ func mixedRefusedRefund(t *testing.T) {
 	}
 	require.Equal(t, []int64{-25_000_000}, amounts[billing.BalanceTransactionRefundFailed])
 	require.Equal(t, []int64{25_000_000}, amounts[billing.BalanceTransactionRefundReversed])
-	require.Empty(t, amounts[billing.BalanceTransactionRevoke])
-	require.Empty(t, amounts[billing.BalanceTransactionReinstate])
 }
 
 func mixedRefundRefusedAcrossLapse(t *testing.T) {

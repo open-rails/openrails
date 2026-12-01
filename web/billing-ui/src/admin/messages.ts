@@ -99,8 +99,6 @@ export const billingAdminMessages = {
     "Levels in force at the range's end: ",
   "Past ": "Past ",
   ".": ".",
-  ". Active holds may prevent revocation. Payment refunds are managed separately.":
-    ". Active holds may prevent revocation. Payment refunds are managed separately.",
   ". Currency and interval stay locked to the current price.":
     ". Currency and interval stay locked to the current price.",
   "/app/leases/sync": "/app/leases/sync",
@@ -779,8 +777,6 @@ export const billingAdminMessages = {
   Revision: "Revision",
   Revoke: "Revoke",
   "Revoke product access": "Revoke product access",
-  "Revoke remaining credit": "Revoke remaining credit",
-  "Revoke the unspent remainder of": "Revoke the unspent remainder of",
   Revoked: "Revoked",
   Rotate: "Rotate",
   "Rotate ": "Rotate ",

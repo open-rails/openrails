@@ -34,11 +34,7 @@ const (
 	UnitsSold     = books.UnitsSold
 	CustomerOwed  = books.CustomerOwed
 	UnitsExpired  = books.UnitsExpired
-	// UnitsRevoked holds the unspent remainder clawed back when a credit grant
-	// is revoked (UnitsExpired is time-lapse): frozen and reversible, not
-	// refunded; a refund moves it out to UnitsSold.
-	UnitsRevoked = books.UnitsRevoked
-	UnitsGranted = books.UnitsGranted
+	UnitsGranted  = books.UnitsGranted
 	// UnitsRefunded is where a refunded lot's units go.
 	UnitsRefunded = books.UnitsRefunded
 )
@@ -59,11 +55,8 @@ const (
 	Deposit             TransferType = "deposit"       // units_sold -> customer_units
 	CreditSpend         TransferType = "credit_spend"  // customer_units -> units_redeemed
 	CreditExpire        TransferType = "credit_expire" // unspent lot remainder, time-lapsed
-	CreditRevoke        TransferType = "credit_revoke" // unspent lot remainder, clawed back
-	// CreditReinstate reverses a clawback (units_revoked -> customer_units).
-	CreditReinstate TransferType = "credit_reinstate"
-	OwedAccrual     TransferType = "owed_accrual" // postpaid usage -> customer_owed
-	OwedPayment     TransferType = "owed_payment" // arrears settled by an external charge
+	OwedAccrual         TransferType = "owed_accrual"  // postpaid usage -> customer_owed
+	OwedPayment         TransferType = "owed_payment"  // arrears settled by an external charge
 	// OwedWriteoff cancels accrued debt without money moving when a usage invoice
 	// is voided: the inverse of OwedAccrual. OwedPayment means a rail collected.
 	OwedWriteoff TransferType = "owed_writeoff"
@@ -82,15 +75,14 @@ const (
 
 // AllTransferTypes is the units book's whole vocabulary (OR-J40-S01 checks it
 // against ledger_transfers_type_check).
-var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditRefundRestore, CreditRefundFunding, CreditSpend, CreditExpire, CreditRevoke, CreditReinstate, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
+var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditRefundRestore, CreditRefundFunding, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
 
 // fundingTransfers re-arm a customer's balance notices: money added to its
 // balance, and debt it paid.
-var fundingTransfers = map[TransferType]bool{Deposit: true, CreditReinstate: true, CreditRefundRestore: true, OwedPayment: true}
+var fundingTransfers = map[TransferType]bool{Deposit: true, CreditRefundRestore: true, OwedPayment: true}
 
 // LotOnceTransferTypes are the at-most-once-per-lot movements enforced by
-// ledger_transfers_credit_grant_id_transfer_type_key. A reinstated lot can be
-// revoked again.
+// ledger_transfers_credit_grant_id_transfer_type_key.
 var LotOnceTransferTypes = []TransferType{Deposit, CreditExpire}
 
 // Operation is the kind of money write that posted a transfer, part of the
@@ -109,9 +101,7 @@ const (
 	// under the name its earlier transfers carry.
 	OpInvoice Operation = "order"
 
-	OpCreditExpire    Operation = "credit_expire"
-	OpCreditRevoke    Operation = "credit_revoke"
-	OpCreditReinstate Operation = "credit_reinstate"
+	OpCreditExpire Operation = "credit_expire"
 
 	OpArrearsAccrual Operation = "arrears_accrual" // MoneyService.AccrueOwed
 	OpUsagePosting   Operation = "usage_posting"   // one posting of a customer's usage in a period

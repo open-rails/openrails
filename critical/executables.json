@@ -494,8 +494,11 @@
     "OR-J22-S01": [
       "TestCredits/OR-J22-S01/usage-is-pending-at-once-and-posts-at-the-days-end"
     ],
-    "OR-J22-S02": [
-      "TestCreditRevocation/OR-J22-S02/a-revocation-posts-settled-usage-first-and-conserves-funds"
+    "OR-J22-S62": [
+      "TestCreditLifecycleSurface/OR-J22-S62/manual-lot-actions-are-absent-and-grants-stay-readable"
+    ],
+    "OR-J22-S63": [
+      "TestCreditLotCounters/OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery"
     ],
     "OR-J22-S03": [
       "TestCreditExpiry/OR-J22-S03/usage-before-a-lapse-spends-the-lot-before-it-expires"
@@ -1177,9 +1180,6 @@
     "OR-J22-S52": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S52/a-refund-refused-after-its-lot-lapsed-expires-what-it-gives-back"
     ],
-    "OR-J22-S53": [
-      "TestCreditExpiry/OR-J22-S53/a-reinstated-lapsing-lot-still-expires"
-    ],
     "OR-J22-S54": [
       "TestCredits/OR-J22-S54/a-grant-that-has-already-expired-or-overflows-is-refused"
     ],
@@ -1191,9 +1191,6 @@
     ],
     "OR-J22-S57": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S57/units-a-settled-refund-gives-back-to-an-arrears-customers-lot-still-expire-at-its-lapse"
-    ],
-    "OR-J22-S58": [
-      "TestCreditRevocation/OR-J22-S58/a-reinstatement-posts-the-usage-of-the-revoked-time-first"
     ],
     "OR-J26-S54": [
       "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
@@ -1483,7 +1480,6 @@
     "OR-J25-S40": [
       "TestBalanceLooks/OR-J25-S40",
       "TestBalanceLooks/OR-J25-S40/usage-that-crosses-the-line-queues-its-look",
-      "TestBalanceLooks/OR-J25-S40/a-revocation-that-crosses-the-line-commits-its-look",
       "TestBalanceLooks/OR-J25-S40/a-lapse-that-crosses-the-line-commits-its-look"
     ],
     "OR-J25-S41": [
@@ -1583,7 +1579,7 @@
       "TestBalanceLooks/OR-J25-S43/a-look-at-a-balance-without-pending-usage-needs-no-event-store"
     ],
     "OR-J25-S44": [
-      "TestBalanceLooks/OR-J25-S44/a-revocation-or-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired"
+      "TestBalanceLooks/OR-J25-S44/a-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired"
     ],
     "OR-J29-S37": [
       "TestDueWork/OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck"
@@ -2473,7 +2469,7 @@
       "TestCreditBooks/OR-J40-S10/a-pack-releases-its-price-at-its-rate-and-the-last-credit-the-remainder"
     ],
     "OR-J40-S11": [
-      "TestCreditBooks/OR-J40-S11/expiry-and-revocation-are-breakage-and-reinstatement-reverses-it"
+      "TestCreditBooks/OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage"
     ],
     "OR-J40-S12": [
       "TestCreditBooks/OR-J40-S12/a-gift-spend-grosses-up-and-owed-is-repaid-at-face"
@@ -2482,7 +2478,7 @@
       "TestCreditBooks/OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute"
     ],
     "OR-J40-S14": [
-      "TestCreditBooksEdges/OR-J40-S14/an-archive-with-a-reinstated-pack-and-a-pack-from-before-the-books-restores"
+      "TestCreditBooksEdges/OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-pack-from-before-the-books-restores"
     ],
     "OR-J40-S15": [
       "TestCreditBooksEdges/OR-J40-S15/a-won-dispute-repays-again-only-owed-still-outstanding"
@@ -2500,12 +2496,6 @@
       "TestCreditBooksEdges/OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency/merchant-unit",
       "TestCreditBooksEdges/OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency"
     ],
-    "OR-J40-S19": [
-      "TestCreditBooksEdges/OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated/idempotency-key",
-      "TestCreditBooksEdges/OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated/idempotency-key-after-the-lot-is-spent",
-      "TestCreditBooksEdges/OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated/lapsed",
-      "TestCreditBooksEdges/OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated"
-    ],
     "OR-J40-S25": [
       "TestCreditBooksEdges/OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit"
     ],
@@ -2513,13 +2503,9 @@
       "TestCreditBooksEdges/OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding"
     ],
     "OR-J40-S42": [
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked/partial",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked/full",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent/partial",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent/full",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing"
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/partial",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/full"
     ],
     "OR-J40-S60": [
       "TestStripePayouts/OR-J40-S60/a-payout-and-its-reserve-lines-are-read-exactly-and-only-read"
@@ -3140,7 +3126,7 @@
       "TestLowBalanceAmounts/OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant"
     ],
     "OR-J25-S50": [
-      "TestBalanceLooks/OR-J25-S50/a-revocation-that-empties-a-balance-with-a-running-charge-still-sends-the-host-balance-depleted"
+      "TestBalanceLooks/OR-J25-S50/a-lapse-with-a-running-charge-still-sends-the-host-balance-depleted"
     ],
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"

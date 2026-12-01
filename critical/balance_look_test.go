@@ -123,17 +123,6 @@ func TestBalanceLooks(t *testing.T) {
 			require.Equal(t, before+1, looks(t, fleet, customer), "the sync queued the look before it answered")
 			notified(t, w, customer)
 		})
-		t.Run("a-revocation-that-crosses-the-line-commits-its-look", func(t *testing.T) {
-			w, fleet := setup(t)
-			customer, lot := watchedCustomer(t, w, fleet, 1000, nil)
-			_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 300, Source: "critical", SourceID: "kept"}})
-			require.NoError(t, err)
-			before := looks(t, fleet, customer)
-			_, err = w.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "critical adjustment"})
-			require.NoError(t, err)
-			require.Equal(t, before+1, looks(t, fleet, customer), "the revocation committed the look with its debit")
-			notified(t, w, customer)
-		})
 		t.Run("a-lapse-that-crosses-the-line-commits-its-look", func(t *testing.T) {
 			w, fleet := setup(t)
 			lapse := w.clock.Now().Add(time.Hour)
@@ -199,24 +188,10 @@ func TestBalanceLooks(t *testing.T) {
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
 		balance(t, w.alpha, customer, 300, 0, 300)
 	})
-	t.Run("OR-J25-S44/a-revocation-or-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired", func(t *testing.T) {
+	t.Run("OR-J25-S44/a-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired", func(t *testing.T) {
 		w, fleet := setup(t)
-		customer, lot := watchedCustomer(t, w, fleet, 1000, nil)
-		_, err := w.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "critical adjustment"})
-		require.NoError(t, err)
-		settled(t, fleet, customer)
-		require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
 		var notices, generic, low int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND data->>'reason' IS NULL), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-			" WHERE customer_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID()).Scan(&notices, &generic, &low))
-		require.Equal(t, 1, notices)
-		require.Equal(t, 1, generic)
-		require.Zero(t, low)
 		var depleted bool
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT depleted_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "balance_watches"}.Sanitize()+
-			" WHERE customer_id = $1", customer.UUID()).Scan(&depleted))
-		require.True(t, depleted)
-
 		lapse := w.clock.Now().Add(time.Hour)
 		customer2, _ := watchedCustomer(t, w, fleet, 1000, &lapse)
 		advanceTo(w, lapse.Add(time.Second))
@@ -232,7 +207,7 @@ func TestBalanceLooks(t *testing.T) {
 		m := newMixedSale(t, lowAt600)
 		w = m.a.world
 		fleet = quietFleet(t, w)
-		customer = m.customer
+		customer := m.customer
 		payment := m.buy(t, "watched-pack-refund")
 		require.Eventually(t, func() bool {
 			var stored bool
@@ -242,7 +217,7 @@ func TestBalanceLooks(t *testing.T) {
 		}, 10*time.Second, 20*time.Millisecond, "the funding's look stores the lines")
 		settled(t, fleet, customer)
 		balance(t, w.alpha, customer, 25_000_000, 0, 25_000_000)
-		_, err = w.alpha.RefundPayment(t.Context(), "watched-pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		_, err := w.alpha.RefundPayment(t.Context(), "watched-pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
 		require.NoError(t, err)
 		settled(t, fleet, customer)
 		balance(t, w.alpha, customer, 0, 0, 0)
@@ -256,19 +231,18 @@ func TestBalanceLooks(t *testing.T) {
 			" WHERE customer_id = $1", customer.UUID()).Scan(&depleted))
 		require.True(t, depleted)
 	})
-	t.Run("OR-J25-S50/a-revocation-that-empties-a-balance-with-a-running-charge-still-sends-the-host-balance-depleted", func(t *testing.T) {
+	t.Run("OR-J25-S50/a-lapse-with-a-running-charge-still-sends-the-host-balance-depleted", func(t *testing.T) {
 		w := newWorld(t, atNoon)
 		fleet := quietFleet(t, w)
-		customer, lot := watchedCustomer(t, w, fleet, 1000, nil)
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "revoke-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		lapse := w.clock.Now().Add(100 * time.Second)
+		customer, lot := watchedCustomer(t, w, fleet, 1000, &lapse)
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err)
 		settled(t, fleet, customer)
-		w.clock.Advance(100 * time.Second)
-		_, err = w.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "critical adjustment"})
-		require.NoError(t, err)
-		settled(t, fleet, customer)
+		advanceTo(w, lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
 		settled(t, fleet, customer)
+		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
 		require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
 	})
 	t.Run("OR-J25-S37/a-pass-that-waited-behind-a-look-leaves-the-watch-it-moved", func(t *testing.T) {

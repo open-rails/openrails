@@ -169,7 +169,7 @@ The source scan found 594 named SQL statements in 105 files with an explicit qua
 | [catalog_ownership.sql](../internal/db/queries/catalog_ownership.sql) | 4 | `catalog_field_owners`, `catalog_meters` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [change_log.sql](../internal/db/queries/change_log.sql) | 1 | `change_log` |
-| [credit_grants.sql](../internal/db/queries/credit_grants.sql) | 3 | `credit_grant_events`, `credit_grants` |
+| [credit_grants.sql](../internal/db/queries/credit_grants.sql) | 2 | `credit_grants` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_method_versions`, `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
@@ -270,7 +270,7 @@ The source scan found 594 named SQL statements in 105 files with an explicit qua
 The migrations declare these 120 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `balance_watches`, `bank_accounts`, `book_identity`, `books_starts`, `carts`, `catalog_applications`, `catalog_field_owners`
-- `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grant_events`, `credit_grants`
+- `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_invoice_profiles`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `event_store`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`

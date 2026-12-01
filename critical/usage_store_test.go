@@ -509,7 +509,7 @@ products:
 	t.Run("OR-J24-S52/a-database-with-pending-usage-starts-without-its-store-and-posts-it", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		customer, lot := fundedCustomer(t, w)
+		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "pending", 2))...)
 		other := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, other, "funded", 500)
@@ -529,16 +529,19 @@ products:
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)
 		balance(t, client, other, 500, 0, 500)
-		_, err = client.StartRunningCharge(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
-		require.NoError(t, err, "running charges need only PostgreSQL")
-		// A revocation posts the usage first, from the lot it revokes.
-		_, err = client.RevokeCreditGrant(ctx, "", lot.ID, billing.RevokeCreditGrantParams{Reason: "drill"})
-		require.NoError(t, err, "a posting needs no store")
-		balance(t, client, customer, 0, 0, 0)
+		// The ordinary daily posting needs only PostgreSQL.
+		w.engine = degraded
+		fleet := quietFleet(t, w)
+		nextDay(w)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		balance(t, client, customer, 800, 0, 800)
 		deductions := usageDeductions(t, client, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
+		_, err = client.StartRunningCharge(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err, "running charges need only PostgreSQL")
 		require.NoError(t, degraded.Close(context.Background()))
+		w.engine = nil
 
 		// A lost store: an empty one is refused until usage attach records it.
 		emptied := w.cfg

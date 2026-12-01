@@ -435,16 +435,11 @@ products:
 		require.Equal(t, []*billing.CustomerContact{nil, nil, nil}, contacts())
 		directory.down.Store(false)
 		a.clock.Advance(time.Hour)
-		var in []billing.CreateCreditGrantParams
-		for i := range 6 {
-			in = append(in, billing.CreateCreditGrantParams{CustomerID: sub.CustomerID, Currency: "USD", Amount: 100, Source: "critical", SourceID: fmt.Sprintf("console-hold-%d", i)})
+		grants := destructiveAccesses(t, a, 6, "console-hold-access")
+		for _, grant := range grants[:5] {
+			require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
-		grants, err := a.alpha.CreateCreditGrants(t.Context(), in)
-		require.NoError(t, err)
-		for _, grant := range grants {
-			_, err = a.alphaRemote.RevokeCreditGrant(t.Context(), "", grant.ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
-		}
-		require.Error(t, err, "the sixth revoke is held")
+		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke is held")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)

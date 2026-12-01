@@ -136,10 +136,8 @@ pkg openrails, method (*Client) QueryMetrics(context.Context, billing.QueryMetri
 pkg openrails, method (*Client) QueryMetricsBatch(context.Context, billing.QueryMetricsBatchParams, func(billing.MetricsBatchAnswer) error) error
 pkg openrails, method (*Client) RecordExternalPayment(context.Context, billing.RecordExternalPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) RefundPayment(context.Context, string, billing.PaymentID, billing.RefundPaymentParams) (*billing.Payment, error)
-pkg openrails, method (*Client) ReinstateCreditGrant(context.Context, string, billing.CreditGrantID, billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)
 pkg openrails, method (*Client) ResolveFinding(context.Context, billing.FindingID, billing.ResolveFindingParams) (*billing.FindingResolution, error)
 pkg openrails, method (*Client) ResumeSubscription(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
-pkg openrails, method (*Client) RevokeCreditGrant(context.Context, string, billing.CreditGrantID, billing.RevokeCreditGrantParams) (*billing.CreditGrant, error)
 pkg openrails, method (*Client) RevokeProductAccess(context.Context, billing.ProductAccessID, billing.RevokeProductAccessParams) error
 pkg openrails, method (*Client) SetCustodian(context.Context, string, billing.SetCustodianParams) (*billing.Custodian, error)
 pkg openrails, method (*Client) SetDashboard(context.Context, billing.SetDashboardParams) (*billing.Dashboard, error)
@@ -390,8 +388,6 @@ pkg openrails/billing, const BalanceTransactionRefund BalanceTransactionType = "
 pkg openrails/billing, const BalanceTransactionRefundFailed BalanceTransactionType = "refund_failed"
 pkg openrails/billing, const BalanceTransactionRefundPending BalanceTransactionType = "refund_pending"
 pkg openrails/billing, const BalanceTransactionRefundReversed BalanceTransactionType = "refund_reversed"
-pkg openrails/billing, const BalanceTransactionReinstate BalanceTransactionType = "reinstate"
-pkg openrails/billing, const BalanceTransactionRevoke BalanceTransactionType = "revoke"
 pkg openrails/billing, const BalanceTransactionSpend BalanceTransactionType = "spend"
 pkg openrails/billing, const BillingFieldAuto BillingFieldMode = "auto"
 pkg openrails/billing, const BillingFieldHidden BillingFieldMode = "hidden"
@@ -467,9 +463,7 @@ pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_bene
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
 pkg openrails/billing, const CodeCredentialExpired ErrorCode = "credential_expired"
 pkg openrails/billing, const CodeCredentialRevoked ErrorCode = "credential_revoked"
-pkg openrails/billing, const CodeCreditGrantHeld ErrorCode = "credit_grant_held"
 pkg openrails/billing, const CodeCreditGrantNotFound ErrorCode = "credit_grant_not_found"
-pkg openrails/billing, const CodeCreditGrantUnavailable ErrorCode = "credit_grant_unavailable"
 pkg openrails/billing, const CodeCurrencyUnsupported ErrorCode = "currency_unsupported"
 pkg openrails/billing, const CodeCustodianCaptureUnavailable ErrorCode = "custodian_capture_unavailable"
 pkg openrails/billing, const CodeCustomerActionRequired ErrorCode = "customer_action_required"
@@ -657,7 +651,6 @@ pkg openrails/billing, const CreditGrantFundingPromotion CreditGrantFunding = "p
 pkg openrails/billing, const CreditGrantPending CreditGrantState = "pending"
 pkg openrails/billing, const CreditGrantRefundPending CreditGrantState = "refund_pending"
 pkg openrails/billing, const CreditGrantRefunded CreditGrantState = "refunded"
-pkg openrails/billing, const CreditGrantRevoked CreditGrantState = "revoked"
 pkg openrails/billing, const CreditGrantScheduled CreditGrantState = "scheduled"
 pkg openrails/billing, const CreditGrantSpent CreditGrantState = "spent"
 pkg openrails/billing, const CustomerGroupPersona untyped string = "customer"
@@ -1899,9 +1892,6 @@ pkg openrails/billing, type CreditGrant struct, RefundedAmount int64 `json:"refu
 pkg openrails/billing, type CreditGrant struct, RefundingAmount int64 `json:"refunding_amount,string"`
 pkg openrails/billing, type CreditGrant struct, RemainingAmount int64 `json:"remaining_amount,string"`
 pkg openrails/billing, type CreditGrant struct, Replayed bool `json:"replayed"`
-pkg openrails/billing, type CreditGrant struct, RevokeReason *string `json:"revoke_reason"`
-pkg openrails/billing, type CreditGrant struct, RevokedAmount int64 `json:"revoked_amount,string"`
-pkg openrails/billing, type CreditGrant struct, RevokedAt *time.Time `json:"revoked_at"`
 pkg openrails/billing, type CreditGrant struct, SourceID *string `json:"source_id"`
 pkg openrails/billing, type CreditGrant struct, SpentAmount int64 `json:"spent_amount,string"`
 pkg openrails/billing, type CreditGrant struct, StartsAt time.Time `json:"starts_at"`
@@ -4039,8 +4029,6 @@ pkg openrails/billing, type Refusal struct, DenyCode DenyCode `json:"deny_code"`
 pkg openrails/billing, type Refusal struct, Limit *string `json:"limit"`
 pkg openrails/billing, type Refusal struct, ResetsAt *time.Time `json:"resets_at"`
 pkg openrails/billing, type Refusal struct, RetryAfterSeconds *int64 `json:"retry_after_seconds"`
-pkg openrails/billing, type ReinstateCreditGrantParams struct
-pkg openrails/billing, type ReinstateCreditGrantParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type RenameMerchantParams struct
 pkg openrails/billing, type RenameMerchantParams struct, Name string `json:"name"`
 pkg openrails/billing, type Renewal struct
@@ -4080,8 +4068,6 @@ pkg openrails/billing, type ResolveFindingParams struct, OverrideParams json.Raw
 pkg openrails/billing, type ResolveFindingParams struct, SubjectKey string `json:"subject_key,omitzero"`
 pkg openrails/billing, type RetrySubscriptionNowParams struct
 pkg openrails/billing, type RetrySubscriptionNowParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
-pkg openrails/billing, type RevokeCreditGrantParams struct
-pkg openrails/billing, type RevokeCreditGrantParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type RevokeProductAccessParams struct
 pkg openrails/billing, type RevokeProductAccessParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type RunID [16]byte

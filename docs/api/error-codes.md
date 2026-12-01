@@ -33,9 +33,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
-| `credit_grant_held` | 409 | `invalid_request_error` | A refund of the grant's payment is in flight: retry once it settles. |
 | `credit_grant_not_found` | 404 | `invalid_request_error` | The credit grant does not exist. |
-| `credit_grant_unavailable` | 409 | `invalid_request_error` | The credit grant expired, ended or has no remaining credit. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
 | `custodian_capture_unavailable` | 503 | `api_error` | The card custodian cannot capture cards right now. |

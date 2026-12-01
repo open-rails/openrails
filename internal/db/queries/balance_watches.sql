@@ -79,7 +79,7 @@ FROM (
     SELECT g.merchant_id, g.customer_id, g.unit, true
     FROM billing.credit_grants g
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.expires_at IS NOT NULL
-      AND g.revoked_at IS NULL AND g.units_credited > g.units_debited
+      AND g.units_credited > g.units_debited
     UNION ALL
     SELECT a.merchant_id, a.customer_id::uuid, a.currency, false
     FROM billing.ledger_accounts a
