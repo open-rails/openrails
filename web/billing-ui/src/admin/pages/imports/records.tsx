@@ -125,7 +125,7 @@ function Records() {
         </h1>
         <p className="text-sm text-muted-foreground">
           {imp && (
-            <Link className="underline" to={`/ops/imports/${imp.id}`}>
+            <Link className="underline" to={`/data/provider-imports/${imp.id}`}>
               {text("Import of ")}
               {pspKey(psps.byId, imp.psp)}
             </Link>

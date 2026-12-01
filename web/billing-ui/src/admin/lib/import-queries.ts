@@ -19,6 +19,7 @@ import type {
   CreateProviderPriceParams,
   LinkPSPImportParams,
   PSPImport,
+  ReadProviderParams,
 } from "#orck/client/generated/wire"
 
 // An import's job is running: its page polls.
@@ -52,6 +53,7 @@ const keysOf = (root: () => readonly string[]) => ({
   imports: () => [...root(), "psp-imports"] as const,
   import: (id: string) => [...root(), "psp-imports", id] as const,
   providerCatalog: () => [...root(), "provider-catalog"] as const,
+  providerReads: () => [...root(), "provider-reads"] as const,
   parked: () => [...root(), "parked"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
@@ -68,6 +70,15 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const importQueries = {
+    // providerReads polls each PSP's catch-up and daily read.
+    providerReads: () =>
+      queryOptions({
+        queryKey: importKeys.providerReads(),
+        queryFn: ({ signal }) => api.listProviderReads(signal),
+        refetchInterval: 30_000,
+        refetchOnWindowFocus: refetchFailed,
+        meta: { errorAction: "Load provider reads" },
+      }),
     list: (filters: PSPImportFilters, limit: number, cursor?: string) =>
       queryOptions({
         queryKey: [...importKeys.imports(), "list", filters, limit, cursor],
@@ -164,6 +175,14 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const importMutations = {
+    readProvider: (queryClient: QueryClient) => {
+      const keys = pinnedKeys()
+      return mutationOptions({
+        mutationFn: (params: ReadProviderParams) => api.readProvider(params),
+        onSuccess: () =>
+          queryClient.invalidateQueries({ queryKey: keys.providerReads() }),
+      })
+    },
     create: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({

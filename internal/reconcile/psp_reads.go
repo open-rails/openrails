@@ -40,6 +40,25 @@ const PSPReadImport = "import"
 // billed (ResolveImportedSchedule), or refuses it (ImportUnreadable).
 const PSPReadResolveSchedule = "resolve_schedule"
 
+// PSPReadRequested is a subscription a person asked to read now
+// (QueueRequestedReads).
+const PSPReadRequested = "requested"
+
+// MaxRequestedReads bounds the subscriptions one request reads.
+const MaxRequestedReads = 1000
+
+// QueueRequestedReads queues a read now of the PSP's subscriptions a person
+// named, by id or by customer, in d's transaction, and answers how many it
+// queued. Only a rail with a batch reader (NMI) reads them.
+func QueueRequestedReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, subscriptions, customers []uuid.UUID, now time.Time) (int, error) {
+	ids, err := d.Gen(ctx).ListReadableSubscriptions(ctx, gen.ListReadableSubscriptionsParams{MerchantID: merchantID, PspID: psp,
+		Ids: append([]uuid.UUID{}, subscriptions...), CustomerIds: append([]uuid.UUID{}, customers...), RowLimit: MaxRequestedReads})
+	if err != nil {
+		return 0, err
+	}
+	return len(ids), QueuePSPReads(ctx, d, merchantID, PSPReadRequested, ids, now)
+}
+
 // KindPSPReads reads one PSP's due rows.
 const KindPSPReads = "openrails.psp_reads"
 

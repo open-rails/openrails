@@ -62,10 +62,10 @@ func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, mercha
 		if err := setMark(historyRows, now); err != nil {
 			return 0, err
 		}
-		if _, marked, err := historyMark(ctx, q, merchantID, psp, transactionsMark); err != nil {
+		if _, marked, err := transactionsMarkOf(ctx, q, merchantID, psp); err != nil {
 			return 0, err
 		} else if !marked {
-			if err := setMark(transactionsMark, now); err != nil {
+			if err := q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: now}); err != nil {
 				return 0, err
 			}
 		}

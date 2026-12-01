@@ -633,6 +633,7 @@ CREATE TABLE billing.psp_refresh_watermarks (
     psp_id uuid NOT NULL,
     event_domain text NOT NULL,
     watermark_at timestamptz NOT NULL,
+    rows_read integer CHECK (rows_read IS NULL OR rows_read >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, psp_id, event_domain),
@@ -641,6 +642,7 @@ CREATE TABLE billing.psp_refresh_watermarks (
 );
 COMMENT ON TABLE billing.psp_refresh_watermarks IS 'PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.';
 COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider''s history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider''s new transactions. None is provider finality or a cross-database clone fence.';
+COMMENT ON COLUMN billing.psp_refresh_watermarks.rows_read IS 'transactions: how many transactions the latest daily read answered; null for every other domain and before a daily read has read any window.';
 
 -- Known-through per PSP: what OpenRails has read of each PSP, so a PSP it
 -- cannot read is reported stale and nothing infers from its silence.
@@ -2855,9 +2857,9 @@ CREATE TABLE billing.psp_reads (
     PRIMARY KEY (merchant_id, subscription_id, reason),
     CONSTRAINT psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT psp_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT psp_reads_reason_check CHECK (reason IN ('import', 'resolve_schedule'))
+    CONSTRAINT psp_reads_reason_check CHECK (reason IN ('import', 'resolve_schedule', 'requested'))
 );
-COMMENT ON TABLE billing.psp_reads IS 'A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds. One job per PSP reads the due rows in its rail''s batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.';
+COMMENT ON TABLE billing.psp_reads IS 'A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds; requested is one a person asked to read now. One job per PSP reads the due rows in its rail''s batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.';
 COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: at once, or after a failed read''s backoff.';
 COMMENT ON COLUMN billing.psp_reads.attempts IS 'Reads that failed; the backoff grows with it.';
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
@@ -5658,6 +5660,9 @@ COMMENT ON COLUMN billing.import_records.manual_price_id IS 'The provider price 
 CREATE INDEX import_records_cause_idx ON billing.import_records (merchant_id, psp_id, state, reason)
     WHERE kind = 'subscription' AND state IN ('unresolved', 'conflict');
 CREATE INDEX import_records_import_kind_idx ON billing.import_records (merchant_id, import_id, kind, id);
+-- A PSP's catch-up counts its imported subscriptions by read state.
+CREATE INDEX import_records_psp_read_idx ON billing.import_records (merchant_id, psp_id, state, updated_at)
+    WHERE kind = 'subscription' AND state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved');
 CREATE INDEX import_records_import_state_idx ON billing.import_records (merchant_id, import_id, state, kind, id);
 CREATE INDEX import_records_object_id_idx ON billing.import_records (merchant_id, object_id) WHERE object_id IS NOT NULL;
 

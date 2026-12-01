@@ -28,6 +28,18 @@ var pspsRoutes = []Route{
 			"and how far its record is complete, when its last webhook arrived and how many were refused or out of " +
 			"step since the start of yesterday (UTC), and how many subscriptions wait for a read of it.",
 		Responses: []Reply{{200, billing.ListPage[billing.Connection]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListConnections)},
+	{Method: GET, Path: "/v1/merchant/provider-reads", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListProviderReads",
+		Doc: "ListProviderReads is each PSP still carrying work and how far OpenRails has read it at its provider: " +
+			"the catch-up of the subscriptions imports landed (read of total, what is queued, when it finishes at " +
+			"the last hour's pace) and the daily read of its new transactions (read through, how many its latest " +
+			"read answered). Only NMI is read today; other PSPs list as not readable.",
+		Responses: []Reply{{200, billing.ListPage[billing.ProviderRead]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListProviderReads)},
+	{Method: POST, Path: "/v1/merchant/provider-reads", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ReadProvider",
+		Doc: "ReadProvider reads a PSP's provider now: the subscriptions named, or the named customers' on that PSP " +
+			"(at most MaxBatchItems ids), or its transactions in [from, to) again (at most 92 days). Reads run in " +
+			"the background, write nothing to the provider, and record money facts; anything else they find is " +
+			"proposed. CreatePSPImport reads the whole account.",
+		Request: billing.ReadProviderParams{}, Responses: []Reply{{202, billing.ProviderReadRequest{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.ReadProvider)},
 	{Method: POST, Path: "/v1/merchant/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",

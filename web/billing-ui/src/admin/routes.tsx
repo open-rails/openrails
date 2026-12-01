@@ -40,13 +40,13 @@ const routes = [
   page("/invoices", () =>
     import("./pages/invoices").then((m) => m.InvoicesPage)
   ),
-  page("/ops/imports", () =>
+  page("/data/provider-imports", () =>
     import("./pages/imports").then((m) => m.ImportsPage)
   ),
-  page("/ops/imports/:id", () =>
+  page("/data/provider-imports/:id", () =>
     import("./pages/imports/detail").then((m) => m.ImportDetailPage)
   ),
-  page("/ops/imports/:id/records", () =>
+  page("/data/provider-imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
   ),
   page("/ops/pending-actions", () =>

@@ -2408,6 +2408,20 @@ export type ProviderCatalogTerms = {
   billing_interval_months: number | null
 }
 
+export type ProviderCatchUp = {
+  read: number
+  total: number
+  queued: number
+  next_at: string | null
+  finishes_at: string | null
+}
+
+export type ProviderDailyRead = {
+  through: string | null
+  transactions: number | null
+  next_at: string | null
+}
+
 export type ProviderIntent = {
   id: string
   type: string
@@ -2425,6 +2439,19 @@ export type ProviderIntentCancelResult = {
   canceled: CanceledProviderIntent[]
   skipped: ProviderIntent[]
   dry_run: boolean
+}
+
+export type ProviderRead = {
+  psp: PSP
+  readable: boolean
+  catch_up: ProviderCatchUp
+  daily_read: ProviderDailyRead
+}
+
+export type ProviderReadRequest = {
+  subscriptions: number
+  from: string | null
+  to: string | null
 }
 
 export type ProvisioningToken = {
@@ -2505,6 +2532,14 @@ export type RateTier = {
   up_to: number | null
   unit_amount?: string
   flat_amount?: string
+}
+
+export type ReadProviderParams = {
+  psp?: string
+  subscriptions?: string[]
+  customers?: string[]
+  from?: string
+  to?: string
 }
 
 export type RecordExternalPaymentParams = {

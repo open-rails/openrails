@@ -43,19 +43,22 @@ async function applied(page: Page, kind: string) {
 
 test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   const fx = await fixture<{ carol: string; vault: string; gold: string }>(page)
-  await open(page, "/ops/imports")
+  await open(page, "/data/provider-imports")
   await expect(page.getByText("No PSP has been pulled yet.")).toBeVisible()
-  await page.getByRole("button", { name: "Pull", exact: true }).click()
+  // Each readable account shows its catch-up and daily read.
+  await expect(page.locator('[data-psp="nmi"]')).toContainText("Catch-up")
+  // Read now of the whole account is a new import.
+  await page.getByRole("button", { name: "Read now", exact: true }).first().click()
   await page
     .getByRole("dialog")
-    .getByRole("button", { name: "Pull", exact: true })
+    .getByRole("button", { name: "Read now", exact: true })
     .click()
   await expect(page.getByText("Pull started")).toBeVisible()
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
     "Import of nmi"
   )
   const detail = page.url()
-  await open(page, "/ops/imports")
+  await open(page, "/data/provider-imports")
   const row = page.locator("tr[data-import]")
   await expect(row).toHaveCount(1)
   await expect(row).toContainText("Pulling")
@@ -450,13 +453,13 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
 
 test("console-failed-pull-and-read-only-access", async ({ page }) => {
   const fx = await fixture<{ nmiImport: string; stripeImport: string }>(page)
-  await open(page, "/ops/imports", "reader")
+  await open(page, "/data/provider-imports", "reader")
   await expect(
     page.locator(`tr[data-import="${fx.stripeImport}"]`)
   ).toContainText("Failed")
-  await expect(page.getByRole("button", { name: "Pull" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Read now" })).toHaveCount(0)
 
-  await open(page, `/ops/imports/${fx.stripeImport}`, "reader")
+  await open(page, `/data/provider-imports/${fx.stripeImport}`, "reader")
   const failure = page.getByRole("alert")
   await expect(failure).toContainText("psp_credentials_rejected")
   await expect(
@@ -466,16 +469,16 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await expect(page.getByRole("button", { name: /Apply|Re-link/ })).toHaveCount(
     0
   )
-  await open(page, `/ops/imports/${fx.stripeImport}/records`, "reader")
+  await open(page, `/data/provider-imports/${fx.stripeImport}/records`, "reader")
   await expect(page.getByText("No records in this state.")).toBeVisible()
 
-  await open(page, `/ops/imports/${fx.nmiImport}`, "reader")
+  await open(page, `/data/provider-imports/${fx.nmiImport}`, "reader")
   await expect(page.locator('tr[data-ref="gold"]')).toContainText("Unmapped")
   for (const name of ["Map to product", "Apply", "Re-link"])
     await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0)
   await open(
     page,
-    `/ops/imports/${fx.nmiImport}/records?state=linked`,
+    `/data/provider-imports/${fx.nmiImport}/records?state=linked`,
     "reader"
   )
   await expect(page.locator("tbody tr").first()).toContainText("via ")
@@ -485,15 +488,15 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
 
   // Configuration without catalog manage: Map is there, disabled, naming
   // the permission it needs.
-  await open(page, `/ops/imports/${fx.nmiImport}`, "config")
+  await open(page, `/data/provider-imports/${fx.nmiImport}`, "config")
   const map = page
     .locator('tr[data-ref="gold"]')
     .getByRole("button", { name: "Map to product" })
   await expect(map).toBeDisabled()
   await expect(map).toHaveAttribute("title", "Needs merchant:catalog:manage")
-  await open(page, "/ops/imports", "config")
+  await open(page, "/data/provider-imports", "config")
   await expect(
-    page.getByRole("button", { name: "Pull", exact: true })
+    page.getByRole("button", { name: "Read now", exact: true }).first()
   ).toBeVisible()
 })
 
@@ -1266,7 +1269,7 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
     reads++
     return failing ? route.abort("failed") : route.continue()
   })
-  await open(page, `/ops/imports/${fx.import}`)
+  await open(page, `/data/provider-imports/${fx.import}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
     "Import of nmi"
   )

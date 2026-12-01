@@ -137,6 +137,9 @@ var omittedColumns = map[string]string{
 	// A customer's own sign-in is evidence about the person, and an archive is
 	// the merchant's to edit: the customer signs in again at the destination.
 	"customers": "signed_in_at",
+	// How many transactions a daily read answered is the source's own read;
+	// the destination's first daily read counts its own.
+	"psp_refresh_watermarks": "rows_read",
 	// Canonical price IDs are reconstructed from immutable keys and revision.
 	"prices": "public_id",
 	// Credential evidence belongs to the source deployment's configuration;

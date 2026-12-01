@@ -10443,6 +10443,136 @@
         ]
       }
     },
+    "/v1/merchant/provider-reads": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListProviderReads",
+        "description": "ListProviderReads is each PSP still carrying work and how far OpenRails has read it at its provider: the catch-up of the subscriptions imports landed (read of total, what is queued, when it finishes at the last hour's pace) and the daily read of its new transactions (read through, how many its latest read answered). Only NMI is read today; other PSPs list as not readable.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProviderRead"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ReadProvider",
+        "description": "ReadProvider reads a PSP's provider now: the subscriptions named, or the named customers' on that PSP (at most MaxBatchItems ids), or its transactions in [from, to) again (at most 92 days). Reads run in the background, write nothing to the provider, and record money facts; anything else they find is proposed. CreatePSPImport reads the whole account.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadProviderParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderReadRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "psp_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/merchant/psps/{id}": {
       "get": {
         "tags": [
@@ -27915,6 +28045,91 @@
           "billing_interval_months"
         ]
       },
+      "ProviderCatchUp": {
+        "type": "object",
+        "properties": {
+          "read": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "next_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finishes_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "read",
+          "total",
+          "queued",
+          "next_at",
+          "finishes_at"
+        ]
+      },
+      "ProviderDailyRead": {
+        "type": "object",
+        "properties": {
+          "through": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transactions": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "through",
+          "transactions",
+          "next_at"
+        ]
+      },
       "ProviderIntent": {
         "type": "object",
         "properties": {
@@ -28036,6 +28251,64 @@
           "canceled",
           "skipped",
           "dry_run"
+        ]
+      },
+      "ProviderRead": {
+        "type": "object",
+        "properties": {
+          "psp": {
+            "$ref": "#/components/schemas/PSP"
+          },
+          "readable": {
+            "type": "boolean"
+          },
+          "catch_up": {
+            "$ref": "#/components/schemas/ProviderCatchUp"
+          },
+          "daily_read": {
+            "$ref": "#/components/schemas/ProviderDailyRead"
+          }
+        },
+        "required": [
+          "psp",
+          "readable",
+          "catch_up",
+          "daily_read"
+        ]
+      },
+      "ProviderReadRequest": {
+        "type": "object",
+        "properties": {
+          "subscriptions": {
+            "type": "integer"
+          },
+          "from": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "subscriptions",
+          "from",
+          "to"
         ]
       },
       "ProvisioningToken": {
@@ -28449,6 +28722,34 @@
         "required": [
           "up_to"
         ]
+      },
+      "ReadProviderParams": {
+        "type": "object",
+        "properties": {
+          "psp": {
+            "type": "string"
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "RecordExternalPaymentParams": {
         "type": "object",

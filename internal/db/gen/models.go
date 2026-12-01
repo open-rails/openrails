@@ -2037,8 +2037,10 @@ type BillingPspRefreshWatermark struct {
 	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider's new transactions. None is provider finality or a cross-database clone fence.
 	EventDomain string
 	WatermarkAt time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// transactions: how many transactions the latest daily read answered; null for every other domain and before a daily read has read any window.
+	RowsRead  *int32
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
