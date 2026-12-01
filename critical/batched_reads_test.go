@@ -149,6 +149,41 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND subject_key LIKE 'price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
 	})
+	t.Run("OR-J60-S22/a-subscription-whose-start-no-source-recorded-is-in-no-mrr-movement-until-its-read-states-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay).Truncate(time.Second)
+		m := c.schedule(t, start, start.Add(21*claimDay))
+		for week := range 3 {
+			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(week)*7*claimDay))
+		}
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		// It lands on its price with no start: it adds no MRR and is in no
+		// movement, none dated when it was found.
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Nil(t, sub.StartedAt)
+		require.Zero(t, mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "no movement")
+		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2", sub.ID.UUID()), "no line")
+
+		// NMI's read states its start: it enters there, new, at what NMI
+		// charges, its history written from the read.
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "true") == 0
+		}, 2*time.Minute, 100*time.Millisecond, "its read settles it and writes its history")
+		require.NotNil(t, c.stored(t, m).Started, "NMI's record states its start")
+		kinds := c.movementKinds(t, m.customer)
+		require.Equal(t, []string{"new"}, kindsOf(kinds))
+		require.WithinDuration(t, start, kinds["new"], time.Second, "new at the schedule's start")
+		require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
+			sub.ID.UUID(), weeklyTenMRR))
+		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
+		require.EqualValues(t, weeklyTenMRR, mrrOf(t, c.a.alpha, sub.ID).Amount)
+	})
 }
 
 // After an import's subscriptions are read, the PSP's history is read back

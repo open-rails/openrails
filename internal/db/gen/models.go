@@ -1218,7 +1218,7 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel), correction (a prune or an undo) or opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, the business did not change). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
+// One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written at the commit of the transaction that made it, or at the instants of its subscriptions' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
 type BillingMrrMovement struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1230,7 +1230,7 @@ type BillingMrrMovement struct {
 	MrrAfter   int64
 	// 1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.
 	LogoDelta int32
-	// When the customer first had MRR in the currency in the record: its cohort, unknown when its movements include an opening.
+	// When the customer first had MRR in the currency in the record: its cohort.
 	CohortAt  time.Time
 	Cause     string
 	Voluntary *bool
@@ -2377,7 +2377,7 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// Set exactly when started_at is NULL: the earliest evidence OpenRails holds that it had begun (a recorded charge of it, its cancel decision, its end, else its import's as_of). Readers of when it is known to exist take COALESCE(started_at, first_seen_at); nothing reads it as the start. Its MRR opens there.
+	// Set only when started_at is NULL: the earliest evidence OpenRails holds that it had begun (a recorded charge of it, its cancel decision, its end). Readers of when it is known to exist take COALESCE(started_at, first_seen_at); nothing reads it as the start, and it moves no MRR.
 	FirstSeenAt *time.Time
 	// Set exactly when a canceled row's end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider's record or a later book dates the end.
 	LastSeenAt *time.Time
@@ -2435,7 +2435,7 @@ type BillingSubscriptionCancellation struct {
 	FirstSeenAt *time.Time
 }
 
-// What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its provider's stated terms (billing.terms_mrr), else its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
+// What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its provider's stated terms (billing.terms_mrr), else its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
 type BillingSubscriptionMrr struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -2444,7 +2444,7 @@ type BillingSubscriptionMrr struct {
 	ProductID      uuid.UUID
 	PriceID        uuid.UUID
 	Mrr            int64
-	// The subscription counts toward MRR: live, or canceled with its end ahead, and past any trial.
+	// The subscription counts toward MRR: its start known, live or canceled with its end ahead, and past any trial.
 	Contributes bool
 	// When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.
 	EndsAt *time.Time

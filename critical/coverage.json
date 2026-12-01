@@ -5065,7 +5065,7 @@
     {
       "id": "OR-J56-S01",
       "journey": "J56",
-      "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR is written, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
+      "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR row takes the price and adds nothing while no source has recorded its start, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
     },
     {
       "id": "OR-J56-S02",
@@ -5171,6 +5171,11 @@
       "id": "OR-J60-S21",
       "journey": "J60",
       "name": "Once a day each armed NMI PSP's new transactions are read forward from its transactions mark in date windows and recorded through the history read's attachment rule, writing nothing to NMI"
+    },
+    {
+      "id": "OR-J60-S22",
+      "journey": "J60",
+      "name": "A subscription a book lands with its price and no start adds no MRR and is in no movement, none dated when it was found; when a read of NMI states its start it enters there, new, at what NMI charges, its history written from the read with no live line"
     },
     {
       "id": "OR-J60-S40",

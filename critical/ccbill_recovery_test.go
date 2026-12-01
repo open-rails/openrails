@@ -196,7 +196,9 @@ func TestCCBillRecovery(t *testing.T) {
 		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
-		require.Equal(t, 1, recoveryCount(t, a.world, "subscription_mrr", "subscription_id = $2 AND price_id = $3 AND mrr > 0", id, price), "its MRR is written")
+		require.Equal(t, 1, recoveryCount(t, a.world, "subscription_mrr", "subscription_id = $2 AND price_id = $3 AND mrr = 0", id, price),
+			"its MRR row takes the price, and adds nothing while no source has recorded its start")
+		require.Zero(t, recoveryCount(t, a.world, "mrr_movement_lines", "subscription_id = $2", id), "in no movement until DataLink's history states its start")
 		require.Equal(t, 1, recoveryCount(t, a.world, "provider_schedules", "subscription_id = $2 AND source_reference = 'ccbill_renewal:0912233445500000101' AND cadence_hours = 720", id),
 			"the renewal states the schedule")
 
