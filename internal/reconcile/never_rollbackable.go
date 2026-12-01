@@ -8,15 +8,15 @@ import "fmt"
 // webhook dedup. A rollback restores state wrongly destroyed; it never retracts value wrongly
 // granted (that is a revoke, a compensating transfer and a refund).
 var NeverRollbackableTables = map[string]string{
-	"ledger_transfers":       "money. Reversal is a compensating transfer, never a deletion — and any row-level write bypassing the counter trigger silently corrupts every balance read",
-	"ledger_accounts":        "trigger-maintained balance projection; restoring a row desynchronises it from its transfers",
-	"ledger_daily":           "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
-	"ledger_type_totals":     "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
-	"revenue_schedules":      "money: what each line funded and recognised, which its transfers posted; rewinding a row desynchronises it from them",
+	"ledger_transfers":     "money. Reversal is a compensating transfer, never a deletion — and any row-level write bypassing the counter trigger silently corrupts every balance read",
+	"ledger_accounts":      "trigger-maintained balance projection; restoring a row desynchronises it from its transfers",
+	"ledger_daily":         "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
+	"ledger_type_totals":   "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
+	"revenue_schedules":    "money: what each line funded and recognised, which its transfers posted; rewinding a row desynchronises it from them",
 	"credit_lots":          "credit lots whose counters the ledger keeps; restoring a row desynchronises it from its transfers",
-	"ledger_units":           "the scale a unit's stored amounts were written at; rewinding it would let a configuration rescale them",
-	"subscription_changes":   "lifecycle audit trail; a reversal appends to it, never rewinds it",
-	"operation_log":          "the record of what we did to the outside world — the divergence manifest an undo READS, never edits",
+	"ledger_units":         "the scale a unit's stored amounts were written at; rewinding it would let a configuration rescale them",
+	"subscription_changes": "lifecycle audit trail; a reversal appends to it, never rewinds it",
+	"operation_log":        "the record of what we did to the outside world — the divergence manifest an undo READS, never edits",
 	"webhook_events": "dedup truth (IDEM-11). Roll it back and every webhook after T becomes re-processable: duplicate grants, " +
 		"duplicate charges, duplicate cancels",
 	"reconciliation_findings":    "forensics: a rollback that erases the evidence of what went wrong defeats itself",
