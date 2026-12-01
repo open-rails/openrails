@@ -179,7 +179,7 @@ export function ReadNowDialog({
   const [ids, setIds] = React.useState("")
   const latest = useQuery(importQueries.latest(chosen)).data
   const create = useMutation(importMutations.create(queryClient))
-  const read = useMutation(importMutations.readProvider(queryClient))
+  const read = useMutation(importMutations.createProviderRead(queryClient))
   const since = (): string | undefined => {
     if (history === "full") return undefined
     if (history === "date") return new Date(`${date}T00:00:00Z`).toISOString()

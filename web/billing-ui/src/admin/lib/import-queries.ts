@@ -19,7 +19,7 @@ import type {
   CreateProviderPriceParams,
   LinkPSPImportParams,
   PSPImport,
-  ReadProviderParams,
+  CreateProviderReadParams,
 } from "#orck/client/generated/wire"
 
 // An import's job is running: its page polls.
@@ -175,10 +175,10 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const importMutations = {
-    readProvider: (queryClient: QueryClient) => {
+    createProviderRead: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({
-        mutationFn: (params: ReadProviderParams) => api.readProvider(params),
+        mutationFn: (params: CreateProviderReadParams) => api.createProviderRead(params),
         onSuccess: () =>
           queryClient.invalidateQueries({ queryKey: keys.providerReads() }),
       })

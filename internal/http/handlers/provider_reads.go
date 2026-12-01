@@ -102,14 +102,14 @@ func providerRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p b
 // transactions at the provider.
 func readable(rail billing.Rail) bool { return rail == billing.RailNMI }
 
-// ReadProvider handles POST /v1/merchant/provider-reads: the console's Read
+// CreateProviderRead handles POST /v1/merchant/provider-reads: the console's Read
 // now, of subscriptions or customers named, or of a window of transactions.
-func ReadProvider(r *httprequest.Request) {
+func CreateProviderRead(r *httprequest.Request) {
 	svc, id, ok := pspContext(r)
 	if !ok {
 		return
 	}
-	var req billing.ReadProviderParams
+	var req billing.CreateProviderReadParams
 	if !r.BindJSON(&req) {
 		return
 	}

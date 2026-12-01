@@ -173,7 +173,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/psps` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSP>` |  |
 | GET | `/v1/merchant/connections` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Connection>` |  |
 | GET | `/v1/merchant/provider-reads` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderRead>` |  |
-| POST | `/v1/merchant/provider-reads` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ReadProviderParams` | 202 `ProviderReadRequest` |  |
+| POST | `/v1/merchant/provider-reads` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateProviderReadParams` | 202 `ProviderReadRequest` |  |
 | POST | `/v1/merchant/psps` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreatePSPParams` | 201 `PSP` | when `merchant_config_edits` |
 | GET | `/v1/merchant/psps/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSP` |  |
 | PATCH | `/v1/merchant/psps/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdatePSPParams` | 200 `PSP` | when `merchant_config_edits` |

@@ -1015,6 +1015,7 @@ return nil
 | `UpdatePSPImport`, `ApplyPSPImport`, `DeletePSPImport` | change its rules, land the linked records (a person or the in-process host), or discard it |
 | `ListProviderCatalog` | the provider prices OpenRails observed |
 | `ListParkedSubscriptions` | provider subscriptions that could not land: map the price or link the customer |
+| `ListProviderReads`, `CreateProviderRead` | how far each PSP is read at its provider; read named subscriptions, customers or a window of transactions now |
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
 | `ExportBillingArchive`, `ImportBillingArchive` | move one merchant's billing to another database |
 

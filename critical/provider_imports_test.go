@@ -54,7 +54,7 @@ func TestProviderImports(t *testing.T) {
 		// other's is not.
 		first, second := *c.stored(t, one).Read, *c.stored(t, two).Read
 		c.a.clock.Advance(time.Minute)
-		queued, err := c.a.alphaRemote.ReadProvider(t.Context(), billing.ReadProviderParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
+		queued, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
 		require.NoError(t, err)
 		require.Equal(t, 1, queued.Subscriptions)
 		require.Eventually(t, func() bool {
@@ -66,13 +66,13 @@ func TestProviderImports(t *testing.T) {
 		// A window of transactions is read again; nothing named, or a window
 		// too long, is refused.
 		now := c.a.clock.Now()
-		window, err := c.a.alphaRemote.ReadProvider(t.Context(), billing.ReadProviderParams{PSP: nmi.PSP.ID, From: new(now.Add(-2 * claimDay)), To: new(now)})
+		window, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-2 * claimDay)), To: new(now)})
 		require.NoError(t, err)
 		require.Zero(t, window.Subscriptions)
 		require.NotNil(t, window.From)
-		_, err = c.a.alphaRemote.ReadProvider(t.Context(), billing.ReadProviderParams{PSP: nmi.PSP.ID})
+		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID})
 		requireCode(t, err, billing.CodeInvalidParam)
-		_, err = c.a.alphaRemote.ReadProvider(t.Context(), billing.ReadProviderParams{PSP: nmi.PSP.ID, From: new(now.Add(-100 * claimDay)), To: new(now)})
+		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-100 * claimDay)), To: new(now)})
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 }
