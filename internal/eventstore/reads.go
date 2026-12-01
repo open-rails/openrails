@@ -83,7 +83,7 @@ func (s *Store) LimitUsage(ctx context.Context, customers []billing.CustomerID, 
 	}
 	slices.Sort(who)
 	who = slices.Compact(who)
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+clampedUnits+` FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id IN (%s) AND (window_ends_at IS NULL OR window_ends_at > %s)
 GROUP BY customer_id, limit_key, window_starts_at`, mid, strings.Join(who, ", "), timeLiteral(since))
 	return s.limitRows(ctx, sql)
@@ -96,11 +96,15 @@ func (s *Store) LimitUnits(ctx context.Context, customer billing.CustomerID, key
 	if err != nil {
 		return nil, err
 	}
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+clampedUnits+` FROM {database}.limit_usage FINAL
 WHERE merchant_id = %s AND customer_id = %s AND limit_key = %s AND window_starts_at BETWEEN %s AND %s
 GROUP BY customer_id, limit_key, window_starts_at`, mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(key), timeLiteral(from), timeLiteral(to))
 	return s.limitRows(ctx, sql)
 }
+
+// clampedUnits sums a window's units without wrapping: Int64 sums wrap
+// silently, and a wrapped total would read as room under the limit.
+const clampedUnits = "toInt64(greatest(least(sum(toInt128(units)), toInt128(9223372036854775807)), toInt128(-9223372036854775808)))"
 
 func (s *Store) limitRows(ctx context.Context, sql string) ([]LimitRow, error) {
 	var out []LimitRow

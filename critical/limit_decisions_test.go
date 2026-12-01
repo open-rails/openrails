@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +208,46 @@ func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, i
 }
 
 func TestLimitDecisions(t *testing.T) {
+	t.Run("OR-J23-S52/totals-past-int64-saturate-and-never-free-a-limit-or-fail-a-view", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, unitPlan)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, customer, "plan", 24)
+		const most = int64(math.MaxInt64)
+		// Two live leases each report the most a line holds in flight: their
+		// total saturates, and a view of the customer still answers.
+		for range 2 {
+			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: most}}})
+		}
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
+		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "what is in flight fills the limit")
+
+		// A lifetime limit's units of two pricing periods, whose sum passes
+		// int64, read as the most, never as room.
+		l := newWorld(t)
+		applyLimits(t, l.alpha, strings.Replace(unitPlan, "reset: {kind: fixed, window_seconds: 86400, anchor: first_use}", "reset: {kind: lifetime}", 1))
+		other := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, l.alpha, other, "plan", 24*90)
+		work := func(id string, units int64) billing.LeaseUsage {
+			return billing.LeaseUsage{CustomerID: other, Invoker: other.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)), Source: "critical", SourceID: id}
+		}
+		settleUsage(t, l.alpha, newLease(), numbered(1, work("most", most))...)
+		l.clock.Advance(32 * 24 * time.Hour)
+		settleUsage(t, l.alpha, newLease(), numbered(1, work("next-month", 1))...)
+		page, err := l.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: other})
+		require.NoError(t, err)
+		var quota *billing.CustomerLimit
+		for i := range page.Items {
+			if page.Items[i].Limit == "quota" {
+				quota = &page.Items[i]
+			}
+		}
+		require.NotNil(t, quota)
+		require.Equal(t, most, quota.Used, "the sum saturates")
+		require.Negative(t, quota.Remaining)
+		requireLimitReached(t, admitOne(t, l.alpha, usageAdmission(other, "after", "work", map[string]int64{"units": 1}, nil)), "quota")
+	})
 	t.Run("OR-J23-S13/a-session-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, tokenPlan)
