@@ -3368,6 +3368,9 @@
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
     ],
+    "OR-J55-S26": [
+      "TestImportThroughput/OR-J55-S26/a-fresh-merchants-first-thousand-landed-rows-analyze-the-tables-books-fill"
+    ],
     "OR-J40-S66": [
       "TestProcessorFees/OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee"
     ],
@@ -3613,6 +3616,12 @@
     "OR-J38-S121": [
       "TestMerchantConsole/OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss"
     ],
+    "OR-J38-S123": [
+      "TestMerchantConsole/OR-J38-S123/console-duplicate-records-approve-needs-customer-manage"
+    ],
+    "OR-J38-S124": [
+      "TestMerchantConsole/OR-J38-S124/console-holds-show-the-deployments-trip-and-when-it-ends"
+    ],
     "OR-J38-S122": [
       "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ],
@@ -3647,6 +3656,9 @@
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
+    ],
+    "OR-J34-S52": [
+      "TestDestructiveBreaker/OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends"
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"

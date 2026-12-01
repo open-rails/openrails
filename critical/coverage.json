@@ -2180,7 +2180,7 @@
     {
       "id": "OR-J34-S46",
       "journey": "J34",
-      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened and refuses a merchant still under its own quota"
+      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened, refuses a merchant still under its own quota and is listed there too"
     },
     {
       "id": "OR-J34-S47",
@@ -2206,6 +2206,11 @@
       "id": "OR-J34-S51",
       "journey": "J34",
       "name": "Concurrent customer cancels at the edge of the merchant's quota admit exactly what fits: the rest are refused 429, only the admitted take effect, and one trip opens"
+    },
+    {
+      "id": "OR-J34-S52",
+      "journey": "J34",
+      "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and when its windows roll back under quota, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
     },
     {
       "id": "OR-J16-S30",
@@ -5258,6 +5263,11 @@
       "name": "A legacy NMI book of members with cards, current and earlier schedules and charges known by id lands at a bounded number of database statements per row, the same for a batch twice the size, with every row, ref, unknown, end claim and paid-through claim the per-row import keeps"
     },
     {
+      "id": "OR-J55-S26",
+      "journey": "J55",
+      "name": "A fresh merchant's books analyze the tables books fill once the rows landed since the last analyze reach a thousand and as many as landed before it: the planner then counts the landed subscriptions and a later book finds its PSP's subscriptions by provider id without a pass over the PSP's rows"
+    },
+    {
       "id": "OR-J56-S01",
       "journey": "J56",
       "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR row takes the price and adds nothing while no source has recorded its start, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
@@ -5641,6 +5651,16 @@
       "id": "OR-J38-S121",
       "journey": "J38",
       "name": "The console's findings page shows each consistency.subscription.duplicate record with its customer, how it matched, both subscriptions' start, last charge and amount and the charges to refund; its X dismisses that record at once, and Cancel duplicate and refund asks first, saying a read-only merchant holds the refunds and the provider cancel, then cancels the duplicate in OpenRails with the writes held"
+    },
+    {
+      "id": "OR-J38-S123",
+      "journey": "J38",
+      "name": "A duplicate finding's record offers Cancel duplicate and refund only to staff who also hold customer support's manage: configuration's manage alone keeps the X that dismisses it, read-only staff see the record with neither, and looking writes nothing"
+    },
+    {
+      "id": "OR-J38-S124",
+      "journey": "J38",
+      "name": "A merchant's Issues page shows the deployment's breaker trip another merchant opened: that all merchants together reached the deployment's limit, that this merchant's refunds, revokes and cancels are paused too, and until about when, an hour on from the actions that filled it; staff who only read configuration see no Clear hold, and looking writes nothing"
     },
     {
       "id": "OR-J38-S122",

@@ -274,12 +274,10 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Len(t, trips(t, gamma), 1)
 
 		// Beta, under its own quota, is refused too, and opens no trip of
-		// its own.
+		// its own: it lists the deployment's.
 		requireCode(t, revokeAccess(t.Context(), w.beta, betas[2]), billing.CodeRateLimitExceeded)
 		require.Nil(t, accessOf(t, w.beta, betas[2].ID).RevokedAt)
-		holds, err := w.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items)
+		require.Equal(t, hold.ID, onlyTrip(t, w.beta).ID)
 		require.Empty(t, trips(t, w.beta))
 	})
 
@@ -577,5 +575,59 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.EqualValues(t, 3, hold.Observed)
 		require.EqualValues(t, 3, hold.Ceiling)
 		require.Len(t, trips(t, a.alpha), 1)
+	})
+
+	t.Run("OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends", func(t *testing.T) {
+		// Two an hour per merchant, four for the deployment.
+		w := newWorld(t, withGamma, func(w *world) {
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+		})
+		gamma, err := declaredMerchant(w.engine, "gamma")
+		require.NoError(t, err)
+		alphas := accessGrants(t, w.alpha, 1, "alpha-access")
+		for _, g := range accessGrants(t, w.beta, 2, "beta-access") {
+			require.NoError(t, revokeAccess(t.Context(), w.beta, g))
+		}
+		for _, g := range accessGrants(t, gamma, 2, "gamma-access") {
+			require.NoError(t, revokeAccess(t.Context(), gamma, g))
+		}
+		filled := w.clock.Now()
+		// Alpha's first is the deployment's fifth: the deployment trips at
+		// alpha.
+		requireCode(t, revokeAccess(t.Context(), w.alpha, alphas[0]), billing.CodeRateLimitExceeded)
+		hold := onlyTrip(t, w.alpha)
+		require.Equal(t, "deployment", hold.Scope)
+
+		// Every merchant lists it, and reads it by id, with when it ends: once
+		// the hour of the four that filled it rolls back, half an hour on too.
+		for _, advance := range []time.Duration{0, 30 * time.Minute} {
+			w.clock.Advance(advance)
+			for _, client := range []*openrails.Client{w.alpha, w.beta, gamma} {
+				for _, listed := range []billing.DestructiveHold{onlyTrip(t, client), listHold(t, client, hold.ID)} {
+					require.Equal(t, hold.ID, listed.ID)
+					require.Equal(t, w.alpha.MerchantID(), listed.MerchantID, "where it opened")
+					require.Nil(t, listed.ClearedAt)
+					require.NotNil(t, listed.EndsAt)
+					require.True(t, listed.EndsAt.After(filled.Add(time.Hour)), "%s", listed.EndsAt)
+					require.WithinDuration(t, filled.Add(time.Hour), *listed.EndsAt, time.Minute)
+				}
+			}
+		}
+		require.Empty(t, trips(t, w.beta), "the finding stays where it opened")
+
+		// A reviewer at beta resets it while it holds; alpha keeps it, cleared,
+		// and the deployment's windows restarted, alpha's refused revoke fits.
+		reviewer, err := w.beta.ActingFor(holdReviewer)
+		require.NoError(t, err)
+		cleared, err := reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the deployment's revocations"})
+		require.NoError(t, err)
+		require.Equal(t, hold.ID, cleared.ID)
+		require.NotNil(t, cleared.ClearedAt)
+		require.Nil(t, cleared.EndsAt)
+		require.NotNil(t, listHold(t, w.alpha, hold.ID).ClearedAt)
+		holds, err := w.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Empty(t, holds.Items, "an ended deployment trip is listed where it opened")
+		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
 	})
 }

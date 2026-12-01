@@ -361,7 +361,7 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 // after the boundary proves their authority over its scope: the merchant's
 // configuration manager for a merchant trip, provisioning for an erasure
 // hold, root for any. It refuses the triggering principal. A reset restarts
-// the scope's windows.
+// the scope's windows. The deployment's open trip is reset from any merchant.
 func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, reason string) (Hold, error) {
 	if err := by.validate(); err != nil {
 		return Hold{}, err
@@ -370,8 +370,12 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 	if reason == "" || len(reason) > 2000 {
 		return Hold{}, errors.New("clear reason is required (at most 2000 bytes)")
 	}
+	mid, err := a.home(ctx, mid, id)
+	if err != nil {
+		return Hold{}, err
+	}
 	var out Hold
-	err := a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+	err = a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
 		row, err := q.GetDestructiveHold(ctx, gen.GetDestructiveHoldParams{MerchantID: mid, ID: id})
 		if err != nil {
 			return err
@@ -417,20 +421,46 @@ func holdOf(r gen.BillingDestructiveHold) Hold {
 	}
 	return h
 }
-func (a *Admissions) GetHold(ctx context.Context, mid, id uuid.UUID) (Hold, error) {
-	var out Hold
+
+// home is the merchant whose hold mid reads as id: mid, or the merchant the
+// deployment's open trip opened at. pgx.ErrNoRows when mid reads none.
+func (a *Admissions) home(ctx context.Context, mid, id uuid.UUID) (uuid.UUID, error) {
 	if a == nil || a.db == nil {
-		return out, errors.New("destructive admissions unavailable")
+		return uuid.Nil, errors.New("destructive admissions unavailable")
 	}
+	var home uuid.UUID
 	err := a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
-		row, err := a.db.Gen(ctx).GetDestructiveHold(ctx, gen.GetDestructiveHoldParams{MerchantID: mid, ID: id})
+		var err error
+		home, err = a.db.Gen(ctx).GetDestructiveHoldHome(ctx, gen.GetDestructiveHoldHomeParams{MerchantID: mid, ID: id})
+		return err
+	})
+	return home, err
+}
+
+// GetHold reads a hold mid reads: its own, or the deployment's open trip.
+func (a *Admissions) GetHold(ctx context.Context, mid, id uuid.UUID) (Hold, error) {
+	home, err := a.home(ctx, mid, id)
+	if err != nil {
+		return Hold{}, err
+	}
+	var out Hold
+	err = a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(home)), func(ctx context.Context) error {
+		q := a.db.Gen(ctx)
+		row, err := q.GetDestructiveHold(ctx, gen.GetDestructiveHoldParams{MerchantID: home, ID: id})
+		if err != nil {
+			return err
+		}
+		held, err := a.read(ctx, q, row)
 		if err == nil {
-			out = holdOf(row)
+			out = held[0]
 		}
 		return err
 	})
 	return out, err
 }
+
+// ListHolds pages mid's holds: its own, and the deployment's open trip
+// wherever it opened.
 func (a *Admissions) ListHolds(ctx context.Context, mid uuid.UUID, limit int, after *uuid.UUID) ([]Hold, error) {
 	if limit < 1 || limit > 101 {
 		return nil, errors.New("fetch 1 to 101 holds")
@@ -440,35 +470,49 @@ func (a *Admissions) ListHolds(ctx context.Context, mid uuid.UUID, limit int, af
 		return nil, errors.New("destructive admissions unavailable")
 	}
 	err := a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
-		rows, err := a.db.Gen(ctx).ListDestructiveHolds(ctx, gen.ListDestructiveHoldsParams{MerchantID: mid, AfterID: after, RowLimit: int32(limit)}) // #nosec G115 -- limit is checked to 1..101 above
+		q := a.db.Gen(ctx)
+		rows, err := q.ListDestructiveHolds(ctx, gen.ListDestructiveHoldsParams{MerchantID: mid, AfterID: after, RowLimit: int32(limit)}) // #nosec G115 -- limit is checked to 1..101 above
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			out = append(out, holdOf(r))
-		}
-		return nil
+		out, err = a.read(ctx, q, rows...)
+		return err
 	})
 	return out, err
 }
 
-// ListHoldsByIDs reads named incidents that originated at this merchant.
+// ListHoldsByIDs reads the named holds of mid's that ListHolds pages.
 func (a *Admissions) ListHoldsByIDs(ctx context.Context, mid uuid.UUID, ids []uuid.UUID) ([]Hold, error) {
 	if a == nil || a.db == nil {
 		return nil, errors.New("destructive admissions unavailable")
 	}
 	out := []Hold{}
 	err := a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
-		rows, err := a.db.Gen(ctx).ListDestructiveHoldsByIDs(ctx, gen.ListDestructiveHoldsByIDsParams{MerchantID: mid, Ids: ids})
+		q := a.db.Gen(ctx)
+		rows, err := q.ListDestructiveHoldsByIDs(ctx, gen.ListDestructiveHoldsByIDsParams{MerchantID: mid, Ids: ids})
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			out = append(out, holdOf(r))
-		}
-		return nil
+		out, err = a.read(ctx, q, rows...)
+		return err
 	})
 	return out, err
+}
+
+// read is rows as holds, each open trip with when it ends.
+func (a *Admissions) read(ctx context.Context, q *gen.Queries, rows ...gen.BillingDestructiveHold) ([]Hold, error) {
+	out := make([]Hold, 0, len(rows))
+	now := a.clock.Now().UTC()
+	for _, r := range rows {
+		h := holdOf(r)
+		end, err := a.endsAt(ctx, q, r, now)
+		if err != nil {
+			return nil, err
+		}
+		h.EndsAt = end
+		out = append(out, h)
+	}
+	return out, nil
 }
 
 type HoldAddress struct{ MerchantID, ID uuid.UUID }

@@ -415,6 +415,72 @@ func TestImportThroughput(t *testing.T) {
 				"a payment's legs, among %d payments', in fewer buffers than payments (%s):\n%s", payments, mode, explainStatement(t, c.a.pool, mode, legs))
 		}
 	})
+
+	t.Run("OR-J55-S26/a-fresh-merchants-first-thousand-landed-rows-analyze-the-tables-books-fill", func(t *testing.T) {
+		l, profile := throughputWorld(t)
+		c := l.c
+		never := map[string]int64{}
+		once := map[string]int64{}
+		for _, table := range bookTables {
+			never[table], once[table] = 0, 1
+		}
+		// Six hundred members' cards: under a thousand rows, nothing analyzed.
+		ms := l.members(600)
+		l.land(t, profile, "cards of 600 members", l.vaults(ms), len(ms))
+		require.Equal(t, never, analyzes(t, c, bookTables), "a book under a thousand rows analyzes nothing")
+
+		// Their subscriptions bring the rows landed past a thousand: the
+		// book's commit analyzes every table books fill, once.
+		book, subs := l.subscriptions(ms)
+		l.land(t, profile, "subscriptions of 600 members", book, subs)
+		require.Equal(t, once, analyzes(t, c, bookTables), "the book that passes a thousand rows analyzes the tables books fill")
+		var tuples float64
+		var held int
+		table := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT reltuples, (SELECT count(*) FROM "+table+") FROM pg_class WHERE oid = $1::regclass", table).Scan(&tuples, &held))
+		require.GreaterOrEqual(t, held, subs)
+		require.InDelta(t, float64(held), tuples, float64(held)/100, "the planner counts the subscriptions landed")
+
+		// The next book finds its PSP's subscriptions by their provider ids,
+		// not by a pass over the PSP's rows; it brings no analyze due, since
+		// as many rows again have not landed.
+		more := l.members(10)
+		l.land(t, profile, "cards of 10 members", l.vaults(more), len(more))
+		book, n := l.subscriptions(more)
+		stats, _ := l.land(t, profile, "subscriptions of 10 members", book, n)
+		lookup := stats["ListSubscriptionsByPSPSubIDs"]
+		require.NotEmpty(t, lookup.sql, "a book looks up its PSP's subscriptions by provider id")
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			require.Less(t, sharedBlocks(t, c.a.pool, mode, lookup), subs,
+				"%d subscriptions' lookup among the PSP's %d in fewer buffers than the PSP has rows (%s):\n%s", n, subs+n, mode, explainStatement(t, c.a.pool, mode, lookup))
+		}
+		require.Equal(t, once, analyzes(t, c, bookTables), "rows short of doubling what landed bring no analyze")
+	})
+}
+
+// bookTables are the tables a book fills in bulk.
+var bookTables = []string{"customers", "customer_contacts", "psp_customers", "payment_methods", "payment_method_versions", "subscriptions",
+	"subscription_changes", "subscription_cancellations", "subscription_mrr", "psp_reads", "product_access", "import_records"}
+
+// analyzes is how many times an ANALYZE command (not autovacuum) analyzed
+// each of the world's tables.
+func analyzes(t *testing.T, c *claimWorld, tables []string) map[string]int64 {
+	t.Helper()
+	counts := make(map[string]int64, len(tables))
+	for _, table := range tables {
+		counts[table] = 0
+	}
+	rows, err := c.a.pool.Query(t.Context(), "SELECT relname, analyze_count FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = ANY($2)", c.a.schema, tables)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var table string
+		var n int64
+		require.NoError(t, rows.Scan(&table, &n))
+		counts[table] = n
+	}
+	require.NoError(t, rows.Err())
+	return counts
 }
 
 // sharedBlocks is the shared buffers s's slowest execution touches under mode.

@@ -156,6 +156,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	if err != nil {
 		return res, err
 	}
+	refreshStatistics(ctx, logger, database, len(res.Imported)+len(res.Updated))
 	// A response lost after the commit: the book's replay is what recovers.
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind}); err != nil {
 		return res, err
