@@ -5245,7 +5245,7 @@
     {
       "id": "OR-J61-S12",
       "journey": "J61",
-      "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job: NMI's record of the charge names the schedule, the subscription takes it and the read this queues settles it; a charge NMI holds no transaction of leaves the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding of that cause, and nothing ended or written to NMI"
+      "name": "A subscription a book names only by one of its charges finds its schedule through its PSP's read job, NMI naming no schedule on the charge: it is tied to the one schedule on the charge's vault, or to the one of two whose report filtered by it returns the charge, and the read this queues settles it; a one-off sale no schedule billed, and a charge NMI holds no transaction of, leave the subscription unverified and unread, with its access, its record unresolved on one import.subscription.unreadable finding per cause, and nothing ended or written to NMI"
     },
     {
       "id": "OR-J04-S99",

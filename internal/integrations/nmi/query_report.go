@@ -273,11 +273,10 @@ func (t QueryTransaction) Evidence(a QueryAction) decline.Evidence {
 	}
 }
 
-// TransactionSchedules reads transactions by id, MaxQueryIDs a request, and
-// answers the schedule each names: "" when NMI names none (live accounts
-// usually do not). A transaction NMI does not hold is absent.
-func (c *NMIClient) TransactionSchedules(ctx context.Context, ids []string) (map[string]string, error) {
-	out := make(map[string]string, len(ids))
+// TransactionsByID reads transactions by id, MaxQueryIDs a request. One NMI
+// does not hold is absent.
+func (c *NMIClient) TransactionsByID(ctx context.Context, ids []string) (map[string]QueryTransaction, error) {
+	out := make(map[string]QueryTransaction, len(ids))
 	for len(ids) > 0 {
 		n := min(len(ids), MaxQueryIDs)
 		list, err := idList(ids[:n])
@@ -289,7 +288,7 @@ func (c *NMIClient) TransactionSchedules(ctx context.Context, ids []string) (map
 			return nil, err
 		}
 		for _, t := range report.Transactions {
-			out[strings.TrimSpace(t.TransactionID)] = strings.TrimSpace(t.SubscriptionID)
+			out[strings.TrimSpace(t.TransactionID)] = t
 		}
 		ids = ids[n:]
 	}

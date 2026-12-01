@@ -71,7 +71,7 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscrip
 // Why a charge finds no schedule: one cause each.
 const (
 	chargeAbsentReason  = "its provider holds no transaction the book names as its charge"
-	chargeUnnamedReason = "its provider names no schedule on the charge the book names"
+	chargeUnnamedReason = "its provider ties the charge the book names to no schedule"
 	scheduleHeldReason  = "the schedule its charge billed is another subscription's"
 )
 
@@ -94,9 +94,9 @@ func importCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, su
 }
 
 // resolveSchedules gives each subscription named only by a charge the
-// schedule its provider names on that charge (schedules, by charge), which
-// queues its read; one whose charge the provider does not hold or names no
-// schedule on, or whose schedule another subscription holds, is
+// schedule its provider ties that charge to (schedules, by charge), which
+// queues its read; one whose charge the provider does not hold or ties to no
+// schedule, or whose schedule another subscription holds, is
 // ImportUnreadable. It stamps, ends and cancels nothing. Each settles in its
 // own transaction, which takes it off the queue; one that failed, readErr
 // included, answers its error.

@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ import (
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
 // here: the transaction search by subscription_id, nmi.MaxQueryIDs schedules
 // a request, paged; and by transaction_id, for the schedule a book's charge
-// names, nmi.MaxQueryIDs charges a request. Three reads NMI forces one by one:
+// names, nmi.MaxQueryIDs charges a request (a charge naming none is tied to
+// a live schedule on its vault, from the schedule roster read once a run).
+// Three reads NMI forces one by one:
 //   - a schedule's own record (v5 GET /subscriptions/{id}): its start date,
 //     plan, amount, vault, and whether NMI deleted it. The recurring report
 //     omits a deleted schedule and states no start or vault, and no NMI read
@@ -44,14 +47,60 @@ type nmiPSPReader struct {
 	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
 	// vault alone.
 	vaults func(context.Context) (map[string][]vaultCard, error)
+	// onVault is NMI's live schedules by vault, read once a run (liveSchedules).
+	onVault map[string][]string
 }
 
 func (*nmiPSPReader) Batch() int { return nmi.MaxQueryIDs }
 
 // ChargeSchedules reads the charges by transaction id, nmi.MaxQueryIDs a
-// request.
+// request. One NMI names no schedule on is tied by NMI's attachment rule
+// (tieCharges) to a live schedule on the vault it charged.
 func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error) {
-	return n.client.TransactionSchedules(nmi.Bulk(ctx), charges)
+	ctx = nmi.Bulk(ctx)
+	txns, err := n.client.TransactionsByID(ctx, charges)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(txns))
+	candidates := map[string][]string{}
+	for id, t := range txns {
+		if out[id] = strings.TrimSpace(t.SubscriptionID); out[id] != "" || t.Vault() == "" {
+			continue
+		}
+		onVault, err := n.liveSchedules(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if s := onVault[t.Vault()]; len(s) > 0 {
+			candidates[id] = s
+		}
+	}
+	ties, err := tieCharges(ctx, n.client, candidates)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, ties)
+	return out, nil
+}
+
+// liveSchedules is NMI's live schedules by the vault each charges. Only its
+// whole roster states their vaults: it is read once a run, when needed.
+func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, error) {
+	if n.onVault != nil {
+		return n.onVault, nil
+	}
+	roster, err := readNMIRoster(ctx, n.client)
+	if err != nil {
+		return nil, fmt.Errorf("nmi schedule roster: %w", err)
+	}
+	n.onVault = map[string][]string{}
+	for _, s := range roster {
+		if vault, id := strings.TrimSpace(s.CustomerVaultID), strings.TrimSpace(s.ID); vault != "" && id != "" {
+			n.onVault[vault] = append(n.onVault[vault], id)
+		}
+	}
+	return n.onVault, nil
 }
 
 // nmiRead is one schedule's read in progress.

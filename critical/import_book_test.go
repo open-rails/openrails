@@ -643,36 +643,56 @@ func TestImportBook(t *testing.T) {
 
 	t.Run("OR-J61-S12/a-member-named-by-a-charge-finds-its-schedule-through-its-read", func(t *testing.T) {
 		c := newClaimWorld(t)
-		c.p.core.NameSchedules()
-		// Ann's book names one of her schedule's charges; Bea's names a
+		// NMI names no schedule on a charge here. Ann's book names a charge of
+		// the one schedule on her vault; Dee's a charge of one of the two on
+		// hers; Cal's a one-off sale on a vault with two schedules; Bea's a
 		// charge NMI holds none of.
 		ann := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
-		charge := c.p.core.AddScheduleSale(ann.schedule, ann.start)
+		annCharge := c.p.core.AddScheduleSale(ann.schedule, ann.start)
+		twoSchedules := func(start time.Time) (claimed, string) {
+			m := c.schedule(t, start, c.now.Add(3*claimDay))
+			other := c.p.core.AddSchedule(nmimock.Schedule{Vault: m.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: start, NextBilling: c.now.Add(4 * claimDay), Order: "other-" + m.vault})
+			c.p.core.AddScheduleSale(other, start)
+			return m, other
+		}
+		dee, _ := twoSchedules(c.now.Add(-15 * claimDay))
+		deeCharge := c.p.core.AddScheduleSale(dee.schedule, dee.start)
+		cal, _ := twoSchedules(c.now.Add(-15 * claimDay))
+		calCharge := c.p.core.AddSale(nmimock.Sale{Vault: cal.vault, Amount: "10.00", At: cal.start.Add(claimDay)})
 		bea := billing.CustomerID(uuid.New())
-		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
-			{SourceID: "sub-ann", Customer: ann.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID},
-			{SourceID: "sub-bea", Customer: bea, Price: c.price, Rail: "nmi", RailTransactionID: "8000000001"}}})
+		byCharge := func(source string, customer billing.CustomerID, charge string) billing.DeclaredSubscription {
+			return billing.DeclaredSubscription{SourceID: source, Customer: customer, Price: c.price, Rail: "nmi", RailTransactionID: charge}
+		}
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge("sub-ann", ann.customer, annCharge.TransactionID),
+			byCharge("sub-dee", dee.customer, deeCharge.TransactionID), byCharge("sub-cal", cal.customer, calCharge.TransactionID), byCharge("sub-bea", bea, "8000000001")}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
-		beaSub := onlySubscription(t, c.a.alpha, bea).ID.UUID()
+		require.Equal(t, 4, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
 
-		// The PSP's read job finds Ann's schedule from her charge, and the
-		// read it queues settles her on it.
-		c.readAll(t, ann)
-		s := c.stored(t, ann)
-		require.NotNil(t, s.Started, "NMI's record states her start")
-		require.WithinDuration(t, ann.start, *s.Started, claimDay)
+		// The PSP's read job ties Ann's charge to the one schedule on her
+		// vault and Dee's to the one of two that billed it, and the read each
+		// tie queues settles it on that schedule.
+		c.readAll(t, ann, dee)
+		for _, m := range []claimed{ann, dee} {
+			s := c.stored(t, m)
+			require.NotNil(t, s.Started, "NMI's record states the start")
+			require.WithinDuration(t, m.start, *s.Started, claimDay)
+			require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+		}
 		require.Equal(t, string(billing.PSPImportRead), c.record(t, "subscription", "sub-ann").State)
-		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"))
+		require.Equal(t, string(billing.PSPImportRead), c.record(t, "subscription", "sub-dee").State)
 
-		// Bea's charge is no transaction NMI holds: her record is unresolved,
-		// on that cause's finding, and she keeps her access, unverified and
-		// unread; nothing ends her.
-		require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", "sub-bea").State)
-		require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND cleared_at IS NULL", "subscription:"+beaSub.String()))
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", beaSub))
-		require.True(t, entitled(t, c.a.alpha, bea, "nmi:member"), "unverified keeps access")
-		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", beaSub), "her read is settled")
+		// Cal's charge no schedule billed and Bea's charge NMI holds no
+		// transaction of: each record is unresolved, on its cause's finding,
+		// and each keeps access, unverified and unread; nothing ends them.
+		for source, customer := range map[string]billing.CustomerID{"sub-cal": cal.customer, "sub-bea": bea} {
+			sub := onlySubscription(t, c.a.alpha, customer).ID.UUID()
+			require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", source).State, source)
+			require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND cleared_at IS NULL", "subscription:"+sub.String()), source)
+			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
+			require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"), "unverified keeps access: %s", source)
+			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
+		}
+		require.Equal(t, 2, c.count(t, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND subject_count = 1"), "one finding per cause")
 		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.subscription.provider_absent'"))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})

@@ -95,8 +95,8 @@ type PSPReader interface {
 	// could not read has Err set.
 	Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead
 	// ChargeSchedules answers, by transaction id, the schedule each charge
-	// billed as the provider's record of it names it, "" when it names none.
-	// A charge the provider does not hold is absent.
+	// billed, as the provider's record of it names it or its attachment rule
+	// ties it, "" for neither. A charge the provider does not hold is absent.
 	ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error)
 }
 
