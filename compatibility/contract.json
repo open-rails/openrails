@@ -2743,6 +2743,7 @@
     "internal/billingimport/subscriptions.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
+      "entitlements": "github.com/open-rails/openrails/internal/modules/entitlements",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
