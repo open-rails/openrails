@@ -5118,22 +5118,22 @@
       "name": "Two workers that observed the same queued receipt admit one attempt and send one email"
     },
     {
-      "id": "OR-J39-S32",
+      "id": "OR-J39-S40",
       "journey": "J39",
       "name": "An operator resends a message that failed its last attempt; a dry run lists it and changes nothing, and applying sends exactly one email"
     },
     {
-      "id": "OR-J39-S33",
+      "id": "OR-J39-S41",
       "journey": "J39",
       "name": "Mail outages snooze even on the last attempt, raise a finding after three sends and recover; a missing sender fails with a finding"
     },
     {
-      "id": "OR-J39-S34",
+      "id": "OR-J39-S42",
       "journey": "J39",
       "name": "A message past the hourly cap stays queued even on the last attempt and is sent once the window passes"
     },
     {
-      "id": "OR-J39-S35",
+      "id": "OR-J39-S43",
       "journey": "J39",
       "name": "A merchant that enables renewal emails sends the amount and currency charged by an engine renewal"
     },

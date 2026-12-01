@@ -151,7 +151,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, billing.MessageSent, log[0].Status)
 		require.Equal(t, 1, log[0].Attempts)
 	})
-	t.Run("OR-J39-S32/an-operator-resends-a-failed-message-after-a-dry-run", func(t *testing.T) {
+	t.Run("OR-J39-S40/an-operator-resends-a-failed-message-after-a-dry-run", func(t *testing.T) {
 		mail := &alertMailbox{refuse: messageSendAttempts}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
@@ -185,7 +185,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Len(t, mail.to(a.alice.Email), 1)
 		require.Equal(t, billing.MessageSent, settledMessages(t, a.world, alice, 1)[0].Status)
 	})
-	t.Run("OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding", func(t *testing.T) {
+	t.Run("OR-J39-S41/mail-outages-wait-and-a-missing-sender-raises-a-finding", func(t *testing.T) {
 		t.Run("an-outage-waits", func(t *testing.T) {
 			sender := &swappableSender{to: &offlineMailbox{}}
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = sender })
@@ -243,7 +243,7 @@ func TestCustomerMessages(t *testing.T) {
 			require.Equal(t, "no_sender", findings.Items[0].SubjectKey)
 		})
 	})
-	t.Run("OR-J39-S34/a-message-past-the-cap-is-sent-once-the-window-passes", func(t *testing.T) {
+	t.Run("OR-J39-S42/a-message-past-the-cap-is-sent-once-the-window-passes", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
@@ -278,7 +278,7 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		require.Len(t, mail.to(a.alice.Email), 11)
 	})
-	t.Run("OR-J39-S35/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
+	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
 		mail := &alertMailbox{}
 		on := true
 		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {

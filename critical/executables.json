@@ -3294,19 +3294,19 @@
     "OR-J39-S31": [
       "TestCustomerMessages/OR-J39-S31/competing-workers-that-saw-the-same-receipt-send-once"
     ],
-    "OR-J39-S32": [
-      "TestCustomerMessages/OR-J39-S32/an-operator-resends-a-failed-message-after-a-dry-run"
+    "OR-J39-S40": [
+      "TestCustomerMessages/OR-J39-S40/an-operator-resends-a-failed-message-after-a-dry-run"
     ],
-    "OR-J39-S33": [
-      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding",
-      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/an-outage-waits",
-      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
+    "OR-J39-S41": [
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-and-a-missing-sender-raises-a-finding",
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-and-a-missing-sender-raises-a-finding/an-outage-waits",
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
     ],
-    "OR-J39-S34": [
-      "TestCustomerMessages/OR-J39-S34/a-message-past-the-cap-is-sent-once-the-window-passes"
+    "OR-J39-S42": [
+      "TestCustomerMessages/OR-J39-S42/a-message-past-the-cap-is-sent-once-the-window-passes"
     ],
-    "OR-J39-S35": [
-      "TestCustomerMessages/OR-J39-S35/an-enabled-renewal-email-shows-the-amount-charged"
+    "OR-J39-S43": [
+      "TestCustomerMessages/OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged"
     ],
     "OR-J39-S44": [
       "TestCustomerMessages/OR-J39-S44/access-ended-notices-are-deduplicated-per-product"
