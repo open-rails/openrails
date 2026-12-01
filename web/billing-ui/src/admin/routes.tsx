@@ -10,17 +10,11 @@ function page(path: string, load: () => Promise<ComponentType>) {
 }
 
 const routes = [
-  page("/payments/attempts", () =>
-    import("./pages/payments/attempts").then((m) => m.AttemptsPage)
-  ),
   page("/catalog/metering", () =>
     import("./pages/catalog/metering").then((m) => m.CatalogMeteringPage)
   ),
   page("/payments/health", () =>
     import("./pages/payments/health").then((m) => m.PaymentHealthPage)
-  ),
-  page("/payments/cycles", () =>
-    import("./pages/payments/attempts").then((m) => m.CyclesPage)
   ),
   page("/catalog/prices", () =>
     import("./pages/catalog").then((m) => m.CatalogPricesPage)
@@ -81,9 +75,6 @@ const routes = [
   ),
   page("/catalog/metering/:key", () =>
     import("./pages/catalog/metering").then((m) => m.MeterDetailPage)
-  ),
-  page("/payments/cycles/:id", () =>
-    import("./pages/payments/attempts").then((m) => m.CycleDetailPage)
   ),
   page("/catalog/prices/:id", () =>
     import("./pages/catalog/price-detail").then((m) => m.PriceDetailPage)

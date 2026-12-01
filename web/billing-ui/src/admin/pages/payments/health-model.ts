@@ -467,14 +467,27 @@ export function listURL(
   pspId?: string
 ): string {
   const p = new URLSearchParams()
-  for (const [key, values] of Object.entries(filters))
+  for (const [key, values] of Object.entries(
+    list === "cycles" ? renewalAttempts(filters) : filters
+  ))
     if (values.length) p.set(key, values.join(","))
   if (scope.owner && !p.has("owner")) p.set("owner", scope.owner)
   const psp = pspId ?? scope.psp?.id
   if (psp) p.set("psp_id", psp)
   if (range) {
-    p.set(list === "attempts" ? "since" : "due_since", range.from)
-    p.set(list === "attempts" ? "until" : "due_until", range.to)
+    p.set("since", range.from)
+    p.set("until", range.to)
   }
-  return `/payments/${list}?${p.toString()}`
+  return `/payments?${p.toString()}`
+}
+
+// renewalAttempts are the Payments list's filters for a renewal figure: its
+// renewals' charges, failed at the first try, or the retries that collected
+// them. A renewal nothing attempted has no charge to list.
+function renewalAttempts(filters: Filters): Filters {
+  const failedFirst = filters.first_outcome?.some((o) => o !== "missed")
+  if (failedFirst && filters.outcome?.includes("collected"))
+    return { kind: ["dunning_retry", "customer_retry"], outcome: ["approved"] }
+  if (failedFirst) return { kind: ["rebill"], outcome: FAILED_OUTCOMES }
+  return { kind: ["rebill"] }
 }

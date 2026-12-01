@@ -61,8 +61,6 @@ const billing: Entry[] = [
     items: [
       { title: "Payments", path: "/payments" },
       { title: "Health", path: "/payments/health", grant: metrics },
-      { title: "Attempts", path: "/payments/attempts" },
-      { title: "Renewals", path: "/payments/cycles" },
     ],
   },
   {

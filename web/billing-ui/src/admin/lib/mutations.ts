@@ -22,6 +22,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query"
 import {
+  type AttemptFilters,
   type CustomerFilter,
   type DefaultUsageRateCardRequest,
   type PaymentFilters,
@@ -104,6 +105,7 @@ export function createMutations(
     getCustomer,
     grantProductAccess,
     listCustomers,
+    listPaymentAttempts,
     listPayments,
     listSubscriptions,
     putUsageMeterRateCard,
@@ -193,6 +195,16 @@ export function createMutations(
         mutationFn: (filters: SubscriptionFilters) =>
           collectAllCursorPages<AdminSubscription>((limit, cursor) =>
             listSubscriptions(filters, limit, cursor)
+          ),
+      })
+    },
+    exportAttempts: () => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.attempts(), "export"],
+        mutationFn: (filters: AttemptFilters) =>
+          collectCursorPages((cursor) =>
+            listPaymentAttempts(filters, { limit: EXPORT_PAGE, cursor })
           ),
       })
     },

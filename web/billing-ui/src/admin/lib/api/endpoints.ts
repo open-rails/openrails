@@ -107,6 +107,8 @@ export interface SubscriptionFilters {
 
 // Payments are listed newest first.
 export interface PaymentFilters {
+  // ids is a comma-separated list of payment ids.
+  ids?: string
   customer_id?: string
   subscription_id?: string
   invoice_id?: string
@@ -142,6 +144,7 @@ export const ATTEMPT_FILTERS = [
   "invoice_id",
   "subscription_id",
   "cycle_id",
+  "transaction_id",
   "since",
   "until",
 ] as const

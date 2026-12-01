@@ -2233,6 +2233,7 @@ export type PaymentAttempt = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   psp_id: string
   customer_id: string
+  customer_contact?: CustomerContact
   amount: string
   currency: string
   attempted_at: string
