@@ -1044,6 +1044,9 @@ A finding is a divergence OpenRails detected: `pull.*` (a local mirror against t
 | Method | Use it to |
 |---|---|
 | `ListFindings`, `GetFinding`, `ResolveFinding` | the queue; resolve one by hand |
+| `ListFindingSubjects` | the records a finding's cause affects |
+| `GetFindingSummary` | what the bell counts: open issues needing a person |
+| `AcknowledgeFindings`, `SnoozeFindings` | quiet up to 100 open findings until one opens again, or until a time |
 | `ListProposals` | proposals by PSP, change kind or source |
 | `ApproveProposals`, `DismissProposals` | apply or dismiss up to 100, each by a person or the in-process host; approving takes `idempotencyKey`, dismissing needs notes |
 

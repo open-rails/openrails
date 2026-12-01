@@ -288,7 +288,7 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		var page billing.ListPage[billing.Finding]
 		for _, row := range rows {
 			if strings.HasPrefix(row.FindingType, "pull.") {
-				page.Items = append(page.Items, reconcile.FindingRecordFromRow(row).View())
+				page.Items = append(page.Items, reconcile.FindingRecordFromRow(row, e.now()).View())
 			}
 		}
 		return page, nil
@@ -328,7 +328,7 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 	}
 	records := make([]reconcile.FindingRecord, len(rows))
 	for i, row := range rows {
-		records[i] = reconcile.FindingRecordFromRow(row)
+		records[i] = reconcile.FindingRecordFromRow(row, e.now())
 	}
 	cut := pagination.Cut(records, limit, func(f reconcile.FindingRecord) any {
 		return position{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
@@ -462,7 +462,7 @@ func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolut
 func (e *Executor) attachFinding(ctx context.Context, mid uuid.UUID, r *billing.ProposalResult) {
 	rows, err := e.DB.Gen(ctx).ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: []uuid.UUID{r.ID.UUID()}})
 	if err == nil && len(rows) == 1 {
-		f := reconcile.FindingRecordFromRow(rows[0]).View()
+		f := reconcile.FindingRecordFromRow(rows[0], e.now()).View()
 		r.Finding = &f
 	}
 }

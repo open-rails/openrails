@@ -43,10 +43,10 @@ var rules = map[string]string{
 // verbs is the closed list a *Client method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
-	"Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
+	"Acknowledge", "Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
 	"Clear", "Deny", "Dismiss", "Export", "Extend", "Import", "Link", "Mark", "Preview",
 	"Query", "Record", "Refund", "Reinstate", "Release", "Resolve", "Resume", "Revoke",
-	"Start", "Stop", "Sync", "Waive",
+	"Snooze", "Start", "Stop", "Sync", "Waive",
 }
 
 // stringParams are the names a *Client method's positional string may have.
