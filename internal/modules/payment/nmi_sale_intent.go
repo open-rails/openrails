@@ -227,24 +227,7 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 	if response == nil || response.TransactionID == "" {
 		return intents.Ambiguous("sale response has no transaction candidate")
 	}
-	receipt, err := intents.NMIAnswerReceipt(in, response)
-	if err != nil {
-		return h.collect(ctx, in, client, response.TransactionID)
-	}
-	read, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, response.TransactionID)
-	if (err == nil && found) || errors.Is(err, nmi.ErrReceiptMismatch) {
-		return h.settleRead(ctx, in, client, read, found, err)
-	}
-	// Book the approved answer while NMI's records cannot confirm it yet.
-	store := intents.NewStore(h.database())
-	if err := store.RecordProgress(ctx, in.ID, map[string]any{"answer_check": "pending"}); err != nil {
-		return intents.Ambiguous("cannot retain answer check: " + err.Error())
-	}
-	retained, err := store.RetainCollectedReceipt(ctx, in, receipt)
-	if err != nil {
-		return intents.Ambiguous("cannot retain sale answer receipt: " + err.Error())
-	}
-	return h.complete(ctx, in, &retained, intents.Succeeded(nil))
+	return h.collect(ctx, in, client, response.TransactionID)
 }
 
 // submitHyperSwitchSale charges an invoice's HyperSwitch-held card through the
@@ -385,9 +368,6 @@ func (h *NMISaleIntentHandler) Verify(ctx context.Context, in gen.BillingProvide
 		return intents.Ambiguous(err.Error())
 	}
 	if found {
-		if intents.EvidenceString(current, "answer_check") == "pending" {
-			return h.checkAnswer(ctx, current, receipt)
-		}
 		return h.complete(ctx, current, &receipt, intents.Succeeded(nil))
 	}
 	var evidence map[string]any
@@ -416,68 +396,8 @@ func (h *NMISaleIntentHandler) Verify(ctx context.Context, in gen.BillingProvide
 	return h.collect(ctx, current, client, intents.EvidenceString(current, "transaction_id"))
 }
 
-// checkAnswer compares the booked answer with NMI's records.
-func (h *NMISaleIntentHandler) checkAnswer(ctx context.Context, in gen.BillingProviderIntent, receipt intents.CollectedReceipt) intents.Outcome {
-	p, err := payments.DecodeNMISalePayload(in)
-	if err != nil {
-		return intents.Ambiguous(err.Error())
-	}
-	client, err := h.Sale.nmiClient(db.WithPSPID(ctx, *in.PspID), nmiIntentClientName(p.PSP, in.Rail))
-	if err != nil || client == nil {
-		return intents.Ambiguous("accepted NMI account cannot be read")
-	}
-	read, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, receipt.TransactionID())
-	reason := ""
-	switch {
-	case errors.Is(err, nmi.ErrReceiptMismatch):
-		reason = err.Error()
-	case err != nil:
-		return intents.Ambiguous("sale answer check failed: " + err.Error())
-	case found && read.NMICustomerVaultID() != receipt.NMICustomerVaultID():
-		reason = "the sale names another customer vault"
-	case !found:
-		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(in, "submitted_at"))
-		if err != nil || h.Sale.now().Before(submitted.Add(saleUnconfirmedWindow)) {
-			return intents.Ambiguous("sale answer is not yet visible in NMI's records")
-		}
-		reason = "NMI shows no qualifying sale under the order"
-	}
-	check := "confirmed"
-	progress := map[string]any{}
-	if reason != "" {
-		check = "contradicted"
-		reference := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
-		invoice := billing.InvoiceID(p.InvoiceID).String()
-		facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "invoice_id": invoice, "order_reference": reference, "transaction_id": receipt.TransactionID(), "reason": reason}
-		raw, _ := json.Marshal(facts)
-		action := fmt.Sprintf("NMI approved the sale for invoice %s (transaction %s) and OpenRails booked it from that answer, but NMI's records disagree: %s; the invoice stays paid and its access granted; check order %s at NMI and, if no money moved, decide whether to take back what the invoice bought.", invoice, receipt.TransactionID(), reason, reference)
-		wctx, cancel := intents.LedgerWriteContext(ctx)
-		defer cancel()
-		if _, err := findings.Raise(wctx, h.database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleAnswerContradictedFinding,
-			SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
-			return intents.Ambiguous("cannot retain sale answer disagreement: " + err.Error())
-		}
-		progress["answer_check_reason"] = reason
-	} else if card := read.NMICard(); card.Last4 != "" {
-		card.Brand = strings.ToLower(card.Brand)
-		brand, last4, _, _ := card.Columns()
-		if err := h.database().Gen(ctx).FillPaymentCard(ctx, gen.FillPaymentCardParams{MerchantID: in.MerchantID, ID: p.PaymentID, CardBrand: brand, CardLast4: last4}); err != nil {
-			return intents.Ambiguous("cannot retain sale card: " + err.Error())
-		}
-	}
-	progress["answer_check"] = check
-	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, progress); err != nil {
-		return intents.Ambiguous("cannot retain sale answer check: " + err.Error())
-	}
-	return h.complete(ctx, in, &receipt, intents.Succeeded(nil))
-}
-
 func (h *NMISaleIntentHandler) collect(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient, reference string) intents.Outcome {
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, reference)
-	return h.settleRead(ctx, in, client, receipt, found, err)
-}
-
-func (h *NMISaleIntentHandler) settleRead(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient, receipt intents.CollectedReceipt, found bool, err error) intents.Outcome {
 	if err != nil || !found {
 		return h.absentSale(ctx, in, client, err)
 	}
@@ -493,17 +413,13 @@ func (h *NMISaleIntentHandler) settleRead(ctx context.Context, in gen.BillingPro
 // until the sale is resolved.
 const SaleUnresolvedFinding = "life.sale.unresolved"
 
-// saleUnconfirmedWindow releases an empty order one hour after submission.
-const saleUnconfirmedWindow = time.Hour
+const saleUnconfirmedWindow = 24 * time.Hour
 
 // SaleReleasedFinding records a release without proof of nonexecution.
 const SaleReleasedFinding = "life.sale.released_unconfirmed"
 
 // SaleCardNotSavedFinding records paid access awaiting card storage.
 const SaleCardNotSavedFinding = "life.sale.card_not_saved"
-
-// SaleAnswerContradictedFinding records a booked answer NMI's records contradict.
-const SaleAnswerContradictedFinding = "life.sale.answer_contradicted"
 
 // absentSale settles a submitted sale without a qualified receipt. After the
 // observation delay, NMI's definitive decline ends it. An empty order search
@@ -538,7 +454,7 @@ func (h *NMISaleIntentHandler) absentSale(ctx context.Context, in gen.BillingPro
 	case order.Transactions == 0:
 		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(in, "submitted_at"))
 		if err == nil && !h.Sale.now().Before(submitted.Add(saleUnconfirmedWindow)) {
-			return h.releaseUnconfirmed(ctx, in, "1h window elapsed and NMI's order search shows zero transactions")
+			return h.releaseUnconfirmed(ctx, in, "24h window elapsed and NMI's order search shows zero transactions")
 		}
 		return h.unresolvedSale(ctx, in, p, "NMI shows no transaction under the sale's order, which does not prove nothing was charged")
 	case receiptErr != nil:
@@ -572,7 +488,7 @@ func (h *NMISaleIntentHandler) unresolvedSale(ctx context.Context, in gen.Billin
 	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "reason": reason, "invoice_id": invoice}
 	subject := "the card sale for invoice " + invoice
 	raw, _ := json.Marshal(evidence)
-	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after one hour from submission.", subject, p.UserID, reason, reference, in.ID)
+	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after 24h from submission.", subject, p.UserID, reason, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	if _, err := findings.Raise(wctx, h.database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleUnresolvedFinding,
@@ -646,7 +562,6 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 	ctx = db.WithPSPID(ctx, *in.PspID)
 	var saved *models.PaymentMethod
 	var storageErr error
-	var answerPending bool
 	if outcome.Class == intents.OutcomeSucceeded {
 		if saved, err = h.newCardMethod(ctx, in, p, receipt); err != nil {
 			storageErr = err
@@ -749,10 +664,6 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleCardNotSavedFinding, in.ID.String()); err != nil {
 			return err
 		}
-		if success && evidence["answer_check"] == "pending" {
-			answerPending = true
-			return nil
-		}
 		raw, err := json.Marshal(evidence)
 		if err != nil {
 			return err
@@ -773,9 +684,6 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 	}
 	if storageErr != nil {
 		return intents.Ambiguous("invoice paid; card storage pending: " + storageErr.Error())
-	}
-	if answerPending {
-		return intents.Ambiguous("invoice paid from NMI's approved answer; NMI's record of the sale is checked next")
 	}
 	if saved != nil && saved.Custodian == models.CustodianBasisTheory {
 		h.provisionNetworkToken(ctx, in, p, saved)

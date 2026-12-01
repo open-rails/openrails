@@ -88,7 +88,6 @@ var registry = []Spec{
 	{Type: "life.refund.unresolved", Label: "Refund outcome unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.renewal.held", Label: "Renewals held past their allowance", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "life.renewal.vault_missing", Label: "Renewal card missing at NMI", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
-	{Type: "life.sale.answer_contradicted", Label: "Sale answer contradicted by NMI", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.sale.card_not_saved", Label: "Sale's card not saved", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.sale.released_unconfirmed", Label: "Sale released unconfirmed", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.sale.unresolved", Label: "Sale outcome unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},

@@ -121,22 +121,6 @@ func collectionBinding(in gen.BillingProviderIntent) (receiptBinding, error) {
 	return receiptBinding{in.ID, in.MerchantID, *in.PspID, in.IntentType, hex.EncodeToString(digest[:])}, nil
 }
 
-// NMIAnswerReceipt qualifies an approved Direct Post answer for a checkout sale.
-func NMIAnswerReceipt(in gen.BillingProviderIntent, answer *nmi.SaleResponse) (CollectedReceipt, error) {
-	if in.IntentType != payments.TypeNMISale || answer.ResponseCode != "100" || answer.TransactionID == "" || !answer.FullApproval {
-		return CollectedReceipt{}, errors.New("answer is not an approved NMI checkout sale")
-	}
-	binding, err := collectionBinding(in)
-	if err != nil {
-		return CollectedReceipt{}, err
-	}
-	terms, _ := decodeCollectedTerms(in)
-	facts := nmi.SaleEvidence{TransactionID: answer.TransactionID, OrderReference: terms.OrderReference, CustomerVaultID: answer.CustomerVaultID,
-		Amount: terms.AmountMinor, Currency: strings.ToUpper(terms.Currency), Approved: true}
-	receipt := CollectedReceipt{collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, NMI: &facts}}
-	return receipt, receipt.Validate(in)
-}
-
 // ReadNMICollectionReceipt resolves the accepted PSP and reads the actual order
 // match and exact transaction from that account. Terms are never caller inputs.
 func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver, reference string) (CollectedReceipt, bool, error) {

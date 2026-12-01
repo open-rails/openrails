@@ -1190,15 +1190,10 @@ func (h *NMISaleIntentHandler) completeInvoice(ctx context.Context, d *db.DB, in
 
 // newCardMethod is the payment method a new card's successful invoice charge
 // saved, read from its holder: the NMI vault the sale created, or the Stripe
-// card the PaymentIntent attached. nil when the charge saved nothing or is already stored.
+// card the PaymentIntent attached. nil when the charge saved nothing.
 func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, receipt *intents.CollectedReceipt) (*models.PaymentMethod, error) {
 	if !p.SavesCard() || receipt == nil {
 		return nil, nil
-	}
-	if _, err := h.database().Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID}); err == nil {
-		return nil, nil
-	} else if !db.IsNotFound(err) {
-		return nil, err
 	}
 	customer, err := uuid.Parse(p.UserID)
 	if err != nil {

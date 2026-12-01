@@ -319,14 +319,6 @@ FROM (
 ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
 LIMIT 2;
 
--- name: FillPaymentCard :exec
-UPDATE billing.payments
-SET card_brand = sqlc.narg(card_brand)::text,
-    card_last4 = sqlc.narg(card_last4)::text
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND card_last4 IS NULL
-  AND deleted_at IS NULL;
-
 -- name: SnapshotPaymentCards :many
 -- Fill a card snapshot onto Stripe payments, and the refunds of them, that
 -- still lack one; each row filled, with the brand it had.
