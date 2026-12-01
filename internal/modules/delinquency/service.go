@@ -2,6 +2,7 @@ package delinquency
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -31,17 +33,35 @@ func counted(o gen.BillingInvoice) bool {
 }
 
 // changed announces what a change to one usage invoice did to its customer's
-// delinquency at now: first what time began before it (a pass may not have
-// run since), then the change's own transition. d is bound to the change's
-// transaction, in which the customer is locked, as every evaluation does.
+// delinquency at now. A policy that cannot be read never fails the change, a
+// money fact: the announcement is skipped, and the pass tells the onset once
+// the policy reads again.
 func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
+	if _, err := merchant.Require(ctx); err != nil {
+		return err
+	}
+	s, err := settings(ctx, d)
+	if err == nil {
+		err = announceInvoiceChange(ctx, d, s, before, after, now)
+	}
+	if errors.Is(err, errPolicyUnavailable) {
+		if d.Log != nil {
+			d.Log.WarnContext(ctx, "Delinquency: transition not announced; the policy cannot be read", logx.Err(err),
+				"merchant_id", after.MerchantID, "customer_id", after.CustomerID, "invoice_id", after.ID)
+		}
+		return nil
+	}
+	return err
+}
+
+// announceInvoiceChange tells first what time began before the change (a
+// pass may not have run since), then the change's own transition. d is bound
+// to the change's transaction, in which the customer is locked, as every
+// evaluation does.
+func announceInvoiceChange(ctx context.Context, d *db.DB, s merchantconfig.Settings, before, after gen.BillingInvoice, now time.Time) error {
 	q := d.Gen(ctx)
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: after.MerchantID, ID: after.CustomerID}); err != nil {
 		return fmt.Errorf("lock delinquency customer: %w", err)
-	}
-	s, err := settings(ctx, d)
-	if err != nil {
-		return err
 	}
 	a, err := load(ctx, q, after.MerchantID, s, Key{after.CustomerID, after.Currency}, now)
 	if err != nil {

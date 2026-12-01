@@ -3,6 +3,7 @@ package delinquency
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -63,10 +64,13 @@ func policyOf(s merchantconfig.Settings, in gen.ListCustomerPolicyInputsRow, at 
 		}
 	}
 	if err := p.Validate(); err != nil {
-		return Policy{}, err
+		return Policy{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
 	}
 	return p, nil
 }
+
+// errPolicyUnavailable is a merchant's policy that could not be read.
+var errPolicyUnavailable = errors.New("delinquency policy unavailable")
 
 // graces are every grace window the merchant's customers can be held to.
 func graces(s merchantconfig.Settings) []time.Duration {
@@ -84,7 +88,7 @@ func graces(s merchantconfig.Settings) []time.Duration {
 func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
 	s, err := merchantconfig.NewStore(d).Settings(ctx)
 	if err != nil {
-		return merchantconfig.Settings{}, fmt.Errorf("delinquency policy: %w", err)
+		return merchantconfig.Settings{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
 	}
 	return s, nil
 }
