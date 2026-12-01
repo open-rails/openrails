@@ -132,17 +132,20 @@ func Park(ctx context.Context, log *slog.Logger, holds ...*Held) error {
 	return river.JobSnooze(Recheck)
 }
 
-// Sleep is a held job's park: it sleeps Recheck, unless Wake queued a copy of
-// it after it began (it may have read the configuration before the change):
-// the newest copy carries the work and this one ends, so one job of its
-// kind and args waits, not two.
+// Sleep is a held job's park: it sleeps Recheck, unless another copy of it
+// (its kind and args) carries the work, and then it ends, so one copy waits,
+// not two. A newer copy Wake queued after it began carries it (this one may
+// have read the configuration before the change); so does an older copy
+// already waiting, as when Wake's copy lands after this one checked and
+// parked. An older copy still running does not: of two parking at once, the
+// older ends.
 func Sleep(ctx context.Context, job *rivertype.JobRow) error {
 	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 	if err == nil && job != nil {
 		params := river.NewJobListParams().Kinds(job.Kind).
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).
-			Where("args = @args::jsonb AND id > @id", river.NamedArgs{"args": string(job.EncodedArgs), "id": job.ID}).First(1)
-		if newer, err := client.JobList(ctx, params); err == nil && len(newer.Jobs) > 0 {
+			Where("args = @args::jsonb AND (id > @id OR (id < @id AND state <> 'running'))", river.NamedArgs{"args": string(job.EncodedArgs), "id": job.ID}).First(1)
+		if other, err := client.JobList(ctx, params); err == nil && len(other.Jobs) > 0 {
 			return nil
 		}
 	}
