@@ -320,12 +320,13 @@ SELECT * FROM billing.finding_subjects
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
   AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL;
 
--- name: GetOpenFindingSubjectByType :one
--- An open record of a type by its key, on whichever of the type's findings holds it.
+-- name: GetFindingSubjectByType :one
+-- A record of a type by its key, on whichever of the type's findings holds it:
+-- an open one, else the one last seen.
 SELECT * FROM billing.finding_subjects
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
-ORDER BY last_seen_at DESC
+  AND subject_key = sqlc.arg(subject_key)::text
+ORDER BY cleared_at IS NULL DESC, last_seen_at DESC
 LIMIT 1;
 
 -- name: FindingSubjectRecorded :one
