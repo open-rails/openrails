@@ -1480,4 +1480,18 @@ export const billingAdminMessages = {
     "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result.",
   "A collection of this invoice is in progress. Other actions wait until its provider answers.":
     "A collection of this invoice is in progress. Other actions wait until its provider answers.",
+  "Spending limits": "Spending limits",
+  "The credit limit is how much unpaid usage the customer may run up; its trust level sets how much new spend it may make in each window.":
+    "The credit limit is how much unpaid usage the customer may run up; its trust level sets how much new spend it may make in each window.",
+  "It allows": "It allows",
+  "First paid": "First paid",
+  "Set by hand": "Set by hand",
+  "By your trust tiers": "By your trust tiers",
+  "Default": "Default",
+  "Credit limit currency": "Credit limit currency",
+  "New credit limit": "New credit limit",
+  "Saving\u2026": "Saving\u2026",
+  "Set credit limit": "Set credit limit",
+  "0 turns credit off.": "0 turns credit off.",
+  "Credit limit updated": "Credit limit updated",
 } as const

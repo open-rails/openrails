@@ -78,6 +78,7 @@ import { cn } from "#orck/admin/lib/utils"
 import { CustomerInvoiceProfileSection } from "./invoice-profile"
 import { DefaultCardBadges } from "./default-card-badges"
 import { CustomerCreditSupportSection } from "./credits"
+import { SpendingLimits } from "./spending-limits"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
@@ -219,6 +220,8 @@ export function CustomerDetailPage() {
             </Card>
           ))}
       </div>
+
+      <SpendingLimits customer={customer} />
 
       {customer.balances.some((b) => BigInt(b.owed_amount) > 0n) && (
         <p className="text-sm">
