@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 var (
@@ -65,4 +66,74 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscrip
 		return err
 	}
 	return QueueImportReads(ctx, d, merchantID, []uuid.UUID{subscriptionID}, now)
+}
+
+// Why a charge finds no schedule: one cause each.
+const (
+	chargeAbsentReason  = "its provider holds no transaction the book names as its charge"
+	chargeUnnamedReason = "its provider names no schedule on the charge the book names"
+	scheduleHeldReason  = "the schedule its charge billed is another subscription's"
+)
+
+// importCharges is the charge each subscription's book record names while
+// the subscription waits for its schedule; one that waits for none is absent.
+func importCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subs []*models.Subscription) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for _, sub := range subs {
+		rec, err := q.GetImportRecordOf(ctx, gen.GetImportRecordOfParams{MerchantID: merchantID, ObjectID: sub.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if rec.ProviderRef != nil && (rec.State == string(billing.PSPImportAwaitingSchedule) || rec.State == string(billing.PSPImportUnresolved)) {
+			out[sub.ID] = *rec.ProviderRef
+		}
+	}
+	return out, nil
+}
+
+// resolveSchedules gives each subscription named only by a charge the
+// schedule its provider names on that charge (schedules, by charge), which
+// queues its read; one whose charge the provider does not hold or names no
+// schedule on, or whose schedule another subscription holds, is
+// ImportUnreadable. It stamps, ends and cancels nothing. Each settles in its
+// own transaction, which takes it off the queue; one that failed, readErr
+// included, answers its error.
+func resolveSchedules(ctx context.Context, d *db.DB, subs []*models.Subscription, charges map[uuid.UUID]string, schedules map[string]string, readErr error, now time.Time) map[uuid.UUID]error {
+	out := make(map[uuid.UUID]error, len(subs))
+	for _, sub := range subs {
+		charge := charges[sub.ID]
+		if charge != "" && readErr != nil {
+			out[sub.ID] = readErr
+			continue
+		}
+		out[sub.ID] = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := d.NewWithPgxTx(tx)
+			q := txdb.Gen(ctx)
+			if err := q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: sub.MerchantID, Ids: []uuid.UUID{sub.ID}}); err != nil {
+				return err
+			}
+			schedule, known := schedules[charge]
+			why := chargeAbsentReason
+			switch {
+			case charge == "":
+				return nil // no book charge to find it by
+			case known && schedule == "":
+				why = chargeUnnamedReason
+			case known:
+				err := ResolveImportedSchedule(ctx, txdb, sub.MerchantID, sub.ID, schedule, now)
+				switch {
+				case errors.Is(err, ErrScheduleHeld):
+					why = scheduleHeldReason
+				case errors.Is(err, ErrNotAwaitingSchedule):
+					return nil
+				default:
+					return err
+				}
+			}
+			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, why)
+		})
+	}
+	return out
 }

@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -14,10 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // claimWorld is a merchant importing a book of weekly NMI schedules.
@@ -120,14 +116,15 @@ func (c *claimWorld) record(t *testing.T, kind, source string) record {
 	return r
 }
 
-// readAll runs the queued provider reads until each subscription is settled.
+// readAll runs the queued provider reads until each subscription is settled
+// on its schedule (one named by a charge finds it first).
 func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	t.Helper()
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
 	require.Eventually(t, func() bool {
 		for _, m := range ms {
-			if c.stored(t, m).Read == nil {
+			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 {
 				return false
 			}
 		}
@@ -369,20 +366,13 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
 		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
 
-		// A read finds each schedule: the subscription takes it, and nothing
-		// else of it changes.
-		database := embedded.Graph(c.a.engine).Runtime.DB
-		resolve := func(id uuid.UUID, m claimed) {
-			require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-				return reconcile.ResolveImportedSchedule(ctx, database.NewWithPgxTx(tx), c.a.alpha.MerchantID().UUID(), id, m.schedule, c.a.clock.Now())
-			}))
-		}
+		// A read finds each schedule from the charge, as NMI names it, and
+		// reads it: the subscription takes it, and nothing else of it changes.
+		c.p.core.NameSchedules()
 		resolveStart := c.a.clock.Now()
-		resolve(l.ID, live)
-		resolve(e.ID, left)
+		c.readAll(t, live, left)
 		require.Equal(t, live.schedule, *bySource("sub-live").Schedule)
-		require.Equal(t, string(billing.PSPImportAwaitingRead), c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'import'"), "each found schedule is read by id")
+		require.Equal(t, string(billing.PSPImportRead), c.record(t, "subscription", "sub-live").State)
 		after := bySource("sub-left")
 		require.Equal(t, left.schedule, *after.Schedule)
 		after.Schedule = nil
@@ -391,8 +381,7 @@ func TestImportBook(t *testing.T) {
 		// Its read settles it as any imported member's: its MRR history is the
 		// provider's, from the schedule's start, never a movement on the day
 		// it was found.
-		c.readAll(t, live)
-		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "the read's period holds its access")
+		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "it keeps its access")
 		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2 AND occurred_at >= $3", live.customer.UUID(), resolveStart), "no movement on the day it was found")
 		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND NOT imported", l.ID), "no live line")
 		kinds := c.movementKinds(t, live.customer)
@@ -619,11 +608,8 @@ func TestImportBook(t *testing.T) {
 
 		// A read that ends a member ends its access; one that cannot tell
 		// leaves the member unverified, the window kept. Eve's schedule is
-		// found first, as a read finds it.
-		database := embedded.Graph(c.a.engine).Runtime.DB
-		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-			return reconcile.ResolveImportedSchedule(ctx, database.NewWithPgxTx(tx), c.a.alpha.MerchantID().UUID(), subOf(eve), eve.schedule, c.a.clock.Now())
-		}))
+		// found first from her charge, as NMI names it.
+		c.p.core.NameSchedules()
 		c.p.core.DeleteSchedule(bea.schedule)
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
 		armDestructive(t, c.a, true)
@@ -653,6 +639,42 @@ func TestImportBook(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
+	})
+
+	t.Run("OR-J61-S12/a-member-named-by-a-charge-finds-its-schedule-through-its-read", func(t *testing.T) {
+		c := newClaimWorld(t)
+		c.p.core.NameSchedules()
+		// Ann's book names one of her schedule's charges; Bea's names a
+		// charge NMI holds none of.
+		ann := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		charge := c.p.core.AddScheduleSale(ann.schedule, ann.start)
+		bea := billing.CustomerID(uuid.New())
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			{SourceID: "sub-ann", Customer: ann.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID},
+			{SourceID: "sub-bea", Customer: bea, Price: c.price, Rail: "nmi", RailTransactionID: "8000000001"}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
+		beaSub := onlySubscription(t, c.a.alpha, bea).ID.UUID()
+
+		// The PSP's read job finds Ann's schedule from her charge, and the
+		// read it queues settles her on it.
+		c.readAll(t, ann)
+		s := c.stored(t, ann)
+		require.NotNil(t, s.Started, "NMI's record states her start")
+		require.WithinDuration(t, ann.start, *s.Started, claimDay)
+		require.Equal(t, string(billing.PSPImportRead), c.record(t, "subscription", "sub-ann").State)
+		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"))
+
+		// Bea's charge is no transaction NMI holds: her record is unresolved,
+		// on that cause's finding, and she keeps her access, unverified and
+		// unread; nothing ends her.
+		require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", "sub-bea").State)
+		require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND cleared_at IS NULL", "subscription:"+beaSub.String()))
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", beaSub))
+		require.True(t, entitled(t, c.a.alpha, bea, "nmi:member"), "unverified keeps access")
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", beaSub), "her read is settled")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.subscription.provider_absent'"))
+		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 }
 

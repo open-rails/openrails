@@ -273,6 +273,29 @@ func (t QueryTransaction) Evidence(a QueryAction) decline.Evidence {
 	}
 }
 
+// TransactionSchedules reads transactions by id, MaxQueryIDs a request, and
+// answers the schedule each names: "" when NMI names none (live accounts
+// usually do not). A transaction NMI does not hold is absent.
+func (c *NMIClient) TransactionSchedules(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	for len(ids) > 0 {
+		n := min(len(ids), MaxQueryIDs)
+		list, err := idList(ids[:n])
+		if err != nil {
+			return nil, err
+		}
+		report, err := c.TransactionReport(ctx, QueryFilter{TransactionID: list})
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range report.Transactions {
+			out[strings.TrimSpace(t.TransactionID)] = strings.TrimSpace(t.SubscriptionID)
+		}
+		ids = ids[n:]
+	}
+	return out, nil
+}
+
 // TransactionCard is the brand and last four of the card one transaction
 // charged or tried, as the gateway's own report shows them.
 func (c *NMIClient) TransactionCard(ctx context.Context, transactionID string) (brand, last4 string, err error) {

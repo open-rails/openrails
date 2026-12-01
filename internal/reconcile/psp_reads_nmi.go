@@ -17,9 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 )
 
-// nmiPSPReader reads NMI schedules for the queue. NMI batches one read used
+// nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
 // here: the transaction search by subscription_id, nmi.MaxQueryIDs schedules
-// a request, paged. Three reads NMI forces one by one:
+// a request, paged; and by transaction_id, for the schedule a book's charge
+// names, nmi.MaxQueryIDs charges a request. Three reads NMI forces one by one:
 //   - a schedule's own record (v5 GET /subscriptions/{id}): its start date,
 //     plan, amount, vault, and whether NMI deleted it. The recurring report
 //     omits a deleted schedule and states no start or vault, and no NMI read
@@ -46,6 +47,12 @@ type nmiPSPReader struct {
 }
 
 func (*nmiPSPReader) Batch() int { return nmi.MaxQueryIDs }
+
+// ChargeSchedules reads the charges by transaction id, nmi.MaxQueryIDs a
+// request.
+func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error) {
+	return n.client.TransactionSchedules(nmi.Bulk(ctx), charges)
+}
 
 // nmiRead is one schedule's read in progress.
 type nmiRead struct {
