@@ -12,40 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const getCustomerPolicyInputs = `-- name: GetCustomerPolicyInputs :one
-SELECT c.billing_policy, ms.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
-FROM billing.customers c
-LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = $1::text
-LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = $1::text
-WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
-`
-
-type GetCustomerPolicyInputsParams struct {
-	Currency   string
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-}
-
-type GetCustomerPolicyInputsRow struct {
-	BillingPolicy *string
-	Tier          *string
-	NetPaidAmount int64
-	FirstPaidAt   *time.Time
-}
-
-// What binds one customer's billing policy in a currency, settings or not.
-func (q *Queries) GetCustomerPolicyInputs(ctx context.Context, arg GetCustomerPolicyInputsParams) (GetCustomerPolicyInputsRow, error) {
-	row := q.db.QueryRow(ctx, getCustomerPolicyInputs, arg.Currency, arg.MerchantID, arg.CustomerID)
-	var i GetCustomerPolicyInputsRow
-	err := row.Scan(
-		&i.BillingPolicy,
-		&i.Tier,
-		&i.NetPaidAmount,
-		&i.FirstPaidAt,
-	)
-	return i, err
-}
-
 const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
 SELECT s.customer_id, s.currency, c.billing_policy, s.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at,
     s.credit_limit_override, s.credit_limit_amount, s.usage_minimum_invoice_amount

@@ -20,9 +20,9 @@ import (
 // "openrails <merchant>", so a LISTENing reader reads once its stream moved.
 const NotifyChannelSuffix = ".eventlog"
 
-// Event is one fact of a merchant's log. ID is unique within the merchant
-// forever: appending it again appends nothing when it records the same fact
-// and fails otherwise.
+// Event is one fact of a merchant's log. ID names it within the merchant:
+// appending an id the log retains appends nothing, so the first fact recorded
+// under an id stands.
 type Event struct {
 	MerchantID  uuid.UUID
 	ID          string
@@ -107,16 +107,25 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 		}
 	}
 	for _, e := range events {
-		row, err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
-			MerchantID: e.MerchantID, ID: e.ID, EventSource: e.Source, EventType: e.Type, Version: 1,
+		if err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
+			MerchantID: e.MerchantID, ID: e.ID, Source: e.Source, EventType: e.Type, Version: 1,
 			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
-		})
-		if err != nil {
+		}); err != nil {
 			return fmt.Errorf("event log: append %s: %w", e.ID, err)
-		}
-		if !row.Appended && !row.Identical {
-			return fmt.Errorf("event log: event ID %s already records a different fact", e.ID)
 		}
 	}
 	return nil
+}
+
+// EraseCustomer clears a customer's notification facts in q's transaction.
+// It takes the stream's lock first, so a fact committing beside it is
+// cleared too; as with appends, that is the last lock a transaction takes.
+func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) error {
+	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != merchantID {
+		return fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
+	}
+	if err := q.LockEventLogStream(ctx, merchantID); err != nil {
+		return fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
+	}
+	return q.EraseCustomerNotificationFacts(ctx, gen.EraseCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
 }

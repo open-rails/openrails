@@ -1,0 +1,215 @@
+package delinquency
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+)
+
+// Key is a customer's debt in one currency.
+type Key struct {
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// account is one customer's overdue usage invoices in a currency and the
+// policy they are held to.
+type account struct {
+	Key
+	policy Policy
+	open   []Invoice
+}
+
+func (a account) at(t time.Time) Status { return Compute(a.policy, a.open, t) }
+
+// merchantPolicy is the merchant's policy for debt in a currency: its arrears
+// grace and that currency's floor.
+func merchantPolicy(s merchantconfig.Settings, code string) Policy {
+	p := Policy{GraceDays: DefaultGraceDays, AmountFloor: DefaultAmountFloor(code)}
+	if s.Config.ArrearsGraceDays != nil {
+		p.GraceDays = *s.Config.ArrearsGraceDays
+	}
+	if s.Config.UsageBilling != nil {
+		for _, c := range s.Config.UsageBilling.Currencies {
+			if string(c.Currency) == code && c.DelinquencyFloor != nil {
+				p.AmountFloor = *c.DelinquencyFloor
+			}
+		}
+	}
+	return p
+}
+
+// policyOf is a customer's policy in its currency at at: the merchant's with
+// its bound billing policy's overrides. A policy's floor is in its
+// policy_currency and holds only debt in it.
+func policyOf(s merchantconfig.Settings, in gen.ListCustomerPolicyInputsRow, at time.Time) (Policy, error) {
+	p := merchantPolicy(s, in.Currency)
+	if bound, ok := s.AccountPolicy(in.Currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, at); ok {
+		if bound.DelinquencyGraceDays != nil {
+			p.GraceDays = *bound.DelinquencyGraceDays
+		}
+		if bound.PolicyCurrency == in.Currency && bound.DelinquencyAmountFloor != nil {
+			p.AmountFloor = *bound.DelinquencyAmountFloor
+		}
+	}
+	if err := p.Validate(); err != nil {
+		return Policy{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
+	}
+	return p, nil
+}
+
+// errPolicyUnavailable is a merchant's policy that could not be read.
+var errPolicyUnavailable = errors.New("delinquency policy unavailable")
+
+// graces are every grace window the merchant's customers can be held to.
+func graces(s merchantconfig.Settings) []time.Duration {
+	out := []time.Duration{merchantPolicy(s, "").Grace()}
+	for _, p := range s.Policies {
+		if p.DelinquencyGraceDays != nil {
+			out = append(out, Policy{GraceDays: *p.DelinquencyGraceDays}.Grace())
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// settings are the settings of the merchant in context.
+func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
+	s, err := merchantconfig.NewStore(d).Settings(ctx)
+	if err != nil {
+		return merchantconfig.Settings{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
+	}
+	return s, nil
+}
+
+// withPolicies binds each account's policy at at.
+func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account, at time.Time) error {
+	if len(accounts) == 0 {
+		return nil
+	}
+	customers, currencies := make([]uuid.UUID, len(accounts)), make([]string, len(accounts))
+	for i, a := range accounts {
+		customers[i], currencies[i] = a.CustomerID, a.Currency
+	}
+	rows, err := q.ListCustomerPolicyInputs(ctx, gen.ListCustomerPolicyInputsParams{MerchantID: merchantID, CustomerIds: customers, Currencies: currencies})
+	if err != nil {
+		return err
+	}
+	inputs := make(map[Key]gen.ListCustomerPolicyInputsRow, len(rows))
+	for _, r := range rows {
+		inputs[Key{r.CustomerID, r.Currency}] = r
+	}
+	for _, a := range accounts {
+		in, ok := inputs[a.Key]
+		if !ok {
+			in = gen.ListCustomerPolicyInputsRow{CustomerID: a.CustomerID, Currency: a.Currency}
+		}
+		if a.policy, err = policyOf(s, in, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadInvoices is one customer's account in a currency at at, its policy
+// unbound.
+func loadInvoices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key Key, at time.Time) (account, error) {
+	rows, err := q.ListCustomerOverdueUsageInvoices(ctx, gen.ListCustomerOverdueUsageInvoicesParams{
+		MerchantID: merchantID, CustomerID: key.CustomerID, Currency: key.Currency, At: at,
+	})
+	if err != nil {
+		return account{}, err
+	}
+	a := account{Key: key}
+	for _, r := range rows {
+		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
+	}
+	return a, nil
+}
+
+// load is one customer's account in a currency at at.
+func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, key Key, at time.Time) (account, error) {
+	a, err := loadInvoices(ctx, q, merchantID, key, at)
+	if err != nil {
+		return account{}, err
+	}
+	if err := withPolicies(ctx, q, merchantID, s, []*account{&a}, at); err != nil {
+		return account{}, err
+	}
+	return a, nil
+}
+
+// loadAll is the accounts at at of the customers owing an overdue usage
+// invoice: of customers, or of every one when customers is nil.
+func loadAll(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, customers []uuid.UUID, at time.Time) ([]*account, error) {
+	if customers != nil && len(customers) == 0 {
+		return nil, nil
+	}
+	rows, err := q.ListOverdueUsageInvoices(ctx, gen.ListOverdueUsageInvoicesParams{MerchantID: merchantID, CustomerIds: customers, At: at})
+	if err != nil {
+		return nil, err
+	}
+	var out []*account
+	for _, r := range rows {
+		key := Key{r.CustomerID, r.Currency}
+		if len(out) == 0 || out[len(out)-1].Key != key {
+			out = append(out, &account{Key: key})
+		}
+		a := out[len(out)-1]
+		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
+	}
+	return out, withPolicies(ctx, q, merchantID, s, out, at)
+}
+
+// Read is the delinquency at at of the merchant's customers owing an overdue
+// usage invoice: of customers, or of every one when customers is nil. A
+// customer absent is current. It is the one answer every reader shows.
+func Read(ctx context.Context, d *db.DB, customers []uuid.UUID, at time.Time) (map[Key]Status, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := settings(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := loadAll(ctx, d.Gen(ctx), mid.UUID(), s, customers, at)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[Key]Status, len(accounts))
+	for _, a := range accounts {
+		out[a.Key] = a.at(at)
+	}
+	return out, nil
+}
+
+// Delinquent lists statuses' delinquent customers, currencies and onsets
+// as a query's parallel arrays, in order.
+func Delinquent(statuses map[Key]Status) (customers []uuid.UUID, currencies []string, since []time.Time) {
+	keys := make([]Key, 0, len(statuses))
+	for k, st := range statuses {
+		if st.State == StateDelinquent {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b Key) int {
+		return cmp.Or(slices.Compare(a.CustomerID[:], b.CustomerID[:]), cmp.Compare(a.Currency, b.Currency))
+	})
+	customers, currencies, since = []uuid.UUID{}, []string{}, []time.Time{}
+	for _, k := range keys {
+		customers, currencies, since = append(customers, k.CustomerID), append(currencies, k.Currency), append(since, statuses[k].Since)
+	}
+	return customers, currencies, since
+}

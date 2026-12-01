@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -103,16 +104,19 @@ func scheduleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription,
 }
 
 // A live provider schedule without accepted terms (one an import or an
-// adoption landed, or an open life.schedule.unresolved finding) takes them from the provider's own
-// recurring record the next time a pull reads it: the record's amount and day
-// frequency, anchored on its next charge date, when they match the
-// subscription's price. The subscription's unresolved receipts are then read
-// again from the provider by id and placed as the accepted schedule places
-// them: settled history before its first cycle, or the cycle they pay. A
-// record that disagrees, or no record, keeps the finding open with the
-// provider's evidence. Host and legacy rows never shape the schedule. Only
-// NMI's record states recurring terms; a CCBill schedule takes its price's
-// from the earliest DataLink rebill billing that price.
+// adoption landed, or an open life.schedule.unresolved finding) takes them
+// from the provider's own recurring record the next time a pull reads it: the
+// record's amount and cycle, anchored on its next charge date. They are what
+// the provider charges, accepted whatever its price states:
+// life.subscription.price_mismatch tells an operator when they differ. A read
+// whose record states other terms than the latest version accepts them as a
+// new version from its next charge. The subscription's unresolved receipts
+// are then read again from the provider by id and placed as the accepted
+// schedule places them: settled history before its first cycle, or the cycle
+// they pay. A paused record, one with no next charge, or none keeps the
+// finding open with the provider's evidence. Host and legacy rows never shape
+// the schedule. Only NMI's record states recurring terms; a CCBill schedule
+// takes its price's from the earliest DataLink rebill billing that price.
 
 // ProviderScheduleResult counts one pull's schedule acceptances.
 type ProviderScheduleResult struct{ Accepted, Unresolved, Replayed int }
@@ -215,8 +219,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 // AcceptReadSchedule accepts, before a read of the subscription is decided,
 // the recurring terms its provider's live record states as its provider
 // schedule, as AcceptProviderSchedules does: its charges then land in their
-// cycles. Terms its price disagrees with are not accepted; a pass of
-// AcceptProviderSchedules raises their finding.
+// cycles. It is the read's one writer of the subscription's terms.
 func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription) error {
 	if entry == nil || entry.NextBillingAt == nil || sub.PriceID == uuid.Nil || sub.RailSubscriptionID == "" || !sub.Status.Live() ||
 		sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail != models.RailNMI && sub.Rail != models.RailCCBill {
@@ -227,27 +230,27 @@ func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subs
 }
 
 // acceptProviderSchedule answers the source reference of the subscription's
-// accepted schedule, accepting one from the provider's record when it has
-// none; "" when the record cannot be accepted (the finding says why).
+// latest schedule version, accepting the terms the provider's record states
+// as a new one when they are not that version's; "" when it has none and the
+// record cannot be accepted (the finding says why).
 func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription, exhaustive bool, prices map[uuid.UUID]gen.BillingPrice, causes scheduleCauses, now time.Time) (string, error) {
 	q := w.DB.Gen(ctx)
-	// Accepted already (an earlier pass, or a declaration since): only its
-	// receipts remain.
 	existing, err := q.ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
-	if err != nil || len(existing) > 0 {
-		if err != nil {
-			return "", err
-		}
-		return existing[0].SourceReference, nil
+	if err != nil {
+		return "", err
+	}
+	accepted := ""
+	if latest := latestSchedule(existing); latest != nil {
+		accepted = latest.SourceReference
 	}
 	if entry == nil {
-		if !exhaustive {
-			return "", nil
+		if accepted != "" || !exhaustive {
+			return accepted, nil
 		}
 		return "", causes.add(sub, "the provider holds no recurring record of these schedules")
 	}
-	if entry.Amount == "" && entry.IntervalDays == 0 && entry.IntervalMonths == 0 {
-		return "", nil // this rail's read states no recurring terms
+	if entry.Amount == "" && entry.AmountCents == 0 && entry.IntervalDays == 0 && entry.IntervalMonths == 0 {
+		return accepted, nil // this rail's read states no recurring terms
 	}
 	price, ok := prices[sub.PriceID]
 	if !ok {
@@ -256,11 +259,16 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 		}
 		prices[sub.PriceID] = price
 	}
-	amount, hours, months, reason := providerTerms(entry, price, sub.Quantity)
+	terms, reason := providerTerms(entry, models.DerefStr(price.Currency))
 	if reason != "" {
+		if accepted != "" {
+			return accepted, nil
+		}
 		return "", causes.add(sub, reason)
 	}
-	source := providerScheduleSource(sub.Rail, sub.RailSubscriptionID)
+	if latest := latestSchedule(existing); latest != nil && terms.of(*latest, price.ID) {
+		return accepted, nil
+	}
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
 		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
@@ -268,65 +276,103 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 			return err
 		}
 		schedules, err := d.Gen(ctx).ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, ProviderReference: locked.RailSubscriptionID})
-		if err != nil || len(schedules) > 0 {
-			if err == nil {
-				source = schedules[0].SourceReference
-			}
-			return err
-		}
-		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, models.DerefStr(price.Currency), amount, locked.Quantity, hours)
 		if err != nil {
 			return err
 		}
-		return observed.DeclareSchedule(ctx, d, source, bill, *entry.NextBillingAt, hours, months, now)
+		// The first version takes the record's own name; a later one its
+		// acceptance order.
+		accepted = providerScheduleSource(locked.Rail, locked.RailSubscriptionID)
+		if latest := latestSchedule(schedules); latest != nil {
+			if terms.of(*latest, locked.PriceID) {
+				accepted = latest.SourceReference
+				return nil
+			}
+			accepted = fmt.Sprintf("%s#%d", accepted, latest.AcceptedVersion+1)
+		}
+		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, terms.currency, terms.amount, locked.Quantity, terms.hours)
+		if err != nil {
+			return err
+		}
+		return observed.DeclareSchedule(ctx, d, accepted, bill, *entry.NextBillingAt, terms.hours, terms.months, now)
 	})
 	if err != nil {
 		return "", err
 	}
-	return source, nil
+	return accepted, nil
 }
 
-// providerTerms reads the provider's recurring record against the price the
-// subscription bills: the same amount for its seats and the same whole-day
-// cadence, with a next charge date. A reason names the first disagreement.
-func providerTerms(entry *RemoteSubscription, price gen.BillingPrice, quantity *int) (amount int64, hours, months int, reason string) {
+// latestSchedule is the version of schedules accepted last; nil for none.
+func latestSchedule(schedules []gen.BillingProviderSchedule) *gen.BillingProviderSchedule {
+	var latest *gen.BillingProviderSchedule
+	for i := range schedules {
+		if latest == nil || schedules[i].AcceptedVersion > latest.AcceptedVersion {
+			latest = &schedules[i]
+		}
+	}
+	return latest
+}
+
+// recurringTerms are what a provider's recurring record charges each cycle
+// for all its seats, over exactly one of hours (whole days) and months.
+type recurringTerms struct {
+	amount        int64
+	currency      string
+	hours, months int
+}
+
+// of reports whether schedule is a version of these terms billing price.
+func (t recurringTerms) of(schedule gen.BillingProviderSchedule, price uuid.UUID) bool {
+	var bill observed.Bill
+	if json.Unmarshal(schedule.AcceptedBill, &bill) != nil || len(bill.Lines) != 1 || bill.Lines[0].PriceID == nil {
+		return false
+	}
+	return bill.Total == t.amount && bill.Currency == t.currency && int(schedule.CadenceHours) == t.hours && int(schedule.CadenceMonths) == t.months &&
+		*bill.Lines[0].PriceID == price
+}
+
+// providerTerms are the terms the provider's live recurring record states,
+// with a next charge date; a rail whose record names no currency (NMI) bills
+// in priceCurrency. A reason says why there are none.
+func providerTerms(entry *RemoteSubscription, priceCurrency string) (recurringTerms, string) {
 	if entry.Paused {
-		return 0, 0, 0, "the provider's schedule is paused"
+		return recurringTerms{}, "the provider's schedule is paused"
 	}
 	if !remoteLive(entry.Status) || entry.NextBillingAt == nil {
-		return 0, 0, 0, "the provider's schedule states no next charge date"
+		return recurringTerms{}, "the provider's schedule states no next charge date"
 	}
-	if price.BillingIntervalMonths != nil {
-		months = int(*price.BillingIntervalMonths)
-		if entry.IntervalMonths != months || entry.IntervalDays != 0 {
-			return 0, 0, 0, "the provider's calendar cadence differs from the accepted price"
+	if t, ok := statedTerms(*entry, priceCurrency); ok {
+		return t, ""
+	}
+	return recurringTerms{}, "the provider's schedule states no recurring charge and one cycle"
+}
+
+// statedTerms are the recurring terms r states: a positive charge and exactly
+// one cycle, of whole days or of at most 1200 calendar months.
+func statedTerms(r RemoteSubscription, priceCurrency string) (recurringTerms, bool) {
+	if (r.IntervalMonths > 0) == (r.IntervalDays > 0) || r.IntervalMonths < 0 || r.IntervalDays < 0 || r.IntervalMonths > 1200 || r.IntervalDays > math.MaxInt32/24 {
+		return recurringTerms{}, false
+	}
+	var (
+		currency string
+		minor    moneyutil.Cents
+		err      error
+	)
+	switch {
+	case r.Currency != "" && r.AmountCents > 0:
+		currency, minor = moneyutil.NormalizeCurrency(r.Currency), moneyutil.Cents(r.AmountCents)
+	case strings.TrimSpace(r.Amount) != "" && priceCurrency != "":
+		currency = moneyutil.NormalizeCurrency(priceCurrency)
+		if minor, err = moneyutil.DecimalToRailMinor(currency, strings.TrimSpace(r.Amount)); err != nil {
+			return recurringTerms{}, false
 		}
-	} else {
-		if price.BillingIntervalHours == nil || *price.BillingIntervalHours <= 0 || *price.BillingIntervalHours%24 != 0 {
-			return 0, 0, 0, "the subscription's price has no whole-day billing cadence"
-		}
-		hours = int(*price.BillingIntervalHours)
-		if entry.IntervalMonths > 0 {
-			return 0, 0, 0, "calendar months are not a fixed-hour billing cadence"
-		}
-		if entry.IntervalDays <= 0 || entry.IntervalDays*24 != hours {
-			return 0, 0, 0, "the provider's fixed billing cadence differs from the accepted price"
-		}
+	default:
+		return recurringTerms{}, false
 	}
-	seats := int64(1)
-	if quantity != nil && *quantity > 0 {
-		seats = int64(*quantity)
+	amount, err := moneyutil.RailMinorToNative(currency, minor)
+	if err != nil || amount <= 0 {
+		return recurringTerms{}, false
 	}
-	want := models.DerefInt64(price.Amount) * seats
-	currency := moneyutil.NormalizeCurrency(models.DerefStr(price.Currency))
-	minor, err := moneyutil.DecimalToRailMinor(currency, entry.Amount)
-	if err == nil {
-		amount, err = moneyutil.RailMinorToNative(currency, minor)
-	}
-	if err != nil || amount != want {
-		return 0, 0, 0, fmt.Sprintf("the provider's schedule bills %q %s; the price bills %s", entry.Amount, currency, moneyutil.FormatAmount(want, currency))
-	}
-	return amount, hours, months, ""
+	return recurringTerms{amount: amount, currency: currency, hours: r.IntervalDays * 24, months: r.IntervalMonths}, true
 }
 
 // providerRecord is the provider's recurring record as a finding states it.

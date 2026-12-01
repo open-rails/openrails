@@ -309,7 +309,7 @@ func TestBillingPass(t *testing.T) {
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
 		require.Zero(t, remaining())
 	})
-	t.Run("OR-J04-S45/a-delinquency-grace-ends-on-the-next-pass", func(t *testing.T) {
+	t.Run("OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.ArrearsGraceDays = ptr(1)
@@ -326,8 +326,12 @@ func TestBillingPass(t *testing.T) {
 		require.False(t, runPass(t, fleet))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "inside its grace")
 		advanceTo(a.world, nextHour(graceEnds))
+		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent once its grace ends, read from the invoice")
+		require.Empty(t, eventsOf(t, a.alpha, "delinquency.entered"))
 		require.False(t, runPass(t, fleet))
-		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent at the pass after its grace ends")
+		entered := eventsOf(t, a.alpha, "delinquency.entered")
+		require.Len(t, entered, 1, "the pass after its grace end tells it")
+		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
 		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.LimitSets[0].Refusal, "a gate refuses a delinquent customer's requests")
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
@@ -425,7 +429,7 @@ func TestBillingPass(t *testing.T) {
 		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the other scans")
 		require.Equal(t, 1, blockedBy(t, a.world, holder), "and only it")
 		require.Equal(t, 1, openInvoices(t, a.world))
-		require.Equal(t, 1, liveLeases(t, a.world, "periodic_leases", "openrails.billing_pass.run"))
+		require.Equal(t, 1, liveLeases(t, a.world, "openrails.billing_pass.run"))
 		require.Zero(t, heldSessions(t, a.world), "the running pass holds a lease row, not a session")
 		unlock()
 		delete(ids, exited.Job.ID)
@@ -433,7 +437,7 @@ func TestBillingPass(t *testing.T) {
 		require.Equal(t, river.EventKindJobCompleted, ran.Kind)
 		require.True(t, reported(t, a.world, ran.Job.ID))
 		require.Zero(t, openInvoices(t, a.world), "the running pass takes what is due")
-		require.Zero(t, liveLeases(t, a.world, "periodic_leases", "openrails.billing_pass.run"), "and frees its lease")
+		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"), "and frees its lease")
 	})
 	t.Run("OR-J04-S81/a-dead-passs-lease-lapses-and-the-next-pass-runs", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
@@ -449,10 +453,10 @@ func TestBillingPass(t *testing.T) {
 		die()
 		passExits(t, fleet)
 		require.Equal(t, 1, openInvoices(t, a.world), "and runs no scan")
-		require.Eventually(t, func() bool { return liveLeases(t, a.world, "periodic_leases", "openrails.billing_pass.run") == 0 }, 20*time.Second, 100*time.Millisecond, "the dead pass's lease lapses")
+		require.Eventually(t, func() bool { return liveLeases(t, a.world, "openrails.billing_pass.run") == 0 }, 20*time.Second, 100*time.Millisecond, "the dead pass's lease lapses")
 		require.False(t, runPass(t, fleet))
 		require.Zero(t, openInvoices(t, a.world), "the next pass takes what is due")
-		require.Zero(t, liveLeases(t, a.world, "periodic_leases", "openrails.billing_pass.run"))
+		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"))
 	})
 	t.Run("OR-J04-S47/the-next-pass-takes-what-a-failed-or-missed-pass-left-due", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)

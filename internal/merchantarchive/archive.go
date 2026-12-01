@@ -299,14 +299,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 				return err
 			}
 		}
-		// Every customer with an open usage invoice, in grace or delinquent, is
-		// evaluated again at once.
-		if err := q.RebuildDelinquencyDue(ctx, gen.RebuildDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
-		if err := q.MarkDelinquencyDue(ctx, gen.MarkDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
 		// Usage accounts are due again at their bill dates.
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
@@ -322,9 +314,11 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO billing.notification_channel_state(merchant_id,restore_required)
-VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
+		// Landed readonly above, so the controls row exists.
+		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
 			return err
+		} else if n != 1 {
+			return fmt.Errorf("restore: merchant %s has no controls to hold its inbox", id)
 		}
 		// The archive carries no rollups or totals: they are rebuilt from
 		// the transfers and payments it restored, and proved at commit.
@@ -462,9 +456,6 @@ func exportQuery(p contract.Profile) string {
 	parent, childParent := "", ""
 	if p.Name == "payments" {
 		parent, childParent = "refunded_payment_id", "c.refunded_payment_id"
-	}
-	if p.Name == "grants" {
-		parent, childParent = "supersedes_id", "c.supersedes_id"
 	}
 	if parent != "" {
 		prefix = "WITH RECURSIVE lineage AS (SELECT id,0 depth FROM billing." + p.Name + " WHERE merchant_id=$1 AND " + parent + " IS NULL UNION ALL SELECT c.id,l.depth+1 FROM billing." + p.Name + " c JOIN lineage l ON " + childParent + "=l.id WHERE c.merchant_id=$1) "

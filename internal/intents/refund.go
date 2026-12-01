@@ -158,11 +158,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 			return nil
 		}
 		if p.RevokeAccess {
-			var actor string
-			if intent.Subject != nil {
-				actor = *intent.Subject
-			}
-			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID, actor); err != nil {
+			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
 				return err
 			}
 		}

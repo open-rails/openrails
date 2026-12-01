@@ -52,7 +52,7 @@ func (r *Runtime) JobProgress(ctx context.Context) error {
 			stalled = append(stalled, fmt.Sprintf("%s: %d running past its %s timeout", k.Kind, k.Overrunning, riverjobs.Timeout(k.Kind)))
 		}
 	}
-	claim, err := r.DB.GenDirectory().GetPeriodicLeaseClaim(ctx, riverjobs.KindBillingPass)
+	claim, err := r.DB.GenDirectory().GetRunLeaseClaim(ctx, riverjobs.KindBillingPass)
 	claimed := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("job health: billing pass lease: %w", err)

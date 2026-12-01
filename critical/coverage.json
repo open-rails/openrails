@@ -865,7 +865,7 @@
     {
       "id": "OR-J24-S31",
       "journey": "J24",
-      "name": "A sync takes no customer lock: one beside another transaction holding the customer's spend lock settles at once; one that cannot take its locks within its lock budget (a posting holding the customer's queue row) is answered 503 service_unavailable before the commit guard, commits and renews nothing, and its retry settles once"
+      "name": "A lease sync blocked by a customer spend lock or a posting queue row returns 503 service_unavailable within its lock budget. It leaves the balance and lease progress intact, and the retry settles once"
     },
     {
       "id": "OR-J24-S32",
@@ -1065,7 +1065,7 @@
     {
       "id": "OR-J27-S05",
       "journey": "J27",
-      "name": "Subscription boundary repair records grant termination and never restores forbidden future access"
+      "name": "Subscription boundary closure removes future access, and repair never restores it"
     },
     {
       "id": "OR-J27-S06",
@@ -1073,19 +1073,9 @@
       "name": "Subscription closure is atomic under rollback and concurrent replay and leaves other sources intact"
     },
     {
-      "id": "OR-J27-S07",
-      "journey": "J27",
-      "name": "Missing projection repair rechecks a chargeback recorded after detection"
-    },
-    {
       "id": "OR-J27-S08",
       "journey": "J27",
-      "name": "Ordinary cancellation and uncertain subscription state preserve purchased grants"
-    },
-    {
-      "id": "OR-J27-S09",
-      "journey": "J27",
-      "name": "An ended subscription window still applies its recorded grant revocation without repeated repair"
+      "name": "Ordinary cancellation and uncertain subscription state keep purchased access"
     },
     {
       "id": "OR-J28-S01",
@@ -2055,7 +2045,7 @@
     {
       "id": "OR-J22-S06",
       "journey": "J22",
-      "name": "A lapsed lot stays in the balance until its watch, arrears included, expires it"
+      "name": "The expiry pass posts a lapsed credit lot on an arrears account"
     },
     {
       "id": "OR-J29-S08",
@@ -2355,7 +2345,7 @@
     {
       "id": "OR-J22-S50",
       "journey": "J22",
-      "name": "A lapsed lot counts in the balance and its views until its look expires it"
+      "name": "A lapsed lot counts in the balance and its views until expiry posts"
     },
     {
       "id": "OR-J22-S51",
@@ -2653,11 +2643,6 @@
       "name": "Exact checks and prefix pages stay on their indexes for a customer holding 10,000 of 40,000 products"
     },
     {
-      "id": "OR-J27-S17",
-      "journey": "J27",
-      "name": "A live access window wider than its grant is cut back to the grant's dates"
-    },
-    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
@@ -2675,7 +2660,7 @@
     {
       "id": "OR-J04-S45",
       "journey": "J04",
-      "name": "A delinquency grace end is evaluated by the next hourly billing pass, the same day"
+      "name": "A delinquency grace end is read at once from the invoice and told by the next hourly billing pass, the same day, dated at the grace end"
     },
     {
       "id": "OR-J04-S46",
@@ -3701,6 +3686,11 @@
       "id": "OR-J43-S09",
       "journey": "J43",
       "name": "A subscription's history reads its provider operations from the operations history, each entry once with its phase, kind, attempt and attribution"
+    },
+    {
+      "id": "OR-J43-S16",
+      "journey": "J43",
+      "name": "A declined renewal's move to past_due and the retry schedule it set are one write in the subscription's change log: its history reads both, at the one instant the write was dated"
     },
     {
       "id": "OR-J43-S10",
@@ -4908,6 +4898,11 @@
       "name": "With no low amount set no balance.low is sent: a running charge is told only when depleted, at its exact instant"
     },
     {
+      "id": "OR-J25-S51",
+      "journey": "J25",
+      "name": "A customer's own low-balance line is an alert setting, not an account: it beats the merchant's line and clearing it inherits the merchant's again; a line in a currency the customer holds nothing in lists no balance there and decides no billing mode, so a credit line set later still opens that account in arrears"
+    },
+    {
       "id": "OR-J25-S50",
       "journey": "J25",
       "name": "An expiring credit lot with a running charge sends the host a depletion event"
@@ -4988,6 +4983,11 @@
       "name": "A dunning case emails its member twice at most: its first failure, naming the amount and when it is retried, and its end, naming the renewal unpaid; no retry, and no later ask for a card in the same case, sends another"
     },
     {
+      "id": "OR-J39-S30",
+      "journey": "J39",
+      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
@@ -5046,6 +5046,21 @@
       "id": "OR-J26-S66",
       "journey": "J26",
       "name": "An NMI renewal sale answered with the Payment API rate limit (code 301) completes as not dispatched, never a decline or an attempt, opens no dunning, and the next send waits out the account's backoff"
+    },
+    {
+      "id": "OR-J26-S67",
+      "journey": "J26",
+      "name": "An overdue usage invoice puts its customer in grace at its due date and delinquent at its grace end: every reader and admission compute it from the invoice at once, and the next pass tells each once, dated at its instant"
+    },
+    {
+      "id": "OR-J26-S68",
+      "journey": "J26",
+      "name": "Paying, waiving or writing off an invoice overdue in grace before any pass told it tells the grace, dated at its due date, then the clearance from grace, each once, in that change"
+    },
+    {
+      "id": "OR-J26-S69",
+      "journey": "J26",
+      "name": "An overdue debt below the delinquency floor stays in grace past its grace end; a second invoice due while the first is owed that reaches the floor makes the customer delinquent at its due date; paying it returns the customer to grace and paying the first clears it, each told once"
     },
     {
       "id": "OR-J42-S49",
@@ -5215,7 +5230,7 @@
     {
       "id": "OR-J60-S14",
       "journey": "J60",
-      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end, and the read records NMI's terms. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
+      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end. A live subscription's read accepts NMI's terms as its provider schedule though its price says otherwise ($12.00 a week), so its charges are payments at that; an ended one takes none. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
     },
     {
       "id": "OR-J60-S21",
@@ -5251,6 +5266,11 @@
       "id": "OR-J60-S40",
       "journey": "J60",
       "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"
+    },
+    {
+      "id": "OR-J60-S41",
+      "journey": "J60",
+      "name": "A provider-run subscription's terms are versions of its provider schedule: when NMI's record bills $12.00 a week instead of $10.00 from its next charge, a read accepts that as a new version from then and a read of the same terms adds none. Its MRR history values each stretch no bill paid by the version in force then: $10.00 a week from its start, $12.00 a week from the change and never before it; its MRR now is the version in force, and the price it disagrees with raises one life.subscription.price_mismatch finding"
     },
     {
       "id": "OR-J61-S01",
@@ -5405,7 +5425,7 @@
     {
       "id": "OR-J15-S28",
       "journey": "J15",
-      "name": "When a PSP's read queue drains, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+      "name": "When an import's reads are done, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
     },
     {
       "id": "OR-J15-S29",
@@ -5431,6 +5451,16 @@
       "id": "OR-J15-S34",
       "journey": "J15",
       "name": "When the kept subscription of an email-matched duplicate ends, the customers sharing its email converge too, and the record clears at once"
+    },
+    {
+      "id": "OR-J15-S35",
+      "journey": "J15",
+      "name": "NMI's live roster is walked when an import's reads are done and then at most once a day by the daily transactions read: a Read now draining the queue the same day walks nothing, and the next day's read walks it and lands a schedule the book lacks on its vault's customer"
+    },
+    {
+      "id": "OR-J15-S36",
+      "journey": "J15",
+      "name": "An archived PSP's roster is never walked, neither when its import's reads are done nor by its daily read: nothing lands on it"
     },
     {
       "id": "OR-J15-S121",

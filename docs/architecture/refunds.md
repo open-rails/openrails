@@ -278,7 +278,7 @@ Checks:
 - OR-J20-S09: a full NMI dashboard refund ends an engine membership and prevents
   renewal; redelivery changes nothing, and a partial refund keeps access and renewal.
 - OR-J27-S04: a staff refund's `revoke_access`, and a full revoking refund ends
-  the membership; OR-J27-S07 repair after a chargeback; OR-J38-S37 (CCBill
+  the membership; OR-J38-S37 (CCBill
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 

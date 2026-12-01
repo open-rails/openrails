@@ -26,9 +26,8 @@ in one transaction. Only a payment extends the period; only a decline or a
 proven NMI skip opens dunning; a clock alone reaches only `unverified`. Creation
 sets the first state directly (`createMembershipCore`). Every write of a
 subscription goes through `subscriptionlog.Write`, which records what it changed
-in the same transaction: status and paid-period changes in
-`subscription_status_transitions`, card and retry changes in
-`subscription_billing_changes`, cancel decisions, verification rows, released
+in the same transaction: status, paid-period, card and retry changes in
+`subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, released
 ownership claims, the stored-card check and a landed park.
 
 **Enrollment.** A customer buys a recurring price as an invoice line (`POST /v1/me/invoices`); once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and checkout's membership slot refuses one beside any live subscription of the product; a provider-owned subscription (a book's, an adoption's) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); trial prices are refused (`invoice_line_unavailable`).
@@ -144,7 +143,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-State: `subscriptions`, `subscription_verifications`. Permanent: `subscription_cancellations`, `scheduled_changes`, `mandates`, `provider_schedules`. Rows (25 months): `subscription_status_transitions`, `subscription_billing_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
+State: `subscriptions`, `subscription_verifications`. Permanent: `subscription_cancellations`, `scheduled_changes`, `mandates`, `provider_schedules`. Rows (25 months): `subscription_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
 
 Checks:
 - Table comments carry the `Retention:` rule in `internal/retention/tables.go`.

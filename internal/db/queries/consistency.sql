@@ -29,9 +29,9 @@ ORDER BY pa.id
 LIMIT sqlc.arg(row_limit)::int;
 
 
--- consistency.duplicate.ownership: more than one live purchased access grant for
--- one (customer, product), which the per-period charge check cannot see.
--- Bundle-included grants (source_id 'include:%') are excluded; a grant whose
+-- consistency.duplicate.ownership: more than one live purchased access window
+-- for one (customer, product), which the per-period charge check cannot see.
+-- Bundle-included windows (source_id 'include:%') are excluded; a window whose
 -- payment is refunded (status, or a linked refund row) drops out. Purchases are
 -- a jsonb array, oldest first: the last is the default cancel/refund target.
 -- name: ConDuplicateOwnershipGrants :many
@@ -40,18 +40,15 @@ WITH live_ownership AS (
            g.payment_id, g.starts_at, g.created_at,
            pay.amount AS payment_amount, pay.currency AS payment_currency,
            pay.purchased_at
-    FROM billing.grants g
+    FROM billing.product_access g
     LEFT JOIN billing.payments pay ON pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.id = g.payment_id AND pay.deleted_at IS NULL
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
       AND g.source_type = 'purchase'
+      AND g.revoked_at IS NULL AND g.deleted_at IS NULL
       AND (g.source_id IS NULL OR g.source_id NOT LIKE 'include:%')
       AND g.starts_at <= sqlc.arg(now)::timestamptz
       AND (g.ends_at IS NULL OR g.ends_at > sqlc.arg(now)::timestamptz)
       AND (sqlc.narg(customer_id)::uuid IS NULL OR g.customer_id = sqlc.narg(customer_id)::uuid)
-      AND NOT EXISTS (
-          SELECT 1 FROM billing.grants t
-          WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.supersedes_id = g.id AND t.event IN ('revoke', 'expire', 'supersede')
-      )
       AND (pay.id IS NULL OR (pay.status <> 'refunded' AND NOT EXISTS (
           SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = pay.id AND r.deleted_at IS NULL
       )))
@@ -59,7 +56,7 @@ WITH live_ownership AS (
 SELECT lo.customer_id, lo.product_id, prod.key AS product_key,
        COUNT(*)::int AS count,
        jsonb_agg(jsonb_build_object(
-           'grant_id', lo.id,
+           'access_id', lo.id,
            'source_type', lo.source_type,
            'source_id', lo.source_id,
            'payment_id', lo.payment_id,
@@ -132,12 +129,27 @@ WITH scope AS (
     WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.narg(customer_id)::uuid AND me.email IS NOT NULL
 ), live AS (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
-           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
+           CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
            ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
                  WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
     FROM billing.subscriptions s
     JOIN scope ON scope.customer_id = s.customer_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    -- Its terms at at: the version of its provider schedule in force then.
+    LEFT JOIN LATERAL (
+        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
+         FROM billing.provider_schedules ps
+         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= sqlc.arg(at)::timestamptz
+         ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
+        UNION ALL
+        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
+         FROM billing.provider_schedules ps
+         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
+         ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
+        ORDER BY pick LIMIT 1
+    ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
 )

@@ -504,9 +504,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 RETURNING s.*;
 
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
--- running period with a subscription grant but no subscription window (live or
--- revoked) of its product overlapping the period; a recorded revoke is never
--- re-granted. Subscriptions without a grant are derive.subscription.missing's.
+-- running period with subscription access but no window (live or revoked) of
+-- its product overlapping the period; a recorded revoke is never re-granted.
+-- Subscriptions without access are derive.subscription.missing's.
 -- A period whose start no source recorded is held from now to its end. NULL
 -- customer_id = merchant-wide.
 -- name: ListActiveSubsMissingAccessProjection :many
@@ -523,8 +523,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
                 s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > sqlc.arg(now)::timestamptz))
   AND COALESCE(s.current_period_starts_at, s.started_at) <= sqlc.arg(now)::timestamptz
   AND EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
+      SELECT 1 FROM billing.product_access g
+      WHERE g.merchant_id = s.merchant_id
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
   AND NOT EXISTS (
@@ -553,89 +553,15 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
   AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-  AND (EXISTS (
+  AND EXISTS (
       SELECT 1 FROM billing.product_access e
       WHERE e.merchant_id = s.merchant_id
         AND e.source_type = 'subscription' AND e.source_id = s.id::text
         AND e.revoked_at IS NULL AND e.deleted_at IS NULL
-        AND (e.ends_at IS NULL OR (e.ends_at > sqlc.arg(now)::timestamptz AND e.ends_at > s.canceled_at))
-  ) OR EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
-        AND g.event = 'grant' AND g.source_type = 'subscription'
-        AND g.source_id = s.id::text AND g.starts_at >= s.canceled_at
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.grants t
-            WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-              AND t.event IN ('revoke', 'expire', 'supersede')
-        )
-  ))
+        AND (e.ends_at IS NULL OR (e.ends_at > sqlc.arg(now)::timestamptz AND e.ends_at > s.canceled_at)
+             OR e.starts_at >= s.canceled_at)
+  )
 ORDER BY s.canceled_at, s.id
-LIMIT sqlc.arg(row_limit)::int;
-
--- derive.access.unjustified (freeloader): a live window whose source is proven
--- absent or reversed: missing_subscription or refunded_payment. Never fires while
--- a live access grant covers now (a live window past paid-through is normal for
--- auto-renew), nor when the backing grant is terminated
--- (derive.grant_effect.excess's). Surface-only: revoking access is an operator
--- decision. NULL customer_id = merchant-wide.
--- name: ListUnjustifiedAccessWindows :many
-SELECT e.id AS access_id, e.customer_id, e.product_id,
-       e.source_type, e.source_id, e.starts_at, e.ends_at,
-       pay.id AS payment_id,
-       paid_line.product_id AS payment_product_id,
-       CASE
-           WHEN e.source_type = 'subscription' AND s.id IS NULL THEN 'missing_subscription'
-           ELSE 'refunded_payment'
-       END::text AS cause
-FROM billing.product_access e
-LEFT JOIN billing.subscriptions s
-       ON e.source_type = 'subscription' AND s.id::text = e.source_id AND s.merchant_id = e.merchant_id AND s.deleted_at IS NULL
-LEFT JOIN billing.payments pay
-       ON e.source_type = 'purchase' AND pay.id = e.payment_id AND pay.merchant_id = e.merchant_id AND pay.deleted_at IS NULL
-LEFT JOIN LATERAL (SELECT l.product_id FROM billing.invoice_lines l
-       WHERE l.merchant_id=e.merchant_id AND l.invoice_id=pay.invoice_id AND l.product_id=e.product_id
-       LIMIT 1) paid_line ON true
-LEFT JOIN LATERAL (SELECT true AS settled FROM billing.payments r
-       WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
-         AND r.deleted_at IS NULL AND r.status = 'succeeded'
-         AND r.amount < 0 AND r.reversal_kind = 'refund'
-       LIMIT 1) refund ON true
-WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR e.customer_id = sqlc.narg(customer_id)::uuid)
-  AND e.revoked_at IS NULL AND e.deleted_at IS NULL
-  AND e.starts_at <= sqlc.arg(now)::timestamptz
-  AND (e.ends_at IS NULL OR e.ends_at > sqlc.arg(now)::timestamptz)
-  AND e.source_type IN ('subscription', 'purchase')
-  -- no live un-terminated access grant covering now justifies the window
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = e.merchant_id
-        AND g.customer_id = e.customer_id
-        AND g.event = 'grant'
-        AND (g.id = e.grant_id OR (g.source_id = e.source_id AND g.source_type = e.source_type))
-        AND g.starts_at <= sqlc.arg(now)::timestamptz
-        AND (g.ends_at IS NULL OR g.ends_at > sqlc.arg(now)::timestamptz)
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.grants t
-            WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-              AND t.event IN ('revoke', 'expire', 'supersede'))
-  )
-  -- a TERMINATED backing grant means derive.grant_effect.excess owns the retraction
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants tg
-      JOIN billing.grants t ON t.merchant_id = tg.merchant_id AND t.supersedes_id = tg.id
-                             AND t.event IN ('revoke', 'expire', 'supersede')
-      WHERE tg.merchant_id = e.merchant_id AND tg.id = e.grant_id
-  )
-  AND (
-      (e.source_type = 'subscription' AND s.id IS NULL)
-      OR (e.source_type = 'purchase' AND pay.id IS NOT NULL
-          AND (pay.status = 'refunded' OR refund.settled))
-  )
--- Oldest window first, capped: truncation delays an operator decision rather
--- than losing one.
-ORDER BY e.starts_at, e.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: the active merchants.
@@ -931,26 +857,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'pull.bill.un
 ORDER BY cause_key
 LIMIT sqlc.arg(row_limit)::int;
 
--- derive.grant_effect.mismatch (window direction): a live window that starts
--- before its grant or ends after it. Every writer copies the grant's dates or
--- narrows them, so the wider part has no grant behind it. A window outside
--- its grant altogether has no trustworthy dates and goes to an operator.
--- Terminated grants are derive.grant_effect.excess's. NULL customer_id =
--- merchant-wide.
--- name: ListAccessWindowsWiderThanGrant :many
-SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
-       pa.starts_at, pa.ends_at, g.starts_at AS grant_starts_at, g.ends_at AS grant_ends_at,
-       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at))::boolean AS overlaps
-FROM billing.product_access pa
-JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
-WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR pa.customer_id = sqlc.narg(customer_id)::uuid)
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants t
-      WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-        AND t.event IN ('revoke', 'expire', 'supersede'))
-ORDER BY pa.created_at, pa.id
-LIMIT sqlc.arg(row_limit)::int;

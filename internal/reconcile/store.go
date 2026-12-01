@@ -333,7 +333,6 @@ var (
 	// (revoke direction) is auto-repaired in the same sweep, so it is not here.
 	FreeloaderFindingTypes = []string{
 		FindingAccessUnjustified,
-		"derive.grant_effect.excess",
 	}
 	// DuplicateCoverageFindingTypes: DOUBLE-BILLED — the same (customer,
 	// product) holding overlapping paid coverage twice.

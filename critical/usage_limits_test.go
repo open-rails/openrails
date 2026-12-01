@@ -507,14 +507,15 @@ limits:
 		require.Equal(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
 
 		grantLimitProduct(t, a.alphaRemote, customer, "pro", 24*30)
-		require.Equal(t, []string{"pro_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
+		// Settling usage opened the USD account, whose balance is also listed.
+		require.Equal(t, []string{catalog.BalanceLimit, "pro_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
 		pro := customerLimit(t, a.alpha, customer, "pro_week")
 		require.EqualValues(t, 55, pro.Used)
 		require.EqualValues(t, 5, pro.Remaining)
 		settleUsage(t, a.alpha, newLease(), report("finish-pro", 5, nil))
 		require.Zero(t, customerLimit(t, a.alpha, customer, "pro_week").Remaining)
 		grantLimitProduct(t, a.alphaRemote, customer, "proplus", 24*30)
-		require.Equal(t, []string{"proplus_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
+		require.Equal(t, []string{catalog.BalanceLimit, "proplus_week"}, limitKeys(mustLimits(t, a.alpha, customer)))
 		upgraded := customerLimit(t, a.alpha, customer, "proplus_week")
 		require.EqualValues(t, 60, upgraded.Used)
 		require.EqualValues(t, 40, upgraded.Remaining)

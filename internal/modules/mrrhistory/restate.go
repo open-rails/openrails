@@ -16,9 +16,10 @@ import (
 )
 
 // Restate writes the named subscriptions' MRR history again from the facts
-// a read of their provider recorded (start, paid bills, end, stated terms),
-// in q's transaction, and keeps the life.subscription.price_mismatch finding
-// of each price and terms they touch true. Each runs from its start to its
+// a read of their provider recorded (start, paid bills, end, the versions of
+// their provider terms), in q's transaction, and keeps the
+// life.subscription.price_mismatch finding of each price and terms they
+// touch true. Each runs from its start to its
 // first live change, at what it added then (a scheduled end whose instant
 // has passed is one), else to asOf at what it adds now. Its customers'
 // earlier histories are written again with it, each movement classified by
@@ -48,7 +49,7 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 	if err := settleLater(ctx, q, merchant, unsettled); err != nil {
 		return fmt.Errorf("mrr history: settle: %w", err)
 	}
-	if err := syncMismatches(ctx, q, merchant, subs); err != nil {
+	if err := syncMismatches(ctx, q, merchant, subs, asOf); err != nil {
 		return fmt.Errorf("mrr history: price mismatch: %w", err)
 	}
 	return nil
@@ -210,9 +211,14 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 			mrr: LineMRR(b.Amount, quantity, b.BillingIntervalMonths, b.BillingIntervalHours, p)})
 	}
 
+	versions, err := loadVersions(ctx, q, merchant, ids)
+	if err != nil {
+		return err
+	}
+
 	var lines []historyLine
 	for _, sp := range spans {
-		lines = append(lines, spanLines(sp, bills[sp.sub.ID], prices)...)
+		lines = append(lines, spanLines(sp, bills[sp.sub.ID], versions[sp.sub.ID], prices)...)
 	}
 
 	// What earlier histories wrote of the customers' other subscriptions.
@@ -258,9 +264,10 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 
 // spanLines are the lines of one subscription's history: from its start on
 // its first bill's terms (its own without one), at each bill that changed
-// them, and, adding MRR at its cutoff, at what it adds then from the cutoff;
-// then its end.
-func spanLines(sp *span, paid []bill, prices map[uuid.UUID]*gen.BillingPrice) []historyLine {
+// them and at each later version of its provider terms on its price, and,
+// adding MRR at its cutoff, at what it adds then from the cutoff; then its
+// end.
+func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*gen.BillingPrice) []historyLine {
 	s := sp.sub
 	starts := *s.StartedAt
 	if sp.price.TrialDurationHours != nil {
@@ -306,14 +313,22 @@ func spanLines(sp *span, paid []bill, prices map[uuid.UUID]*gen.BillingPrice) []
 		}
 		segs = append(segs, segment{at: at, ord: n + 1, price: b.price, quantity: b.quantity, billed: &kept[n].mrr})
 	}
-	if sp.cut.mrr > 0 && len(kept) > 0 {
+	// A later version of its terms on its price governs from its first due.
+	for n := 1; n < len(versions); n++ {
+		v := versions[n]
+		if v.price == *s.PriceID && v.from.After(since) && !v.from.After(sp.cutoff) && (ends == nil || v.from.Before(*ends)) {
+			segs = append(segs, segment{at: v.from, ord: 1, price: v.price, quantity: subQuantity})
+		}
+	}
+	if sp.cut.mrr > 0 && (len(kept) > 0 || len(versions) > 0) {
 		segs = append(segs, segment{at: sp.cutoff, ord: math.MaxInt32, price: sp.cut.price, quantity: subQuantity})
 	}
 	slices.SortStableFunc(segs, func(a, b segment) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.ord, b.ord)) })
 
-	// What each segment added: a bill what it paid, else its provider's
-	// stated terms on its own price, else its price's; the last, of one that
-	// added MRR at its cutoff, what it added then.
+	// What each segment added: a bill what it paid, else the version of its
+	// provider terms in force then when it bills the segment's price, else
+	// its price's; the last, of one that added MRR at its cutoff, what it
+	// added then.
 	type step struct {
 		currency       string
 		product, price uuid.UUID
@@ -329,14 +344,17 @@ func spanLines(sp *span, paid []bill, prices map[uuid.UUID]*gen.BillingPrice) []
 			continue
 		}
 		last := i == len(segs)-1
-		termed := g.billed == nil && s.ProviderAmount != nil && g.price == *s.PriceID
+		var termed *Terms
+		if g.billed == nil {
+			termed = termsAt(versions, g.price, g.at)
+		}
 		st := step{currency: models.DerefStr(pr.Currency), product: pr.ProductID, price: g.price, billed: g.price, quantity: g.quantity, at: g.at}
 		switch {
 		case last && sp.cut.mrr > 0:
 			st.currency, st.product, st.price, st.mrr = sp.cut.currency, sp.cut.product, sp.cut.price, sp.cut.mrr
-		case termed:
-			st.currency = *s.ProviderCurrency
-			st.mrr = LineMRR(*s.ProviderAmount, g.quantity, s.ProviderIntervalMonths, s.ProviderIntervalHours, pr)
+		case termed != nil:
+			st.currency = termed.Currency
+			st.mrr = LineMRR(termed.Amount, g.quantity, termed.Months, termed.Hours, pr)
 		case g.billed != nil:
 			st.mrr = *g.billed
 		default:

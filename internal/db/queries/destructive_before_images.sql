@@ -18,9 +18,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ON CONFLICT (merchant_id, destructive_run_id, table_name, row_id) DO NOTHING;
 
 -- name: CaptureSubscriptionAccessBeforeImages :execrows
--- Every live access window the transition is about to revoke or bound. Evidence
--- only: the reverse never replays these, Converge re-derives access from the
--- grant log. They show which windows a bad pass closed.
+-- Every live access window the transition is about to revoke or bound. The
+-- reverse gives a bounded window its end back; a revoked or removed one is a
+-- recorded termination and stays. They show which windows a bad pass closed.
 INSERT INTO billing.destructive_run_before_images (
     merchant_id, destructive_run_id, table_name, row_id, before, captured_at
 )
@@ -156,23 +156,36 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = b.row_id
 RETURNING s.*;
 
--- name: InvalidateAccessFromBeforeImages :many
--- Soft-deletes and stamps the access windows this run captured; Converge then
--- rebuilds them from the grant log (a re-derived window cannot disagree with its
--- grant, a restored one can). Left in place, a bounded but unrevoked window
--- would read as already present and block the rebuild. Uniques ignore
--- soft-deleted rows, so the rebuilt window does not collide.
+-- name: RestoreAccessEndsFromBeforeImages :many
+-- Gives the windows this run captured their end back, for the subscriptions
+-- the reverse restored: only a window still live whose end the run shortened.
+-- A revoked or removed window stays as it is.
+WITH restorable AS (
+    SELECT b.id, b.row_id, (b.before->>'ends_at')::timestamptz AS ends_at
+    FROM billing.destructive_run_before_images b
+    JOIN billing.destructive_run_before_images sub ON sub.merchant_id = b.merchant_id
+      AND sub.destructive_run_id = b.destructive_run_id AND sub.table_name = 'subscriptions'
+      AND sub.row_id::text = b.before->>'source_id' AND sub.restored_at IS NOT NULL
+    JOIN billing.product_access e ON e.merchant_id = b.merchant_id AND e.id = b.row_id
+    WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND b.destructive_run_id = sqlc.arg(run_id)::uuid
+      AND b.table_name = 'product_access'
+      AND b.restored_at IS NULL
+      AND e.revoked_at IS NULL AND e.deleted_at IS NULL
+      AND e.ends_at IS NOT NULL
+      AND (b.before->>'ends_at' IS NULL OR e.ends_at < (b.before->>'ends_at')::timestamptz)
+    FOR UPDATE OF e
+), marked AS (
+    UPDATE billing.destructive_run_before_images i
+    SET restored_at = sqlc.arg(now)::timestamptz
+    FROM restorable r
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = r.id
+)
 UPDATE billing.product_access e
-SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid,
+SET ends_at = r.ends_at,
     updated_at = sqlc.arg(now)::timestamptz
-FROM billing.destructive_run_before_images b
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND b.destructive_run_id = sqlc.arg(run_id)::uuid
-  AND b.table_name = 'product_access'
-  AND e.merchant_id = b.merchant_id
-  AND e.id = b.row_id
-  AND e.deleted_at IS NULL
+FROM restorable r
+WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = r.row_id
 RETURNING e.id;
 
 -- name: CountBeforeImagesForRun :one

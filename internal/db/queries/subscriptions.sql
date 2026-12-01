@@ -518,8 +518,8 @@ ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- The subscriptions whose MRR is at risk at at (for risk_reason, when set), as
--- state says (its status reasons, an expiring card, delinquency): the same
--- filters and orders.
+-- state says (its status reasons, an expiring card, delinquency: the
+-- delinquency module's customers and currencies): the same filters and orders.
 -- name: ListAtRiskSubscriptionsPage :many
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
@@ -528,8 +528,8 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
@@ -578,8 +578,8 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
@@ -629,8 +629,8 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
@@ -681,8 +681,8 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                      AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
                      AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-                 LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-                     AND d.state = 'delinquent'
+                 LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
+                     ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
                      || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
                              AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END

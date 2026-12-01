@@ -21,7 +21,6 @@ var freshTables = map[string]string{
 	"eventlog_streams":             "created when the merchant is registered",
 	"merchant_controls":            "checked apart: armed or surveyed is not empty",
 	"change_log":                   "the destination's own control changes",
-	"notification_channel_state":   "the destination's restore guard",
 	"notification_issue_revisions": "account-notification ordering, transferred explicitly",
 }
 

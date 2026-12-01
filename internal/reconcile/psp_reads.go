@@ -246,6 +246,8 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			next = &at
 			return nil
 		}
+		// The drain that ends an import's reads walks the PSP's roster.
+		imported := slices.ContainsFunc(due, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
 		lc := v.lifecycle()
 		var roster []RemoteSubscription
 		for len(due) > 0 {
@@ -276,22 +278,24 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Its subscriptions read, the roster's gaps land and are read
-			// before the PSP's history, which then places their charges; the
-			// history is read next, and a stale PSP's catch-up ends its
-			// episode with what they found.
-			landed, gaps := v.walkRoster(ctx, reader, psp, now)
+			// Its subscriptions read, an import's roster gaps land and are
+			// read before the PSP's history, which then places their charges;
+			// the history is read next, and a stale PSP's catch-up ends its
+			// episode with what they found. Any other drain walks nothing:
+			// the daily read walks the roster once a day.
+			var landed []uuid.UUID
+			var gaps []string
+			if imported {
+				landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
+			}
 			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txdb := v.DB.NewWithPgxTx(tx)
-				for _, ref := range gaps {
-					if err := wakejobs.Enqueue(ctx, wakejobs.Tx{DB: txdb}, wakejobs.SubscriptionConvergeArgs{MerchantID: mid.UUID(), PSPID: psp, Rail: string(provider), SubscriptionReference: ref}, 0); err != nil {
-						return fmt.Errorf("converge roster gap %s: %w", ref, err)
-					}
+				if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landed, gaps, now); err != nil {
+					return err
 				}
 				if len(landed) > 0 {
 					next = &now
-					_, err := queuePSPReads(ctx, txdb, mid.UUID(), PSPReadRoster, landed, now)
-					return err
+					return nil
 				}
 				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
 					return err
@@ -328,25 +332,81 @@ type PSPRosterWalker interface {
 	WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) (landed []uuid.UUID, converge []string, err error)
 }
 
-// walkRoster walks the PSP's roster, when its reader reads one. A gap the
-// walk cannot land is converged as a webhook naming it would be: converge
-// parks it on its cause (an unmapped plan, a provider customer linked to no
-// customer) with that cause's finding, and a fix of the cause wakes it.
-// Absence from the roster ends nothing; a roster not read is walked at the
-// next drain.
-func (v *Verifier) walkRoster(ctx context.Context, reader PSPReader, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string) {
+// RosterWalkInterval is how often the daily read walks a PSP's roster; an
+// import's drain walks it whatever the interval.
+const RosterWalkInterval = 24 * time.Hour
+
+// rosterWalkSlack lets a daily read that runs a little early still walk.
+const rosterWalkSlack = time.Hour
+
+// walkRoster walks the PSP's roster, when its reader reads one and the PSP
+// is not archived (it takes no new subscriptions; its own drain through
+// their reads), and marks the walk (psp_refresh_watermarks, roster). A gap
+// the walk cannot land is converged as a webhook naming it would be:
+// converge parks it on its cause (an unmapped plan, a provider customer
+// linked to no customer) with that cause's finding, and a fix of the cause
+// wakes it. Absence from the roster ends nothing; a roster not read is not
+// marked, and the next daily read walks it.
+func (v *Verifier) walkRoster(ctx context.Context, reader PSPReader, mid billing.MerchantID, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string) {
 	w, ok := reader.(PSPRosterWalker)
-	if !ok {
+	if !ok || v.pspArchived(ctx, mid, psp) {
 		return nil, nil
 	}
 	landed, gaps, err := w.WalkRoster(ctx, psp, now)
 	if err != nil {
-		v.Log.WarnContext(ctx, "psp reads: the PSP's roster was not walked; its gaps wait for the next drain", "psp_id", psp, logx.Err(err))
+		v.Log.WarnContext(ctx, "psp reads: the PSP's roster was not walked; its gaps wait for the next walk", "psp_id", psp, logx.Err(err))
+	} else if err := v.DB.Gen(ctx).UpsertPSPRosterMark(ctx, gen.UpsertPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp, WatermarkAt: now}); err != nil {
+		v.Log.WarnContext(ctx, "psp reads: the roster walk was not marked; the next daily read walks it again", "psp_id", psp, logx.Err(err))
 	}
 	if len(landed)+len(gaps) > 0 {
 		v.Log.InfoContext(ctx, "psp reads: live provider subscriptions the book lacked", "psp_id", psp, "landed", len(landed), "converged", len(gaps))
 	}
 	return landed, gaps
+}
+
+// walkRosterDaily walks the PSP's roster when a day has passed since its
+// last walk, or it was never walked, and queues what the walk found.
+func (v *Verifier) walkRosterDaily(ctx context.Context, armed MerchantPullClients, provider Provider, mid billing.MerchantID, psp uuid.UUID, now time.Time) error {
+	last, err := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
+	switch {
+	case err == nil && now.Before(last.Add(RosterWalkInterval-rosterWalkSlack)):
+		return nil
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	reader := v.pspReader(provider, armed, mid.UUID(), psp, false)
+	if reader == nil {
+		return nil
+	}
+	landed, gaps := v.walkRoster(ctx, reader, mid, psp, now)
+	if len(landed)+len(gaps) == 0 {
+		return nil
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return queueRosterGaps(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp, provider, landed, gaps, now)
+	})
+}
+
+// queueRosterGaps converges each gap a walk could not land and queues a read
+// of each it landed, in d's transaction.
+func queueRosterGaps(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, provider Provider, landed []uuid.UUID, gaps []string, now time.Time) error {
+	for _, ref := range gaps {
+		if err := wakejobs.Enqueue(ctx, wakejobs.Tx{DB: d}, wakejobs.SubscriptionConvergeArgs{MerchantID: merchantID, PSPID: psp, Rail: string(provider), SubscriptionReference: ref}, 0); err != nil {
+			return fmt.Errorf("converge roster gap %s: %w", ref, err)
+		}
+	}
+	_, err := queuePSPReads(ctx, d, merchantID, PSPReadRoster, landed, now)
+	return err
+}
+
+// pspArchived reports an archived PSP, or one whose configuration cannot
+// say it is not: its roster is not walked.
+func (v *Verifier) pspArchived(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) bool {
+	if v.Builder.Merchants == nil {
+		return true
+	}
+	scope, ok, err := v.Builder.Merchants.PSPScopeByID(ctx, mid, psp)
+	return err != nil || !ok || scope.Archived
 }
 
 // readBatch reads one batch of rows and settles each: a row its read settled
@@ -452,9 +512,8 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			failed.Add("decide", err)
 		}
 	}
-	// What each settled row's provider charges, and the MRR history the
-	// facts its read recorded give, written together: a row that fails is
-	// read again.
+	// The MRR history the facts each settled row's read recorded give: a row
+	// that fails is read again.
 	if err := settleHistory(ctx, v.DB, mid.UUID(), subs, reads, settled, now); err != nil {
 		for _, sub := range subs {
 			delete(settled, sub.ID)
@@ -515,48 +574,21 @@ func acceptReadTerms(ctx context.Context, w *PGLocalWriter, repo *subscriptions.
 	return current, nil
 }
 
-// settleHistory records the terms each settled row's provider states and
-// writes the rows' MRR history from what their reads recorded
-// (mrrhistory.Restate), in one transaction.
+// settleHistory writes the settled rows' MRR history from what their reads
+// recorded, the terms they accepted included (mrrhistory.Restate), in one
+// transaction.
 func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, now time.Time) error {
 	var ids []uuid.UUID
-	currency := map[uuid.UUID]string{}
-	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, sub := range subs {
-		r := reads[sub.ID]
-		if !settled[sub.ID] || r == nil || r.Unheld {
-			continue
+		if r := reads[sub.ID]; settled[sub.ID] && r != nil && !r.Unheld {
+			ids = append(ids, sub.ID)
 		}
-		ids = append(ids, sub.ID)
-		if r.Terms == nil {
-			continue
-		}
-		// A price the read filled in names the currency NMI's amount is in.
-		current, err := repo.GetByID(ctx, sub.ID)
-		if err != nil {
-			return err
-		}
-		if current.PriceID == uuid.Nil {
-			continue
-		}
-		price, err := d.Gen(ctx).GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchantID, ID: current.PriceID})
-		if err != nil {
-			return err
-		}
-		currency[sub.ID] = models.DerefStr(price.Currency)
 	}
 	if len(ids) == 0 {
 		return nil
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		for _, id := range ids {
-			if c, ok := currency[id]; ok {
-				if _, err := WriteProviderTerms(ctx, q, merchantID, id, *reads[id].Terms, c, now); err != nil {
-					return fmt.Errorf("provider terms: %w", err)
-				}
-			}
-		}
 		return mrrhistory.Restate(ctx, q, merchantID, ids, now)
 	})
 }

@@ -646,7 +646,7 @@
       "TestLeaseVersions/OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock"
     ],
     "OR-J24-S31": [
-      "TestLeaseVersions/OR-J24-S31/a-sync-takes-no-customer-lock-and-one-that-cannot-take-its-locks-in-time-fails-fast"
+      "TestLeaseVersions/OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once"
     ],
     "OR-J24-S32": [
       "TestLeaseVersions/OR-J24-S32/trust-levels-whose-spend-windows-share-a-key-but-not-a-cap-decide-apart"
@@ -715,14 +715,8 @@
     "OR-J27-S06": [
       "TestSubscriptionAccessBoundary/OR-J27-S06/closure-is-atomic-and-source-scoped"
     ],
-    "OR-J27-S07": [
-      "TestSubscriptionAccessRepairRecheck/OR-J27-S07/repair-rechecks-chargeback-after-detection"
-    ],
     "OR-J27-S08": [
       "TestSubscriptionAccessRepairPreservesSources/OR-J27-S08/ordinary-and-uncertain-sources-keep-their-grants"
-    ],
-    "OR-J27-S09": [
-      "TestSubscriptionAccessRepairTerminated/OR-J27-S09/an-ended-window-still-applies-its-recorded-revocation"
     ],
     "OR-J27-S15": [
       "TestRequestIdempotency/OR-J27-S15/a-grant-needs-its-key-and-replays-under-it"
@@ -1125,7 +1119,7 @@
       "TestPSPReconcile/OR-J38-S35/a-providers-end-records-its-cancel-kind-and-date-and-needs-no-correction"
     ],
     "OR-J22-S06": [
-      "TestCreditExpiry/OR-J22-S06/a-lapsed-lot-leaves-the-balance-when-its-watch-expires-it"
+      "TestCreditExpiry/OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot"
     ],
     "OR-J29-S08": [
       "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-leases-and-orphan-state"
@@ -1172,7 +1166,7 @@
       "TestUsageBillingContracts/OR-J26-S53/usage-pass-queues-the-charge-without-waiting-on-the-gateway"
     ],
     "OR-J22-S50": [
-      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-counts-until-its-look-expires-it"
+      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-counts-until-expiry-posts"
     ],
     "OR-J22-S51": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S51/a-refused-refund-gives-its-credit-back"
@@ -1453,9 +1447,6 @@
     "OR-J27-S16": [
       "TestEntitlementReadPlans/OR-J27-S16/exact-checks-and-prefix-pages-stay-on-their-indexes"
     ],
-    "OR-J27-S17": [
-      "TestPublicEntitlements/OR-J27-S17/a-window-wider-than-its-grant-is-cut-back-to-the-grant"
-    ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
     ],
@@ -1466,7 +1457,7 @@
       "TestBillingPass/OR-J04-S44/a-credit-lot-lapses-at-00-00-utc-on-that-pass"
     ],
     "OR-J04-S45": [
-      "TestBillingPass/OR-J04-S45/a-delinquency-grace-ends-on-the-next-pass"
+      "TestBillingPass/OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass"
     ],
     "OR-J04-S46": [
       "TestBillingPass/OR-J04-S46/an-invoice-past-its-expiry-is-tidied-by-the-next-pass"
@@ -2079,6 +2070,9 @@
     ],
     "OR-J43-S09": [
       "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-reads-its-operations-from-the-operations-history"
+    ],
+    "OR-J43-S16": [
+      "TestOperationsHistory/OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log"
     ],
     "OR-J43-S10": [
       "TestOperationsHistory/OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions"
@@ -3121,6 +3115,9 @@
     "OR-J25-S49": [
       "TestLowBalanceAmounts/OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant"
     ],
+    "OR-J25-S51": [
+      "TestLowBalanceAmounts/OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account"
+    ],
     "OR-J25-S50": [
       "TestBalanceActions/OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host"
     ],
@@ -3209,6 +3206,9 @@
       "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/retries-then-the-end",
       "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/a-retry-that-needs-a-new-card-sends-nothing-more"
     ],
+    "OR-J39-S30": [
+      "TestCustomerMessages/OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
@@ -3229,6 +3229,18 @@
     ],
     "OR-J26-S66": [
       "TestNMIPacing/OR-J26-S66/a-renewal-sale-nmi-rate-limits-is-not-a-decline-and-waits-out-the-backoff"
+    ],
+    "OR-J26-S67": [
+      "TestDelinquency/OR-J26-S67/grace-at-the-due-date-and-delinquent-at-the-grace-end-are-read-at-once-and-told-once-at-their-instants"
+    ],
+    "OR-J26-S68": [
+      "TestDelinquency/OR-J26-S68/paid",
+      "TestDelinquency/OR-J26-S68/waived",
+      "TestDelinquency/OR-J26-S68/uncollectible",
+      "TestDelinquency/OR-J26-S68"
+    ],
+    "OR-J26-S69": [
+      "TestDelinquency/OR-J26-S69/a-debt-below-the-floor-stays-in-grace-and-the-invoice-that-reaches-it-makes-the-customer-delinquent-at-its-due-date"
     ],
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
@@ -3362,6 +3374,9 @@
     "OR-J60-S40": [
       "TestReadShutdown/OR-J60-S40/a-read-waiting-out-nmis-backoff-ends-with-its-job-and-the-fleet-stops-in-time"
     ],
+    "OR-J60-S41": [
+      "TestProviderTermVersions/OR-J60-S41/a-provider-price-change-mid-history-keeps-earlier-periods-at-the-old-amount-and-later-ones-at-the-new"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],
@@ -3474,6 +3489,12 @@
     ],
     "OR-J15-S34": [
       "TestEmailDuplicates/OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once"
+    ],
+    "OR-J15-S35": [
+      "TestRosterGaps/OR-J15-S35/the-roster-is-walked-once-an-import-is-read-not-on-a-later-drain-and-again-the-next-day"
+    ],
+    "OR-J15-S36": [
+      "TestRosterGaps/OR-J15-S36/an-archived-psps-roster-is-never-walked"
     ],
     "OR-J15-S121": [
       "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"

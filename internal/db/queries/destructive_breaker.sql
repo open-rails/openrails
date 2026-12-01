@@ -1,6 +1,6 @@
 -- The destructive-action breaker counts each action once, from its own
 -- record: an admitted command (destructive_actions, erasures aside), a
--- customer's own cancel (its status transition), a customer's own card
+-- customer's own cancel (its status change), a customer's own card
 -- removal (its provider operation), and an irreversible provider write no
 -- admitted command owns, once sent. Pending commands count in both windows.
 
@@ -14,9 +14,9 @@ WITH spent AS (
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, occurred_at, false FROM billing.subscription_status_transitions
- WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND to_status='canceled' AND origin='user'
-   AND occurred_at>=sqlc.arg(day_since)::timestamptz
+ SELECT 1, occurred_at, false FROM billing.subscription_changes
+ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
+   AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
  SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz
@@ -39,8 +39,9 @@ WITH spent AS (
  WHERE kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, occurred_at, false FROM billing.subscription_status_transitions
- WHERE to_status='canceled' AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
+ SELECT 1, occurred_at, false FROM billing.subscription_changes
+ WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
+   AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
  SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
  WHERE destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz

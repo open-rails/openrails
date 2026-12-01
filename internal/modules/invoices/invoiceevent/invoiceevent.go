@@ -26,7 +26,7 @@ func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, k
 	if invoice.AttemptID != nil && (kind == "invoice.requires_action" || kind == "invoice.payment_failed") {
 		dedupe += ":" + invoice.AttemptID.String()
 	}
-	_, err = hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: invoice.MerchantID, EventType: kind, SubjectType: "invoice", SubjectID: invoice.ID,
+	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: invoice.MerchantID, EventType: kind, SubjectType: "invoice", SubjectID: invoice.ID,
 		Amount: &invoice.Total, Currency: &invoice.Currency, OccurredAt: at, Data: raw, DedupeKey: dedupe})
 	return err
 }

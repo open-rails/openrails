@@ -54,7 +54,7 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) Â
 
 ## Hourly billing scans
 
-Each `openrails.billing_pass` job runs these scans in order within its own River row. Usage billing also has a registered kind for threshold wakes and page continuations. The other scan names label work inside the pass. A pass that starts while another runs, on any fleet, exits: the running pass holds a lease in `periodic_leases`, renewed while it runs and lapsing within two minutes of its holder dying.
+Each `openrails.billing_pass` job runs these scans in order within its own River row. Usage billing also has a registered kind for threshold wakes and page continuations. The other scan names label work inside the pass. A pass that starts while another runs, on any fleet, exits: the running pass holds a lease in `run_leases`, renewed while it runs and lapsing within two minutes of its holder dying.
 [Scan registration](../internal/app/river_register.go) Â·
 [Pass execution](../internal/river/jobs_billing_pass.go)
 
@@ -64,7 +64,7 @@ Each `openrails.billing_pass` job runs these scans in order within its own River
 | `openrails.dunning` | Due subscription renewals and collection retries; then provider-billed renewals unpaid past their rail's deadline (24 hours for an NMI schedule, 48 for Stripe and CCBill), each moved to `unverified` with access kept, which the `Verifier` reads at once. [Source](../internal/river/jobs_dunning.go) |
 | `openrails.subscription_verification_retry` | Flagged `unverified` subscriptions not read for an hour: a missed notification, a failed read, or a decision still held or inconclusive. [Source](../internal/reconcile/verify.go) |
 | `openrails.credit_expiry` | Settles the remaining units of expired credit lots. [Source](../internal/river/jobs_credit_expiry.go) |
-| `openrails.delinquency` | Usage arrears due for evaluation after a payment or grace deadline. [Source](../internal/river/jobs_delinquency.go) |
+| `openrails.delinquency` | Tells each delinquency onset time began within the last week (a usage invoice falling due, a grace window ending), once; the state itself is computed from the invoices. [Source](../internal/river/jobs_delinquency.go) |
 | `openrails.invoice_expiry` | Expired invoices and attempts, including abandoned card saves. [Source](../internal/river/jobs_invoice_expiry.go) |
 | `openrails.revenue_recognition` | Revenue schedules due: a month boundary reached in the merchant's accounting timezone, a schedule's end or an early end. The read is indexed on the due instant. [Source](../internal/river/jobs_revenue_recognition.go) |
 | `openrails.usage_invoices` | Due usage bills and collections. [Source](../internal/river/jobs_usage_invoices.go) |

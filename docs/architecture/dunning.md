@@ -22,8 +22,7 @@ Guides: [dunning](../client.md#subscriptions), [spend limits](../client.md#limit
   (paused, down, or before an import's cutover), dunned once a provider read
   newer than the pause finds it unpaid (`subscriptions.resumed_at`).
 - **Certainty leg:** what a terminal outcome needs (`collection.Certainty*`).
-- **Delinquency:** `current`, `grace` or `delinquent` per (merchant, customer,
-  currency).
+- **Delinquency:** `current`, `grace` or `delinquent` per (merchant, customer, currency), computed from the customer's overdue usage invoices; never stored.
 
 ## How it works
 
@@ -114,21 +113,9 @@ non-recoverable decline or forbidding issuer code, and while `awaiting_method` u
 
 **Usage invoices.** An `order_collection` operation charges a due invoice. On a decline, `InvoiceCollectionHandler` applies `collection.FailureAction` to the answer and its advice (Stripe's and the network's) under the merchant's current `dunning_policy`, with the invoice's period as the cycle (at least 4 days); `usage.DeclineCollection` sets `next_collection_attempt_at`, marks it `uncollectible`, or stops collecting. Its transient answers count as failures; there is no transient ladder.
 
-**Delinquency.** `delinquency.EvaluateTx` runs in the transaction of every
-usage-invoice change (`usage.Changed`), and from `riverjobs.DelinquencyWorker` at
-`next_evaluation_at`. It reads `GetOverdueInvoiceAggregate` under the merchant
-policy and the customer's billing-policy overrides; `delinquency.Classify`
-decides the state. `UpsertCustomerDelinquency` returns the state before and
-after, and `transition_seq` advances only on a change. A change writes a
-`host_outbox` row deduplicated on `transition_seq` (`delinquency.grace`,
-`.entered`, `.cleared`); entering or leaving `delinquent` also notifies the
-customer. Admission refuses `delinquent_unpaid_invoice` only if `IsDelinquent`'s
-live recompute agrees. Nothing is revoked or canceled.
+**Delinquency.** `delinquency.Compute` is the one answer: from a customer's open usage invoices in a currency (`ListCustomerOverdueUsageInvoices`, on `invoices_usage_open_idx`), the merchant's policy with its billing-policy overrides, and an instant. An invoice is overdue once its due date passes; the customer is in grace from the oldest one's due date, and delinquent once that one's grace ends and the overdue sum reaches the floor. Admission (`delinquent_unpaid_invoice`), invoice views (`Delinquent`), at-risk MRR, the at-risk subscription list and members read it (`delinquency.Read`); nothing stores it. Transitions are told once each, as `host_outbox` rows (`delinquency.grace`, `.entered`, `.cleared`) keyed by their invoice, state and instant; entering or leaving `delinquent` also notifies the customer. A change to a usage invoice (`usage.Changed`) tells its own transition in its transaction, from the invoices before and after it; a policy that cannot be read never fails the change: a change leaving no overdue invoice where there was one still tells `delinquency.cleared` (without `from_state`, `grace_days` or `amount_floor`, and with no customer notice, since grace and delinquent cannot be told apart), and any other announcement is skipped and logged; the hourly pass (`delinquency.Pass`) tells what time began within `delinquency.Lookback` (a week), an invoice falling due or a grace end, dated at that instant; a change to a customer's or the merchant's policy tells what it moved. Nothing is revoked or canceled.
 
-Tables: `subscriptions` (`retry_attempts`, `transient_retries`,
-`next_retry_at`, `grace_ends_at`, `dunning_policy`, `resumed_at`), `invoices`
-(`next_collection_attempt_at`), `payment_attempts`, `rebill_cycles`,
-`customer_delinquency`, `provider_intents` and `reconciliation_findings`.
+Tables: `subscriptions` (`retry_attempts`, `transient_retries`, `next_retry_at`, `grace_ends_at`, `dunning_policy`, `resumed_at`), `invoices` (`next_collection_attempt_at`, `due_at`), `payment_attempts`, `rebill_cycles`, `provider_intents` and `reconciliation_findings`.
 
 ## Interfaces
 
@@ -171,7 +158,7 @@ Checks:
 A retry charges its payload's frozen renewal terms through
 `moneyutil.NativeToRailMinorExact`, which refuses inexact amounts. A usage
 collection freezes its amount in `InvoiceCollectionPayload`. Delinquency sums
-`total - amount_paid` per currency (`GetOverdueInvoiceAggregate` filters
+`total - amount_paid` per currency (`ListCustomerOverdueUsageInvoices` filters
 `o.currency`).
 
 Checks:
@@ -185,10 +172,10 @@ Staff reads need `merchant:customer:read`, write-offs
 (`GetCustomerSubscriptionByID`).
 
 Checks:
-- `ListDueDunningMerchants`, `ListOverdueRenewalMerchants`, `ListDueDelinquency`
+- `ListDueDunningMerchants`, `ListOverdueRenewalMerchants`, `ListOverdueUsageMerchants`
   and `ListDueUsageCollections` return ids; work runs in `RunInMerchantScope`
   (OR-J16-S05).
-- `GetCycleCardStanding` and `GetOverdueInvoiceAggregate` name `merchant_id`.
+- `GetCycleCardStanding` and `ListCustomerOverdueUsageInvoices` name `merchant_id`.
 
 ### 5. Contracts match the code
 `billing.DunningPolicy`, `SubscriptionDunning`, `DeclineReason` and
@@ -202,22 +189,16 @@ Checks:
 - `internal/merchantarchive/contract/dunning_policy.go` validates them on restore.
 
 ### 6. Data lifecycle
-In `internal/retention/tables.go`,
-`payment_attempts` and `rebill_cycles` are `rows` (25 months), `subscriptions`
-and `customer_delinquency` are `state`. No partitioned table is read. A
-`customer_delinquency` row is never deleted, so its dedupe key never repeats.
+In `internal/retention/tables.go`, `payment_attempts` and `rebill_cycles` are `rows` (25 months) and `subscriptions` is `state`. No partitioned table is read. Delinquency stores nothing: a restored merchant's is computed from its invoices, and the pass tells onsets within the lookback, which `host_outbox`'s 90-day retention outlasts.
 
 Checks:
 - Each table comment carries its `Retention:` sentence.
-- A merchant restore calls `RebuildDelinquencyDue` and `MarkDelinquencyDue`.
 
 ### 7. Work scales with activity
 Due work reads partial indexes in bounded cursor pages:
 `subscriptions_grace_ends_at_idx`, `subscriptions_next_retry_at_rail_idx`,
 `subscriptions_current_period_ends_at_engine_due_global_idx`,
-`invoices_usage_collection_due_idx` and `customer_delinquency_due_idx`. A row left
-unchanged stays due: the hourly pass takes it again, and a day past its due day
-the pass reports it overdue.
+and `invoices_usage_collection_due_idx`. A row left unchanged stays due: the hourly pass takes it again, and a day past its due day the pass reports it overdue. The delinquency scan reads the merchants owed an overdue usage invoice, then each one's invoices due in the lookback or one grace earlier (`ListDelinquencyCandidates`, on `invoices_due_at_open_idx`); it leaves nothing due, so it reports none overdue.
 
 Checks:
 - Scenarios: OR-J26-S02, OR-J26-S40, OR-J04-S45 and OR-J16-S31 (a held row is
@@ -234,7 +215,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the first due pass after the merchant is armed (`EndHeldOutcome`); its finding closes when the case ends by any route. A held outcome keeps access and raises `life.terminal_outcome.held`, alerting the operator once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
-`subscription_status_transitions` records the actor of each status change.
+`subscription_changes` records the actor of each status change.
 
 Checks:
 - The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too.
@@ -244,15 +225,12 @@ Checks:
 
 Journeys:
 - OR-J16-S01 to S05 (schedule), S30 to S32, S70 to S72 (provider-seen declines, due work), S40 to S43 (do-not-retry), S50 to S53 (policy limits), S54, S55 (a failure's window is its own policy's, for its cycle), S80 to S84 (resumed collection: a fresh read first, the window from the first own attempt, a do-not-retry answer, one period charged, the six-month cutoff, the daily budget).
-- OR-J26-S01 to S04, S30, S40, S50, S51, S53, S55, S59 (usage collection, delinquency); the rest of J26 is in [usage billing](usage-billing.md).
+- OR-J26-S01 to S04, S30, S40, S50, S51, S53, S55, S59 (usage collection, delinquency), S67 to S69 (delinquency computed at once and told once at its instant; a change in grace; the floor and two overlapping invoices); the rest of J26 is in [usage billing](usage-billing.md).
 - OR-J45-S16, S17 (NMI declines read by their response text).
 - Related: OR-J04-S42 (`access_while_renewal_held: suspend`), OR-J04-S43, S45,
   S70, OR-J12-S08 to S11 (expired-card refresh) and OR-J12-S20 (NMI's updater resumes a schedule).
 
-Other tests: `internal/decline`'s table tests (`TestNMIResponseText` maps each response text with its published meaning). `internal/modules/collection` and
-`internal/modules/delinquency` have no unit tests; `critical/` covers them
-(`TestDunning`, `TestDunningSchedule`, `TestDoNotRetry`, `TestDueWork`,
-`TestUsageBillingContracts`, `TestNMICollectionRefusal`, `TestBillingPass`).
+Other tests: `internal/decline`'s table tests (`TestNMIResponseText` maps each response text with its published meaning); `internal/modules/delinquency`'s `TestComputeOnsets`, `TestInvoiceChangeCommitsWithAnUnreadablePolicy`, `TestClearsWithoutPolicy` and `TestClearanceWithoutPolicy`. `critical/` covers `internal/modules/collection` and `internal/modules/delinquency` (`TestDunning`, `TestDunningSchedule`, `TestDoNotRetry`, `TestDueWork`, `TestUsageBillingContracts`, `TestDelinquency`, `TestNMICollectionRefusal`, `TestBillingPass`).
 
 Gaps:
 - No scenario sends advice on a declined usage-invoice collection: the Stripe fake has no invoice collection.

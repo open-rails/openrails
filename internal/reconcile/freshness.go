@@ -267,7 +267,7 @@ func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.Lis
 	if err != nil {
 		return err
 	}
-	if _, err := hostevents.Record(ctx, txdb.Gen(ctx), gen.RecordHostOutboxParams{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
+	if err := hostevents.Record(ctx, txdb.Gen(ctx), hostevents.Fact{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
 		OccurredAt: at.UTC(), Data: data, DedupeKey: string(kind) + ":" + row.PspID.String() + ":" + event.StaleSince.Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}

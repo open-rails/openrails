@@ -944,7 +944,7 @@ SET checkout_invoice_id = p.checkout_invoice_id
 FROM billing.subscriptions p
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_invoice_id IS NULL
   AND p.merchant_id = s.merchant_id AND p.id = $3::uuid AND p.checkout_invoice_id IS NOT NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type InheritSubscriptionCheckoutParams struct {
@@ -1007,10 +1007,6 @@ func (q *Queries) InheritSubscriptionCheckout(ctx context.Context, arg InheritSu
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
 			&i.ResumedAt,
 			&i.ProviderReadAt,
 		); err != nil {
@@ -1958,7 +1954,7 @@ SET checkout_invoice_id = o.id
 FROM billing.invoices o
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_invoice_id IS NULL
   AND o.merchant_id = s.merchant_id AND o.id = $3::uuid AND o.purchase_number IS NOT NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type SetSubscriptionCheckoutParams struct {
@@ -2021,10 +2017,6 @@ func (q *Queries) SetSubscriptionCheckout(ctx context.Context, arg SetSubscripti
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
 			&i.ResumedAt,
 			&i.ProviderReadAt,
 		); err != nil {
@@ -2074,20 +2066,11 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 }
 
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
-WITH voided AS (
-    UPDATE billing.invoices o
-    SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
-    WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
-      AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
-    RETURNING o.id, o.customer_id, o.total, o.currency
-)
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-SELECT $1::uuid, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
-       jsonb_build_object('customer_id', v.customer_id, 'status', 'void', 'payment_status', 'requires_payment_method'),
-       'invoice.voided:' || v.id
-FROM voided v
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-RETURNING id, merchant_id, event_type, subject_type, payment_id, amount, subject_id, currency, occurred_at, data, dedupe_key, recorded_at
+UPDATE billing.invoices o
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -2095,30 +2078,31 @@ type VoidEndedRenewalInvoicesParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A canceled or deleted subscription's open engine renewal invoices are void,
-// each told to the host once (renewals.VoidEnded): the facts recorded new.
-func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]BillingHostOutbox, error) {
+type VoidEndedRenewalInvoicesRow struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Total      int64
+	Currency   string
+	VoidedAt   *time.Time
+}
+
+// A canceled or deleted subscription's open engine renewal invoices are void
+// (renewals.VoidEnded tells the host of each).
+func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]VoidEndedRenewalInvoicesRow, error) {
 	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingHostOutbox
+	var items []VoidEndedRenewalInvoicesRow
 	for rows.Next() {
-		var i BillingHostOutbox
+		var i VoidEndedRenewalInvoicesRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.MerchantID,
-			&i.EventType,
-			&i.SubjectType,
-			&i.PaymentID,
-			&i.Amount,
-			&i.SubjectID,
+			&i.CustomerID,
+			&i.Total,
 			&i.Currency,
-			&i.OccurredAt,
-			&i.Data,
-			&i.DedupeKey,
-			&i.RecordedAt,
+			&i.VoidedAt,
 		); err != nil {
 			return nil, err
 		}

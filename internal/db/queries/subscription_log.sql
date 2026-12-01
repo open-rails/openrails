@@ -9,21 +9,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
 ORDER BY id
 FOR UPDATE;
 
--- name: InsertSubscriptionStatusTransition :exec
-INSERT INTO billing.subscription_status_transitions
-    (merchant_id, subscription_id, from_status, to_status, cancel_type, occurred_at, decision,
-     from_current_period_ends_at, to_current_period_ends_at, origin, actor, executor, operation_id)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.narg(from_status)::text, sqlc.arg(to_status)::text,
-        sqlc.narg(cancel_type)::text, sqlc.arg(occurred_at)::timestamptz, sqlc.narg(decision)::text,
-        sqlc.narg(from_current_period_ends_at)::timestamptz, sqlc.narg(to_current_period_ends_at)::timestamptz,
-        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid);
-
--- name: InsertSubscriptionBillingChange :exec
-INSERT INTO billing.subscription_billing_changes
-    (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, method_version_id,
+-- name: InsertSubscriptionChange :exec
+INSERT INTO billing.subscription_changes
+    (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
+     from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id, method_version_id,
      from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts,
      from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(kind)::text, sqlc.narg(decision)::text,
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
+        sqlc.narg(decision)::text, sqlc.narg(from_status)::text, sqlc.narg(to_status)::text, sqlc.narg(cancel_type)::text,
+        sqlc.narg(from_current_period_ends_at)::timestamptz, sqlc.narg(to_current_period_ends_at)::timestamptz,
         sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid, sqlc.narg(method_version_id)::uuid,
         sqlc.narg(from_next_retry_at)::timestamptz, sqlc.narg(to_next_retry_at)::timestamptz,
         sqlc.narg(from_last_retry_at)::timestamptz, sqlc.narg(to_last_retry_at)::timestamptz,
@@ -93,9 +87,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.s
 RETURNING s.*;
 
 -- name: RecordCardVersionChanges :exec
--- A new version of a card is a billing change of every live subscription
--- renewing on it.
-INSERT INTO billing.subscription_billing_changes
+-- A new version of a card is a change of every live subscription renewing on
+-- it.
+INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, method_version_id, origin, actor, executor, operation_id)
 SELECT s.merchant_id, s.id, 'card_version', sqlc.arg(kind)::text, sqlc.arg(payment_method_id)::uuid, sqlc.arg(payment_method_id)::uuid,
        sqlc.arg(version_id)::uuid, sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid
@@ -105,9 +99,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
 
 -- name: RecordDefaultCardChanges :exec
--- A customer's default card changing in a currency is a billing change of
--- every live subscription that follows it there.
-INSERT INTO billing.subscription_billing_changes
+-- A customer's default card changing in a currency is a change of every live
+-- subscription that follows it there.
+INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, from_payment_method_id, to_payment_method_id, origin, actor, executor, operation_id)
 SELECT s.merchant_id, s.id, 'default_card', sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid,
        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid

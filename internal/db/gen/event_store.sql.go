@@ -15,18 +15,20 @@ import (
 const attachEventStore = `-- name: AttachEventStore :one
 
 WITH recorded AS (
-    INSERT INTO billing.event_store (singleton, store_id)
-    VALUES (true, $1::uuid)
-    ON CONFLICT (singleton) DO NOTHING
-    RETURNING store_id
+    UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = now()
+    WHERE singleton AND event_store_id IS NULL
+    RETURNING event_store_id
 )
-SELECT store_id FROM recorded
+SELECT event_store_id::uuid AS store_id FROM recorded
 UNION ALL
-SELECT e.store_id FROM billing.event_store e WHERE e.singleton AND NOT EXISTS (SELECT 1 FROM recorded)
+SELECT b.event_store_id::uuid FROM billing.book_identity b
+WHERE b.singleton AND b.event_store_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM recorded)
 `
 
-// billing.event_store: deployment-global, no merchant scope.
-// Records the store's identity on first attach and answers the one recorded.
+// The event store's identity lives on billing.book_identity: deployment-global,
+// no merchant scope.
+// Records the store's identity on first attach and answers the one recorded;
+// none while another attach this statement waited on is not yet visible.
 func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, attachEventStore, storeID)
 	var store_id uuid.UUID
@@ -92,7 +94,7 @@ func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatal
 }
 
 const lockEventStore = `-- name: LockEventStore :one
-SELECT store_id FROM billing.event_store WHERE singleton FOR UPDATE
+SELECT event_store_id::uuid AS store_id FROM billing.book_identity WHERE singleton AND event_store_id IS NOT NULL FOR UPDATE
 `
 
 // The attached store's identity, locked against another attach.
@@ -104,7 +106,7 @@ func (q *Queries) LockEventStore(ctx context.Context) (uuid.UUID, error) {
 }
 
 const reattachEventStore = `-- name: ReattachEventStore :exec
-UPDATE billing.event_store SET store_id = $1::uuid, attached_at = $2::timestamptz WHERE singleton
+UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = $2::timestamptz WHERE singleton
 `
 
 type ReattachEventStoreParams struct {

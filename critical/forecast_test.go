@@ -87,7 +87,7 @@ func merchantIntents(t *testing.T, a *authorityWorld) map[uuid.UUID]intentRow {
 func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var out []string
-	for _, table := range []string{"provider_intents", "notification_events", "reconciliation_findings", "payments", "invoices", "subscription_status_transitions"} {
+	for _, table := range []string{"provider_intents", "eventlog_events", "reconciliation_findings", "payments", "invoices", "subscription_changes"} {
 		var n int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 		out = append(out, table+"="+strconv.FormatInt(n, 10))
@@ -294,8 +294,8 @@ func TestForecast(t *testing.T) {
 			subscriptionState(t, a, sub.ID, "active")
 		}
 		var notified int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notification_events"}.Sanitize()+
-			" WHERE merchant_id = $1 AND event_type = 'premium_ended' AND data->>'subscription_id' = $2", a.alpha.MerchantID().UUID(), wait.ID.String()).Scan(&notified))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "eventlog_events"}.Sanitize()+
+			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'premium_ended' AND data->>'subscription_id' = $2", a.alpha.MerchantID().UUID(), wait.ID.String()).Scan(&notified))
 		require.Equal(t, 1, notified, "and the forecast message")
 	})
 }
