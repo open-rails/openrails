@@ -226,6 +226,9 @@ func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScop
 	if err != nil {
 		return measurement{}, err
 	}
+	// What the reset forgave is at or before it: the windows restart just
+	// after it, at the database's microsecond.
+	reset = reset.Add(time.Microsecond)
 	hourSince, daySince := later(now.Add(-time.Hour), reset), later(now.Add(-24*time.Hour), reset)
 	hourly, daily, err := a.counts(ctx, q, sc, now, hourSince, daySince)
 	if err != nil {
