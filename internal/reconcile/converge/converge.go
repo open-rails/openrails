@@ -178,7 +178,7 @@ func (e *ConvergeEngine) Converge(ctx context.Context, scope Scope) (ConvergeRes
 
 // Health evaluates the merchant's health findings (recovery funnel, held
 // renewals, payment health, the unverified backlog, stuck and abandoned
-// provider operations) and tells customers whose timed access lapsed.
+// provider operations) and sends access-ended notices or finds missing ones.
 func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {

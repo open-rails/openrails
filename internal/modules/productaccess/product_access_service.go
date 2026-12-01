@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -210,9 +211,42 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if err := local.RevokeAccess(ctx, entitlements.RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
 			return true, err
 		}
+		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now().UTC()); err != nil {
+			return true, err
+		}
 		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
 	})
 	return true, err
+}
+
+// tellAccessEnded records premium_ended in the revoke's transaction when the
+// revoked window was the customer's last live window of its product. A window
+// removed before it started never granted access and tells nothing.
+func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.EntitlementService, merchantID, accessID uuid.UUID, now time.Time) error {
+	window, err := ents.GetAccessByID(ctx, accessID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The window was live when revoked, so it closed at revoked_at.
+	if window.RevokedAt == nil || window.RevokedAt.After(now) {
+		return nil
+	}
+	live, err := txDB.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+		MerchantID: merchantID, CustomerID: window.CustomerID, ProductID: window.ProductID, AtTime: now,
+	})
+	if err != nil || live {
+		return err
+	}
+	var subscriptionID billing.SubscriptionID
+	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
+		if id, err := uuid.Parse(window.SourceID); err == nil {
+			subscriptionID = billing.SubscriptionID(id)
+		}
+	}
+	return subscriptions.NewNotificationService(txDB).RecordAccessEnded(ctx, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual")
 }
 
 // HasPermanentAccess reports whether the customer holds the product

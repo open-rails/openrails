@@ -77,7 +77,7 @@ func RetryMySubscriptionNow(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidParam, "invalid payment_method_id")
 		return
 	}
-	if refuseBlockedCardAttempt(r, customer.String()) {
+	if refuseBlockedCardAttempt(r, customer.String(), true) {
 		return
 	}
 	svc, err := billingservice.New(r.Log, r.State)

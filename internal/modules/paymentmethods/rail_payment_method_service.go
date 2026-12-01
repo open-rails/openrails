@@ -625,6 +625,7 @@ var ErrPaymentDuplicateRefused = errors.New("the payment provider refused the ca
 var (
 	ErrPaymentMethodDeleteProcessing     = errors.New("payment method removal was not confirmed; retry explicitly")
 	ErrPaymentMethodInUse                = errors.New("payment method is used by a live subscription")
+	ErrPaymentMethodVaultUnqualified     = errors.New("the card's NMI vault holds other billing entries or does not name this card; OpenRails will not delete it")
 	ErrPaymentMethodDeleteUnsafe         = errors.New("payment method cannot be deleted safely")
 	ErrPaymentMethodProviderUnavailable  = errors.New("payment method provider is unavailable")
 	ErrPaymentMethodCustodianUnsupported = errors.New("this custodian-held payment method operation is not supported")

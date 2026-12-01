@@ -1259,7 +1259,7 @@ const listRecentlyClosedLastAccessWindows = `-- name: ListRecentlyClosedLastAcce
 SELECT DISTINCT ON (e.customer_id)
        e.id, e.customer_id, e.product_id,
        LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) AS closed_at,
-       e.source_type, e.source_id, e.payment_id
+       e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
 FROM billing.product_access e
 WHERE e.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR e.customer_id = $2::uuid)
@@ -1297,13 +1297,15 @@ type ListRecentlyClosedLastAccessWindowsParams struct {
 }
 
 type ListRecentlyClosedLastAccessWindowsRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	ProductID  uuid.UUID
-	ClosedAt   *time.Time
-	SourceType string
-	SourceID   string
-	PaymentID  *uuid.UUID
+	ID           uuid.UUID
+	CustomerID   uuid.UUID
+	ProductID    uuid.UUID
+	ClosedAt     *time.Time
+	SourceType   string
+	SourceID     string
+	PaymentID    *uuid.UUID
+	RevokedAt    *time.Time
+	RevokeReason *string
 }
 
 // notify.access_ended: customers whose last window of a product closed
@@ -1332,6 +1334,8 @@ func (q *Queries) ListRecentlyClosedLastAccessWindows(ctx context.Context, arg L
 			&i.SourceType,
 			&i.SourceID,
 			&i.PaymentID,
+			&i.RevokedAt,
+			&i.RevokeReason,
 		); err != nil {
 			return nil, err
 		}

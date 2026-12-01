@@ -499,6 +499,95 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}))
 		require.Len(t, p.effects(t), 1)
 	})
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		method := methods.Items[0]
+		attempts := len(p.core.Attempts())
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
+		})
+		row := executeEngineRenewal(t, a, sub)
+		rt := embedded.Graph(a.engine).Runtime
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		var findingID billing.FindingID
+		for run := 0; run < 3; run++ {
+			if run > 0 {
+				a.clock.Advance(intents.ParkRetryInterval + time.Second)
+				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+					return err
+				}))
+			}
+			require.Equal(t, intents.StatusPending, row.Status)
+			require.Len(t, p.core.Attempts(), attempts)
+			var parkReason *string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&parkReason))
+			require.Nil(t, parkReason)
+			subscriptionState(t, a, sub.ID, "active")
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.vault_missing"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			finding := findings.Items[0]
+			if run == 0 {
+				findingID = finding.ID
+			}
+			require.Equal(t, findingID, finding.ID)
+			require.Equal(t, billing.FindingStatus("requires_review"), finding.Status)
+			require.Equal(t, "high", finding.Severity)
+			require.Equal(t, row.ID.String(), finding.SubjectKey)
+			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, finding.Evidence, "the finding carries ids only")
+		}
+		p.core.ClearIntercepts()
+		a.clock.Advance(intents.ParkRetryInterval + time.Second)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		open, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.vault_missing"})
+		require.NoError(t, err)
+		require.Empty(t, open.Items)
+		fixed, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.vault_missing", Status: "fixed"})
+		require.NoError(t, err)
+		require.Len(t, fixed.Items, 1)
+		require.Equal(t, findingID, fixed.Items[0].ID)
+	})
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{"bare-404", http.StatusNotFound, `{"message":"no route"}`},
+			{"unavailable", http.StatusServiceUnavailable, `{"message":"unavailable"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+				require.NoError(t, err)
+				require.Len(t, methods.Items, 1)
+				p.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusPending, row.Status)
+				var parkReason *string
+				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&parkReason))
+				require.Nil(t, parkReason)
+				var findings int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
+				require.Zero(t, findings)
+			})
+		}
+	})
 }
 
 func TestSubmittedRenewalGrace(t *testing.T) {
