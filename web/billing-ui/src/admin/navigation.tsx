@@ -52,6 +52,10 @@ const billing: Entry[] = [
     path: "/subscriptions",
     icon: RepeatIcon,
     grant: support,
+    items: [
+      { title: "All subscriptions", path: "/subscriptions" },
+      { title: "Dunning", path: "/subscriptions/dunning" },
+    ],
   },
   {
     title: "Payments",

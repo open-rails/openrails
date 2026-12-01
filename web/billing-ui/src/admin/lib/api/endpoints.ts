@@ -2,6 +2,7 @@ import type { AdminClient } from "./client"
 import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
+  DunningPlan,
   AccessReport,
   AccessReportLine,
   AdminAccess,
@@ -295,6 +296,9 @@ export function createEndpoints(client: AdminClient) {
 
   const getSubscription = (id: string, signal?: AbortSignal) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}`, { signal })
+
+  const getDunningPlan = (signal?: AbortSignal) =>
+    api<DunningPlan>("/admin/subscriptions/dunning-plan", { signal })
 
   const cancelSubscription = (
     id: string,
@@ -798,6 +802,7 @@ export function createEndpoints(client: AdminClient) {
     revokeProductAccess,
     listSubscriptions,
     getSubscription,
+    getDunningPlan,
     cancelSubscription,
     resumeSubscription,
     changeSubscriptionPaymentMethod,

@@ -760,10 +760,8 @@ const reasonRenewedBeforeDecline = "verified_renewal_before_decline"
 // was not collecting (ResumeDecision).
 const reasonDeclinedBeyondWindow = "declined_renewal_beyond_window"
 
-// ResumeCutoff is how long after its last paid period began a subscription
-// whose missed renewal collection resumes on ends unpaid instead: a charge so
-// long after the last invites disputes.
-const ResumeCutoff = 6 // months
+// ResumeCutoff is collection.ResumeCutoffMonths.
+const ResumeCutoff = collection.ResumeCutoffMonths
 
 // caseStart is where sub's dunning window runs from, as
 // subscriptions.CaseStart: a resumed case's own start, else its renewal's

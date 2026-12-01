@@ -50,6 +50,11 @@ const (
 	MaxResumedAttemptsPerDay     = 100_000
 )
 
+// ResumeCutoffMonths is how long after its last paid period began a
+// subscription whose missed renewal collection resumes on ends unpaid
+// instead: a charge so long after the last invites disputes.
+const ResumeCutoffMonths = 6
+
 const (
 	// DefaultCustomerRetries applies when a policy names none.
 	DefaultCustomerRetries = 3

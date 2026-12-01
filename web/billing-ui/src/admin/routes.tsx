@@ -25,6 +25,9 @@ const routes = [
   page("/catalog/prices", () =>
     import("./pages/catalog").then((m) => m.CatalogPricesPage)
   ),
+  page("/subscriptions/dunning", () =>
+    import("./pages/subscriptions/dunning-page").then((m) => m.DunningPage)
+  ),
   page("/subscriptions", () =>
     import("./pages/subscriptions").then((m) => m.SubscriptionsPage)
   ),

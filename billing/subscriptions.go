@@ -321,3 +321,31 @@ const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 const CodePaymentMethodPSPMismatch ErrorCode = "payment_method_psp_mismatch"
 
 var ErrPaymentMethodPSPMismatch error = newCodedError(CodePaymentMethodPSPMismatch, ErrConflict)
+
+// DunningPlan is the resumed dunning backlog as the merchant's daily budget
+// will take it, for an operator to audit before collection runs: the resumed
+// cases waiting for a first attempt in budget order, then the overdue NMI
+// renewals no provider read has settled.
+type DunningPlan struct {
+	// AttemptsPerDay is the merchant's resumed_attempts_per_day.
+	AttemptsPerDay int               `json:"attempts_per_day"`
+	Cases          []DunningPlanCase `json:"cases"`
+	// Truncated means more cases wait than the plan lists.
+	Truncated bool `json:"truncated"`
+}
+
+// DunningPlanCase is one subscription of the backlog. Day is the budget day of
+// its first attempt, 0 the first day collection runs, null when none is
+// planned (it ends unpaid, or the budget is 0). AwaitingRead marks an overdue
+// renewal no provider read has settled: the read resumes, renews or ends it.
+// EndsUnpaid marks one last paid more than six months before, which its read
+// ends without a charge. LastPaidAt is when its last paid period began.
+type DunningPlanCase struct {
+	SubscriptionID SubscriptionID     `json:"subscription_id"`
+	CustomerID     CustomerID         `json:"customer_id"`
+	Status         SubscriptionStatus `json:"status"`
+	LastPaidAt     *time.Time         `json:"last_paid_at"`
+	Day            *int               `json:"day"`
+	AwaitingRead   bool               `json:"awaiting_read"`
+	EndsUnpaid     bool               `json:"ends_unpaid"`
+}
