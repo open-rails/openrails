@@ -221,6 +221,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ResumedAt:             s.ResumedAt,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
+	by.ProviderEnd = s.Status == models.StatusCanceled && providerEnd(ctx, s)
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the revision it was decided on.

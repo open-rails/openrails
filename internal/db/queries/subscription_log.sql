@@ -34,6 +34,13 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.narg(
 UPDATE billing.subscription_cancellations SET reversed_at = sqlc.arg(reversed_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reversed_at IS NULL;
 
+-- name: DropPendingImportEnd :exec
+-- A cancel that says why supersedes the end a book left pending on the
+-- subscription's import record.
+UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscription_id)::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL;
+
 -- name: TrackSubscriptionUnverified :execrows
 -- An unverified subscription awaits its verification read from when it
 -- became unverified; a second write keeps that.

@@ -94,10 +94,13 @@ type SubscriptionHistoryAttribution struct {
 	OperationID string `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryChange records actual card or retry changes. A null card
-// selection means following the default; default_card describes that default's
-// change, not confirmation that an external schedule has applied it. CardVersionID
-// names the instrument observation without exposing card or credential data.
+// SubscriptionHistoryChange records actual card or retry changes, and kind
+// access: a provider read ending access a book supplied at the paid-through
+// it dated (GraceEndsAt from the book's end, absent when open-ended, to the
+// read's). A null card selection means following the default; default_card
+// describes that default's change, not confirmation that an external schedule
+// has applied it. CardVersionID names the instrument observation without
+// exposing card or credential data.
 type SubscriptionHistoryChange struct {
 	Kind          string                          `json:"kind"`
 	Decision      string                          `json:"decision,omitempty"`

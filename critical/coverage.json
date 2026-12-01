@@ -5460,12 +5460,12 @@
     {
       "id": "OR-J61-S15",
       "journey": "J61",
-      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+      "name": "A book's end of a row a read settled, left unverified by a held cancel, is a live_at_provider conflict: nothing ends, paid access stands even for a chargeback, the newer end replaces the pending one, and once armed the read that ends it applies the book's newest reason"
     },
     {
       "id": "OR-J61-S16",
       "journey": "J61",
-      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+      "name": "A book's end of a schedule a read found live without a paid period is a conflict, and NMI's next charge renews it: the charge is recorded with no charge-after-cancel finding and nothing is refunded or stopped at NMI"
     },
     {
       "id": "OR-J61-S17",
@@ -5480,12 +5480,22 @@
     {
       "id": "OR-J61-S19",
       "journey": "J61",
-      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+      "name": "A read dates a live import NMI never held by its record: after queued reads and verification its start is when it landed, never empty, while an ended one starts at its book's end"
     },
     {
       "id": "OR-J61-S20",
       "journey": "J61",
       "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
+      "id": "OR-J61-S21",
+      "journey": "J61",
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+    },
+    {
+      "id": "OR-J61-S22",
+      "journey": "J61",
+      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
     },
     {
       "id": "OR-J04-S99",
@@ -5681,6 +5691,31 @@
       "id": "OR-J07-S21",
       "journey": "J07",
       "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
+    },
+    {
+      "id": "OR-J61-S30",
+      "journey": "J61",
+      "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: its access and its own end move to the paid-through and its churn is dated there, the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
+    },
+    {
+      "id": "OR-J61-S31",
+      "journey": "J61",
+      "name": "An imported cancel a read cannot date (NMI holds no charge of it) keeps the end its book gave, still provisional, and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S32",
+      "journey": "J61",
+      "name": "A comp running past an imported cancel's paid-through is untouched: the read ends only the book's window, the member keeps access through the comp, and only the book's window is listed"
+    },
+    {
+      "id": "OR-J61-S33",
+      "journey": "J61",
+      "name": "A live import a read dates keeps its access through its paid period and its renewal grace: nothing of it is cut at the paid-through and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S34",
+      "journey": "J61",
+      "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
     }
   ]
 }

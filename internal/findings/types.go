@@ -106,6 +106,7 @@ var registry = []Spec{
 	{Type: "life.webhooks.silent", Label: "Provider webhooks silent", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 
 	// Imports: a cause many imported subscriptions share, each a record.
+	{Type: "import.access.shortened", Label: "Imported access ended at its paid-through", Severity: SeverityLow, Class: ClassInfo, Cause: "read", Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "import.reads.awaiting", Label: "Imported subscriptions awaiting a provider read", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertNone},
 	{Type: "import.subscription.conflict", Label: "Book ends subscriptions the provider holds live", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},
 	{Type: "import.subscription.unreadable", Label: "Imported subscriptions no read can place", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},

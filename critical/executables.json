@@ -3499,10 +3499,10 @@
       "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
     "OR-J61-S15": [
-      "TestImportBook/OR-J61-S15/a-held-reads-row-ends-where-the-book-says"
+      "TestImportBook/OR-J61-S15/a-books-end-of-a-held-row-is-a-conflict"
     ],
     "OR-J61-S16": [
-      "TestImportBook/OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported"
+      "TestImportBook/OR-J61-S16/a-books-end-of-a-read-schedule-leaves-its-next-charge-a-renewal"
     ],
     "OR-J61-S17": [
       "TestImportBook/OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through"
@@ -3511,10 +3511,16 @@
       "TestImportBook/OR-J61-S18/a-books-future-end-keeps-access-until-then"
     ],
     "OR-J61-S19": [
-      "TestImportBook/OR-J61-S19/an-unknown-start-stays-unknown"
+      "TestImportBook/OR-J61-S19/a-read-dates-an-unknown-start-by-its-record"
     ],
     "OR-J61-S20": [
       "TestImportBook/OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end"
+    ],
+    "OR-J61-S21": [
+      "TestImportBook/OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end"
+    ],
+    "OR-J61-S22": [
+      "TestImportBook/OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book"
     ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
@@ -3657,6 +3663,21 @@
     ],
     "OR-J07-S21": [
       "TestDirectoryAuthority/OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest"
+    ],
+    "OR-J61-S30": [
+      "TestBookAccess/OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
+    ],
+    "OR-J61-S31": [
+      "TestBookAccess/OR-J61-S31/an-imported-cancel-a-read-cannot-date-keeps-its-books-end"
+    ],
+    "OR-J61-S32": [
+      "TestBookAccess/OR-J61-S32/a-comp-running-past-the-paid-through-is-untouched"
+    ],
+    "OR-J61-S33": [
+      "TestBookAccess/OR-J61-S33/a-live-import-a-read-dates-keeps-its-renewal-grace"
+    ],
+    "OR-J61-S34": [
+      "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
     ]
   }
 }

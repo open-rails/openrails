@@ -47,6 +47,8 @@ type GrantInput struct {
 	GrantReason models.GrantReason
 	// Quantity is a per-seat subscription's seats; nil otherwise.
 	Quantity *int
+	// Provisional is grace a book supplied, until a read settles it.
+	Provisional bool
 	// removed records the grant without access: a refunded period.
 	removed bool
 }
@@ -68,6 +70,9 @@ func seats(quantity *int) (*int32, error) {
 func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProductAccess, created bool, err error) {
 	if in.Product == uuid.Nil {
 		return row, false, errors.New("access: a grant needs its product")
+	}
+	if in.Provisional && in.Source != models.AccessSourceGrace {
+		return row, false, errors.New("access: only grace is provisional")
 	}
 	starts := in.StartsAt
 	if starts.IsZero() {
@@ -94,7 +99,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 		MerchantID: a.merchant, CustomerID: in.Customer, ProductID: in.Product,
 		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
 		StartsAt: starts, EndsAt: in.EndsAt, Quantity: quantity,
-		Actor: actor, GrantReason: reason, Note: in.Note, DeletedAt: removed,
+		Actor: actor, GrantReason: reason, Note: in.Note, DeletedAt: removed, Provisional: in.Provisional,
 	})
 	if err == nil {
 		return row, true, nil
