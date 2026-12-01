@@ -125,9 +125,9 @@ func TestLowBalanceAmounts(t *testing.T) {
 		}
 		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
 		spend(t, w.alpha, customer, "above-the-line", 150)
-		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "850 is above the customer's own 800")
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "850 is above the customer's own 800")
 		spend(t, w.alpha, customer, "to-the-line", 50)
-		low := balanceOutbox(t, w, customer, "balance.low")
+		low := balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
 		require.Equal(t, "800", low[0]["low_balance_amount"])
 

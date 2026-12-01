@@ -156,33 +156,6 @@ func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg Del
 	return result.RowsAffected(), nil
 }
 
-const deleteHostOutboxBefore = `-- name: DeleteHostOutboxBefore :execrows
-DELETE FROM billing.host_outbox
-WHERE ctid IN (
-    SELECT ho.ctid FROM billing.host_outbox ho
-    WHERE ho.merchant_id = $1::uuid
-      AND ho.recorded_at < $2::timestamptz
-    ORDER BY ho.recorded_at
-    LIMIT $3::int
-)
-`
-
-type DeleteHostOutboxBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// The host outbox is a dedupe journal with no delivery state: every event
-// goes at one cutoff.
-func (q *Queries) DeleteHostOutboxBefore(ctx context.Context, arg DeleteHostOutboxBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteHostOutboxBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteLeasesBefore = `-- name: DeleteLeasesBefore :execrows
 DELETE FROM billing.leases l
 WHERE (l.merchant_id, l.id) IN (
@@ -464,28 +437,22 @@ FROM (
         AND we.completed_at < $2::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT ho.merchant_id AS mid
-       FROM billing.host_outbox ho
-      WHERE ($1::uuid IS NULL OR ho.merchant_id > $1::uuid)
-        AND ho.recorded_at < $4::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT pa.merchant_id AS mid
        FROM billing.payment_attempts pa
       WHERE ($1::uuid IS NULL OR pa.merchant_id > $1::uuid)
-        AND pa.attempted_at < $5::timestamptz
+        AND pa.attempted_at < $4::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT rc.merchant_id AS mid
        FROM billing.rebill_cycles rc
       WHERE ($1::uuid IS NULL OR rc.merchant_id > $1::uuid)
-        AND rc.due_at < $5::timestamptz
+        AND rc.due_at < $4::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
-        AND sc.occurred_at < $6::timestamptz
+        AND sc.occurred_at < $5::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
@@ -493,7 +460,7 @@ FROM (
       WHERE ($1::uuid IS NULL OR ca.merchant_id > $1::uuid)
         AND ca.status = 'expired' AND ca.deleted_at IS NULL
         AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
-        AND ca.expires_at < $7::timestamptz
+        AND ca.expires_at < $6::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.invoice_attempt_id = ca.id)
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.invoice_attempt_id = ca.id)
         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
@@ -503,20 +470,20 @@ FROM (
        FROM billing.invoices o
       WHERE ($1::uuid IS NULL OR o.merchant_id > $1::uuid)
         AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
-        AND COALESCE(o.canceled_at, o.expired_at) < $8::timestamptz
+        AND COALESCE(o.canceled_at, o.expired_at) < $7::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT wh.merchant_id AS mid
        FROM billing.webhook_health_daily wh
       WHERE ($1::uuid IS NULL OR wh.merchant_id > $1::uuid)
-        AND wh.day_at < $9::timestamptz
+        AND wh.day_at < $8::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
        FROM billing.reconciliation_findings rf
       WHERE ($1::uuid IS NULL OR rf.merchant_id > $1::uuid)
         AND rf.resolved_at IS NOT NULL
-        AND GREATEST(rf.resolved_at, rf.last_seen_at) < $10::timestamptz
+        AND GREATEST(rf.resolved_at, rf.last_seen_at) < $9::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT pi.merchant_id AS mid
@@ -525,57 +492,57 @@ FROM (
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
         AND pi.destructive_run_id IS NULL
         AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
-        AND pi.updated_at < $11::timestamptz
+        AND pi.updated_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ol.merchant_id AS mid
        FROM billing.operation_log ol
       WHERE ($1::uuid IS NULL OR ol.merchant_id > $1::uuid)
-        AND ol.occurred_at < $11::timestamptz
+        AND ol.occurred_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT pk.merchant_id AS mid
        FROM billing.parked_provider_subscriptions pk
       WHERE ($1::uuid IS NULL OR pk.merchant_id > $1::uuid)
-        AND pk.released_at < $12::timestamptz
+        AND pk.released_at < $11::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
        FROM billing.limit_windows lw
       WHERE ($1::uuid IS NULL OR lw.merchant_id > $1::uuid)
-        AND lw.window_ends_at < $13::timestamptz
-        AND (lw.reached_at IS NULL OR lw.window_ends_at < $14::timestamptz)
+        AND lw.window_ends_at < $12::timestamptz
+        AND (lw.reached_at IS NULL OR lw.window_ends_at < $13::timestamptz)
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
        FROM billing.leases le
       WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
-        AND le.last_sync_at < $15::timestamptz
+        AND le.last_sync_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
        FROM billing.limit_adjustments la
       WHERE ($1::uuid IS NULL OR la.merchant_id > $1::uuid)
-        AND la.created_at < $15::timestamptz
+        AND la.created_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT cm.merchant_id AS mid
        FROM billing.customer_messages cm
       WHERE ($1::uuid IS NULL OR cm.merchant_id > $1::uuid)
-        AND cm.created_at < $16::timestamptz
+        AND cm.created_at < $15::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lr.merchant_id AS mid
        FROM billing.provider_listed_rebills lr
       WHERE ($1::uuid IS NULL OR lr.merchant_id > $1::uuid)
-        AND lr.listed_at < $17::timestamptz
+        AND lr.listed_at < $16::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
         AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $18::timestamptz
+        AND ut.period_ends_at < $17::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -586,7 +553,6 @@ type ListRetentionWorkMerchantsParams struct {
 	After                    *uuid.UUID
 	WebhookCutoff            time.Time
 	MerchantLimit            int32
-	OutboxCutoff             time.Time
 	AttemptCutoff            time.Time
 	SubscriptionChangeCutoff time.Time
 	InvoiceAttemptCutoff     time.Time
@@ -612,7 +578,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.After,
 		arg.WebhookCutoff,
 		arg.MerchantLimit,
-		arg.OutboxCutoff,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
 		arg.InvoiceAttemptCutoff,

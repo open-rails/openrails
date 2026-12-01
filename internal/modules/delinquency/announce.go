@@ -86,7 +86,7 @@ func (t transition) notice() (models.NotificationEventType, bool) {
 	return "", false
 }
 
-// record writes t to the host outbox, and the customer's notice of entering
+// record writes t to the event log as a host fact, and the customer's notice of entering
 // or leaving delinquent, once each: keyed by its invoice, state and instant,
 // so a pass that sees it again records nothing.
 func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transition) error {
@@ -96,7 +96,7 @@ func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transit
 	}
 	key := fmt.Sprintf("delinquency:%s:%s:%d", t.cause, t.to.State, t.at.UnixMicro())
 	currency := t.Currency
-	if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
+	if err := hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID: merchantID, EventType: eventType(t.to.State), SubjectType: "customer", SubjectID: t.CustomerID,
 		Currency: &currency, OccurredAt: t.at, Data: data, DedupeKey: key,
 	}); err != nil {
