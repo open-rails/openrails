@@ -158,7 +158,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 |---|---|
 | `ListCustomers` | page or search customers (`search` matches email, username or name); `IDs` reads up to 100 |
 | `GetCustomer` | read one: settings, balances, arrears, default cards, contact |
-| `UpdateCustomer` | set its credit limits, trust levels, billing policy, invoice profile, low-balance lines, usage-billing overrides and limit capacity; merges by currency |
+| `UpdateCustomer` | set its credit limits, trust levels, billing policy, invoice profile, low-balance lines, and usage-billing overrides; currency settings merge by currency |
 | `EraseCustomer` | erase a deleted account's personal data while keeping its billing; a customer never billed is a no-op |
 | `GetBalance` | its balance in one currency (`GetBalanceParams.Currency`): available, accrued, rate and when it runs out |
 | `ListBalanceTransactions` | its ledger lines, newest first, each usage posting with its per-meter detail |
@@ -177,7 +177,6 @@ if err != nil {
 }
 _, err = shop.UpdateCustomer(ctx, c.ID, billing.UpdateCustomerParams{
 	CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
-	Limits:       []billing.LimitOverride{{Limit: "weekly", Capacity: 8000}},   // replaces the plan's
 })
 return err
 ```
@@ -853,8 +852,7 @@ gate with its own lease.
 | Method | Use it to |
 |---|---|
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
-| `AdjustCustomerLimit` | add to the current window only, idempotent on `SourceID`; a rate limit takes none |
-| `UpdateCustomer` (`Limits`) | replace a customer's capacity; `Inherit` restores its products' |
+| `ResetCustomerLimit` | start a new counting boundary in the current calendar week or month; the limit keeps the product allowance |
 
 **Spend limits.** A billing policy (merchant settings) caps what a customer may owe (`outstanding_cap_amount`), its spend per window (`spend_windows`), or both; a request past the first is refused `outstanding_cap_reached`, past a window `budget_exceeded`. A customer's credit limit is its own (`credit_limits` on `UpdateCustomer`), else its policy's `outstanding_cap_amount`, else your usage terms' `credit_limit`, and what it owes is taken from it. A policy's amounts, and a window without a currency, are in its `policy_currency`. Its outstanding cap and `collection_threshold_amount` bind only money in that currency, in gates' decisions and in usage billing alike; other currencies keep the account's own limits. Its windows are converted to the request's currency; bindings choose the merchant default or a trust tier, and a customer's own `billing_policy` wins. **Delinquency**: an unpaid usage invoice past `arrears_grace_days` and above its currency's `delinquency_floor` (a policy's `delinquency_amount_floor` in its `policy_currency`) refuses requests; OpenRails never revokes access or cancels for it. Act on the `delinquency.grace`, `delinquency.entered` and `delinquency.cleared` events.
 
@@ -1233,7 +1231,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit adjustments by `SourceID`. There is no response cache.
+A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
 
 ## Pagination
 

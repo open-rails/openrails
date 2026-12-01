@@ -115,7 +115,7 @@ func noStoreRefusals(t *testing.T) {
 	requireNoStore(t, err)
 	_, err = a.alpha.ListCustomerLimits(ctx, billing.CustomerLimitListParams{CustomerID: customer})
 	requireNoStore(t, err)
-	_, err = a.alphaRemote.AdjustCustomerLimit(ctx, customer, billing.AdjustCustomerLimitParams{Limit: "daily", Amount: 1, SourceID: "no-store"})
+	_, err = a.alphaRemote.ResetCustomerLimit(ctx, customer, billing.ResetCustomerLimitParams{Limit: "daily", SourceID: "no-store"})
 	requireNoStore(t, err)
 	for _, path := range []string{"/v1/me/usage?currency=USD", "/v1/me/limits"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)

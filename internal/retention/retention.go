@@ -59,8 +59,8 @@ const (
 	// Leases keeps a gate's lease 61 days past its last sync, so its late
 	// reports and replays still resolve.
 	Leases = 61 * Day
-	// LimitAdjustments keeps a limit adjustment's replay record 61 days.
-	LimitAdjustments = 61 * Day
+	// LimitResets keeps a limit reset's replay record 61 days.
+	LimitResets = 61 * Day
 	// UsageTotals keeps a pricing period's running totals a day past its late
 	// usage window: no usage enters the period after the window, and the day
 	// covers the syncs in flight at its close.

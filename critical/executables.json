@@ -520,10 +520,10 @@
       "TestUsageLimits/OR-J23-S08/live-products-each-give-their-own-allowance"
     ],
     "OR-J23-S09": [
-      "TestUsageLimits/OR-J23-S09/an-override-replaces-the-products-capacity"
+      "TestUsageLimits/OR-J23-S09/customer-settings-cannot-replace-the-product-allowance"
     ],
     "OR-J23-S10": [
-      "TestUsageLimits/OR-J23-S10/an-adjustment-adds-to-the-current-window-only"
+      "TestUsageLimits/OR-J23-S10/staff-cannot-add-capacity-to-the-current-window"
     ],
     "OR-J23-S11": [
       "TestUsageLimits/OR-J23-S11/limit-reads-stay-within-their-merchant-and-customer"
@@ -784,7 +784,7 @@
       "TestBillingArchive/OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book"
     ],
     "OR-J31-S14": [
-      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book"
+      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book"
     ],
     "OR-J31-S15": [
       "TestBillingArchive/OR-J31-S15/canceled-renewal-retains-revocation-evidence-through-restore"

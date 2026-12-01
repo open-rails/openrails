@@ -25,8 +25,8 @@ usage costs is [usage billing](usage-billing.md).
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
-- **Limit**: one product's allowance in a named unit or a currency (`catalog_product_limits`). It counts the quantity of one meter or the rated currency amount. A customer override replaces the allowance. UTC calendar weeks start on Monday and calendar months start on day one. A higher live tier replaces its lower siblings in the tier group, and calendar allowances retain usage counted before the upgrade.
-- **Calendar reset**: a staff command records a new start inside the same calendar window in `limit_adjustments`. The customer lock orders capture and reset. The event's admitted instant selects its prior or new boundary, while the in-flight report stays attached to the limit key.
+- **Limit**: one product's allowance in a named unit or a currency (`catalog_product_limits`). It counts the quantity of one meter or the rated currency amount. UTC calendar weeks start on Monday and calendar months start on day one. A higher live tier replaces its lower siblings in the tier group, and calendar allowances retain usage counted before the upgrade.
+- **Calendar reset**: a staff command records a new start inside the same calendar window in `limit_resets`. The customer lock orders capture and reset. The event's admitted instant selects its prior or new boundary, while the in-flight report stays attached to the limit key.
 - **Reset kinds**: `fixed` (tiles of `window_seconds` from the subscription start
   or the first use), `billing_period`, `session` (opens at the first use),
   `rolling` (60 buckets), `rate` (refills continuously), `lifetime`.
@@ -96,8 +96,8 @@ grant a requested key.
   `CreateProductAccess` (`GET`/`POST /v1/admin/product-access`),
   `RevokeProductAccess` (`POST /v1/admin/product-access/{id}/revoke`),
   `GetAccessTenure` (`GET /v1/admin/customers/{customer_id}/access-tenure`);
-  `UpdateCustomer` (`limits`, `credit_limits`, `billing_policy`);
-  `AdjustCustomerLimit` (`POST /v1/admin/customers/{customer_id}/limit-adjustments`).
+  `UpdateCustomer` (`credit_limits`, `billing_policy`);
+  `ResetCustomerLimit` (`POST /v1/admin/customers/{customer_id}/limit-resets`).
 - **Customer**: `GET /v1/me/entitlements`, `/v1/me/access-tenure`, `/v1/me/limits`.
 - **Catalog, metrics and events**: a product's `entitlements`, an application's
   `entitlement_replacements`; `ListLimits`, `GetLimit`, `SetLimit`
@@ -136,7 +136,7 @@ Checks:
 ### 4. Access control and tenant isolation
 The check route needs `merchant:entitlements:read` (or `root:entitlements:read`);
 lease and limit routes the `merchant:usage:manage` or
-`merchant:usage:read` pair; adjustments `merchant:customer:manage`. Lease syncs
+`merchant:usage:read` pair; resets `merchant:customer:manage`. Lease syncs
 and views obey the credential's customer scope (`Syncer.Allows`), refusing
 `service_credential_customer_scope_denied`; a sync refuses that item alone and
 never locks the customer. `/v1/me` routes act as the signed-in customer. Every
@@ -148,14 +148,14 @@ merchant, API key, customer and `MaxAge`, so another key, merchant or stricter
 Checks:
 - `CheckEntitlements` in `internal/http/routes/entitlements.go` declares
   `Permission: needEntitlements`; the handler calls `commerceCustomer`.
-- Each `/v1/app` route in `internal/http/routes/limits.go` and `metering.go` has a `Permission` pair; `AdjustCustomerLimit` is `Group: Admin, Level: LevelUpdate`.
+- Each `/v1/app` route in `internal/http/routes/limits.go` and `metering.go` has a `Permission` pair; `ResetCustomerLimit` is `Group: Admin, Level: LevelUpdate`.
 - `syncRun.checkItem`, `checkView` and `report` apply `Syncer.Allows`.
 - `entitlementCacheScopeOf` (`entitlement_check_cache.go`) and `newRemoteHandle`
   (`remote.go`), which enables the cache only for an `APIKey`.
 - Every query in `internal/db/queries/entitlement_checks.sql`, `product_access.sql`, `limits.sql` and `leases.sql`, advisory locks aside, filters on `merchant_id`.
 - OR-J27-S13: a key without `merchant:entitlements:read` is refused, and another
   merchant's key never sees a cached answer. OR-J23-S11 and OR-J24-S03 keep limit
-  reads, adjustments and refusals in their merchant.
+  reads, resets and refusals in their merchant.
 - `TestEntitlementCheckCacheRequiresMetadataAndScope`: an answer without
   `evaluated_at` is not cached, and one naming no merchant is refused.
 
@@ -170,13 +170,13 @@ Checks:
 - `LocalClient` has no admission method in `api/go.txt`.
 
 ### 6. Data lifecycle
-`product_entitlements` is permanent; `product_access` is state and keeps revoked and removed windows. `limit_windows` are rows kept a day past their end (61 days once one reached its capacity, for `limits_reached`; usage settled after a window ended counts toward none, OR-J24-S83), `leases` and `limit_adjustments` rows kept 61 days; the limit catalog and override tables are state. An archive refuses live leases.
+`product_entitlements` is permanent; `product_access` is state and keeps revoked and removed windows. `limit_windows` are rows kept a day past their end (61 days once one reached its capacity, for `limits_reached`; usage settled after a window ended counts toward none, OR-J24-S83), `leases` and `limit_resets` rows kept 61 days; the limit catalog is state. An archive refuses live leases.
 Checks:
 - The table comments and `internal/retention/tables.go` agree on each class.
 - Outside the gated merchant purge (`PurgeMerchantRowsProductAccess`), no query
   deletes `product_access` rows: revocation sets `revoked_at` or `deleted_at`.
 - No table is partitioned (`TestTablesMatchSchema`).
-- OR-J31-S14 moves windows and adjustments in archives; OR-J29-S08 ages out leases.
+- OR-J31-S14 moves windows and resets in archives; OR-J29-S08 ages out leases.
 
 ### 7. Work scales with activity
 No job projects or expires keys or reports, and no table caches keys: they are derived on every read from indexes (`product_entitlements_entitlement_idx`, `product_access_customer_idx`, `product_access_product_idx`), a window ends by its own `ends_at`, and in-flight reports expire by time (`LeaseLiveSince`). An exact check probes the products granting each key, then the customer's windows of each; a prefix read walks the customer's live windows once, seats included (`product_access_customer_idx`), then each held product's keys (`product_entitlements_product_idx`). Derived reads use custom plans (`plan_cache_mode`), so a customer with three products and one with thousands are each planned for their size. A staff grant or revocation queues one customer's convergence; a view carries each window's next, so a window that closes for every customer sends no request to the server.
@@ -188,10 +188,10 @@ Checks:
 - OR-J24-S34, OR-J24-S70: a sync settles what its time allows, at least a chunk, so a backlog of a thousand customers' usage settles across syncs, every item once.
 
 ### 8. Abuse protection
-Limits are themselves the consumption limit: views bound spend and units before work starts; a delegated invoker cannot spend (`delegated_spend_not_allowed`) and is cut off past its wasted-spend limit (`failure_rate_limited`). The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxSyncUsageItems`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `UpdateCustomer`, `AdjustCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/limits` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
+Limits are themselves the consumption limit: views bound spend and units before work starts; a delegated invoker cannot spend (`delegated_spend_not_allowed`) and is cut off past its wasted-spend limit (`failure_rate_limited`). The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxSyncUsageItems`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/limits` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
 Checks:
 - `ValidateCheck` (`internal/modules/entitlements/resource_checks.go`) refuses an oversize or malformed check before any read; `validate` (`internal/modules/leases/sync.go`) an oversize sync before any I/O.
-- The `CreateProductAccess` and `AdjustCustomerLimit` routes set
+- The `CreateProductAccess` and `ResetCustomerLimit` routes set
   `Limit: middleware.AdminOperationGrant`.
 - `TestEntitlementRedisBudgetLimitsOutstandingWork` bounds outstanding Redis work.
 - OR-J23-S17 refuses a delegated invoker, who takes nothing.
@@ -204,10 +204,7 @@ records its actor and reason (`product_access_grant_attribution_check`). Changin
 replacing a product's keys, or changing an existing limit (`limitEditPlan` for
 `SetLimit`, `applicationAdmissionPlan` for a document), is a `catalog_change`
 command; key history is closed, never deleted, and a new limit is additive.
-`AdjustCustomerLimit` changes the current window only, once per `source_id`, but
-is not a destructive command, and `limit_adjustments` records no actor: its
-attribution is the limiter's log event, which an application acting as itself
-does not emit.
+`ResetCustomerLimit` starts a fresh counting boundary within the calendar week or month. The customer keeps its product allowance and live holds. The reset record makes a repeated `source_id` replay the same operation.
 Checks:
 - `RevokeProductAccessAsOf` builds its command with `destructive.RevokeAccess`.
 - `substantiveCatalogField` (`internal/service/catalog_admission.go`) treats every

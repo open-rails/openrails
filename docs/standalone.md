@@ -852,7 +852,7 @@ Counting is per minute, per bucket and per client IP (IPv6: the /64); a request 
 
 - **Captcha.** With captcha on, a subject reaching three times a purchase, payment or subscribe limit in a window is challenged for 15 minutes: `403 captcha_required` with `X-Captcha-Required: true` until it sends a valid `X-Captcha-Token`. Staff, console and server-to-server routes never see a captcha.
 - **Card testing.** A decline counts against the customer and the client address (IPv6: the /64). Before any provider call, a card save or payment is refused (`429 card_attempts_blocked`) when its customer or its address has 6 declines in 15 minutes (blocked for the window) or 10 in 24 hours (for the day): a saved-card payment by a customer with no declines in either window is not refused for its address; a card save or new-card payment still is. 100 declines in 24 hours from at least 25 customers and 25 addresses is attack mode for the merchant: with captcha on, every request to its card routes must solve one, and a single decline in the last 15 minutes, by the customer or from its address, refuses the attempt, with the same exception for a saved-card payment by a customer with no declines in either window.
-- **Admin lockouts.** A person making more than 100 staff grants in a minute, counted by item (credits, access, limit adjustments, customer updates), or more than 10 off-channel changes (recorded payments, subscription changes) is locked out of them for an hour; `openrails admin-lockouts unlock <user-id>` ends one (with Redis; without it a lockout lives in the serving process).
+- **Admin lockouts.** A person making more than 100 staff grants in a minute, counted by item (credits, access, limit resets, customer updates), or more than 10 off-channel changes (recorded payments, subscription changes) is locked out of them for an hour; `openrails admin-lockouts unlock <user-id>` ends one (with Redis; without it a lockout lives in the serving process).
 
 ## Provider intents
 
@@ -991,7 +991,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `customer_messages` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
 | `limit_windows` | a day after `window_ends_at`, 61 days once it reached capacity; a lifetime or rate limit's row stays |
-| `leases` (with their in-flight reports), `limit_adjustments` | 61 days after the last sync, or after the adjustment |
+| `leases` (with their in-flight reports), `limit_resets` | 61 days after the last sync or reset |
 | `webhook_health_daily` | 13 months |
 | `run_leases` | 30 days after it expires |
 

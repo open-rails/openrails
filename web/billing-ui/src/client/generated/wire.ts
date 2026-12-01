@@ -20,12 +20,6 @@ export type AcknowledgeFindingsParams = {
   ids?: string[]
 }
 
-export type AdjustCustomerLimitParams = {
-  limit?: string
-  amount?: string
-  source_id?: string
-}
-
 export type AdminAccess = {
   admin: "none" | "read" | "update"
   catalog: "none" | "read" | "update"
@@ -757,7 +751,6 @@ export type CustomerSettings = {
   credit_limits: CreditLimit[]
   trust_levels: TrustLevel[]
   low_balance_lines: LowBalanceLine[]
-  limits: LimitOverride[]
   billing_policy: string | null
   invoice_profile: InvoiceProfile | null
 }
@@ -1466,12 +1459,6 @@ export type Limit = {
 }
 
 export type LimitCapacity = {
-  limit: string
-  capacity: string
-}
-
-export type LimitOverride = {
-  inherit?: boolean
   limit: string
   capacity: string
 }
@@ -3010,7 +2997,6 @@ export type UpdateCustomerParams = {
   credit_limits?: CreditLimit[]
   trust_levels?: TrustLevel[]
   low_balance_lines?: LowBalanceLine[]
-  limits?: LimitOverride[]
   billing_policy?: string | null
   invoice_profile?: InvoiceProfile | null
 }

@@ -730,18 +730,6 @@ func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams
 	return &out, nil
 }
 
-// AdjustCustomerLimit adds params.Amount to the capacity of the customer's
-// current window of params.Limit only, and answers where it stands after. A
-// retry with the same params.SourceID answers the line without adding again;
-// other terms under it are billing.ErrIdempotencyKeyReused.
-func (c *Client) AdjustCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error) {
-	var out billing.CustomerLimit
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-adjustments", args: []string{customerID.String()}, body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // ResetCustomerLimit starts a new counting boundary for the rest of the
 // customer's calendar week or month. Live holds remain. A repeated SourceID
 // returns the current standing without resetting again.

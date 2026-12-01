@@ -31,7 +31,7 @@ meters:
 limits:
   quota:
     product: plan
-    capacity: '100'
+    capacity: '10'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
@@ -187,12 +187,6 @@ func boundOf(t *testing.T, out *billing.SyncLeasesResult, meter string) int64 {
 func workReport(customer billing.CustomerID, id string, units int64) billing.LeaseUsage {
 	return billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "work",
 		Dimensions: map[string]int64{"units": units}, Source: "critical", SourceID: id}
-}
-
-func overrideLimit(t *testing.T, w *world, customer billing.CustomerID, limit string, capacity int64) {
-	t.Helper()
-	_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: limit, Capacity: capacity}}})
-	require.NoError(t, err)
 }
 
 func TestLeaseVersions(t *testing.T) {
@@ -431,7 +425,6 @@ func TestLeaseVersions(t *testing.T) {
 		applyLimits(t, w.alpha, crossingQuota)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		overrideLimit(t, w, customer, "quota", 10)
 		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "most", 8))...)
 		work := func(id string, units int64) billing.AdmitParams {
 			p := usageAdmission(customer, id, "work", map[string]int64{"units": units}, nil)
@@ -454,10 +447,10 @@ func TestLeaseVersions(t *testing.T) {
 	t.Run("OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
+		setProductQuotaCapacity(t, w.alpha, "quota", 10)
 		customers := []billing.CustomerID{billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())}
 		for _, c := range customers {
 			grantLimitProduct(t, w.alpha, c, "plan", 24)
-			overrideLimit(t, w, c, "quota", 10)
 		}
 		var wg sync.WaitGroup
 		errs := make(chan error, 64)
@@ -696,8 +689,10 @@ func TestLeaseVersions(t *testing.T) {
 }
 
 func TestLimitArchive(t *testing.T) {
-	t.Run("OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book", func(t *testing.T) {
+	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
+		now := source.clock.Now().UTC()
+		advanceTo(source, time.Date(now.Year(), now.Month(), 15, 12, 0, 0, 0, time.UTC))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -713,28 +708,43 @@ limits:
     capacity: '100'
     meter: work
     unit: requests
-    reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}
+    reset: {kind: month}
 products:
   plan: {display_name: Plan}
+  metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, source.alpha, customer, "plan", 24*30)
-		_, err := source.alpha.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "ever", Amount: 500, SourceID: "ever-bonus"})
+		use := func(key string, units int64) {
+			item := workReport(customer, key, units)
+			item.Amount = ptr(int64(0))
+			lease := newLease()
+			settleUsage(t, source.alpha, lease, numbered(1, item)...)
+			syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
+		}
+		use("before-reset", 100)
+		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
+		source.clock.Advance(time.Second)
+		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset"}
+		reset, err := source.alpha.ResetCustomerLimit(t.Context(), customer, params)
 		require.NoError(t, err)
-		_, err = source.alpha.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "monthly", Amount: 50, SourceID: "monthly-bonus"})
-		require.NoError(t, err)
+		require.EqualValues(t, 100, reset.Remaining)
+		use("after-reset", 20)
 		ever, monthly := customerLimit(t, source.alpha, customer, "ever"), customerLimit(t, source.alpha, customer, "monthly")
-		require.EqualValues(t, 1500, ever.Capacity)
-		require.EqualValues(t, 150, monthly.Capacity)
+		require.EqualValues(t, 120, ever.Used)
+		require.EqualValues(t, 20, monthly.Used)
+		require.Equal(t, reset.WindowStartsAt, monthly.WindowStartsAt)
 
 		archive := archiveBytes(t, source.alpha)
-		_, target := archiveTarget(t, source)
+		restored, target := archiveTarget(t, source)
+		advanceTo(restored, source.clock.Now())
 		_, err = target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Equal(t, ever, customerLimit(t, target, customer, "ever"), "a lifetime limit's window moves with its adjustment")
-		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"), "an open window moves with its adjustment")
-		retried, err := target.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "ever", Amount: 500, SourceID: "ever-bonus"})
+		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))
+		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"))
+		restored.clock.Advance(time.Second)
+		retried, err := target.ResetCustomerLimit(t.Context(), customer, params)
 		require.NoError(t, err)
-		require.Equal(t, ever, *retried, "a staff adjustment's retry adds nothing at the destination")
+		require.Equal(t, monthly, *retried, "a restored reset key replays without resetting again")
 	})
 }
