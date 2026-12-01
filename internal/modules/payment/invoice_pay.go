@@ -588,6 +588,7 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 	if err := sale.requireArmed(ctx, target); err != nil {
 		return InvoiceCharge{}, err
 	}
+	network := s.clientNetwork(ctx, in.User)
 	var intent gen.BillingProviderIntent
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
@@ -619,6 +620,7 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 			InvoiceAttemptID:       attemptID, RequestFingerprint: fingerprint, Provider: target.Rail, PSP: target.PSP,
 			Amount: current.Total, ListAmount: current.Total, Currency: current.Currency, Description: "Invoice " + billing.InvoiceID(invoice.ID).String(),
 			UserID: invoice.CustomerID.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoice.ID, Recurring: invoice.HasRecurring(),
+			ClientNetwork: network,
 		}
 		var charged *uuid.UUID
 		if card != nil {

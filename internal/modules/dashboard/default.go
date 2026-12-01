@@ -119,6 +119,10 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	}
 	if cards {
 		tiles = append(tiles,
+			kpi("kpi-failed-first-payments", "Failed first payments", "failed_first_payments", nil),
+			kpi("kpi-customers-lost", "Customers lost at checkout", "buyers", map[string][]string{"checkout_outcome": {"lost"}}),
+			kpi("kpi-checkout-loss-rate", "Checkout loss rate", "checkout_loss_rate", nil),
+			kpi("kpi-card-testers", "Suspected card testers", "card_testers", nil),
 			kpi("kpi-authorization-rate", "Authorization rate", "authorization_rate", nil),
 			kpi("kpi-issuer-discretion", "Issuer-discretion decline rate", "issuer_discretion_decline_rate", nil),
 			kpi("kpi-chargeback-ratio", "Visa chargeback ratio (VAMP)", "vamp_ratio", nil),
@@ -139,6 +143,10 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 				Order: []metrics.OrderTerm{{Measure: "attempts", Dir: "desc"}}, Limit: intp(10)})
 		}
 		charts = append(charts,
+			chart("failed-first-payments", "Failed first payments by cause", "bar", series([]string{"failed_first_payments"}, "decline_cause")),
+			chart("checkout-outcomes", "Checkouts by outcome", "bar", series([]string{"buyers"}, "checkout_outcome")),
+			chart("card-testing", "Card attempts: customers and suspected testers", "bar", series([]string{"card_trying_attempts", "card_test_attempts"})),
+			chart("card-testers", "Customers trying cards and suspected testers", "line", series([]string{"card_trying_customers", "card_testers"})),
 			chart("vamp-ratio", "Visa VAMP ratio against its levels", "line", metrics.Query{Measures: []string{"vamp_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("ecm-ratio", "Mastercard ECM ratio against its levels", "line", metrics.Query{Measures: []string{"ecm_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("chargeback-rate", "Chargeback rate", "line", series([]string{"chargeback_rate"})),
@@ -146,8 +154,6 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			Widget{ID: "dispute-programs", Title: "Dispute programs by PSP and network", Viz: Programs},
 			chart("attempts-by-psp", "Attempts by PSP and outcome", "table", metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "outcome"}}),
 			chart("authorization-rates", "Authorization and issuer-discretion decline rate", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
-			chart("declines-by-cause", "Declines by cause", "bar", metrics.Query{Measures: []string{"attempts"}, By: []string{"time", "decline_cause"}, Grain: "auto",
-				Filters: map[string][]string{"outcome": {"declined"}}}),
 			by("authorization-by-psp", "Authorization by PSP", "psp"),
 			by("authorization-by-brand", "Authorization by card brand", "card_brand"),
 			by("authorization-by-bin", "Authorization by BIN", "card_bin"),

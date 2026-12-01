@@ -2422,6 +2422,12 @@
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/openrails-retry-reads-its-own-decline-text",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/an-engine-renewal-reads-the-direct-post-text"
     ],
+    "OR-J45-S18": [
+      "TestCheckoutFailures/OR-J45-S18/a-customer-who-fails-then-pays-is-friction-one-who-gives-up-is-lost"
+    ],
+    "OR-J45-S19": [
+      "TestCheckoutFailures/OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures"
+    ],
     "OR-J40-S01": [
       "TestBooks/OR-J40-S01/every-account-type-has-one-book-and-class-and-the-general-ledger-holds-money"
     ],

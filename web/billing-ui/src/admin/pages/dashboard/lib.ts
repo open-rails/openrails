@@ -180,6 +180,32 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       color: "var(--chart-3)",
     },
   ],
+  checkout_outcome: [
+    {
+      value: "paid_first_try",
+      label: "Paid at first try",
+      tip: "Their first attempt went through.",
+      color: "var(--settled)",
+    },
+    {
+      value: "paid_after_failure",
+      label: "Paid after a failure",
+      tip: "A card was refused, then one went through within 7 days.",
+      color: "var(--held)",
+    },
+    {
+      value: "lost",
+      label: "Lost",
+      tip: "A card was refused and nothing went through within 7 days: they gave up.",
+      color: "var(--failed)",
+    },
+    {
+      value: "pending",
+      label: "Pending",
+      tip: "A card was refused under 7 days ago and nothing has gone through yet.",
+      color: "var(--inactive)",
+    },
+  ],
 }
 
 // dimValue is a dimension value's own words, when it has them.
@@ -578,6 +604,13 @@ const HEALTH_MEASURES = new Set([
   "rebill_rate",
   "first_try_rebill_approval_rate",
   "dunning_recovery_rate",
+  "failed_first_payments",
+  "buyers",
+  "checkout_loss_rate",
+  "card_testers",
+  "card_test_attempts",
+  "card_trying_customers",
+  "card_trying_attempts",
 ])
 
 // deepLinkFor maps a widget to the admin page carrying the same filter: health

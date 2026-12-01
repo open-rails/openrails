@@ -133,6 +133,12 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileCommitted(plan, merchantID, leaves)
 		case "unconfirmed":
 			st, err = compileUnconfirmed(plan, merchantID, leaves)
+		case "first_payments":
+			st, err = compileFirstPayments(plan, merchantID, leaves)
+		case "buyers":
+			st, err = compileBuyers(plan, merchantID, leaves)
+		case "card_testing":
+			st, err = compileCardTesting(plan, merchantID, leaves)
 		case "members":
 			st, err = compileMembers(plan, merchantID, leaves)
 		case "member_moves":
@@ -167,6 +173,9 @@ var merchantCols = map[Family]string{
 	FamWebhookDaily:   "whd.merchant_id",
 	FamAttempts:       "a.merchant_id",
 	FamPurchases:      "ck.merchant_id",
+	FamFirstPayments:  "a.merchant_id",
+	FamBuyers:         "a.merchant_id",
+	FamCardTesting:    "a.merchant_id",
 	FamRebillCycles:   "cy.merchant_id",
 	FamFindings:       "f.merchant_id",
 	FamCheckouts:      "o.merchant_id",

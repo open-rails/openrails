@@ -1514,6 +1514,8 @@ type BillingPaymentAttempt struct {
 	AdviceCode *string
 	// The card network's advice, verbatim (Mastercard's Merchant Advice Code).
 	NetworkAdviceCode *string
+	// A keyed hash (HMAC-SHA256, its first 16 bytes in unpadded base64url) of the client network the customer attempted from: an IPv6 /64, an IPv4 /24. Its key is the merchant's for the attempt's UTC day, kept in the abuse state (never here) and gone within two days: equal hashes on one day are one network; no address can be read back. NULL when no customer was present or the address was unknown.
+	ClientNetwork *string
 }
 
 // The card account a customer chose, held at one PSP or custodian. Its card is the latest of its payment_method_versions; its issuer may reissue it under the same method.

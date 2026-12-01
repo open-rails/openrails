@@ -3050,7 +3050,7 @@
     {
       "id": "OR-J42-S30",
       "journey": "J42",
-      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, ending now and in the past, in UTC and in a non-UTC zone, reads with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and each movement, line, case and episode read is an index-only range scan bounded by its instant that runs once, never per edge"
+      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, ending now and in the past, in UTC and in a non-UTC zone, reads with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and each movement, line, case and episode read is an index-only range scan bounded by its instant that runs once, never per edge; the checkout and card-testing measures read payment attempts bounded by their instant"
     },
     {
       "id": "OR-J42-S32",
@@ -3861,6 +3861,16 @@
       "id": "OR-J45-S17",
       "journey": "J45",
       "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a bracketed code in the text is the code, a daily limit is retried"
+    },
+    {
+      "id": "OR-J45-S18",
+      "journey": "J45",
+      "name": "Three customers buy on one day: one pays at once, one is declined and pays with another card a minute on, one is declined and never tries again. Every first-purchase attempt records its client network as a keyed hash (two buyers on one /24 share it; no address is stored); failed_first_payments counts the two declines by cause; buyers by checkout_outcome reads one paid at the first try, one after a failure and one pending until seven days pass, then lost, and checkout_loss_rate is one in three"
+    },
+    {
+      "id": "OR-J45-S19",
+      "journey": "J45",
+      "name": "One customer is declined once and pays; within four minutes another account's one invoice takes four declined cards from three client networks. That account is a suspected card tester (card_testers 1, card_test_attempts 4), the customer alone is a customer trying cards (one, two attempts), and the tester's declines are in neither failed_first_payments nor buyers"
     },
     {
       "id": "OR-J41-S01",

@@ -323,6 +323,9 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 		Email:        details.Email,
 		Metadata:     details.metadata(),
 	}
+	if ledger, merchantID, ok := cardAttemptLedger(r); ok {
+		create.ClientNetwork = ledger.Network(ctx, merchantID, r.ClientIP())
+	}
 
 	pm, err := r.State.RailPaymentMethodService.CreatePaymentMethod(ctx, user.ID, create)
 	if err != nil {
