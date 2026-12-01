@@ -7,8 +7,6 @@ import type {
   LinkPSPImportParams,
   ListPage,
   PSPImport,
-  PSPImportMapping,
-  PSPImportMappingsResult,
   PSPImportRecord,
   ParkedSubscription,
   Price,
@@ -80,7 +78,7 @@ export function createImportEndpoints(client: AdminClient) {
     )
 
   // linkPSPImport stores links and price picks, then decides every record not
-  // yet imported again; empty params only re-link.
+  // yet landed again; empty params only re-link.
   const linkPSPImport = (id: string, params: LinkPSPImportParams) =>
     api<PSPImport>(`/merchant/psp-imports/${encodeURIComponent(id)}/link`, {
       method: "POST",
@@ -91,12 +89,6 @@ export function createImportEndpoints(client: AdminClient) {
   const applyPSPImport = (id: string) =>
     api<PSPImport>(`/merchant/psp-imports/${encodeURIComponent(id)}/apply`, {
       method: "POST",
-    })
-
-  const setPSPImportMappings = (mappings: PSPImportMapping[]) =>
-    api<PSPImportMappingsResult>("/merchant/psp-import-mappings", {
-      method: "POST",
-      body: { mappings },
     })
 
   const listProviderCatalog = (
@@ -136,7 +128,6 @@ export function createImportEndpoints(client: AdminClient) {
     listPSPImportRecords,
     linkPSPImport,
     applyPSPImport,
-    setPSPImportMappings,
     listProviderCatalog,
     createProviderPrice,
     listParkedSubscriptions,

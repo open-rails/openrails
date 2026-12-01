@@ -98,7 +98,10 @@ func TestCCBillWebhookToken(t *testing.T) {
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		due := now.Add(-time.Hour)
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
+		tokened := func(event string, fields map[string]any) (int, string) {
+			return ccbillTokenNotice(t, a, "ccbill", ccbillToken, "", event, fields)
+		}
+		importLegacyCCBillVia(t, a, now, tokened)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
 		next := due.Add(720 * time.Hour)
 		renewal := map[string]any{"subscriptionId": ccbillProvider, "transactionId": "0912233445566778801", "billedAmount": "10.00", "billedCurrencyCode": "840",
 			"timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"}
@@ -109,7 +112,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		requireInvalidToken(t, status, body)
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, "203.0.113.5", "RenewalSuccess", renewal)
 		require.Equal(t, http.StatusForbidden, status, "the token never replaces the source address: %s", body)
-		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(due), "a refused renewal extends nothing")
+		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(ccbillPaidThrough(due)), "a refused renewal extends nothing")
 		require.Empty(t, ccbillPayments(t, a.world, alice)["0912233445566778801"])
 
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, "", "RenewalSuccess", renewal)
@@ -153,12 +156,12 @@ func TestCCBillWebhookToken(t *testing.T) {
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		due := now.Add(-time.Hour)
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillWrongToken, "", "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider,
 			"transactionId": "0912233445566778801", "billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime),
 			"nextRenewalDate": due.Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
 		requireInvalidToken(t, status, body)
-		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(due), "a wrong token's renewal extends nothing")
+		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(ccbillPaidThrough(due)), "a wrong token's renewal extends nothing")
 		require.Empty(t, ccbillPayments(t, a.world, alice)["0912233445566778801"])
 	})
 	t.Run("OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token", func(t *testing.T) {

@@ -153,8 +153,6 @@ type ProposalListParams struct {
 	Kind   ChangeKind     `form:"kind"`
 	Source ProposalSource `form:"source"`
 	Status FindingStatus  `form:"status"`
-	// Pull is the PSP import whose pull last raised them.
-	Pull PSPImportID `form:"pull_id"`
 }
 
 // ApproveProposalsParams approves 1 to MaxBatchItems proposals, each applied

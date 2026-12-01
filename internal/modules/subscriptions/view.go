@@ -52,7 +52,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	}
 	out.Terms = TermsOf(sub, terms)
 	if sub.CancelType != nil {
-		v := string(*sub.CancelType)
+		v := billing.CancelType(*sub.CancelType)
 		out.CancelType = &v
 	}
 	if sub.UnverifiedReason != nil {

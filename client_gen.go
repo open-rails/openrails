@@ -294,17 +294,6 @@ func (c *Client) ListSubscriptions(ctx context.Context, params billing.Subscript
 	return &out, nil
 }
 
-// GetDunningPlan returns the resumed dunning backlog as the merchant's daily
-// budget will take it: resumed cases waiting for a first attempt, then
-// overdue NMI renewals no read has settled, each with its budget day.
-func (c *Client) GetDunningPlan(ctx context.Context) (*billing.DunningPlan, error) {
-	var out billing.DunningPlan
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/subscriptions/dunning-plan"}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // GetSubscription reads one subscription.
 func (c *Client) GetSubscription(ctx context.Context, id billing.SubscriptionID) (*billing.Subscription, error) {
 	var out billing.Subscription
@@ -327,8 +316,7 @@ func (c *Client) GetSubscriptionHistory(ctx context.Context, id billing.Subscrip
 
 // CancelSubscription cancels at the end of the paid period or, with
 // RevokeAccess, immediately, and returns the subscription. Both stop
-// provider billing. StopDunning ends a subscription in dunning now as a
-// payment that failed.
+// provider billing.
 func (c *Client) CancelSubscription(ctx context.Context, id billing.SubscriptionID, params billing.CancelSubscriptionParams) (*billing.Subscription, error) {
 	var out billing.Subscription
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/subscriptions/{id}/cancel", args: []string{id.String()}, body: params}, &out); err != nil {
@@ -900,9 +888,8 @@ func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*b
 
 // ListConnections is each PSP still carrying work and its link to the
 // provider: the PSP with its status and how far its record is complete, when
-// its last webhook arrived and how many were refused or out of step since
-// the start of yesterday (UTC), and how many subscriptions wait for a read
-// of it.
+// its last webhook arrived and how many were refused or out of step since the
+// start of yesterday (UTC), and how many subscriptions wait for a read of it.
 func (c *Client) ListConnections(ctx context.Context) (*billing.ListPage[billing.Connection], error) {
 	var out billing.ListPage[billing.Connection]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/connections"}, &out); err != nil {
@@ -1046,11 +1033,12 @@ func (c *Client) UpdateAlertWebhook(ctx context.Context, id billing.AlertWebhook
 	return &out, nil
 }
 
-// ImportBilling lands declared billing facts under the bound merchant. The
-// book's cancels and the provider stops it owes are the caller's destructive
-// actions, admitted together: a cancel of a subscription the book did not
-// create also waits for the destructive-action switch and its PSP's
-// cancellation cap, keeping access meanwhile.
+// ImportBilling lands a batch of the bound merchant's book: customers, their
+// card and customer links, provider subscriptions and how they ended, comps
+// and one-off sales' access. It is keyed by source ids: what is new is
+// created, what the book owns is updated, and a fact a read of the provider
+// established is never changed. It records no money and cancels nothing; new
+// subscriptions are read from their provider.
 func (c *Client) ImportBilling(ctx context.Context, params billing.DeclaredBilling) (*billing.BillingImportResult, error) {
 	var out billing.BillingImportResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/billing-import", body: params}, &out); err != nil {
@@ -1061,11 +1049,10 @@ func (c *Client) ImportBilling(ctx context.Context, params billing.DeclaredBilli
 
 // CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its
 // customers, saved cards, live subscriptions and transaction history (reads
-// only), links what it does not hold to customers by the import's rules, and
-// proposes every difference in what it holds (ListProposals with Pull). One
-// import per PSP pulls or applies at a time. The pull runs in the
-// background; GetPSPImport reports it. ListProviderCatalog with Import then
-// lists the plans to map.
+// only), and links them to customers by the import's rules. One import per
+// PSP pulls or applies at a time. The pull runs in the background;
+// GetPSPImport reports it. ListProviderCatalog with Import then lists the
+// plans to map.
 func (c *Client) CreatePSPImport(ctx context.Context, params billing.CreatePSPImportParams) (*billing.PSPImport, error) {
 	var out billing.PSPImport
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/psp-imports", body: params}, &out); err != nil {
@@ -1119,9 +1106,8 @@ func (c *Client) ListPSPImportRecords(ctx context.Context, id billing.PSPImportI
 }
 
 // LinkPSPImport stores manual links and price picks, then relinks the import
-// in the background: every staged record not yet imported is linked again by
-// the import's rules and the merchant's mappings, and the ones OpenRails
-// holds are marked held. The import is pulling until it has; GetPSPImport
+// in the background: every staged record not yet landed is linked again by
+// the import's rules. The import is pulling until it has; GetPSPImport
 // reports it.
 func (c *Client) LinkPSPImport(ctx context.Context, id billing.PSPImportID, params billing.LinkPSPImportParams) (*billing.PSPImport, error) {
 	var out billing.PSPImport
@@ -1131,28 +1117,16 @@ func (c *Client) LinkPSPImport(ctx context.Context, id billing.PSPImportID, para
 	return &out, nil
 }
 
-// ApplyPSPImport lands the import's linked records as customers, payment
-// methods, subscriptions and payments, then approves its corrections (the
-// proposals that keep or extend access) in the caller's name. Only a person
-// signed in, or the in-process host, applies; one holding
-// merchant:customer:manage too approves the corrections that move a
-// subscription's price or terms, and without it an import with one open is
-// refused. It runs in the background. A subscription lands on the provider
+// ApplyPSPImport lands the import's linked records through the merchant's
+// book: customers, their cards and customer objects, and subscriptions,
+// ended ones as the provider ended them; their history is read from the
+// provider afterwards. Only a person signed in, or the in-process host,
+// applies. It runs in the background. A subscription lands on the provider
 // price mapping its plan; one whose plan is unmapped stays blocked until it
 // is mapped (CreateProviderPrice), linked and applied again.
 func (c *Client) ApplyPSPImport(ctx context.Context, id billing.PSPImportID) (*billing.PSPImport, error) {
 	var out billing.PSPImport
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/psp-imports/{id}/apply", args: []string{id.String()}}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// SetPSPImportMappings maps the merchant's own identifiers (a legacy user or
-// order id) to customers, for import rules to read.
-func (c *Client) SetPSPImportMappings(ctx context.Context, params billing.SetPSPImportMappingsParams) (*billing.PSPImportMappingsResult, error) {
-	var out billing.PSPImportMappingsResult
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/psp-import-mappings", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1428,8 +1402,7 @@ func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingA
 // ListProposals pages the changes OpenRails will not make without a person:
 // what a read of the merchant's providers found. Open ones unless Status is
 // set, most severe first, then oldest; params narrow them to a PSP, a change
-// kind or what raised them. Pull names the PSP import whose pull raised
-// them.
+// kind or what raised them.
 func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
 	var out billing.ListPage[billing.Finding]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions/proposals", query: params}, &out); err != nil {
@@ -1456,46 +1429,6 @@ func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, pa
 func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error) {
 	var out billing.ProposalResults
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/proposals/dismiss", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// StartAccessReport replaces the merchant's access report with a new one,
-// read in the background: every subscription live, unverified or canceled
-// with access ahead, its provider read by id with the verifier's paced reads
-// (an NMI schedule and its payments, a CCBill status read, a Stripe
-// subscription; a Solana or OpenRails-charged one from the payments on chain
-// or recorded). It writes nothing to a provider and changes no subscription:
-// each end, and each access its provider's record does not cover, becomes a
-// proposal the pending actions approve or deny.
-func (c *Client) StartAccessReport(ctx context.Context) (*billing.AccessReport, error) {
-	var out billing.AccessReport
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/access-report"}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// GetAccessReport is the merchant's access report as far as it has read: its
-// status, each PSP's subscriptions and why a PSP went unread, and totals per
-// verdict, the MRR its providers confirm and the MRR they do not, and the
-// ends and access changes its proposals would make.
-func (c *Client) GetAccessReport(ctx context.Context) (*billing.AccessReport, error) {
-	var out billing.AccessReport
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report"}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ListAccessReportLines pages the report's subscriptions in id order, each
-// with what OpenRails records, what its provider says, the verdict and why,
-// and the change its proposal would make; params narrow them to a verdict or
-// a PSP.
-func (c *Client) ListAccessReportLines(ctx context.Context, params billing.AccessReportLineListParams) (*billing.ListPage[billing.AccessReportLine], error) {
-	var out billing.ListPage[billing.AccessReportLine]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report/lines", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

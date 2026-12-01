@@ -332,7 +332,7 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 			if sub.StartedAt != nil {
 				return nil, superseded{"start_recorded"}
 			}
-			if _, err := reconcile.FillSubscriptionUnknowns(ctx, x.d, sub.ID, nil, c.StartedAt, nil, x.now, x.clock()); err != nil {
+			if _, err := reconcile.FillSubscriptionUnknowns(ctx, x.d, sub.ID, nil, c.StartedAt, x.now, x.clock()); err != nil {
 				return nil, err
 			}
 			if sub, err = repo.GetByIDForUpdate(ctx, sub.ID); err != nil {

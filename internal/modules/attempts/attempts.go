@@ -276,7 +276,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
 		return err
 	}
-	return settleReported(ctx, q, row)
+	return nil
 }
 
 // card is an answer's card and issuer columns, as stored.

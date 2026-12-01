@@ -302,7 +302,11 @@ func importOwns(ctx context.Context, q *gen.Queries, mid uuid.UUID, s Subject) (
 	if row.Status == string(billing.PSPImportPulling) {
 		return true, nil
 	}
-	return row.StagedState != "" && row.StagedState != string(billing.PSPImportImported), nil
+	switch billing.PSPImportRecordState(row.StagedState) {
+	case "", billing.PSPImportLanded, billing.PSPImportAwaitingRead, billing.PSPImportRead, billing.PSPImportUnresolved:
+		return false, nil
+	}
+	return true, nil
 }
 
 // ImportOwns is the backlog rule read outside a park.

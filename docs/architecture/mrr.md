@@ -69,7 +69,7 @@ Checks:
 MRR is recorded by triggers as subscriptions change and settled at commit; nothing runs at a period's end. A read is one range scan of the facts up to its instant: a merchant's whole history, cached for a minute.
 
 Checks:
-- OR-J42-S30: every MRR measure reads its facts by index-only range scans bounded by their instant, once per statement; OR-J42-S09: a bulk import reads `subscription_mrr` in proportion to the book.
+- OR-J42-S30: every MRR measure reads its facts by index-only range scans bounded by their instant, once per statement.
 
 ### 8. Abuse protection
 Does not apply: MRR has no entry point of its own.
@@ -85,8 +85,8 @@ Checks:
 
 ## Tests
 
-- OR-J42-S01–S09: MRR movements once per change and normalised per currency; a cancellation at period end shown and cleared; scheduled contraction applied or reversed; a Stripe portal cancel and resume; a CCBill upgrade and an import; MRR at a past day; an engine upgrade; a prune and its undo; a bulk import.
-- OR-J42-S38–S40: an imported subscription new at its start and churned at its end; two rails imported in two passes as one timeline; imported months equal to the same history booked live. OR-J38-S14–S18: the PSP imports' ended subscriptions, never-paid ones and inferred NMI schedules.
+- OR-J42-S01–S08: MRR movements once per change and normalised per currency; a cancellation at period end shown and cleared; scheduled contraction applied or reversed; a Stripe portal cancel and resume; a CCBill upgrade; MRR at a past day; an engine upgrade; a prune and its undo.
+- OR-J38-S14–S16: the PSP imports' ended subscriptions as their providers state them.
 - OR-J42-S11–S15, S17–S19, S21, S23: at-risk MRR as past due (recovered, then churned), needing a payment method then past due, a card expiring and delinquency read from state, unverified, a case closed churned at the end of a past-due Stripe cancel (Stripe ending the subscription at once changes neither the case nor the MRR; no resume reopens it), a new default card, an upgrade, a restore, and a card cleared while canceled.
 - OR-J42-S30: every MRR measure reads its facts on indexes. OR-J42-S32, S33: MRR leaving a product, a currency and a customer; a refund that revokes access.
 - OR-J42-S34–S36: a cancellation at period end counts at its end with no job and a resume removes it; an add-on turns the churn into contraction; at-risk MRR follows a price change during a case.

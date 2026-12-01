@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
@@ -77,23 +78,6 @@ func formOf(r *http.Request) url.Values {
 	return form
 }
 
-// attributionStates counts alpha's charge attributions by status.
-func attributionStates(t *testing.T, a *authorityWorld) map[string]int {
-	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT status, count(*) FROM "+pgx.Identifier{a.schema, "provider_charge_attributions"}.Sanitize()+" WHERE merchant_id = $1 GROUP BY status", a.alpha.MerchantID().UUID())
-	require.NoError(t, err)
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var status string
-		var n int
-		require.NoError(t, rows.Scan(&status, &n))
-		out[status] = n
-	}
-	require.NoError(t, rows.Err())
-	return out
-}
-
 func TestNMIPacing(t *testing.T) {
 	t.Run("OR-J15-S87/a-burst-of-attribution-and-catch-up-reads-stays-paced", func(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI, func(w *world) { w.deps.Redis = criticalRedis(t) })
@@ -101,8 +85,13 @@ func TestNMIPacing(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
 			"the import finds its PSP cannot be read")
-		require.Eventually(t, func() bool { return len(attributionJobs(t, fleet, rivertype.JobStateScheduled)) == 1 }, 20*time.Second, 20*time.Millisecond,
-			"the attributions wait for credentials")
+		reads := func(state rivertype.JobState) int {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(state))
+			require.NoError(t, err)
+			return len(jobs.Jobs)
+		}
+		require.Eventually(t, func() bool { return reads(rivertype.JobStateScheduled) == 1 }, 20*time.Second, 20*time.Millisecond,
+			"the import's reads wait for credentials")
 		a.clock.Advance(24 * 24 * time.Hour)
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
@@ -112,16 +101,18 @@ func TestNMIPacing(t *testing.T) {
 		fleet = connectNMI(t, a, fleet)
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
-		wakeJobs(t, fleet, "openrails.charge_attributions")
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		waiting := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
+				a.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
 		require.Eventually(t, func() bool {
-			return pspFreshness(t, a.alpha, "nmi").Current && len(attributionJobs(t, fleet, rivertype.JobStateCompleted)) == 1
-		}, 60*time.Second, 50*time.Millisecond, "the catch-up and the attributions both finish their reads")
+			return pspFreshness(t, a.alpha, "nmi").Current && waiting() == 0
+		}, 60*time.Second, 50*time.Millisecond, "the catch-up and the import's reads both finish")
 		catchUpsSettled(t, fleet)
-
-		states := attributionStates(t, a)
-		require.Zero(t, states["pending"], "every attribution was read: %v", states)
-		require.Equal(t, 300, states["resolved"]+states["unresolvable"])
 		require.EqualValues(t, 2, pspFreshness(t, a.alpha, "nmi").CatchUp.Renewed, "the gap hid two renewals")
 		for i, id := range b.subs {
 			sub, err := a.alpha.GetSubscription(t.Context(), id)
@@ -129,13 +120,13 @@ func TestNMIPacing(t *testing.T) {
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i].Add(720*time.Hour)))
 		}
 
-		reads := nmiReads(p.core.Arrivals()[mark:])
-		require.GreaterOrEqual(t, len(reads), 8, "six attribution reads of fifty and the catch-up's")
-		for _, r := range reads {
+		arrived := nmiReads(p.core.Arrivals()[mark:])
+		require.GreaterOrEqual(t, len(arrived), 8, "each schedule's record, history, vault sales and cards, and the catch-up's reads")
+		for _, r := range arrived {
 			require.LessOrEqual(t, r.InFlight, 2, "at most two reads of one account in flight")
 		}
-		require.LessOrEqual(t, mostInOneSecond(reads), 4, "about three reads a second, two jobs' reads on one schedule")
-		require.GreaterOrEqual(t, reads[len(reads)-1].At.Sub(reads[0].At), time.Duration(len(reads)-1)*time.Second/4)
+		require.LessOrEqual(t, mostInOneSecond(arrived), 4, "about three reads a second, two jobs' reads on one schedule")
+		require.GreaterOrEqual(t, arrived[len(arrived)-1].At.Sub(arrived[0].At), time.Duration(len(arrived)-1)*time.Second/4)
 		require.Empty(t, p.core.Unexpected())
 	})
 

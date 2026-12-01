@@ -18,7 +18,7 @@ func TestCCBillRefunds(t *testing.T) {
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112233", "0812233445566778811"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, sale, now.Add(5*24*time.Hour)))
 		charge := func() *billing.Payment {
 			t.Helper()
 			page, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: alice})

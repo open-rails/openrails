@@ -270,8 +270,7 @@ Checks:
 ## Tests
 
 - J20: OR-J20-S01 partial then full refund (`TestRefunds`); OR-J20-S02 concurrent refunds, OR-J20-S03 lost response, OR-J20-S70 dashboard refund under a failing read, OR-J20-S07 NMI refusals released, OR-J20-S08 an unresolved NMI refund closed by the operator (`TestRefundRecovery`); OR-J20-S04 foreign and off-rail refunds (`TestRefundBoundaryContract`); OR-J20-S05 CCBill partial refunds (`TestCCBillRefunds`); OR-J20-S06 a won dispute nets against its chargeback (`TestRefunds`).
-- J21: OR-J21-S01 to S03 external payments (`TestExternalPayments`); OR-J21-S04
-  imported refund allowance (`TestImportedReceipt`).
+- J21: OR-J21-S01 to S03 external payments (`TestExternalPayments`).
 - J15 (`TestProviderTime`): OR-J15-S73 keeps sales changed after the prune window; OR-J15-S75 keeps pending refund reservations and booked NMI chargebacks out of prune excess.
 - J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's findings, alerts and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the rollup across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 a chargeback of a refunded charge advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits; S20 a Stripe subscription a chargeback ended is not resumable.
 - Credit-line reversals (`TestMixedInvoiceCreditRefunds`): OR-J22-S07 (a pending

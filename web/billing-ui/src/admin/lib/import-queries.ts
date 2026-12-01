@@ -19,7 +19,6 @@ import type {
   CreateProviderPriceParams,
   LinkPSPImportParams,
   PSPImport,
-  PSPImportMapping,
 } from "#orck/client/generated/wire"
 
 // An import's job is running: its page polls.
@@ -196,11 +195,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           queryClient.invalidateQueries({ queryKey: keys.imports() }),
       })
     },
-    setMappings: () =>
-      mutationOptions({
-        mutationFn: (mappings: PSPImportMapping[]) =>
-          api.setPSPImportMappings(mappings),
-      }),
     // Mapping releases parks and resolves findings on the server.
     mapPrice: (queryClient: QueryClient) => {
       const keys = pinnedKeys()

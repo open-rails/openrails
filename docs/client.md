@@ -1010,7 +1010,6 @@ return nil
 |---|---|
 | `CreatePSPImport` | pull a PSP's customers, cards, subscriptions and charges, read-only, into staging |
 | `ListPSPImports`, `GetPSPImport`, `ListPSPImportRecords` | follow it and review the staged records |
-| `SetPSPImportMappings` | map your own identifiers (a legacy user or order id) to customers, for the import's rules |
 | `LinkPSPImport` | link records to customers (and set a CCBill subscription's price) |
 | `UpdatePSPImport`, `ApplyPSPImport`, `DeletePSPImport` | change its rules, land the linked records (a person or the in-process host), or discard it |
 | `ListProviderCatalog` | the provider prices OpenRails observed |
@@ -1039,16 +1038,16 @@ return f.Close()
 
 ## Proposals and findings
 
-A finding is a divergence OpenRails detected: `pull.*` (a local mirror against the provider), `derive.*`, `life.*` (a record against its clock), `consistency.*`. A `pull.*` finding with a change is a proposal: approving it applies that change. Findings need merchant configuration authority. Approving a finding whose recommendation refunds, cancels, or grants or revokes a product, or a proposal whose change refunds, revokes, cancels, collects a renewal or corrects a subscription's price or terms, also needs `merchant:customer:manage`, as that action's own route does, and spends that route's operation limit once per request, however many changes it carries; a proposal that only records what the provider already did and billed needs the configuration alone. Applying a PSP import approves only the corrections its approver may approve, and is refused while one they may not is open.
+A finding is a divergence OpenRails detected: `pull.*` (a local mirror against the provider), `derive.*`, `life.*` (a record against its clock), `consistency.*`, `import.*` (a record a book landed that a read cannot settle or that the book contradicts). A `pull.*` finding with a change is a proposal: approving it applies that change. Findings need merchant configuration authority. Approving a finding whose recommendation refunds, cancels, or grants or revokes a product, or a proposal whose change refunds, revokes, cancels, collects a renewal or corrects a subscription's price or terms, also needs `merchant:customer:manage`, as that action's own route does, and spends that route's operation limit once per request, however many changes it carries; a proposal that only records what the provider already did and billed needs the configuration alone.
 
 | Method | Use it to |
 |---|---|
 | `ListFindings`, `GetFinding`, `ResolveFinding` | the queue; resolve one by hand |
-| `ListProposals` | proposals by PSP, change kind or import |
+| `ListProposals` | proposals by PSP, change kind or source |
 | `ApproveProposals`, `DismissProposals` | apply or dismiss up to 100, each by a person or the in-process host; approving takes `idempotencyKey`, dismissing needs notes |
 
 ```go guide:proposals
-page, err := shop.ListProposals(ctx, billing.ProposalListParams{Pull: pull})
+page, err := shop.ListProposals(ctx, billing.ProposalListParams{PSPID: psp})
 if err != nil {
 	return err
 }
@@ -1074,7 +1073,6 @@ merchant's destructive actions to be armed ([standalone.md](standalone.md#mercha
 
 `ApprovePendingActions` makes waiting system operations the approver's requests: under `limited` writes each runs at once, held rebills no longer hold it, `readonly` still does, and destructive arming still holds a destructive one. `DenyPendingActions` cancels operations that never reached their provider, as `CancelProviderIntents` does. Each names 1 to 100 `IDs`, or a `Filter` with `Expect`, the number it decides; `DryRun` reports that number and changes nothing. Both also take 1 to 100 `Proposals`: approved as `ApproveProposals` approves them, or dismissed with the reason, each outcome in the answer's `Proposals`. Both need `merchant:pending-actions:manage` and a person, or the in-process host; reading needs `merchant:pending-actions:read` ([standalone.md](standalone.md#forecast-and-pending-actions)).
 
-`StartAccessReport` replaces the merchant's access report and reads it in the background: every subscription holding access, read from its provider by id and given a verdict (`current`, `ended`, `conflict`, `legacy_claim`, `unread`). It changes nothing; each end and each access its provider's record does not cover is a proposal the pending actions decide. `GetAccessReport` is the report as far as it has read, with totals per verdict, the MRR its providers confirm and the MRR they do not, and the changes its proposals make; `ListAccessReportLines` pages its subscriptions, by `Verdict` or `PSPID` ([standalone.md](standalone.md#access-report)).
 
 ## Metrics
 

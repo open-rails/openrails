@@ -44,22 +44,10 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 }
 
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
-	claims, err := paidThroughClaims(ctx, database.Gen(ctx), subs)
-	if err != nil {
-		return err
-	}
 	var since time.Time
 	for _, s := range subs {
 		if s.CurrentPeriodEndsAt != nil {
 			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
-			if claim, ok := claims[s.ID]; ok {
-				// A claimed paid-through is read from the claimed cycle.
-				hours, months, err := cycleOf(ctx, database, s)
-				if err != nil {
-					return err
-				}
-				at = minTime(at, claimReadSince(claim.PaidThrough, cycleSpan(hours, months), now))
-			}
 			if since.IsZero() || at.Before(since) {
 				since = at
 			}
@@ -162,13 +150,9 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil {
 		return err
 	}
-	// A claimed paid-through is settled before the row is decided; a row
-	// whose claim stands is decided as claimed, and adopts nothing. A
-	// refuted claim's correction ends access: it passes the pass's cancel
-	// gate with the pass's cancels.
-	refuted, errs := planPaidThroughClaims(ctx, database, provider, subs, snaps, now, nmiClient)
+	var errs error
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
-	cancels := len(refuted)
+	cancels := 0
 	for _, sub := range subs {
 		if snap := snaps[sub.ID]; snap != nil {
 			window, err := dunningWindowOf(ctx, database, sub)
@@ -183,7 +167,6 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
-	errs = errors.Join(errs, correctRefutedClaims(ctx, database, lc, refuted, now))
 	var overdue []*models.Subscription
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
@@ -427,14 +410,6 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 			return fmt.Errorf("nmi transaction page %d: %w", page, err)
 		}
 		perSub := map[*models.Subscription][]RemoteTransaction{}
-		ids := make([]string, 0, len(sales))
-		for _, sale := range sales {
-			ids = append(ids, sale.TransactionID)
-		}
-		attributed, err := chargeAttributions(ctx, q, mid.UUID(), psp, ids)
-		if err != nil {
-			return err
-		}
 		for _, sale := range sales {
 			id := sale.SubscriptionID
 			if id == "" {
@@ -442,11 +417,7 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 					id = schedules[0]
 				}
 			}
-			sub := byRail[id]
-			if declared, ok := byID[attributed[sale.TransactionID]]; ok {
-				sub = declared
-			}
-			if sub != nil {
+			if sub := byRail[id]; sub != nil {
 				transaction, err := remoteSale(sale.SaleAction, sub.RailSubscriptionID)
 				if err != nil {
 					return err

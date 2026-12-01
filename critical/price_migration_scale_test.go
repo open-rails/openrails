@@ -5,17 +5,16 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/open-rails/openrails/internal/destructive"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -48,24 +47,38 @@ func migrationUnits(t *testing.T, w *world, id billing.PriceMigrationID) int64 {
 	return units
 }
 
-// ccbillMembers imports n CCBill members of price, paid five days ahead.
-func ccbillMembers(t *testing.T, a *authorityWorld, price billing.PriceID, n int) []billing.CustomerID {
+// nmiMembers lands n members of c's weekly NMI plan through a host's book,
+// each schedule paid at its start two days ago, and reads them from NMI with
+// no fleet: active, billed by NMI.
+func nmiMembers(t *testing.T, c *claimWorld, n int) []billing.CustomerID {
 	t.Helper()
-	now := a.clock.Now().UTC().Truncate(time.Second)
-	book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+	book := billing.DeclaredBilling{}
 	var customers []billing.CustomerID
-	for i := range n {
-		customer := billing.CustomerID(uuid.New())
-		sub, sale := legacyCCBillMember(customer, price, fmt.Sprintf("55667788%010d", i), fmt.Sprintf("081223344%010d", i), now.Add(5*24*time.Hour))
-		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
-		book.Subscriptions = append(book.Subscriptions, sub)
-		book.Transactions = append(book.Transactions, sale)
-		customers = append(customers, customer)
+	for range n {
+		m := c.schedule(t, c.now.Add(-2*claimDay), c.now.Add(5*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, m.start)
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+		book.Subscriptions = append(book.Subscriptions, c.subscription(m, "member-"+m.schedule, nil))
+		customers = append(customers, m.customer)
 	}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Len(t, imported.Imported, n, "%v", imported.Reasons)
+	res := c.post(t, book)
+	require.Len(t, res.Imported, n, "%v", res.Reasons)
+	readNMI(t, c)
+	require.Equal(t, n, c.count(t, "subscriptions", "status = 'active'"), "NMI's reads settle each active")
 	return customers
+}
+
+// nmiMigrationTarget is a monthly NMI plan's price on source's product: NMI
+// moves a schedule's amount, never its cycle, so a move of a weekly schedule
+// to it is the merchant's to make.
+func nmiMigrationTarget(t *testing.T, c *claimWorld, source billing.PriceID) billing.PriceID {
+	t.Helper()
+	price, err := c.a.alpha.GetPrice(t.Context(), source)
+	require.NoError(t, err)
+	c.p.core.AddPlan(nmimock.Plan{ID: "monthly-v2", Name: "Monthly", Amount: "12.00", Days: 30})
+	target, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: price.ProductID, Key: "nmi-monthly-v2", PSP: "nmi", PlanID: "monthly-v2", Currency: "USD"})
+	require.NoError(t, err)
+	return target.ID
 }
 
 func TestPriceMigrationScale(t *testing.T) {
@@ -115,19 +128,17 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S10/a-migration-admits-every-subscriber-before-reading-any-and-reaches-them-a-page-at-a-time", func(t *testing.T) {
 		const members = 101
-		a := ccbillWebhookWorld(t, func(w *world) {
+		c := newNMIAccounts(t, func(w *world) {
 			w.limits = func(l *destructive.Limits) {
 				*l = destructive.Limits{ActorPerHour: 150, ActorPerDay: 300, MerchantPerHour: 150, MerchantPerDay: 300, DeploymentPerHour: 300, DeploymentPerDay: 600, ErasurePerHour: l.ErasurePerHour, ErasurePerDay: l.ErasurePerDay}
 			}
 		})
-		source := ccbillMemberPrice(t, a.alpha)
-		price, err := a.alpha.GetPrice(t.Context(), source)
-		require.NoError(t, err)
-		target, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: price.ProductID, Key: "ccbill-monthly-v2", PSP: "ccbill", FlexID: "critical-flex-v2",
-			Currency: "USD", UnitAmount: ptr(int64(12_000_000)), BillingIntervalHours: ptr(720)})
-		require.NoError(t, err)
-		customers := ccbillMembers(t, a, source, members)
-		params := billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target.ID, AcknowledgeShortNotice: true,
+		a := c.a
+		c.price = nmiPlanPrice(t, c, "nmi", "weekly", "10.00", 7)
+		source := c.price
+		target := nmiMigrationTarget(t, c, source)
+		customers := nmiMembers(t, c, members)
+		params := billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true,
 			FallbackPolicy: billing.MigrationCancelAtPeriodEnd, ArchiveSource: ptr(false)}
 		// Staff, whose destructive ceilings count it (the in-process host's own
 		// work is never counted).
@@ -137,7 +148,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, members, preview.Matched)
 		require.Equal(t, members, preview.Classified)
 		require.Equal(t, members, preview.Blocked)
-		require.Equal(t, members, preview.ByRail["ccbill"].RequiresAction)
+		require.Equal(t, members, preview.ByRail["nmi"].RequiresAction)
 
 		// Creation reaches the first page with the migration itself.
 		migration, err := staff.CreatePriceMigration(t.Context(), params)
@@ -157,7 +168,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Zero(t, result.Scheduled)
 		require.Equal(t, billing.MigrationCancelAtPeriodEnd, result.FallbackPolicy)
 		require.True(t, migrationSettled(t, a.world, migration.ID))
-		// CCBill bills on its own: each block records the move OpenRails cannot
+		// NMI bills on its own: each block records the move OpenRails cannot
 		// make, and cancel_at_period_end records intent; nothing is canceled.
 		for _, customer := range customers[:3] {
 			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
@@ -227,15 +238,12 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S16/a-cancel-ends-a-walk-whose-next-page-never-ran", func(t *testing.T) {
 		const members = 101
-		a := ccbillWebhookWorld(t)
-		source := ccbillMemberPrice(t, a.alpha)
-		price, err := a.alpha.GetPrice(t.Context(), source)
-		require.NoError(t, err)
-		target, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: price.ProductID, Key: "ccbill-monthly-v2", PSP: "ccbill", FlexID: "critical-flex-v2",
-			Currency: "USD", UnitAmount: ptr(int64(12_000_000)), BillingIntervalHours: ptr(720)})
-		require.NoError(t, err)
-		ccbillMembers(t, a, source, members)
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
+		c := newClaimWorld(t)
+		a := c.a
+		source := c.price
+		target := nmiMigrationTarget(t, c, source)
+		nmiMembers(t, c, members)
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
 		require.NoError(t, err)
 		require.True(t, migration.Preparing)
 		// No worker runs: the next page's job waits. The cancel ends the walk.

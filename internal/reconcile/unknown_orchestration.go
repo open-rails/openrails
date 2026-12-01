@@ -26,15 +26,6 @@ import (
 // are never charge rows. Bounded to lookbackCap. Returns the count inserted.
 func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
 	inserted := 0
-	sink := declaredHistoryOf(ctx)
-	refundGroups := map[string][]RemoteTransaction{}
-	if sink != nil && sub.Rail == models.RailNMI {
-		for _, t := range txns {
-			if t.Success && t.Type == TransactionTypeRefund && t.OriginalTransactionID != "" && t.SubscriptionID == sub.RailSubscriptionID {
-				refundGroups[t.OriginalTransactionID] = append(refundGroups[t.OriginalTransactionID], t)
-			}
-		}
-	}
 	// Oldest first: schedule receipts settle cycles in the order they ran.
 	order := make([]int, len(txns))
 	for i := range order {
@@ -52,9 +43,6 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		if t.TransactionID == "" || t.OccurredAt.Before(now.Add(-lookbackCap)) {
 			continue
 		}
-		if sink != nil && sub.Rail == models.RailNMI && t.Success && t.Type == TransactionTypeRefund && t.OriginalTransactionID != "" {
-			continue
-		}
 		if t.StripeBill == nil && !chargeAttempt(t.Type) {
 			if t.Type == TransactionTypeRefund || t.Type == TransactionTypeChargeback {
 				recordUnlinkedReversalFinding(ctx, database.Log, database.Gen(ctx), sub, *t)
@@ -66,13 +54,6 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			continue
 		}
 		var result observed.Result
-		var receiptOutcomes map[string]DeclaredOutcome
-		tracked := false
-		if sink != nil {
-			_, tracked = sink.outcomes[declaredReceiptKey(t.SubscriptionID, t.TransactionID)]
-		}
-		refunds := refundGroups[t.TransactionID]
-		verify := sink != nil && sub.Rail == models.RailNMI && t.Success && (tracked || len(refunds) > 0)
 		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := database.NewWithPgxTx(tx)
 			current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
@@ -108,21 +89,10 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				return err
 			}
 			if history.Skip {
-				if verify {
-					receiptOutcomes, err = recordDeclaredRefunds(ctx, d, current, *t, refunds, now)
-				}
-				return err
+				return nil
 			}
 			var bill observed.Bill
 			if history.Bill != nil {
-				recording, _ := ctx.Value(recordingDeclaredHistoryKey{}).(bool)
-				if sink != nil && !recording {
-					sink.add(current, *t)
-					for _, r := range refunds {
-						sink.add(current, r)
-					}
-					return nil
-				}
 				bill = *history.Bill
 			} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); err != nil {
 				return err
@@ -148,28 +118,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if result, err = observed.Record(ctx, d, bill, now); err != nil {
 				return err
 			}
-			if verify {
-				receiptOutcomes, err = recordDeclaredRefunds(ctx, d, current, *t, refunds, now)
-				if err != nil {
-					return err
-				}
-			}
 			// Settled history renews nothing: only a cycle bill is renewal evidence.
 			if history.Bill == nil {
 				t.ObservedBill = &bill
 			}
-			if result.Payment != nil {
-				n, err := d.Gen(ctx).ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: sub.MerchantID, PspID: sub.PspID,
-					TransactionID: t.TransactionID, PaymentID: result.Payment.ID, SubscriptionID: &sub.ID, Now: now})
-				if err != nil || n == 0 {
-					return err
-				}
-				// The charge is recorded: no "declared charge without a payment" stands.
-				_, err = d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID,
-					FindingType: FindingTransactionUnverified, SubjectKey: unverifiedTransactionSubject(t.TransactionID)})
-				return err
-			}
-			return err
+			return nil
 		})
 		if err != nil {
 			unresolved := &UnresolvedReceiptError{TransactionID: t.TransactionID, Err: err}
@@ -177,16 +130,6 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				return inserted, fmt.Errorf("retain unresolved provider bill: %w", findingErr)
 			}
 			return inserted, unresolved
-		}
-		if receiptOutcomes != nil {
-			code := DeclaredAlreadyPresent
-			if result.PaymentCreated {
-				code = DeclaredImported
-			}
-			receiptOutcomes[declaredReceiptKey(t.SubscriptionID, t.TransactionID)] = DeclaredOutcome{Code: code}
-			for key, outcome := range receiptOutcomes {
-				sink.outcomes[key] = outcome
-			}
 		}
 		if result.PaymentCreated {
 			inserted++

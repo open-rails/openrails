@@ -911,7 +911,7 @@ func (q *Queries) ListPSPsWithDisputes(ctx context.Context, merchantID uuid.UUID
 }
 
 const listUnnotifiedFindings = `-- name: ListUnnotifiedFindings :many
-SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at FROM billing.reconciliation_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND status = 'requires_review' AND notified_at IS NULL
 ORDER BY created_at
@@ -959,7 +959,7 @@ func (q *Queries) ListUnnotifiedFindings(ctx context.Context, arg ListUnnotified
 			&i.Source,
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
-			&i.PullID,
+			&i.ImportID,
 			&i.DismissedAt,
 		); err != nil {
 			return nil, err
