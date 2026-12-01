@@ -5411,6 +5411,7 @@
       "clockwork": "github.com/jonboulle/clockwork",
       "config": "github.com/open-rails/openrails/internal/config",
       "context": "context",
+      "controls": "github.com/open-rails/openrails/internal/controls",
       "converge": "github.com/open-rails/openrails/internal/reconcile/converge",
       "db": "github.com/open-rails/openrails/internal/db",
       "destructive": "github.com/open-rails/openrails/internal/destructive",
