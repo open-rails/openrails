@@ -11,7 +11,7 @@ agreement, and keeps each card true to its vault.
 
 - **Payment method** (`payment_methods`): one stored card, with `rail`, `custodian`, and `psp_id` when the PSP holds it.
 - **Custodian**: who holds the card: `psp` (the processor itself), `basis_theory`, `hyperswitch`, or `platform` (the deployment's vault, one partition per merchant). Each kind is a `custodians.Descriptor` in code; a merchant declares custodians of a kind.
-- **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`; `charge_psps` (a merchant setting) is which PSPs take new charges.
+- **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable when `active` with no `park_reason` (`paymentmethods.Chargeable`).
 - **Card version** (`payment_method_versions`): an append-only change to a card: `saved`, `updated`, `brand_changed`, `closed` or `contact_cardholder`.
@@ -107,7 +107,7 @@ Tables owned: `payment_methods`, `payment_method_versions`, `mandates`,
   `GET /v1/admin/customers/{customer_id}/payment-methods`,
   `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}`,
   `GET /v1/merchant/custodians`, `PUT /v1/merchant/custodians/{key}`.
-- **Configuration**: `charge_psps`, a PSP's `custodian` and `card_entry`, the deployment's `card_vault` (`tenant_id`, `kv_mount`).
+- **Configuration**: a PSP's `custodian`, `card_entry` and `takes_new_payments`, the deployment's `card_vault` (`tenant_id`, `kv_mount`).
 - **Docs**: [custody](../client.md#merchant-configuration-and-psps), [agreements](../client.md#payments-and-refunds), [limits](../standalone.md#abuse-limits).
 
 ## Guarantees

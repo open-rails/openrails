@@ -88,6 +88,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 			scope.Declared = true
 			scope.Environment = p.Environment
 			scope.Settings, scope.Archived, scope.secrets = p.Settings, p.Archived, normalizedKeys(p.Secrets)
+			scope.TakesNewPayments = p.TakesNewPayments && !p.Archived
 			scope.Revision = doc.Revision
 			if !doc.UpdatedAt.IsZero() {
 				scope.UpdatedAt = doc.UpdatedAt

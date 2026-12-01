@@ -977,6 +977,9 @@
     "OR-J06-S16": [
       "TestFindingIncidents/OR-J06-S16/acknowledge-and-snooze-hold-an-episode-and-a-new-one-needs-its-own"
     ],
+    "OR-J06-S21": [
+      "TestTakesNewPayments/OR-J06-S21/new-checkouts-route-only-to-psps-that-take-new-payments"
+    ],
     "OR-J06-S30": [
       "TestPSPControls/OR-J06-S30/a-declared-stripe-psp-registers-its-webhook-endpoint"
     ],

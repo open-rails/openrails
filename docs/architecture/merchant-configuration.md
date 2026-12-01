@@ -90,7 +90,8 @@ Every change to a merchant, messages, PSP or custodian document is appended to `
   (`probePaymentProviderCredentials`, bounded by `providerCredentialProbeTimeout`).
   `UpdatePSP` changes settings, rotates or archives against `expected_revision`;
   archiving a rail's last active PSP is `409 psp_last_active` unless `allow_last`.
-- A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. `charge_psps` lists at most `MaxChargePSPs` (20) live card PSPs (`charge_psp_unknown`). Custody: [payment methods](payment-methods.md).
+- A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. Custody: [payment methods](payment-methods.md).
+- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `CreatePSP` writes it off, so a PSP added at runtime takes nothing until `UpdatePSP` turns it on.
 
 ### Webhook routing
 

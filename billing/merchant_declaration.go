@@ -93,6 +93,10 @@ type PSPConfig struct {
 	// its account is its signer's public key.
 	AccountID string `yaml:"account_id,omitempty"`
 	Archived  bool   `yaml:"archived,omitempty"`
+	// TakesNewPayments false keeps new checkouts off the PSP; its
+	// subscriptions still renew, and refunds and webhooks still work. Absent
+	// is on; a PSP added with CreatePSP starts off.
+	TakesNewPayments *bool `yaml:"takes_new_payments,omitempty"`
 	// Custodian (nmi) is where the PSP stores the cards it takes: a declared
 	// custodian's key (merchants.<slug>.custodians.<key>) of its environment,
 	// or PlatformCustodian, the deployment's hosted vault. "" = its own vault
@@ -104,6 +108,9 @@ type PSPConfig struct {
 	// stripe publishable_key, …), flat in a PSP document.
 	Settings map[string]any `yaml:"settings,omitempty"`
 }
+
+// NewPayments reports whether the PSP takes new payments: absent is on.
+func (p PSPConfig) NewPayments() bool { return p.TakesNewPayments == nil || *p.TakesNewPayments }
 
 // Custodians are a merchant's declared custodians by key.
 type Custodians map[string]CustodianConfig

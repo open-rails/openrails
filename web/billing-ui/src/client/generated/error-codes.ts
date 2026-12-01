@@ -26,7 +26,6 @@ export type OpenRailsErrorCode =
   | "card_requires_https"
   | "catalog_benefit_overlap"
   | "catalog_revision_conflict"
-  | "charge_psp_unknown"
   | "credential_expired"
   | "credential_revoked"
   | "credit_grant_held"
@@ -235,7 +234,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
-  charge_psp_unknown: { status: 409, type: "invalid_request_error", meaning: "settings.charge_psps names a PSP that is not a live card PSP of the merchant." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   credit_grant_held: { status: 409, type: "invalid_request_error", meaning: "A refund of the grant's payment is in flight: retry once it settles." },

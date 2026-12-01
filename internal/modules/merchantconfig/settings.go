@@ -190,10 +190,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		return Settings{}, fmt.Errorf("resumed_attempts_per_day must be between 0 and %d", collection.MaxResumedAttemptsPerDay)
 	}
 	cfg.ResumedAttemptsPerDay = in.ResumedAttemptsPerDay
-	if err := validateChargePSPs(in); err != nil {
-		return Settings{}, err
-	}
-	cfg.ChargePSPs = ChargePSPs(in)
 	cfg.BillingFields = DefaultBillingFields
 	if in.Checkout != nil {
 		if _, err := NormalizeEmbedOrigins(in.Checkout.EmbedOrigins); err != nil {

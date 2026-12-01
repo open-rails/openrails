@@ -10889,7 +10889,6 @@
         },
         "x-openrails-mounted-when": "merchant_config_edits",
         "x-openrails-errors": [
-          "charge_psp_unknown",
           "event_store_required",
           "invalid_param",
           "merchant_unit_unsupported",
@@ -13459,8 +13458,20 @@
           "merchant_config"
         ],
         "operationId": "ListFindings",
-        "description": "ListFindings pages the findings queue: open findings unless params.Status names another, most severe first, then oldest. params.Type is one finding type or a prefix ending in \".*\" (\"pull.*\" lists the pull's proposals).",
+        "description": "ListFindings pages the findings queue, one finding per cause: open findings unless params.Status names another, issues unless params.Class or params.Type names others, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one finding type or a prefix ending in \".*\" (\"pull.*\" lists the proposals).",
         "parameters": [
+          {
+            "name": "class",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "info",
+                "issue",
+                "proposal"
+              ]
+            }
+          },
           {
             "name": "cursor",
             "in": "query",
@@ -13483,10 +13494,24 @@
             }
           },
           {
+            "name": "include_snoozed",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "psp_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -13565,6 +13590,184 @@
         },
         "x-openrails-errors": [
           "invalid_cursor",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/findings/summary": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetFindingSummary",
+        "description": "GetFindingSummary counts what the bell shows: open issues that need a person, neither acknowledged nor snoozed.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/merchant/findings/acknowledge": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "AcknowledgeFindings",
+        "description": "AcknowledgeFindings acknowledges the current episode of 1 to 100 open findings, every record of each: they leave the bell and alert no more until one opens again.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcknowledgeFindingsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/findings/snooze": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "SnoozeFindings",
+        "description": "SnoozeFindings hides the current episode of 1 to 100 open findings from the bell and the queue until params.Until (null wakes them), unless one grows graver or opens again; an alert not yet sent waits for the end.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeFindingsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -13631,6 +13834,108 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
+        ]
+      }
+    },
+    "/v1/merchant/findings/{id}/subjects": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListFindingSubjects",
+        "description": "ListFindingSubjects pages the records a finding's cause affects, the open ones unless params.IncludeCleared, in key order.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_cleared",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FindingSubject"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
         ]
       }
     },
@@ -13704,7 +14009,7 @@
           "merchant_config"
         ],
         "operationId": "ResolveFinding",
-        "description": "ResolveFinding approves (runs the recommendation) or ignores one open finding. Approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage.",
+        "description": "ResolveFinding approves the recommendation of one open finding, or of one of its records (params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage.",
         "parameters": [
           {
             "name": "id",
@@ -14661,6 +14966,17 @@
               "accrual",
               "cash"
             ]
+          }
+        }
+      },
+      "AcknowledgeFindingsParams": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -19567,7 +19883,6 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
-              "charge_psp_unknown",
               "credential_expired",
               "credential_revoked",
               "credit_grant_held",
@@ -19868,6 +20183,17 @@
           "finding_type": {
             "type": "string"
           },
+          "label": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "info",
+              "issue",
+              "proposal"
+            ]
+          },
           "provider": {
             "oneOf": [
               {
@@ -19888,6 +20214,9 @@
               }
             ]
           },
+          "cause_key": {
+            "type": "string"
+          },
           "subject_key": {
             "type": "string"
           },
@@ -19896,6 +20225,59 @@
           },
           "status": {
             "type": "string"
+          },
+          "subject_count": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notified_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acknowledged_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acknowledged_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snoozed_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "recommended_action": {
             "oneOf": [
@@ -20029,11 +20411,21 @@
         "required": [
           "id",
           "finding_type",
+          "label",
+          "class",
           "provider",
           "psp_id",
+          "cause_key",
           "subject_key",
           "severity",
           "status",
+          "subject_count",
+          "episode",
+          "opened_at",
+          "notified_at",
+          "acknowledged_at",
+          "acknowledged_by",
+          "snoozed_until",
           "recommended_action",
           "evidence",
           "recommendation",
@@ -20181,6 +20573,80 @@
         "required": [
           "finding",
           "execution"
+        ]
+      },
+      "FindingResults": {
+        "type": "object",
+        "properties": {
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      },
+      "FindingSubject": {
+        "type": "object",
+        "properties": {
+          "subject_key": {
+            "type": "string"
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cleared_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "subject_key",
+          "evidence",
+          "first_seen_at",
+          "last_seen_at",
+          "cleared_at"
+        ]
+      },
+      "FindingSummary": {
+        "type": "object",
+        "properties": {
+          "needs_attention": {
+            "type": "integer"
+          },
+          "urgent": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "needs_attention",
+          "urgent"
         ]
       },
       "FlatPrice": {
@@ -22668,12 +23134,6 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "charge_psps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "billing_policies": {
             "type": "array",
             "items": {
@@ -23670,6 +24130,9 @@
           "archived": {
             "type": "boolean"
           },
+          "takes_new_payments": {
+            "type": "boolean"
+          },
           "open_obligations": {
             "type": "integer"
           },
@@ -23770,6 +24233,7 @@
           "rail",
           "environment",
           "archived",
+          "takes_new_payments",
           "open_obligations",
           "armed",
           "status",
@@ -27006,7 +27470,6 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
-              "charge_psp_unknown",
               "credential_expired",
               "credential_revoked",
               "credit_grant_held",
@@ -28210,8 +28673,11 @@
             "type": "string",
             "enum": [
               "approve",
-              "ignore"
+              "resolve"
             ]
+          },
+          "subject_key": {
+            "type": "string"
           },
           "notes": {
             "type": "string"
@@ -28645,6 +29111,28 @@
             "oneOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SnoozeFindingsParams": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -30267,12 +30755,6 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "charge_psps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "billing_policies": {
             "type": "array",
             "items": {
@@ -30393,6 +30875,9 @@
           },
           "custodian": {
             "type": "string"
+          },
+          "takes_new_payments": {
+            "type": "boolean"
           },
           "retire_webhook_overlap": {
             "type": "boolean"
@@ -31740,11 +32225,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The catalog changed during the application; retry."
-    },
-    "charge_psp_unknown": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "settings.charge_psps names a PSP that is not a live card PSP of the merchant."
     },
     "credential_expired": {
       "status": 401,

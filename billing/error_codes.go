@@ -273,7 +273,6 @@ const (
 	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
 	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
 	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
-	CodeChargePSPUnknown         ErrorCode = "charge_psp_unknown"
 	CodeWebhookInvalid           ErrorCode = "webhook_invalid"
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
 	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
@@ -519,7 +518,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
 	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian."},
 	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
-	{CodeChargePSPUnknown, 409, invalid, "settings.charge_psps names a PSP that is not a live card PSP of the merchant."},
 	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},

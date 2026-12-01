@@ -21,6 +21,8 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # Custodian is where this PSP stores the cards it takes: a declared custodian's key, or billing.PlatformCustodian for the deployment's hosted vault; "" means NMI's customer vault.
     custodian: ""
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
@@ -50,6 +52,8 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # PublishableKey (pk_…) enables embedded Elements; without it purchase redirects to Stripe Checkout.
@@ -77,10 +81,12 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # WebhookOverlapExpiresAt ends the previous token's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
-    require_webhook_token: ""
+    require_webhook_token: true
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
     dispute_ratio_limit: ""
     # Its credentials.
@@ -102,6 +108,8 @@ psps:
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
     archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
     # Treasury is the Solana address every payment to the merchant lands in: the PSP's identity.
     treasury: ""
     # Its credentials.
@@ -250,8 +258,6 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# ChargePSPs are the card PSPs, in order, that new card charges go to.
-charge_psps: []
 # BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
 billing_policies:
     # Name is the policy's, which bindings name.

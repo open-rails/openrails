@@ -10,6 +10,7 @@ pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
 pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, error)
 pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
+pkg openrails, method (*Client) AcknowledgeFindings(context.Context, billing.AcknowledgeFindingsParams) (*billing.FindingResults, error)
 pkg openrails, method (*Client) ActingFor(auth.Invoker) (*Client, error)
 pkg openrails, method (*Client) AdjustCustomerLimit(context.Context, billing.CustomerID, billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error)
 pkg openrails, method (*Client) ApplyCatalog(context.Context, *catalog.Application, billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error)
@@ -57,6 +58,7 @@ pkg openrails, method (*Client) GetDashboard(context.Context) (*billing.Dashboar
 pkg openrails, method (*Client) GetDispute(context.Context, billing.DisputeID) (*billing.Dispute, error)
 pkg openrails, method (*Client) GetDunningPlan(context.Context) (*billing.DunningPlan, error)
 pkg openrails, method (*Client) GetFinding(context.Context, billing.FindingID) (*billing.Finding, error)
+pkg openrails, method (*Client) GetFindingSummary(context.Context) (*billing.FindingSummary, error)
 pkg openrails, method (*Client) GetForecast(context.Context, billing.ForecastParams) (*billing.Forecast, error)
 pkg openrails, method (*Client) GetInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) GetInvoicePaymentAttempt(context.Context, string, billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)
@@ -96,6 +98,7 @@ pkg openrails, method (*Client) ListDisputePrograms(context.Context, billing.Dis
 pkg openrails, method (*Client) ListDisputes(context.Context, billing.DisputeListParams) (*billing.ListPage[billing.Dispute], error)
 pkg openrails, method (*Client) ListEntitlements(context.Context, billing.EntitlementListParams) (*billing.ListPage[billing.CustomerEntitlement], error)
 pkg openrails, method (*Client) ListEvents(context.Context, billing.EventListParams) (*billing.EventPage, error)
+pkg openrails, method (*Client) ListFindingSubjects(context.Context, billing.FindingID, billing.FindingSubjectListParams) (*billing.ListPage[billing.FindingSubject], error)
 pkg openrails, method (*Client) ListFindings(context.Context, billing.FindingListParams) (*billing.ListPage[billing.Finding], error)
 pkg openrails, method (*Client) ListInvoices(context.Context, billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error)
 pkg openrails, method (*Client) ListLimits(context.Context, billing.PageRequest) (*billing.ListPage[billing.Limit], error)
@@ -141,6 +144,7 @@ pkg openrails, method (*Client) SetDashboard(context.Context, billing.SetDashboa
 pkg openrails, method (*Client) SetLimit(context.Context, string, billing.SetLimitParams) (*billing.Limit, error)
 pkg openrails, method (*Client) SetMeter(context.Context, string, billing.SetMeterParams) (*billing.Meter, error)
 pkg openrails, method (*Client) SetSubscriptionPaymentMethod(context.Context, billing.SubscriptionID, billing.SetSubscriptionPaymentMethodParams) (*billing.Subscription, error)
+pkg openrails, method (*Client) SnoozeFindings(context.Context, billing.SnoozeFindingsParams) (*billing.FindingResults, error)
 pkg openrails, method (*Client) StartRunningCharge(context.Context, billing.StartRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*Client) StopRunningCharge(context.Context, string, billing.StopRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*Client) SyncLeases(context.Context, billing.SyncLeasesParams) (*billing.SyncLeasesResult, error)
@@ -209,6 +213,7 @@ pkg openrails, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_rat
 pkg openrails, type CCBillPSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
 pkg openrails, type CCBillPSP struct, Salt string `psp:"secrets.salt,required"`
+pkg openrails, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails, type CCBillPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
 pkg openrails, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
 pkg openrails, type CCBillPSP struct, WebhookTokenPrevious string `psp:"secrets.webhook_token_previous"`
@@ -273,6 +278,7 @@ pkg openrails, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_
 pkg openrails, type NMIPSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails, type NMIPSP struct, GatewayID string `psp:"gateway_id"`
 pkg openrails, type NMIPSP struct, SecurityKey string `psp:"secrets.security_key,required"`
+pkg openrails, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
 pkg openrails, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
 pkg openrails, type NMIPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
@@ -324,6 +330,7 @@ pkg openrails, type SolanaPSP struct
 pkg openrails, type SolanaPSP struct, Archived bool `psp:"archived"`
 pkg openrails, type SolanaPSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
+pkg openrails, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails, type SolanaPSP struct, Treasury string `psp:"treasury"`
 pkg openrails, type StartOption func(*startOptions)
 pkg openrails, type StripePSP struct
@@ -333,6 +340,7 @@ pkg openrails, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_rat
 pkg openrails, type StripePSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails, type StripePSP struct, PublishableKey string `psp:"publishable_key"`
 pkg openrails, type StripePSP struct, SecretKey string `psp:"secrets.secret_key,required"`
+pkg openrails, type StripePSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails, type StripePSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
 pkg openrails, type StripePSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 pkg openrails, type StripePSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
@@ -455,7 +463,6 @@ pkg openrails/billing, const CodeCardNotSaved ErrorCode = "card_not_saved"
 pkg openrails/billing, const CodeCardRequiresHTTPS ErrorCode = "card_requires_https"
 pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
-pkg openrails/billing, const CodeChargePSPUnknown ErrorCode = "charge_psp_unknown"
 pkg openrails/billing, const CodeCredentialExpired ErrorCode = "credential_expired"
 pkg openrails/billing, const CodeCredentialRevoked ErrorCode = "credential_revoked"
 pkg openrails/billing, const CodeCreditGrantHeld ErrorCode = "credit_grant_held"
@@ -752,7 +759,10 @@ pkg openrails/billing, const ErrorTypeCard ErrorType = "card_error"
 pkg openrails/billing, const ErrorTypeInvalidRequest ErrorType = "invalid_request_error"
 pkg openrails/billing, const ErrorTypeRateLimit ErrorType = "rate_limit_error"
 pkg openrails/billing, const FindingApprove FindingOutcome = "approve"
-pkg openrails/billing, const FindingIgnore FindingOutcome = "ignore"
+pkg openrails/billing, const FindingClassInfo FindingClass = "info"
+pkg openrails/billing, const FindingClassIssue FindingClass = "issue"
+pkg openrails/billing, const FindingClassProposal FindingClass = "proposal"
+pkg openrails/billing, const FindingResolve FindingOutcome = "resolve"
 pkg openrails/billing, const ForecastChange ForecastCategory = "change"
 pkg openrails/billing, const ForecastCharge ForecastCategory = "charge"
 pkg openrails/billing, const ForecastEnd ForecastCategory = "end"
@@ -1337,6 +1347,7 @@ pkg openrails/billing, method (NotificationID) String() string
 pkg openrails/billing, method (NotificationID) UUID() uuid.UUID
 pkg openrails/billing, method (PSP) Fields() map[string]string
 pkg openrails/billing, method (PSPAccount) Fields() map[string]string
+pkg openrails/billing, method (PSPConfig) NewPayments() bool
 pkg openrails/billing, method (PSPFields) Fields() map[string]string
 pkg openrails/billing, method (PSPID) IsZero() bool
 pkg openrails/billing, method (PSPID) MarshalText() ([]byte, error)
@@ -1421,6 +1432,8 @@ pkg openrails/billing, type AccountingBasis string
 pkg openrails/billing, type AccountingSettings struct
 pkg openrails/billing, type AccountingSettings struct, Basis AccountingBasis `json:"basis,omitempty"`
 pkg openrails/billing, type AccountingSettings struct, Timezone string `json:"timezone,omitempty"`
+pkg openrails/billing, type AcknowledgeFindingsParams struct
+pkg openrails/billing, type AcknowledgeFindingsParams struct, IDs []FindingID `json:"ids"`
 pkg openrails/billing, type AdjustCustomerLimitParams struct
 pkg openrails/billing, type AdjustCustomerLimitParams struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type AdjustCustomerLimitParams struct, Limit string `json:"limit"`
@@ -2301,14 +2314,22 @@ pkg openrails/billing, type EventSubject struct
 pkg openrails/billing, type EventSubject struct, ID string `json:"id"`
 pkg openrails/billing, type EventSubject struct, Type string `json:"type"`
 pkg openrails/billing, type Finding struct
+pkg openrails/billing, type Finding struct, AcknowledgedAt *time.Time `json:"acknowledged_at"`
+pkg openrails/billing, type Finding struct, AcknowledgedBy *string `json:"acknowledged_by"`
 pkg openrails/billing, type Finding struct, ApprovalRunID *RunID `json:"approval_run_id"`
+pkg openrails/billing, type Finding struct, CauseKey string `json:"cause_key"`
 pkg openrails/billing, type Finding struct, Change *FindingChange `json:"change"`
+pkg openrails/billing, type Finding struct, Class FindingClass `json:"class"`
 pkg openrails/billing, type Finding struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Finding struct, Episode int32 `json:"episode"`
 pkg openrails/billing, type Finding struct, Evidence map[string]any `json:"evidence"`
 pkg openrails/billing, type Finding struct, ID FindingID `json:"id"`
 pkg openrails/billing, type Finding struct, Import *PSPImportID `json:"import_id"`
+pkg openrails/billing, type Finding struct, Label string `json:"label"`
 pkg openrails/billing, type Finding struct, LastSeenAt time.Time `json:"last_seen_at"`
 pkg openrails/billing, type Finding struct, Notes *string `json:"operator_notes"`
+pkg openrails/billing, type Finding struct, NotifiedAt *time.Time `json:"notified_at"`
+pkg openrails/billing, type Finding struct, OpenedAt time.Time `json:"opened_at"`
 pkg openrails/billing, type Finding struct, PSPID *PSPID `json:"psp_id"`
 pkg openrails/billing, type Finding struct, Provider *string `json:"provider"`
 pkg openrails/billing, type Finding struct, Recommendation *FindingRecommendation `json:"recommendation"`
@@ -2317,8 +2338,10 @@ pkg openrails/billing, type Finding struct, Resolution *string `json:"resolution
 pkg openrails/billing, type Finding struct, ResolvedAt *time.Time `json:"resolved_at"`
 pkg openrails/billing, type Finding struct, ResolvedBy *string `json:"resolved_by"`
 pkg openrails/billing, type Finding struct, Severity string `json:"severity"`
+pkg openrails/billing, type Finding struct, SnoozedUntil *time.Time `json:"snoozed_until"`
 pkg openrails/billing, type Finding struct, Source *ProposalSource `json:"source"`
 pkg openrails/billing, type Finding struct, Status FindingStatus `json:"status"`
+pkg openrails/billing, type Finding struct, SubjectCount int64 `json:"subject_count"`
 pkg openrails/billing, type Finding struct, SubjectKey string `json:"subject_key"`
 pkg openrails/billing, type Finding struct, Type string `json:"finding_type"`
 pkg openrails/billing, type Finding struct, UpdatedAt time.Time `json:"updated_at"`
@@ -2332,9 +2355,13 @@ pkg openrails/billing, type FindingChange struct, Kind ChangeKind `json:"kind"`
 pkg openrails/billing, type FindingChange struct, ObservedAt time.Time `json:"observed_at"`
 pkg openrails/billing, type FindingChange struct, Subject ChangeSubject `json:"subject"`
 pkg openrails/billing, type FindingChange struct, To map[string]any `json:"to"`
+pkg openrails/billing, type FindingClass string
 pkg openrails/billing, type FindingID [16]byte
 pkg openrails/billing, type FindingListParams struct
+pkg openrails/billing, type FindingListParams struct, Class FindingClass `form:"class"`
 pkg openrails/billing, type FindingListParams struct, IDs []FindingID `form:"ids,comma"`
+pkg openrails/billing, type FindingListParams struct, IncludeSnoozed bool `form:"include_snoozed"`
+pkg openrails/billing, type FindingListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type FindingListParams struct, Severity string `form:"severity"`
 pkg openrails/billing, type FindingListParams struct, Status FindingStatus `form:"status"`
 pkg openrails/billing, type FindingListParams struct, Type string `form:"type"`
@@ -2347,7 +2374,21 @@ pkg openrails/billing, type FindingRecommendation struct, Params map[string]any 
 pkg openrails/billing, type FindingResolution struct
 pkg openrails/billing, type FindingResolution struct, Execution map[string]any `json:"execution"`
 pkg openrails/billing, type FindingResolution struct, Finding Finding `json:"finding"`
+pkg openrails/billing, type FindingResults struct
+pkg openrails/billing, type FindingResults struct, Findings []Finding `json:"findings"`
 pkg openrails/billing, type FindingStatus string
+pkg openrails/billing, type FindingSubject struct
+pkg openrails/billing, type FindingSubject struct, ClearedAt *time.Time `json:"cleared_at"`
+pkg openrails/billing, type FindingSubject struct, Evidence map[string]any `json:"evidence"`
+pkg openrails/billing, type FindingSubject struct, FirstSeenAt time.Time `json:"first_seen_at"`
+pkg openrails/billing, type FindingSubject struct, LastSeenAt time.Time `json:"last_seen_at"`
+pkg openrails/billing, type FindingSubject struct, SubjectKey string `json:"subject_key"`
+pkg openrails/billing, type FindingSubjectListParams struct
+pkg openrails/billing, type FindingSubjectListParams struct, IncludeCleared bool `form:"include_cleared"`
+pkg openrails/billing, type FindingSubjectListParams struct, embedded PageRequest
+pkg openrails/billing, type FindingSummary struct
+pkg openrails/billing, type FindingSummary struct, NeedsAttention int64 `json:"needs_attention"`
+pkg openrails/billing, type FindingSummary struct, Urgent int64 `json:"urgent"`
 pkg openrails/billing, type FleetCurrencyRevenue struct
 pkg openrails/billing, type FleetCurrencyRevenue struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type FleetCurrencyRevenue struct, Payments int64 `json:"payments"`
@@ -2918,7 +2959,6 @@ pkg openrails/billing, type MerchantSettings struct, BalanceNotices *BalanceNoti
 pkg openrails/billing, type MerchantSettings struct, BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, BillingPolicyBindings []BillingPolicyBinding `json:"billing_policy_bindings,omitempty"`
-pkg openrails/billing, type MerchantSettings struct, ChargePSPs []string `json:"charge_psps,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Checkout *MerchantCheckoutSettings `json:"checkout,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Currencies []MerchantCurrency `json:"currencies,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
@@ -3246,6 +3286,7 @@ pkg openrails/billing, type PSP struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type PSP struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type PSP struct, Status PSPStatus `json:"status"`
 pkg openrails/billing, type PSP struct, StatusReason *string `json:"status_reason"`
+pkg openrails/billing, type PSP struct, TakesNewPayments bool `json:"takes_new_payments"`
 pkg openrails/billing, type PSP struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type PSP struct, embedded PSPFields
 pkg openrails/billing, type PSPAccount struct
@@ -3273,6 +3314,7 @@ pkg openrails/billing, type PSPConfig struct, Environment Environment `yaml:"env
 pkg openrails/billing, type PSPConfig struct, Rail Rail `yaml:"rail"`
 pkg openrails/billing, type PSPConfig struct, Secrets map[string]string `yaml:"secrets,omitempty"`
 pkg openrails/billing, type PSPConfig struct, Settings map[string]any `yaml:"settings,omitempty"`
+pkg openrails/billing, type PSPConfig struct, TakesNewPayments *bool `yaml:"takes_new_payments,omitempty"`
 pkg openrails/billing, type PSPCredential struct
 pkg openrails/billing, type PSPCredential struct, Configured bool `json:"configured"`
 pkg openrails/billing, type PSPCredential struct, Required bool `json:"required"`
@@ -4011,6 +4053,7 @@ pkg openrails/billing, type ResolveFindingParams struct
 pkg openrails/billing, type ResolveFindingParams struct, Notes string `json:"notes"`
 pkg openrails/billing, type ResolveFindingParams struct, Outcome FindingOutcome `json:"outcome"`
 pkg openrails/billing, type ResolveFindingParams struct, OverrideParams json.RawMessage `json:"override_params,omitzero"`
+pkg openrails/billing, type ResolveFindingParams struct, SubjectKey string `json:"subject_key,omitzero"`
 pkg openrails/billing, type RetrySubscriptionNowParams struct
 pkg openrails/billing, type RetrySubscriptionNowParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
 pkg openrails/billing, type RevokeCreditGrantParams struct
@@ -4088,6 +4131,9 @@ pkg openrails/billing, type SetMeterParams struct, Unit string `json:"unit,omite
 pkg openrails/billing, type SetMeterParams struct, ValueProperty string `json:"value_property,omitempty"`
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type SnoozeFindingsParams struct
+pkg openrails/billing, type SnoozeFindingsParams struct, IDs []FindingID `json:"ids"`
+pkg openrails/billing, type SnoozeFindingsParams struct, Until *time.Time `json:"until"`
 pkg openrails/billing, type SolanaConfig struct
 pkg openrails/billing, type SolanaConfig struct, Crankers []SolanaCrankerConfig `yaml:"crankers"`
 pkg openrails/billing, type SolanaCrankerConfig struct
@@ -4388,6 +4434,7 @@ pkg openrails/billing, type UpdatePSPParams struct, Custodian *string `json:"cus
 pkg openrails/billing, type UpdatePSPParams struct, ExpectedRevision *int64 `json:"expected_revision"`
 pkg openrails/billing, type UpdatePSPParams struct, PublishableKey *string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, RetireWebhookOverlap bool `json:"retire_webhook_overlap"`
+pkg openrails/billing, type UpdatePSPParams struct, TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, TokenizationKey *string `json:"tokenization_key,omitempty"`
 pkg openrails/billing, type UpdatePaymentMethodParams struct
 pkg openrails/billing, type UpdatePaymentMethodParams struct, BillingDetails *BillingDetails `json:"billing_details,omitempty"`

@@ -155,9 +155,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 				}
 			}
 		}
-		if err := merchants.ChargePSPRefusal(next.MerchantSettings, set.PSPs); err != nil {
-			return nil, err
-		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
 		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.Currencies, settings.Currencies); len(changed) > 0 {
 			set, err = s.putUnitChange(ctx, mid, changed, put)
@@ -265,9 +262,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.BillingPeriodBoundary != "" {
 		current.BillingPeriodBoundary = patch.BillingPeriodBoundary
-	}
-	if patch.ChargePSPs != nil {
-		current.ChargePSPs = patch.ChargePSPs
 	}
 	if patch.AlertEmail != nil {
 		current.AlertEmail = patch.AlertEmail

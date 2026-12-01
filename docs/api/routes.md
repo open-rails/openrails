@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (199), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (203), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -205,7 +205,11 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/merchant/findings` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
+| GET | `/v1/merchant/findings/summary` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `FindingSummary` |  |
+| POST | `/v1/merchant/findings/acknowledge` | merchant | `merchant:config:manage`<br>`root:config:manage` | `AcknowledgeFindingsParams` | 200 `FindingResults` |  |
+| POST | `/v1/merchant/findings/snooze` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SnoozeFindingsParams` | 200 `FindingResults` |  |
 | GET | `/v1/merchant/findings/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Finding` |  |
+| GET | `/v1/merchant/findings/{id}/subjects` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<FindingSubject>` |  |
 | POST | `/v1/merchant/provider-intents/cancel` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CancelProviderIntentsParams` | 200 `ProviderIntentCancelResult` | person |
 | POST | `/v1/merchant/findings/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveFindingParams` | 200 `FindingResolution` |  |
 | GET | `/v1/merchant/forecast` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `Forecast` |  |

@@ -61,11 +61,6 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				reject(merchantdocs.CustodianDoc(key), why)
 			}
 		}
-		if set.HasMerchant {
-			if err := ChargePSPRefusal(set.Merchant.Value.MerchantSettings, set.PSPs); err != nil {
-				reject(merchantdocs.MerchantDoc, err.Error())
-			}
-		}
 		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
 			return err
 		}
