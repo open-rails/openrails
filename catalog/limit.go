@@ -118,10 +118,11 @@ type LimitCount struct {
 // values. A new limit needs unit and reset; its overrun defaults to
 // require_estimate.
 type ApplyLimit struct {
-	Unit    Field[string]       `json:"unit,omitzero"`
-	Reset   Field[LimitReset]   `json:"reset,omitzero"`
-	Overrun Field[Overrun]      `json:"overrun,omitzero"`
-	Counts  Field[[]LimitCount] `json:"counts,omitzero"`
+	ExpectedRevision *int64              `json:"expected_revision,omitempty"`
+	Unit             Field[string]       `json:"unit,omitzero"`
+	Reset            Field[LimitReset]   `json:"reset,omitzero"`
+	Overrun          Field[Overrun]      `json:"overrun,omitzero"`
+	Counts           Field[[]LimitCount] `json:"counts,omitzero"`
 }
 
 // Capacity is a limit's units in one window, in the limit's unit (native

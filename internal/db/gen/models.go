@@ -94,20 +94,6 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
-// Which manager (a document or an edit) last set each catalog field.
-type BillingCatalogFieldOwner struct {
-	MerchantID uuid.UUID
-	Object     string
-	// The product, meter or limit key; a price's product key.
-	Key      string
-	PriceKey string
-	Field    string
-	Manager  string
-	// apply: the document's application id; edit: the signed-in user, or api.
-	Actor string
-	SetAt time.Time
-}
-
 // Usage limits the merchant declares: what a limit counts, when it resets and how it admits.
 type BillingCatalogLimit struct {
 	MerchantID uuid.UUID

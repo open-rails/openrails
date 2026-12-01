@@ -192,11 +192,6 @@ RETURNING price.product_id, price.key;
 SELECT id FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND deleted_at IS NULL;
 
--- name: ListPriceKeyIDs :many
--- Every version of one price key, archived included.
-SELECT id FROM billing.prices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND deleted_at IS NULL;
-
 -- name: PricesHoldReferences :one
 -- Whether a record refers to any of the prices: a purchase line,
 -- a subscription, a purchase, a price migration, a scheduled change, a
@@ -217,10 +212,4 @@ SELECT (
 -- A deleted product's prices go with it; deleted is always archived.
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND deleted_at IS NULL
-RETURNING product_id, key;
-
--- name: DeletePriceKey :many
--- Deletes every version of a price key nothing refers to.
-UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND deleted_at IS NULL
 RETURNING product_id, key;

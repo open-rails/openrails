@@ -727,7 +727,7 @@ products:
       monthly: {amount: 20 EUR, billing_interval: 1 month}
 `))
 		require.NoError(t, err)
-		_, err = w.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		_, err = w.alpha.ApplyCatalog(t.Context(), document)
 		require.NoError(t, err)
 		var firsts [2]error
 		var group sync.WaitGroup

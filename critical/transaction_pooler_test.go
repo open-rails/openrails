@@ -230,7 +230,7 @@ func TestTransactionPooler(t *testing.T) {
 			wg.Go(func() {
 				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+					_, err = client.ApplyCatalog(t.Context(), document)
 				}
 				errs <- err
 			})

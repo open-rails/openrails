@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -482,8 +481,7 @@ func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
 		"customer_amount": d.CustomerAmount.Set, "quantity": d.Quantity.Set, "archived": d.Archived.Set,
 		"sell_via": d.SellVia.Set,
 	}
-	// Changing cadence units also clears the old unit. Include that clearing
-	// in field ownership checks without changing old document hashes.
+	// Changing cadence units also clears the old unit. Include that clearing in comparisons.
 	if d.BillingIntervalHours.Set && !d.BillingIntervalMonths.Set {
 		values["billing_interval_months"], named["billing_interval_months"] = catalogJSON(nil), true
 	}
@@ -593,120 +591,6 @@ func changedFields(kind billing.CatalogObjectKind, before, after *catalogObjectS
 	return out
 }
 
-// catalogOwner is who set a field, and when.
-type catalogOwner struct {
-	actor string
-	setAt time.Time
-}
-
-const (
-	catalogManagerApply = "apply"
-	catalogManagerEdit  = "edit"
-)
-
-// catalogOwners is each object's fields' managers.
-type catalogOwners map[catalogObject]map[string]map[string]catalogOwner
-
-func readCatalogOwners(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogOwners, error) {
-	rows, err := q.ListCatalogFieldOwners(ctx, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	out := catalogOwners{}
-	for _, row := range rows {
-		obj := catalogObject{kind: billing.CatalogObjectKind(row.Object), key: row.Key, priceKey: row.PriceKey}
-		if out[obj] == nil {
-			out[obj] = map[string]map[string]catalogOwner{}
-		}
-		if out[obj][row.Field] == nil {
-			out[obj][row.Field] = map[string]catalogOwner{}
-		}
-		out[obj][row.Field][row.Manager] = catalogOwner{actor: row.Actor, setAt: row.SetAt}
-	}
-	return out, nil
-}
-
-// soleFileOwned is an object the document manager holds fields of and no
-// edit does.
-func (o catalogOwners) soleFileOwned(obj catalogObject) bool {
-	applied := false
-	for _, managers := range o[obj] {
-		if _, edited := managers[catalogManagerEdit]; edited {
-			return false
-		}
-		_, held := managers[catalogManagerApply]
-		applied = applied || held
-	}
-	return applied
-}
-
-type catalogFieldRef struct {
-	obj   catalogObject
-	field string
-}
-
-type catalogOwnerWrites struct {
-	take    []catalogFieldRef // the manager sets these
-	release []catalogFieldRef // the other manager loses these
-	drop    []catalogFieldRef // the manager relinquishes these
-	gone    []catalogObject
-}
-
-func fieldArrays(refs []catalogFieldRef) (objects, keys, priceKeys, fields []string) {
-	for _, r := range refs {
-		objects = append(objects, string(r.obj.kind))
-		keys = append(keys, r.obj.key)
-		priceKeys = append(priceKeys, r.obj.priceKey)
-		fields = append(fields, r.field)
-	}
-	return
-}
-
-func otherManager(manager string) string {
-	if manager == catalogManagerApply {
-		return catalogManagerEdit
-	}
-	return catalogManagerApply
-}
-
-func (w *catalogOwnerWrites) write(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, owners catalogOwners, manager, actor string, at time.Time) error {
-	w.release = slices.DeleteFunc(w.release, func(r catalogFieldRef) bool {
-		_, held := owners[r.obj][r.field][otherManager(manager)]
-		return !held
-	})
-	w.drop = slices.DeleteFunc(w.drop, func(r catalogFieldRef) bool {
-		_, held := owners[r.obj][r.field][manager]
-		return !held
-	})
-	w.gone = slices.DeleteFunc(w.gone, func(obj catalogObject) bool { return len(owners[obj]) == 0 })
-	if len(w.take) > 0 {
-		objects, keys, priceKeys, fields := fieldArrays(w.take)
-		if err := q.UpsertCatalogFieldOwners(ctx, gen.UpsertCatalogFieldOwnersParams{MerchantID: merchantID, Manager: manager, Actor: actor, SetAt: at, Objects: objects, Keys: keys, PriceKeys: priceKeys, Fields: fields}); err != nil {
-			return err
-		}
-	}
-	for _, set := range []struct {
-		manager string
-		refs    []catalogFieldRef
-	}{{otherManager(manager), w.release}, {manager, w.drop}} {
-		if len(set.refs) == 0 {
-			continue
-		}
-		objects, keys, priceKeys, fields := fieldArrays(set.refs)
-		if err := q.DeleteCatalogFieldOwners(ctx, gen.DeleteCatalogFieldOwnersParams{MerchantID: merchantID, Manager: set.manager, Objects: objects, Keys: keys, PriceKeys: priceKeys, Fields: fields}); err != nil {
-			return err
-		}
-	}
-	if len(w.gone) > 0 {
-		var objects, keys, priceKeys []string
-		for _, obj := range w.gone {
-			objects, keys, priceKeys = append(objects, string(obj.kind)), append(keys, obj.key), append(priceKeys, obj.priceKey)
-		}
-		return q.DeleteCatalogObjectOwners(ctx, gen.DeleteCatalogObjectOwnersParams{MerchantID: merchantID, Objects: objects, Keys: keys, PriceKeys: priceKeys})
-	}
-	return nil
-}
-
 // catalogDiff is what one catalog write changed: per object, its changed
 // fields; objects that changed without a field of their own (a meter whose
 // card moved) are listed with none.
@@ -720,7 +604,7 @@ func diffCatalogState(before, after catalogState) catalogDiff {
 	for obj, a := range after {
 		b := before[obj]
 		fields := changedFields(obj.kind, b, a)
-		if len(fields) > 0 || b == nil || !bytes.Equal(b.hidden, a.hidden) {
+		if len(fields) > 0 || b == nil || b.revision != a.revision || !bytes.Equal(b.hidden, a.hidden) {
 			d.changed[obj] = fields
 		}
 	}
@@ -771,29 +655,6 @@ func stepUnmovedRevisions(ctx context.Context, q *gen.Queries, merchantID uuid.U
 		}
 	}
 	return out, nil
-}
-
-// recordCatalogEdit makes the edit manager the owner of every field the
-// write changed: the document no longer holds them. It returns each changed
-// object's revision after.
-func (s *Service) recordCatalogEdit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState) (map[catalogObject]int64, error) {
-	d := diffCatalogState(before, after)
-	var w catalogOwnerWrites
-	for obj, fields := range d.changed {
-		for _, field := range fields {
-			w.take = append(w.take, catalogFieldRef{obj, field})
-		}
-	}
-	w.release, w.gone = slices.Clone(w.take), d.gone
-	owners, err := readCatalogOwners(ctx, q, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	revisions, err := stepUnmovedRevisions(ctx, q, merchantID, before, after, d)
-	if err != nil {
-		return nil, err
-	}
-	return revisions, w.write(ctx, q, merchantID, owners, catalogManagerEdit, editActor(ctx), s.now().UTC())
 }
 
 // errRevisionMismatch refuses an edit whose object moved past the revision

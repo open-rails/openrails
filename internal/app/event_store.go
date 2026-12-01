@@ -117,7 +117,7 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 		return err
 	}
 	action := fmt.Sprintf("The catalog declares %d meters and %d limits, which serve nothing: the deployment has no event store (Deps.ClickHouse). "+
-		"Attach one, or apply a catalog document without meters and limits to remove them.", counts.Meters, counts.Limits)
+		"Attach the event store to serve the saved meters and limits.", counts.Meters, counts.Limits)
 	evidence, err := json.Marshal(map[string]int64{"meters": counts.Meters, "limits": counts.Limits})
 	if err != nil {
 		return err

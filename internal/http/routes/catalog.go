@@ -17,25 +17,18 @@ var (
 )
 
 // catalogRoutes is what a merchant sells: products, prices, meters and their
-// rate cards. The host's backend reads what is on sale and puts it in its own
-// pages (billing.BuyerPrices); the merchant routes administer the catalog. A document applies as the
-// apply manager and the edits as the edit manager: a document skips an
-// object whose field an edit set differently.
+// rate cards. A document compares object revisions before changing them.
 var catalogRoutes = []Route{
 	{Method: POST, Path: "/v1/catalog/apply", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ApplyCatalog", Level: LevelUpdate,
-		Doc: "ApplyCatalog applies a catalog document as the apply manager. Each product, price key and meter in " +
-			"it applies whole, unless a field it names was set differently by an edit: that object is skipped and " +
-			"listed in the receipt's Conflicts, the rest applies, and the document is not recorded as applied, so " +
-			"applying it again retries the skipped objects. params.Force overwrites those fields instead. The " +
-			"receipt lists deleted objects in Changes with Deleted true, empty Fields and their last Revision before deletion. A " +
-			"document that applied whole and changed the catalog or its ownership is remembered by its canonical content hash: applying it again returns " +
-			"the original receipt even after later catalog edits. It is an operator action, never a side effect " +
-			"of starting: run it from a command (openrails catalog apply, or the host's own) or the console.",
-		Request: &catalog.Application{}, Query: billing.ApplyCatalogParams{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "meter_in_use", "price_not_sellable"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
+		Doc: "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. " +
+			"Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. " +
+			"Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. " +
+			"Completed changes replay by their content hash. Applying a catalog is an operator action.",
+		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "meter_in_use", "price_not_sellable"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it " +
 			"changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a " +
-			"price key is its current version, and an archived key with earlier versions names that version by id. " +
+			"price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. " +
 			"Without the event store it leaves out meters, limits and rate cards.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 

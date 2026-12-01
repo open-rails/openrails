@@ -77,7 +77,7 @@
       "TestPublicCatalog/OR-J05-S02/invalid-money-quantity-and-trial-cannot-create-a-price"
     ],
     "OR-J05-S03": [
-      "TestPublicCatalog/OR-J05-S03/replay-manual-ownership-and-revision-conflicts"
+      "TestPublicCatalog/OR-J05-S03/documents-keep-newer-revisions-and-apply-unrelated-changes"
     ],
     "OR-J05-S04": [
       "TestPublicCatalog/OR-J05-S04/archive-keeps-purchased-access-and-money-history"
@@ -98,7 +98,7 @@
       "TestMerchantCurrencies/OR-J05-S09/another-merchant-does-not-see-a-merchants-units"
     ],
     "OR-J05-S13": [
-      "TestPublicCatalog/OR-J05-S13/prune-keeps-a-refused-price-and-its-ownership"
+      "TestPublicCatalog/OR-J05-S13/a-provider-refusal-leaves-existing-and-omitted-prices-alone"
     ],
     "OR-J05-S14": [
       "TestPublicCatalog/OR-J05-S14/meter-edits-preserve-document-keys-and-aggregations"
@@ -110,7 +110,7 @@
       "TestPublicCatalog/OR-J05-S16/quantity-only-price-versions-and-document-apply"
     ],
     "OR-J05-S17": [
-      "TestPublicCatalog/OR-J05-S17/catalog-writes-only-changed-state-and-ownership"
+      "TestPublicCatalog/OR-J05-S17/catalog-writes-only-changed-state"
     ],
     "OR-J05-S18": [
       "TestPublicCatalog/OR-J05-S18/the-catalog-document-applies-back-unchanged"

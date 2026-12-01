@@ -1586,15 +1586,8 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog applies a catalog document as the apply manager. Each product, price key and meter in it applies whole, unless a field it names was set differently by an edit: that object is skipped and listed in the receipt's Conflicts, the rest applies, and the document is not recorded as applied, so applying it again retries the skipped objects. params.Force overwrites those fields instead. The receipt lists deleted objects in Changes with Deleted true, empty Fields and their last Revision before deletion. A document that applied whole and changed the catalog or its ownership is remembered by its canonical content hash: applying it again returns the original receipt even after later catalog edits. It is an operator action, never a side effect of starting: run it from a command (openrails catalog apply, or the host's own) or the console.",
+        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Completed changes replay by their content hash. Applying a catalog is an operator action.",
         "parameters": [
-          {
-            "name": "force",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "name": "OpenRails-Expected-Merchant",
             "in": "header",
@@ -1665,7 +1658,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Without the event store it leaves out meters, limits and rate cards.",
+        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. Without the event store it leaves out meters, limits and rate cards.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -15457,8 +15450,8 @@
           "schema_version": {
             "type": "integer"
           },
-          "prune": {
-            "type": "boolean"
+          "expected_catalog_revision": {
+            "type": "integer"
           },
           "entitlement_replacements": {
             "type": "array",
@@ -15492,6 +15485,9 @@
       "ApplyLimit": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "unit": {
             "oneOf": [
               {
@@ -15544,6 +15540,9 @@
       "ApplyMeter": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "event_type": {
             "oneOf": [
               {
@@ -15610,6 +15609,9 @@
       "ApplyPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -15836,6 +15838,9 @@
       "ApplyProduct": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "display_name": {
             "oneOf": [
               {
@@ -15966,6 +15971,9 @@
       "ApplyProviderPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "psp": {
             "type": "string"
           },
@@ -16951,6 +16959,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -16978,9 +16987,6 @@
           },
           "revision": {
             "type": "integer"
-          },
-          "deleted": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -16988,8 +16994,7 @@
           "key",
           "product_key",
           "fields",
-          "revision",
-          "deleted"
+          "revision"
         ]
       },
       "CatalogConflict": {
@@ -16998,6 +17003,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -17017,67 +17023,33 @@
               }
             ]
           },
-          "currency": {
+          "expected_revision": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CatalogFieldConflict"
-            }
+          "current_revision": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "object",
           "key",
           "product_key",
-          "currency",
-          "fields"
-        ]
-      },
-      "CatalogFieldConflict": {
-        "type": "object",
-        "properties": {
-          "field": {
-            "type": "string"
-          },
-          "file_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "live_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "set_by": {
-            "type": "string"
-          },
-          "set_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "field",
-          "file_value",
-          "live_value",
-          "set_by",
-          "set_at"
+          "expected_revision",
+          "current_revision"
         ]
       },
       "CatalogWarning": {

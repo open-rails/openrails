@@ -124,44 +124,6 @@ func (q *Queries) CreatePrice(ctx context.Context, arg CreatePriceParams) (Billi
 	return i, err
 }
 
-const deletePriceKey = `-- name: DeletePriceKey :many
-UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
-WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND key = $3::text AND deleted_at IS NULL
-RETURNING product_id, key
-`
-
-type DeletePriceKeyParams struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	Key        string
-}
-
-type DeletePriceKeyRow struct {
-	ProductID uuid.UUID
-	Key       string
-}
-
-// Deletes every version of a price key nothing refers to.
-func (q *Queries) DeletePriceKey(ctx context.Context, arg DeletePriceKeyParams) ([]DeletePriceKeyRow, error) {
-	rows, err := q.db.Query(ctx, deletePriceKey, arg.MerchantID, arg.ProductID, arg.Key)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DeletePriceKeyRow
-	for rows.Next() {
-		var i DeletePriceKeyRow
-		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const deleteProductPrices = `-- name: DeleteProductPrices :many
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND deleted_at IS NULL
@@ -777,38 +739,6 @@ func (q *Queries) ListPriceChainByKey(ctx context.Context, arg ListPriceChainByK
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPriceKeyIDs = `-- name: ListPriceKeyIDs :many
-SELECT id FROM billing.prices
-WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND key = $3::text AND deleted_at IS NULL
-`
-
-type ListPriceKeyIDsParams struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	Key        string
-}
-
-// Every version of one price key, archived included.
-func (q *Queries) ListPriceKeyIDs(ctx context.Context, arg ListPriceKeyIDsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPriceKeyIDs, arg.MerchantID, arg.ProductID, arg.Key)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

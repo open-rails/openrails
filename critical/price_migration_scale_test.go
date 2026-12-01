@@ -90,7 +90,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.NoError(t, err)
 			return doc
 		}
-		_, err := a.alpha.ApplyCatalog(t.Context(), document("Plans"), billing.ApplyCatalogParams{})
+		_, err := a.alpha.ApplyCatalog(t.Context(), document("Plans"))
 		require.NoError(t, err)
 		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"plans"}})
 		require.NoError(t, err)
@@ -106,17 +106,21 @@ func TestPriceMigrationScale(t *testing.T) {
 		source, err := a.alpha.GetPrice(t.Context(), basic.ID)
 		require.NoError(t, err)
 		require.True(t, source.Archived)
-		// The document still declares the source on sale. The archive is an
-		// edit that owns the field: the document reports it, and does not sell
-		// the source again beneath the migration.
-		receipt, err := a.alpha.ApplyCatalog(t.Context(), document("Plans renamed"), billing.ApplyCatalogParams{})
+		// The old price-key revision cannot revive the archived source.
+		stale := document("Plans")
+		plan := stale.Products["plans"]
+		basicDecl := plan.Prices["basic"]
+		basicDecl.ExpectedRevision = &basic.Revision
+		plan.Prices["basic"] = basicDecl
+		stale.Products["plans"] = plan
+		receipt, err := a.alpha.ApplyCatalog(t.Context(), stale)
 		require.NoError(t, err)
 		require.Len(t, receipt.Conflicts, 1, "%+v", receipt.Conflicts)
 		conflict := receipt.Conflicts[0]
 		require.Equal(t, billing.CatalogObjectPrice, conflict.Object)
 		require.Equal(t, "basic", conflict.Key)
-		require.Len(t, conflict.Fields, 1)
-		require.Equal(t, "archived", conflict.Fields[0].Field)
+		require.Equal(t, basic.Revision, *conflict.ExpectedRevision)
+		require.Equal(t, source.Revision, *conflict.CurrentRevision)
 		source, err = a.alpha.GetPrice(t.Context(), basic.ID)
 		require.NoError(t, err)
 		require.True(t, source.Archived, "the migration's archive stands")

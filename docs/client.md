@@ -377,7 +377,7 @@ products, err := catalog.ReadFile(path)
 if err != nil {
 	return err
 }
-receipt, err := shop.ApplyCatalog(ctx, products, billing.ApplyCatalogParams{})
+receipt, err := shop.ApplyCatalog(ctx, products)
 if err != nil {
 	return err
 }
@@ -385,29 +385,23 @@ if _, err := io.WriteString(out, receipt.String()); err != nil {
 	return err
 }
 if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) an edit changed", path, n)
+	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
 }
 return nil
 ```
 
-- **Omission preserves.** Omitted objects and fields are untouched;
-  `archived: true` retires. `prune: true` makes the document the whole catalog.
-- **Replay by content.** A document that applied whole is recorded by its
-  content hash and replays its receipt forever: reapplying an old document never
-  rolls anything back.
-- **Field ownership.** Each field remembers whether a document or an edit set it
-  last. An object whose fields an edit changed differently is skipped and
-  reported as a conflict in the receipt (`Conflicts`); agree with the live value,
-  drop the field, or force it. `CatalogApplicationReceipt.String` prints it.
-- **New terms are new versions.** Changing a price's financial terms makes
-  `…:v2` and archives `v1`; subscribers keep their accepted terms. Archiving a
-  product or price stops new sales and keeps every buyer's access. Moving
-  subscribers is a price migration.
+Start an edit with `GetCatalogDocument`. Each product, price key, meter and limit carries its current `expected_revision`. With a matching revision, its requested changes apply together. Omit the revision or use zero to create an absent object. An equal declaration changes nothing, so a bootstrap file can safely repeat an unchanged entry.
+
+A stale declaration appears in the receipt's `Conflicts` with the expected and current revisions. Other valid entries still apply. Read the current catalog and reapply the intended changes with its revisions. A completed document replays its original receipt by content hash without repeating any changes. A partial application reports what it did and can be retried.
+
+Omitted objects and fields stay unchanged. To retire a product or price, set `archived: true` with its current revision. `DeleteProduct` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one. `expected_revision` refers to the price key's revision. The `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
+
+`entitlement_replacements` renames or removes entitlement keys across products in one operation. It uses the exported `expected_catalog_revision` and runs before product declarations. A stale revision skips the entire replacement while independent declarations remain eligible.
 
 | Method | Use it to |
 |---|---|
-| `ApplyCatalog` | apply a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`); `Force` overrides conflicts |
-| `GetCatalogDocument` | read the catalog as the document `ApplyCatalog` takes (`GET /v1/catalog/document`); applying it changes nothing, so it starts a file from what the console and edits made |
+| `ApplyCatalog` | apply a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`) at the supplied revisions |
+| `GetCatalogDocument` | read an editable snapshot of the catalog and its revisions (`GET /v1/catalog/document`) |
 | `ListProducts`, `GetProduct` | products with their current prices; filter by `Keys`, `Entitlements`, `ForSale`, `Archived` |
 | `CreateProduct`, `UpdateProduct`, `DeleteProduct` | edit products; `ExpectedRevision` refuses an edit or delete of a product changed since it was read (`409 revision_mismatch`); delete only one nothing ever referred to (else `409 product_in_use`: archive it) |
 | `ListPrices`, `GetPrice`, `ListPriceHistory` | prices and the movements of a price key |

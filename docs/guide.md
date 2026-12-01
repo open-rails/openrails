@@ -150,7 +150,7 @@ products, err := catalog.ReadFile(path)
 if err != nil {
 	return err
 }
-receipt, err := shop.ApplyCatalog(ctx, products, billing.ApplyCatalogParams{})
+receipt, err := shop.ApplyCatalog(ctx, products)
 if err != nil {
 	return err
 }
@@ -158,7 +158,7 @@ if _, err := io.WriteString(out, receipt.String()); err != nil {
 	return err
 }
 if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) an edit changed", path, n)
+	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
 }
 return nil
 ```

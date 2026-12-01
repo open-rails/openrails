@@ -257,7 +257,7 @@ products:
       monthly: {amount: 5 USD, billing_interval: 1 month}
 `))
 		require.NoError(t, err)
-		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		require.Empty(t, receipt.Warnings)
