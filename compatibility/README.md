@@ -37,8 +37,8 @@ an addition; a removed or changed line is a break, refused in v1.x.
   CHECK accepting more. Breaking: dropping or renaming a table or column,
   changing a type, a constraint existing rows may fail. A break ships in two
   releases: the first stops using it, the second removes it in a migration whose
-  name ends `_contract.up.sql`. Before v1 a release may break the schema in one
-  step; its notes name the migration, and hosts sharing it upgrade together.
+  name ends `_contract.up.sql`. Before v1 a release edits the baseline itself; its notes say
+  so, and every database is rebuilt.
 
 Not covered: `internal/…`, `cmd/…`, `examples/…`, log lines, error messages,
 metric values, and billing-ui's and the console's components, hooks and styles

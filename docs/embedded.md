@@ -210,8 +210,7 @@ one instance migrates, the rest wait. To migrate as a deploy step instead, run
   migrations alone), so rolling upgrades work in both directions within v1.
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
-- Only OpenRails' objects may live in its schemas. Before v1 a release may break
-  the schema in one step; its notes say so, and hosts sharing it upgrade together.
+- Only OpenRails' objects may live in its schemas. Before v1 the schema is one baseline migration that a release may change, so a database an earlier release built is refused: rebuild it (drop, migrate fresh, import its data again).
 
 ## River
 
