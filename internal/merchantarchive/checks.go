@@ -3,6 +3,8 @@ package merchantarchive
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,13 +117,15 @@ var excludedColumns = map[string]string{
 	"finding_subjects":                  "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 	"destructive_run_before_images":     "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
 
-	"price_keys":              "merchant_id product_id key revision created_at updated_at",
-	"customer_paid_totals":    "merchant_id customer_id currency net_paid_amount first_paid_at",
-	"network_activity_daily":  "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
-	"balance_watches":         "merchant_id customer_id currency next_check_at depletes_at low_notified_at depleted_at updated_at funded_at",
-	"ledger_type_totals":      "merchant_id book currency account_type psp_id bank_account_id credits_posted debits_posted",
-	"ledger_daily":            "merchant_id book currency account_type bucket_at transfer_type psp_id bank_account_id product_id credits debits",
-	"provider_listed_rebills": "merchant_id psp_id transaction_key subscription_key amount listed_at",
+	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
+	"customer_paid_totals":          "merchant_id customer_id currency net_paid_amount first_paid_at",
+	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
+	"balance_watches":               "merchant_id customer_id currency next_check_at depletes_at low_notified_at depleted_at updated_at funded_at",
+	"ledger_type_totals":            "merchant_id book currency account_type psp_id bank_account_id credits_posted debits_posted",
+	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id bank_account_id product_id credits debits",
+	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
+	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
+	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
 }
 
 // Omitted columns are either reconstructed by PostgreSQL, deployment
@@ -162,6 +166,13 @@ var omittedColumns = map[string]string{
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
 	"balance_watches": "low_line_amount floor_amount look_each_change",
+}
+
+// derivedColumns are omitted columns a restored row still states, set as
+// their writers set them (derive).
+var derivedColumns = map[string]string{
+	"prices":        "public_id",
+	"subscriptions": "unverified_reason",
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {
@@ -210,54 +221,78 @@ func checkSchema(ctx context.Context, tx pgx.Tx) error {
 	return checkColumns(ctx, tx)
 }
 
-func checkColumns(ctx context.Context, tx pgx.Tx) error {
-	profiles := append([]contract.Profile(nil), contract.Profiles...)
-	for table, names := range excludedColumns {
-		p := contract.Profile{Name: table}
-		for _, name := range strings.Fields(names) {
-			p.Columns = append(p.Columns, contract.Column{Name: name})
-		}
-		profiles = append(profiles, p)
+// SchemaColumn is a column of an owned table as the schema states it: its
+// format_type spelling, and whether a row must state it (NOT NULL with no
+// default, generation or identity).
+type SchemaColumn struct {
+	Name, Type string
+	Required   bool
+}
+
+// ColumnTables are the tables with column decisions: the archived profiles,
+// then the excluded tables.
+func ColumnTables() []string {
+	tables := make([]string, 0, len(contract.Profiles)+len(excludedColumns))
+	for _, p := range contract.Profiles {
+		tables = append(tables, p.Name)
 	}
-	for _, p := range profiles {
-		wanted := map[string]contract.Column{}
-		for _, c := range p.Columns {
-			wanted[c.Name] = c
+	return append(tables, slices.Sorted(maps.Keys(excludedColumns))...)
+}
+
+// CheckColumns refuses a column of table with no decision, a decided column
+// the table lacks or whose type changed, and a required column the archive
+// neither carries nor derives. A new column fails closed even when empty.
+func CheckColumns(table string, columns []SchemaColumn) error {
+	wanted := map[string]string{} // an excluded table's columns take any type
+	if i := slices.IndexFunc(contract.Profiles, func(p contract.Profile) bool { return p.Name == table }); i >= 0 {
+		for _, c := range contract.Profiles[i].Columns {
+			wanted[c.Name] = c.Type
 		}
-		omitted := map[string]bool{}
-		for _, c := range strings.Fields(omittedColumns[p.Name]) {
-			omitted[c] = true
+	}
+	for _, name := range strings.Fields(excludedColumns[table]) {
+		wanted[name] = ""
+	}
+	omitted, derived := strings.Fields(omittedColumns[table]), strings.Fields(derivedColumns[table])
+	refuse := func(format string, name string) error {
+		return &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf(format, name)}
+	}
+	for _, c := range columns {
+		typ, decided := wanted[c.Name]
+		switch {
+		case decided && typ != "" && typ != c.Type:
+			return refuse("column type changed: %s", c.Name)
+		case decided:
+			delete(wanted, c.Name)
+		case !slices.Contains(omitted, c.Name):
+			return refuse("unclassified column: %s", c.Name)
+		case c.Required && !slices.Contains(derived, c.Name):
+			return refuse("required column neither archived nor derived: %s", c.Name)
 		}
-		rows, err := tx.Query(ctx, `SELECT a.attname,t.typname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_type t ON t.oid=a.atttypid
-			WHERE c.relname=$1 AND c.relnamespace=(SELECT relnamespace FROM pg_class WHERE oid='billing.merchants'::regclass) AND a.attnum>0 AND NOT a.attisdropped`, p.Name)
+	}
+	if len(wanted) > 0 {
+		return refuse("required archive column missing: %s", slices.Sorted(maps.Keys(wanted))[0])
+	}
+	return nil
+}
+
+func checkColumns(ctx context.Context, tx pgx.Tx) error {
+	for _, table := range ColumnTables() {
+		rows, err := tx.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod),
+			a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+			WHERE c.relname=$1 AND c.relnamespace=(SELECT relnamespace FROM pg_class WHERE oid='billing.merchants'::regclass) AND a.attnum>0 AND NOT a.attisdropped
+			ORDER BY a.attnum`, table)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var name, typ string
-			if err := rows.Scan(&name, &typ); err != nil {
-				rows.Close()
-				return err
-			}
-			if c, ok := wanted[name]; ok {
-				expected := map[string]string{"bytea": "bytea", "uuid": "uuid", "text": "text", "text[]": "_text", "bigint": "int8", "integer": "int4", "smallint": "int2", "boolean": "bool", "jsonb": "jsonb", "timestamp with time zone": "timestamptz", "timestamptz": "timestamptz"}[c.Type]
-				if c.Type != "" && typ != expected {
-					rows.Close()
-					return &Error{Code: "unsupported_state", Table: p.Name, Err: fmt.Errorf("column type changed: %s", name)}
-				}
-				delete(wanted, name)
-			} else if !omitted[name] {
-				rows.Close()
-				return &Error{Code: "unsupported_state", Table: p.Name, Err: fmt.Errorf("unclassified column: %s", name)}
-			}
-		}
-		err = rows.Err()
-		rows.Close()
+		columns, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SchemaColumn, error) {
+			var c SchemaColumn
+			return c, r.Scan(&c.Name, &c.Type, &c.Required)
+		})
 		if err != nil {
 			return err
 		}
-		if len(wanted) > 0 {
-			return &Error{Code: "unsupported_state", Table: p.Name, Err: fmt.Errorf("required archive column missing")}
+		if err := CheckColumns(table, columns); err != nil {
+			return err
 		}
 	}
 	return nil

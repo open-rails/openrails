@@ -37,8 +37,10 @@
 // `openrails merchant writes full`; never restore both. A restore writes one
 // billing_restore receipt per merchant under its merchant-row lock, once every
 // owned table with merchant_id but freshTables is empty (read from the schema
-// as it is), and inserts archived rows directly, calling no writer; an
-// identical retry returns already_imported and a different archive is
-// refused. New OpenRails tables need an explicit portability decision in
-// contract.
+// as it is), and inserts archived rows directly, calling no writer, with the
+// omitted columns a row needs derived as their writers derive them
+// (derivedColumns); an identical retry returns already_imported and a
+// different archive is refused. New OpenRails tables and columns need an
+// explicit decision: `go run ./scripts/contracts` checks them against
+// api/schema.txt.
 package merchantarchive
