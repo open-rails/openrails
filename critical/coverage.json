@@ -5480,7 +5480,12 @@
     {
       "id": "OR-J61-S21",
       "journey": "J61",
-      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: a pending end applies only to an end a read gives no reason for"
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+    },
+    {
+      "id": "OR-J61-S22",
+      "journey": "J61",
+      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
     },
     {
       "id": "OR-J04-S99",

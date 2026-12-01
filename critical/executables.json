@@ -3513,6 +3513,9 @@
     "OR-J61-S21": [
       "TestImportBook/OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end"
     ],
+    "OR-J61-S22": [
+      "TestImportBook/OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book"
+    ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
     ],
