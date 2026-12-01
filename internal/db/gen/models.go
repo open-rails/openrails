@@ -2084,7 +2084,7 @@ type BillingPspRead struct {
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read for what imported subscriptions did not record (CCBill DataLink), history_rows the start of the earliest window of it the provider answered any row in. None is provider finality or a cross-database clone fence.
+	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider's new transactions. None is provider finality or a cross-database clone fence.
 	EventDomain string
 	WatermarkAt time.Time
 	CreatedAt   time.Time

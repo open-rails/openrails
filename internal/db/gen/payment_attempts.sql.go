@@ -170,7 +170,8 @@ INSERT INTO billing.payment_attempts (
     $32::text, $33::uuid,
     $34::text, $35::text, $36::text,
     $37::uuid, $38::text,
-    $39::uuid, $40::text, $41::text, $42::text
+    $39::uuid, $40::text, $41::text,
+    $42::text
 )
 ON CONFLICT DO NOTHING
 `

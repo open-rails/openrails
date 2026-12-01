@@ -37,18 +37,6 @@ func payAs(t *testing.T, a *authorityWorld, token string, invoice billing.Invoic
 	return status
 }
 
-// atNoon moves the world's clock to the next UTC noon, so a burst stays on
-// one UTC day.
-func atNoon(a *authorityWorld) time.Time {
-	now := a.clock.Now().UTC()
-	noon := now.Truncate(24 * time.Hour).Add(12 * time.Hour)
-	if !noon.After(now) {
-		noon = noon.Add(24 * time.Hour)
-	}
-	a.clock.Advance(noon.Sub(now))
-	return noon
-}
-
 func TestCheckoutFailures(t *testing.T) {
 	declined := func(last4 string) stripemock.Card {
 		return stripemock.Card{Brand: "visa", Last4: last4, Decline: "insufficient_funds"}
@@ -56,9 +44,9 @@ func TestCheckoutFailures(t *testing.T) {
 	good := stripemock.Card{Brand: "visa", Last4: "4242"}
 
 	t.Run("OR-J45-S18/a-customer-who-fails-then-pays-is-friction-one-who-gives-up-is-lost", func(t *testing.T) {
-		a, p := newPaymentWorld(t, behindCloudflare)
+		a, p := newPaymentWorld(t, behindCloudflare, atNoon)
 		_, price := publicSale(t, a, "checkout-outcomes", 9_990_000, nil)
-		start := atNoon(a)
+		start := a.clock.Now()
 		carol := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 		dave := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 
@@ -104,9 +92,9 @@ func TestCheckoutFailures(t *testing.T) {
 	})
 
 	t.Run("OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures", func(t *testing.T) {
-		a, p := newPaymentWorld(t, behindCloudflare)
+		a, p := newPaymentWorld(t, behindCloudflare, atNoon)
 		_, price := publicSale(t, a, "card-testing", 1_000_000, nil)
-		start := atNoon(a)
+		start := a.clock.Now()
 
 		// Alice fails once and pays: a customer. Within four minutes Bob's
 		// one invoice takes four declined cards from three networks.
