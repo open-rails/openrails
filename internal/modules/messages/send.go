@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
@@ -23,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // Send settles args' message on the job's attempt. A message already settled
@@ -34,15 +36,25 @@ import (
 // fails it.
 func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
-	m, err := s.DB.Gen(ctx).GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: args.MerchantID, ID: args.MessageID})
+	q := s.DB.Gen(ctx)
+	receipt, err := db.MessageReceipts(q).Get(ctx, q.DBTX(), delivery.Key{ScopeID: args.MerchantID, ID: args.MessageID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if m.Status != statusQueued && m.Status != statusSending {
+	if receipt.Status != statusQueued && receipt.Status != statusSending {
 		return nil
+	}
+	m := message{Receipt: receipt}
+	e, err := q.GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{
+		MerchantID: args.MerchantID, ID: "ntf_" + receipt.SourceID.String(),
+	})
+	if err == nil {
+		m.Data, m.OccurredAt = e.Data, &e.OccurredAt
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	err = s.send(ctx, m, last)
 	if err != nil && last {
@@ -54,17 +66,23 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	return err
 }
 
+type message struct {
+	delivery.Receipt
+	Data       []byte
+	OccurredAt *time.Time
+}
+
 // maxRecipient is the longest address the log holds.
 const maxRecipient = 320
 
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
 
-func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bool) error {
+func (s *Service) send(ctx context.Context, m message, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
-	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.MerchantID)
+	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.ScopeID)
 	if err != nil {
 		return err
 	}
@@ -77,7 +95,7 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	}
 	var data billing.NotificationData
 	unreadable := m.Data != nil && json.Unmarshal(m.Data, &data) != nil
-	if !Enabled(settings, m.EventType, data) {
+	if !Enabled(settings, m.Category, data) {
 		return end(statusDisabled, "")
 	}
 	if m.Data == nil || m.OccurredAt == nil {
@@ -86,7 +104,7 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	if unreadable {
 		return end(statusFailed, errEventUnreadable)
 	}
-	r, err := s.recipient(ctx, m.MerchantID, m.CustomerID, data)
+	r, err := s.recipient(ctx, m.ScopeID, m.SubjectID, data)
 	if err != nil {
 		return err
 	}
@@ -106,12 +124,12 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	if greet == "" {
 		greet = contact.Username
 	}
-	product, err := s.productName(ctx, m.MerchantID, data)
+	product, err := s.productName(ctx, m.ScopeID, data)
 	if err != nil {
 		return err
 	}
 	content, err := s.render(ctx, settings, messageData(fact{
-		EventType: m.EventType, Data: data, OccurredAt: *m.OccurredAt, CustomerID: m.CustomerID,
+		EventType: m.Category, Data: data, OccurredAt: *m.OccurredAt, CustomerID: m.SubjectID,
 		Customer: greet, ProductName: product, Profile: profile, Units: units,
 	}))
 	var retry hostError
@@ -214,54 +232,39 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 // claim marks the message sending to recipient unless the customer was sent
 // RateCap messages in the last RateWindow; then it is rate_limited, and the
 // merchant has a finding. False when it does not send.
-func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, recipient string) (bool, error) {
+func (s *Service) claim(ctx context.Context, m message, recipient string) (bool, error) {
 	now := s.Clock.Now().UTC()
 	claimed := false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := q.LockCustomerMessages(ctx, gen.LockCustomerMessagesParams{MerchantID: m.MerchantID, CustomerID: m.CustomerID}); err != nil {
-			return err
-		}
-		sent, err := q.CountCustomerMessagesSince(ctx, gen.CountCustomerMessagesSinceParams{
-			MerchantID: m.MerchantID, CustomerID: m.CustomerID, ID: m.ID, Since: now.Add(-RateWindow),
+		store := db.MessageReceipts(q)
+		result, err := store.Claim(ctx, tx, delivery.Attempt{
+			Receipt: m.Receipt, Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap,
 		})
 		if err != nil {
 			return err
 		}
-		if sent >= RateCap {
-			n, err := q.SettleCustomerMessage(ctx, settled{status: statusRateLimited, attempts: m.Attempts}.params(m, now))
-			if err != nil || n == 0 {
+		if result == delivery.Capped {
+			settled, err := store.Settle(ctx, tx, delivery.Settlement{Receipt: m.Receipt, Status: statusRateLimited, Now: now})
+			if err != nil || !settled {
 				return err
 			}
 			return alerting.RecordMessageRateLimit(ctx, s.DB.NewWithPgxTx(tx), now, alerting.MessageRateLimit{
-				CustomerID: m.CustomerID, MessageID: m.ID, EventType: m.EventType, Cap: RateCap, Window: RateWindow,
+				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow,
 			})
 		}
-		n, err := q.SettleCustomerMessage(ctx, settled{status: statusSending, attempts: m.Attempts + 1, recipient: recipient}.params(m, now))
-		claimed = n == 1
-		return err
+		claimed = result == delivery.Claimed
+		return nil
 	})
 	return claimed, err
 }
 
 // settled is where a message moves.
 type settled struct {
-	status    string
-	attempts  int32
-	code      string
-	recipient string
-	sentAt    *time.Time
-}
-
-func (v settled) params(m gen.GetCustomerMessageRow, now time.Time) gen.SettleCustomerMessageParams {
-	p := gen.SettleCustomerMessageParams{Status: v.status, Attempts: v.attempts, SentAt: v.sentAt, Now: now, MerchantID: m.MerchantID, ID: m.ID}
-	if v.code != "" {
-		p.ErrorCode = &v.code
-	}
-	if v.recipient != "" {
-		p.Recipient = &v.recipient
-	}
-	return p
+	status   string
+	attempts int32
+	code     string
+	sentAt   *time.Time
 }
 
 // settleTimeout bounds a settle. It runs whatever the job's context says, so
@@ -269,10 +272,16 @@ func (v settled) params(m gen.GetCustomerMessageRow, now time.Time) gen.SettleCu
 // after a timeout too.
 const settleTimeout = 10 * time.Second
 
-func (s *Service) settle(ctx context.Context, m gen.GetCustomerMessageRow, v settled) error {
+func (s *Service) settle(ctx context.Context, m message, v settled) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	_, err := s.DB.Gen(ctx).SettleCustomerMessage(ctx, v.params(m, s.Clock.Now().UTC()))
+	q := s.DB.Gen(ctx)
+	m.Attempts = v.attempts
+	next := delivery.Settlement{Receipt: m.Receipt, Status: v.status, SentAt: v.sentAt, Now: s.Clock.Now().UTC()}
+	if v.code != "" {
+		next.LastErrorCode = &v.code
+	}
+	_, err := db.MessageReceipts(q).Settle(ctx, q.DBTX(), next)
 	return err
 }
 
@@ -288,7 +297,7 @@ func (s *Service) senderAccepted(ctx context.Context, from string) {
 
 // senderRefused raises the merchant's finding for a mail server that refused
 // its sender; the message is retried.
-func (s *Service) senderRefused(ctx context.Context, m gen.GetCustomerMessageRow, from string, err error, reply *textproto.Error, now time.Time) error {
+func (s *Service) senderRefused(ctx context.Context, m message, from string, err error, reply *textproto.Error, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
 	step := "MAIL FROM"
@@ -296,7 +305,7 @@ func (s *Service) senderRefused(ctx context.Context, m gen.GetCustomerMessageRow
 		step = "AUTH"
 	}
 	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, alerting.MessageSenderRefusal{
-		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.EventType,
+		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.Category,
 	})
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -64,8 +65,14 @@ type Fact struct {
 // it is refused with db.ErrNoRiverProducer: a fact never commits without its
 // message's job.
 func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
-	message, err := q.RecordNotification(ctx, gen.RecordNotificationParams{
-		ID: f.ID, MerchantID: f.MerchantID, CustomerID: f.CustomerID, EventType: f.EventType,
+	eventID := "ntf_" + f.ID.String()
+	exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: f.MerchantID, ID: eventID})
+	if err != nil || exists {
+		return time.Time{}, err
+	}
+	store := db.MessageReceipts(q)
+	message, err := store.Enqueue(ctx, q.DBTX(), delivery.Delivery{
+		ScopeID: f.MerchantID, SubjectID: f.CustomerID, SourceID: f.ID, Category: f.EventType, Channel: "email",
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
@@ -85,8 +92,8 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		return time.Time{}, err
 	}
 	if c.Posture().ReadOnly() {
-		_, err := q.SettleCustomerMessage(ctx, gen.SettleCustomerMessageParams{
-			MerchantID: f.MerchantID, ID: message.ID, Status: string(billing.MessageReadOnly), Now: message.CreatedAt,
+		_, err := store.Settle(ctx, q.DBTX(), delivery.Settlement{
+			Receipt: message, Status: string(billing.MessageReadOnly), Now: message.CreatedAt,
 		})
 		return at, err
 	}

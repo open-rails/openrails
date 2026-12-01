@@ -4015,33 +4015,7 @@ CREATE INDEX usage_receipts_forgiven_idx ON billing.usage_receipts (merchant_id,
 -- Notifications and events
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.customer_messages (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    customer_id uuid NOT NULL,
-    event_id uuid NOT NULL,
-    event_type text NOT NULL CHECK (octet_length(event_type) BETWEEN 1 AND 255),
-    channel text NOT NULL CHECK (channel IN ('email')),
-    status text NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'disabled', 'readonly', 'test_environment', 'no_contact', 'rate_limited', 'failed')),
-    attempts integer NOT NULL CHECK (attempts >= 0),
-    last_error_code text CHECK (last_error_code ~ '^[a-z][a-z0-9_]{0,63}$'),
-    recipient text CHECK (octet_length(recipient) BETWEEN 3 AND 320),
-    sent_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT customer_messages_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_messages_event_id_channel_key UNIQUE (merchant_id, event_id, channel),
-    CONSTRAINT customer_messages_sent_check CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
-    CONSTRAINT customer_messages_addressed_check CHECK (status NOT IN ('sending', 'sent') OR recipient IS NOT NULL)
-);
-COMMENT ON TABLE billing.customer_messages IS 'Each message to a customer about one billing fact on one channel (email today), and whether and when it was sent. Retention: rows are deleted two years (731 days) after created_at.';
-COMMENT ON COLUMN billing.customer_messages.event_id IS 'The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact''s deduplication.';
-COMMENT ON COLUMN billing.customer_messages.status IS 'Settled by the send job: sent, or why not; readonly is never sent later.';
-COMMENT ON COLUMN billing.customer_messages.sent_at IS 'When the sender accepted the message.';
-
-CREATE INDEX customer_messages_customer_idx ON billing.customer_messages (merchant_id, customer_id, created_at, id);
-CREATE INDEX customer_messages_created_at_idx ON billing.customer_messages (merchant_id, created_at, id);
+-- crm:delivery_receipts
 
 CREATE TABLE billing.notification_issue_revisions (
     merchant_id uuid NOT NULL,
