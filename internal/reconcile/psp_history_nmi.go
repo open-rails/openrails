@@ -360,9 +360,9 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 		if liveUntil == nil {
 			liveUntil = start
 		}
-		unknownEnd, one := models.CancelTypeUnknown, 1
+		unknownEnd := models.CancelTypeUnknown
 		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
-			RailSubscriptionID: schedule, Status: models.StatusCanceled, CollectionPolicy: models.CollectionPolicyNMISchedule, Quantity: &one,
+			RailSubscriptionID: schedule, Status: models.StatusCanceled, CollectionPolicy: models.CollectionPolicyNMISchedule,
 			StartedAt: start, FirstSeenAt: seen, LastSeenAt: liveUntil, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
