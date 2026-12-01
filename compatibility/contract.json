@@ -111,6 +111,7 @@
       "func (c *Client) ListProducts(ctx context.Context, params billing.ProductListParams) (*billing.ListPage[billing.Product], error)",
       "func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error)",
       "func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error)",
+      "func (c *Client) ListProviderReads(ctx context.Context) (*billing.ListPage[billing.ProviderRead], error)",
       "func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)",
       "func (c *Client) ListRenewals(ctx context.Context, params billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)",
       "func (c *Client) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (*billing.ListPage[billing.RunningCharge], error)",
@@ -125,6 +126,7 @@
       "func (c *Client) PreviewSubscriptionChange(ctx context.Context, id billing.SubscriptionID, params billing.ChangeSubscriptionParams) (*billing.SubscriptionChangePreview, error)",
       "func (c *Client) QueryMetrics(ctx context.Context, params billing.QueryMetricsParams) (*billing.MetricsResult, error)",
       "func (c *Client) QueryMetricsBatch(ctx context.Context, params billing.QueryMetricsBatchParams, answer func(billing.MetricsBatchAnswer) error) error",
+      "func (c *Client) ReadProvider(ctx context.Context, params billing.ReadProviderParams) (*billing.ProviderReadRequest, error)",
       "func (c *Client) RecordExternalPayment(ctx context.Context, params billing.RecordExternalPaymentParams) (*billing.Payment, error)",
       "func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error)",
       "func (c *Client) ReinstateCreditGrant(ctx context.Context, idempotencyKey string, id billing.CreditGrantID, params billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)",
@@ -1159,11 +1161,15 @@
       "type ProviderCatalogListParams struct {\n\tPageRequest\n\n\tPSP     string              `form:\"psp\"`\n\tKind    ProviderCatalogKind `form:\"kind\"`\n\tMapped  *bool               `form:\"mapped\"`\n\tRetired *bool               `form:\"retired\"`\n\tImport  *PSPImportID        `form:\"import\"`\n}",
       "type ProviderCatalogObject struct {\n\tKind          ProviderCatalogKind   `json:\"kind\"`\n\tRef           string                `json:\"ref\"`\n\tProductRef    *string               `json:\"product_ref\"`\n\tName          *string               `json:\"name\"`\n\tActive        bool                  `json:\"active\"`\n\tDeletedAt     *time.Time            `json:\"deleted_at\"`\n\tRetired       bool                  `json:\"retired\"`\n\tTerms         *ProviderCatalogTerms `json:\"terms\"`\n\tObservedAt    time.Time             `json:\"observed_at\"`\n\tObservedVia   string                `json:\"observed_via\"`\n\tPrice         *PriceID              `json:\"price\"`\n\tSubscriptions *int                  `json:\"subscriptions\"`\n\tParked        *int                  `json:\"parked\"`\n\tFinding       *FindingID            `json:\"finding\"`\n}",
       "type ProviderCatalogTerms struct {\n\tStatedAmount          *string           `json:\"stated_amount\"`\n\tCurrency              *catalog.Currency `json:\"currency\"`\n\tBillingIntervalHours  *int              `json:\"billing_interval_hours\"`\n\tBillingIntervalMonths *int              `json:\"billing_interval_months\"`\n}",
+      "type ProviderCatchUp struct {\n\tRead  int64 `json:\"read\"`\n\tTotal int64 `json:\"total\"`\n\n\tQueued int64      `json:\"queued\"`\n\tNextAt *time.Time `json:\"next_at\"`\n\n\tFinishesAt *time.Time `json:\"finishes_at\"`\n}",
+      "type ProviderDailyRead struct {\n\tThrough *time.Time `json:\"through\"`\n\n\tTransactions *int64 `json:\"transactions\"`\n\n\tNextAt *time.Time `json:\"next_at\"`\n}",
       "type ProviderIntent struct {\n\tID                ProviderIntentID     `json:\"id\"`\n\tType              string               `json:\"type\"`\n\tRail              Rail                 `json:\"rail\"`\n\tStatus            ProviderIntentStatus `json:\"status\"`\n\tPSPID             *PSPID               `json:\"psp_id\"`\n\tSubscriptionID    *SubscriptionID      `json:\"subscription_id\"`\n\tOrigin            ProviderIntentOrigin `json:\"origin\"`\n\tOriginReason      *string              `json:\"origin_reason\"`\n\tLastFailureReason *string              `json:\"last_failure_reason\"`\n\tCreatedAt         time.Time            `json:\"created_at\"`\n}",
       "type ProviderIntentCancelResult struct {\n\tCanceled []CanceledProviderIntent `json:\"canceled\"`\n\tSkipped  []ProviderIntent         `json:\"skipped\"`\n\tDryRun   bool                     `json:\"dry_run\"`\n}",
       "type ProviderIntentID uuid.UUID",
       "type ProviderIntentOrigin string",
       "type ProviderIntentStatus string",
+      "type ProviderRead struct {\n\tPSP       PSP               `json:\"psp\"`\n\tReadable  bool              `json:\"readable\"`\n\tCatchUp   ProviderCatchUp   `json:\"catch_up\"`\n\tDailyRead ProviderDailyRead `json:\"daily_read\"`\n}",
+      "type ProviderReadRequest struct {\n\tSubscriptions int        `json:\"subscriptions\"`\n\tFrom          *time.Time `json:\"from\"`\n\tTo            *time.Time `json:\"to\"`\n}",
       "type ProviderRefundAccess string",
       "type ProviderWrites string",
       "type ProvisionMerchantParams struct {\n\tSlug string\n\n\tDisplayName string\n\n\tOwnerUserID string\n}",
@@ -1183,6 +1189,7 @@
       "type Read string",
       "type ReadCache map[Read]ReadPolicy",
       "type ReadPolicy struct {\n\tRefreshAfter time.Duration\n\tMaxStale     time.Duration\n}",
+      "type ReadProviderParams struct {\n\tPSP           PSPID            `json:\"psp\"`\n\tSubscriptions []SubscriptionID `json:\"subscriptions,omitempty\"`\n\tCustomers     []CustomerID     `json:\"customers,omitempty\"`\n\tFrom          *time.Time       `json:\"from,omitempty\"`\n\tTo            *time.Time       `json:\"to,omitempty\"`\n}",
       "type RecordExternalPaymentParams struct {\n\tInvoiceID     InvoiceID  `json:\"invoice_id\"`\n\tAmount        int64      `json:\"amount,string\"`\n\tTransactionID string     `json:\"transaction_id\"`\n\tPaidAt        *time.Time `json:\"paid_at,omitempty\"`\n}",
       "type RefundPaymentParams struct {\n\tAmount       int64        `json:\"amount,omitempty,string\"`\n\tFull         bool         `json:\"full,omitempty\"`\n\tReason       string       `json:\"reason,omitempty\"`\n\tRefundReason RefundReason `json:\"refund_reason,omitempty\"`\n\tRevokeAccess bool         `json:\"revoke_access,omitempty\"`\n}",
       "type RefundReason string",
@@ -2082,7 +2089,7 @@
       "type PSPBinding struct {\n\tID        uuid.UUID `json:\"id\"`\n\tRail      string    `json:\"rail\"`\n\tAccountID string    `json:\"account_id\"`\n}",
       "type PSPHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
-      "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n}",
+      "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n\tFrom       time.Time `json:\"from,omitzero\"`\n\tTo         time.Time `json:\"to,omitzero\"`\n}",
       "type ProviderReport struct {\n\tProvider Provider `json:\"provider\"`\n\tPspID    string   `json:\"psp_id,omitempty\"`\n\n\tDestructiveRunID     string           `json:\"destructive_run_id,omitempty\"`\n\tAborted              bool             `json:\"aborted,omitempty\"`\n\tError                string           `json:\"error,omitempty\"`\n\tCoverage             SnapshotCoverage `json:\"coverage\"`\n\tRemoteSubscriptions  int              `json:\"remote_subscriptions\"`\n\tRemoteTransactions   int              `json:\"remote_transactions\"`\n\tRemotePaymentMethods int              `json:\"remote_vault_entries\"`\n\tLocalSubscriptions   int              `json:\"local_subscriptions\"`\n\tFindingsByType       map[string]int   `json:\"findings_by_type,omitempty\"`\n\tFindingsBySeverity   map[string]int   `json:\"findings_by_severity,omitempty\"`\n\tNewFindings          int              `json:\"new_findings\"`\n\tUpdatedFindings      int              `json:\"updated_findings\"`\n\tRequiresReview       int              `json:\"requires_review\"`\n\tAdminRequired        int              `json:\"-\"`\n\tAutoResolved         int64            `json:\"auto_resolved\"`\n\tAutoFixed            int              `json:\"auto_fixed\"`\n\tApplySkipped         int              `json:\"apply_skipped,omitempty\"`\n\tWithheldChanges      int              `json:\"withheld_changes,omitempty\"`\n\tApplyErrors          []string         `json:\"apply_errors,omitempty\"`\n}",
       "type RemotePaymentMethod struct {\n\tRailCustomerRef string `json:\"customer_vault_id\"`\n\n\tRailMethodRef string `json:\"billing_id,omitempty\"`\n\n\tCardLast4  string          `json:\"card_last4,omitempty\"`\n\tCardExpiry string          `json:\"card_expiry,omitempty\"`\n\tEmail      string          `json:\"email,omitempty\"`\n\tRaw        json.RawMessage `json:\"raw,omitempty\"`\n}",
       "type RemoteSnapshot struct {\n\tBillsRecorded bool `json:\"-\"`\n\n\tReversalsOnly  bool                  `json:\"-\"`\n\tProvider       Provider              `json:\"provider\"`\n\tPspID          string                `json:\"psp_id,omitempty\"`\n\tFetchedAt      time.Time             `json:\"fetched_at\"`\n\tSubscriptions  []RemoteSubscription  `json:\"subscriptions\"`\n\tTransactions   []RemoteTransaction   `json:\"transactions\"`\n\tPaymentMethods []RemotePaymentMethod `json:\"vault_entries\"`\n\n\tDisputes     []json.RawMessage `json:\"-\"`\n\tCapabilities Capabilities      `json:\"capabilities\"`\n\tCoverage     SnapshotCoverage  `json:\"coverage\"`\n}",
@@ -2479,6 +2486,9 @@
     "billing/provider_intents.go": {
       "time": "time",
       "uuid": "github.com/google/uuid"
+    },
+    "billing/provider_reads.go": {
+      "time": "time"
     },
     "billing/provisioning.go": {
       "time": "time",
@@ -5196,14 +5206,17 @@
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "math": "math",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "time": "time",
-      "uuid": "github.com/google/uuid"
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/reconcile/recommend/recommend.go": {
       "billing": "github.com/open-rails/openrails/billing",

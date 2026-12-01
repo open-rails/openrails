@@ -11,6 +11,9 @@ import type {
   ParkedSubscription,
   Price,
   ProviderCatalogObject,
+  ProviderRead,
+  ProviderReadRequest,
+  ReadProviderParams,
 } from "#orck/client/generated/wire"
 
 export interface PSPImportFilters {
@@ -114,6 +117,18 @@ export function createImportEndpoints(client: AdminClient) {
       signal,
     })
 
+  // listProviderReads is how far each PSP is read at its provider.
+  const listProviderReads = (signal?: AbortSignal) =>
+    api<ListPage<ProviderRead>>("/merchant/provider-reads", { signal })
+
+  // readProvider is Read now: subscriptions or customers named, or a window
+  // of transactions; the whole account is a new import.
+  const readProvider = (params: ReadProviderParams) =>
+    api<ProviderReadRequest>("/merchant/provider-reads", {
+      method: "POST",
+      body: params,
+    })
+
   // customersByIds reads named customers: only those with billing rows exist.
   const customersByIds = (ids: string[], signal?: AbortSignal) =>
     api<ListPage<Customer>>("/admin/customers", {
@@ -131,6 +146,8 @@ export function createImportEndpoints(client: AdminClient) {
     listProviderCatalog,
     createProviderPrice,
     listParkedSubscriptions,
+    listProviderReads,
+    readProvider,
     customersByIds,
   }
 }

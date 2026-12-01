@@ -83,6 +83,7 @@ import {
 } from "./setting-fields"
 import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
+import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
@@ -96,7 +97,8 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams()
   const config = useMerchantConfig()
   const hosted = useAdminContext().host.settingsTabs ?? []
-  const values = hosted.map((h) => h.value)
+  const usage = useUsageBillingShown()
+  const values = [...(usage ? ["usage"] : []), ...hosted.map((h) => h.value)]
   const first = settingsTab(null, config, values)
   const tab = settingsTab(params.get("tab"), config, values)
   if (!config && !hosted.length)
@@ -137,6 +139,11 @@ export function SettingsPage() {
               <AdminMessage id={"PSPs"} />
             </TabsTrigger>
           )}
+          {usage && (
+            <TabsTrigger value="usage" className={LINE_TAB}>
+              <AdminMessage id={"Usage billing"} />
+            </TabsTrigger>
+          )}
           {hosted.map((h) => (
             <TabsTrigger key={h.value} value={h.value} className={LINE_TAB}>
               {h.title}
@@ -157,6 +164,11 @@ export function SettingsPage() {
       {config && (
         <TabsContent value="psps">
           <PSPsTab />
+        </TabsContent>
+      )}
+      {usage && (
+        <TabsContent value="usage">
+          <UsageBillingTab />
         </TabsContent>
       )}
       {hosted.map((h) => (

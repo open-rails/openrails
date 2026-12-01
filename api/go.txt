@@ -118,6 +118,7 @@ pkg openrails, method (*Client) ListProductAccess(context.Context, billing.Produ
 pkg openrails, method (*Client) ListProducts(context.Context, billing.ProductListParams) (*billing.ListPage[billing.Product], error)
 pkg openrails, method (*Client) ListProposals(context.Context, billing.ProposalListParams) (*billing.ListPage[billing.Finding], error)
 pkg openrails, method (*Client) ListProviderCatalog(context.Context, billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error)
+pkg openrails, method (*Client) ListProviderReads(context.Context) (*billing.ListPage[billing.ProviderRead], error)
 pkg openrails, method (*Client) ListProvisioningTokens(context.Context, billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)
 pkg openrails, method (*Client) ListRenewals(context.Context, billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)
 pkg openrails, method (*Client) ListRunningCharges(context.Context, billing.RunningChargeListParams) (*billing.ListPage[billing.RunningCharge], error)
@@ -132,6 +133,7 @@ pkg openrails, method (*Client) PreviewPriceMigration(context.Context, billing.C
 pkg openrails, method (*Client) PreviewSubscriptionChange(context.Context, billing.SubscriptionID, billing.ChangeSubscriptionParams) (*billing.SubscriptionChangePreview, error)
 pkg openrails, method (*Client) QueryMetrics(context.Context, billing.QueryMetricsParams) (*billing.MetricsResult, error)
 pkg openrails, method (*Client) QueryMetricsBatch(context.Context, billing.QueryMetricsBatchParams, func(billing.MetricsBatchAnswer) error) error
+pkg openrails, method (*Client) ReadProvider(context.Context, billing.ReadProviderParams) (*billing.ProviderReadRequest, error)
 pkg openrails, method (*Client) RecordExternalPayment(context.Context, billing.RecordExternalPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) RefundPayment(context.Context, string, billing.PaymentID, billing.RefundPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) ReinstateCreditGrant(context.Context, string, billing.CreditGrantID, billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)
@@ -3910,6 +3912,16 @@ pkg openrails/billing, type ProviderCatalogTerms struct, BillingIntervalHours *i
 pkg openrails/billing, type ProviderCatalogTerms struct, BillingIntervalMonths *int `json:"billing_interval_months"`
 pkg openrails/billing, type ProviderCatalogTerms struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type ProviderCatalogTerms struct, StatedAmount *string `json:"stated_amount"`
+pkg openrails/billing, type ProviderCatchUp struct
+pkg openrails/billing, type ProviderCatchUp struct, FinishesAt *time.Time `json:"finishes_at"`
+pkg openrails/billing, type ProviderCatchUp struct, NextAt *time.Time `json:"next_at"`
+pkg openrails/billing, type ProviderCatchUp struct, Queued int64 `json:"queued"`
+pkg openrails/billing, type ProviderCatchUp struct, Read int64 `json:"read"`
+pkg openrails/billing, type ProviderCatchUp struct, Total int64 `json:"total"`
+pkg openrails/billing, type ProviderDailyRead struct
+pkg openrails/billing, type ProviderDailyRead struct, NextAt *time.Time `json:"next_at"`
+pkg openrails/billing, type ProviderDailyRead struct, Through *time.Time `json:"through"`
+pkg openrails/billing, type ProviderDailyRead struct, Transactions *int64 `json:"transactions"`
 pkg openrails/billing, type ProviderIntent struct
 pkg openrails/billing, type ProviderIntent struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type ProviderIntent struct, ID ProviderIntentID `json:"id"`
@@ -3928,6 +3940,15 @@ pkg openrails/billing, type ProviderIntentCancelResult struct, Skipped []Provide
 pkg openrails/billing, type ProviderIntentID [16]byte
 pkg openrails/billing, type ProviderIntentOrigin string
 pkg openrails/billing, type ProviderIntentStatus string
+pkg openrails/billing, type ProviderRead struct
+pkg openrails/billing, type ProviderRead struct, CatchUp ProviderCatchUp `json:"catch_up"`
+pkg openrails/billing, type ProviderRead struct, DailyRead ProviderDailyRead `json:"daily_read"`
+pkg openrails/billing, type ProviderRead struct, PSP PSP `json:"psp"`
+pkg openrails/billing, type ProviderRead struct, Readable bool `json:"readable"`
+pkg openrails/billing, type ProviderReadRequest struct
+pkg openrails/billing, type ProviderReadRequest struct, From *time.Time `json:"from"`
+pkg openrails/billing, type ProviderReadRequest struct, Subscriptions int `json:"subscriptions"`
+pkg openrails/billing, type ProviderReadRequest struct, To *time.Time `json:"to"`
 pkg openrails/billing, type ProviderRefundAccess string
 pkg openrails/billing, type ProviderWrites string
 pkg openrails/billing, type ProvisionMerchantParams struct
@@ -3998,6 +4019,12 @@ pkg openrails/billing, type ReadCache map[Read]ReadPolicy
 pkg openrails/billing, type ReadPolicy struct
 pkg openrails/billing, type ReadPolicy struct, MaxStale time.Duration
 pkg openrails/billing, type ReadPolicy struct, RefreshAfter time.Duration
+pkg openrails/billing, type ReadProviderParams struct
+pkg openrails/billing, type ReadProviderParams struct, Customers []CustomerID `json:"customers,omitempty"`
+pkg openrails/billing, type ReadProviderParams struct, From *time.Time `json:"from,omitempty"`
+pkg openrails/billing, type ReadProviderParams struct, PSP PSPID `json:"psp"`
+pkg openrails/billing, type ReadProviderParams struct, Subscriptions []SubscriptionID `json:"subscriptions,omitempty"`
+pkg openrails/billing, type ReadProviderParams struct, To *time.Time `json:"to,omitempty"`
 pkg openrails/billing, type RecordExternalPaymentParams struct
 pkg openrails/billing, type RecordExternalPaymentParams struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type RecordExternalPaymentParams struct, InvoiceID InvoiceID `json:"invoice_id"`

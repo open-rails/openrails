@@ -127,7 +127,7 @@ function ImportDetail() {
                         {n ? (
                           <Link
                             className="underline"
-                            to={`/ops/imports/${imp.id}/records?state=${state}&kind=${kind}`}
+                            to={`/data/provider-imports/${imp.id}/records?state=${state}&kind=${kind}`}
                           >
                             {n}
                           </Link>
@@ -143,7 +143,7 @@ function ImportDetail() {
           </Table>
           <Link
             className="mt-3 inline-block text-sm underline"
-            to={`/ops/imports/${imp.id}/records`}
+            to={`/data/provider-imports/${imp.id}/records`}
           >
             <AdminMessage id="Review records" />
           </Link>

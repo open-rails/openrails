@@ -59,7 +59,12 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 			return river.JobSnooze(psphold.Recheck)
 		}
 	}
-	err := w.Verifier.ReadNewTransactions(ctx, mid, psp)
+	var err error
+	if job.Args.From.IsZero() {
+		err = w.Verifier.ReadNewTransactions(ctx, mid, psp)
+	} else {
+		err = w.Verifier.ReadTransactionsWindow(ctx, mid, psp, job.Args.From, job.Args.To)
+	}
 	if until, ok := reconcile.BackoffUntil(err); ok {
 		// The provider's pacing holds the account: read again once it may.
 		return river.JobSnooze(max(time.Until(until), time.Second))

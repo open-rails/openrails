@@ -1,6 +1,7 @@
 import {
   CreditCardIcon,
   DashboardCircleIcon,
+  Database01Icon,
   PackageIcon,
   RepeatIcon,
   Settings01Icon,
@@ -96,8 +97,14 @@ const billing: Entry[] = [
         grant: pending,
       },
       { title: "Connections", path: "/ops/connections", grant: config },
-      { title: "PSP imports", path: "/ops/imports", grant: config },
     ],
+  },
+  {
+    title: "Data",
+    path: "/data/provider-imports",
+    icon: Database01Icon,
+    grant: config,
+    items: [{ title: "Provider imports", path: "/data/provider-imports" }],
   },
 ]
 

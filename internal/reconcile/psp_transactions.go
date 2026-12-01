@@ -2,10 +2,13 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -38,10 +41,13 @@ const transactionsMark = "transactions"
 // transaction some time after it happens, and recording is idempotent.
 const transactionsOverlap = time.Hour
 
-// PSPTransactionsArgs names one PSP; none is the daily pass.
+// PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
+// when set, are a window a person asked to read again (ReadTransactionsWindow).
 type PSPTransactionsArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id,omitzero"`
 	PSPID      uuid.UUID `json:"psp_id,omitzero"`
+	From       time.Time `json:"from,omitzero"`
+	To         time.Time `json:"to,omitzero"`
 }
 
 func (PSPTransactionsArgs) Kind() string { return KindPSPTransactions }
@@ -90,16 +96,16 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 // now) and records them.
 func nmiNewTransactions(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) error {
 	q := d.Gen(ctx)
-	setMark := func(at time.Time) error {
-		return q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{MerchantID: merchantID, PspID: psp, EventDomain: transactionsMark, WatermarkAt: at})
+	setMark := func(at time.Time, rows *int32) error {
+		return q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: at, RowsRead: rows})
 	}
-	mark, marked, err := historyMark(ctx, q, merchantID, psp, transactionsMark)
+	mark, marked, err := transactionsMarkOf(ctx, q, merchantID, psp)
 	if err != nil {
 		return err
 	}
 	if !marked {
 		// Never read: what happens from now is read from now.
-		return setMark(now)
+		return setMark(now, nil)
 	}
 	from := mark.Add(-transactionsOverlap)
 	filter := nmi.QueryFilter{StartDate: from.Format(nmi.QueryTimeFormat), EndDate: now.Add(-time.Second).Format(nmi.QueryTimeFormat)}
@@ -114,5 +120,57 @@ func nmiNewTransactions(ctx context.Context, d *db.DB, client *nmi.NMIClient, me
 		return err
 	}
 	d.Log.InfoContext(ctx, "psp transactions: NMI read", "psp_id", psp, "from", from, "through", now, "transactions", len(txns))
-	return setMark(now)
+	rows := int32(min(len(txns), math.MaxInt32))
+	return setMark(now, &rows)
+}
+
+// transactionsMarkOf is the instant through which the PSP's new transactions
+// are read; marked is false before its first read.
+func transactionsMarkOf(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (time.Time, bool, error) {
+	row, err := q.GetPSPTransactionsMark(ctx, gen.GetPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	return row.WatermarkAt.UTC(), err == nil, err
+}
+
+// MaxReadWindow bounds a window a person asks to read again.
+const MaxReadWindow = 92 * 24 * time.Hour
+
+// ReadTransactionsWindow reads the PSP's transactions changed in [from, to)
+// again and records them, as the daily read records its own; recording is
+// idempotent and the daily read's mark does not move. Only NMI is read.
+func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, from, to time.Time) error {
+	v.init()
+	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		now := v.Clock.Now().UTC().Truncate(time.Second)
+		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
+		switch {
+		case arming == PSPArmingUnavailable:
+			return fmt.Errorf("psp transactions %s: %w", psp, ErrPSPConfigUnavailable)
+		case arming != PSPArmed || provider != ProviderNMI:
+			return nil
+		}
+		client, _ := NMIReader(armed)
+		if client == nil {
+			return nil
+		}
+		to = minTime(to, now)
+		if !from.Before(to) {
+			return nil
+		}
+		filter := nmi.QueryFilter{StartDate: from.Format(nmi.QueryTimeFormat), EndDate: to.Add(-time.Second).Format(nmi.QueryTimeFormat)}
+		var txns []nmi.QueryTransaction
+		if err := client.PageTransactions(ctx, filter, time.Time{}, func(page []nmi.QueryTransaction) error {
+			txns = append(txns, page...)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("nmi transactions [%s, %s): %w", from.Format(time.RFC3339), to.Format(time.RFC3339), err)
+		}
+		if err := recordNMIHistory(ctx, v.DB, client, mid.UUID(), psp, txns, false, now); err != nil {
+			return err
+		}
+		v.Log.InfoContext(ctx, "psp transactions: NMI window read", "psp_id", psp, "from", from, "to", to, "transactions", len(txns))
+		return nil
+	})
 }

@@ -35,12 +35,16 @@ A book never cancels anything at a provider, records no payment, invoice, ledger
 4. **Apply** (`Person: true`): the linked records land as one book: their cards, PSP customers and subscriptions, ended ones as the provider states.
 5. **Delete**: removes the import and its records; what landed stays.
 
+### Provider reads
+
+`ListProviderReads` is how far each PSP is read at its provider, the console's Data › Provider imports: the catch-up (its imported subscriptions read of total, from `import_records`; the reads queued in `psp_reads` and the next due; when it finishes at the last hour's pace) and the daily read (its `transactions` mark and how many transactions its latest read answered, `psp_refresh_watermarks.rows_read`). `ReadProvider` is the one manual refresh: the subscriptions named or the named customers' on that PSP (`requested` reads), or the PSP's transactions in a window of at most 92 days read again (`openrails.psp_transactions` with `from` and `to`; the mark does not move); a new roster import reads the whole account. Only NMI is read.
+
 While a roster import is pulling, or holds a subscription staged, it owns it (`parking.ImportOwns`); an unheld live NMI schedule seen by webhook lands through `Importer.AdoptNMISubscription`.
 
 ## Interfaces
 
-- **Go** (`*Client`): `ImportBilling`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`.
-- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
+- **Go** (`*Client`): `ImportBilling`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`, `ListProviderReads`, `ReadProvider`.
+- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
 - **Docs**: [imports](../client.md#imports-and-archives).
 
 ## Guarantees

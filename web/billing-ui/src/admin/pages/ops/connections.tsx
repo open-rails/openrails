@@ -227,9 +227,9 @@ function ConnectionRow({ connection: c }: { connection: Connection }) {
       <TableCell className="py-3 text-right whitespace-nowrap">
         <Link
           className="text-sm underline"
-          to={`/ops/imports?${new URLSearchParams({ psp: p.id })}`}
+          to={`/data/provider-imports?${new URLSearchParams({ psp: p.id })}`}
         >
-          <AdminMessage id="Imports" />
+          <AdminMessage id="Provider imports" />
         </Link>
       </TableCell>
     </TableRow>
