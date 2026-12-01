@@ -3146,6 +3146,9 @@
     "OR-J14-S71": [
       "TestNMIEngineRenewalRecovery/OR-J14-S71/merchant-side-refusals-skip-dunning"
     ],
+    "OR-J14-S72": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S72/suspend-ends-access-at-the-allowance-after-a-merchant-refusal"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],

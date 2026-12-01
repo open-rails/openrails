@@ -4950,7 +4950,12 @@
     {
       "id": "OR-J14-S71",
       "journey": "J14",
-      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access kept, operator alerted, retried later"
+      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access by the held-renewal policy, operator alerted, sent again after a backoff"
+    },
+    {
+      "id": "OR-J14-S72",
+      "journey": "J14",
+      "name": "Under access_while_renewal_held: suspend, a merchant-side NMI renewal refusal ends access at the allowance, adds no dunning and is not sent again on the next billing pass"
     },
     {
       "id": "OR-J04-S90",

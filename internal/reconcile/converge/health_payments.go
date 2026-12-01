@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
@@ -45,7 +46,7 @@ const (
 	systemErrorWindow    = time.Hour
 	systemErrorPercent   = 2
 	systemErrorMin       = 20
-	// Longer than the hourly retry, so an ongoing refusal never drops out between passes.
+	// A credential answer on any attempt stays raised this long.
 	refusalWindow    = 3 * time.Hour
 	unmappedLookback = 30 * 24 * time.Hour
 	// A PSP whose provider charges arrived by webhook over the baseline, with
@@ -55,15 +56,20 @@ const (
 	silenceMinPulled   = 3
 )
 
+// renewalRefusalWindow outlasts a refused renewal's longest wait between
+// sends, so a held renewal's refusal never drops out between them.
+var renewalRefusalWindow = intents.MerchantRefusalBackoff.Cap + 2*time.Hour
+
 // credentialCodes are NMI's answers about our own account (410 invalid
 // merchant configuration, 411 inactive merchant account): every charge fails
 // until the operator fixes it, so one is critical at once.
 var credentialCodes = []string{"410", "411"}
 
-// renewalRefusalCodes are NMI's refusals of a renewal's request (440, 441
-// processor format, 460 processor feature): the renewal is retried without
-// dunning until the operator fixes it, so any one is raised.
-var renewalRefusalCodes = []string{"440", "441", "460"}
+// renewalRefusalCodes are NMI's refusals of a renewal for the merchant's own
+// account (credentialCodes) or request (440, 441 processor format, 460
+// processor feature): the renewal is held and retried without dunning until
+// the operator fixes it, so any one is raised.
+var renewalRefusalCodes = append([]string{"440", "441", "460"}, credentialCodes...)
 
 var newCardFilters = map[string][]string{"kind": {"verify", "initial"}, "card_entry": {"new"}}
 
@@ -255,8 +261,8 @@ func spikeFinding(kind string, k healthKey, cur, base share, action string) Conv
 }
 
 // systemErrors: system errors above 2% of the last hour's attempts (at least
-// 20), or, over refusalWindow, any renewal request refusal or answer about our
-// own credentials (critical).
+// 20), any answer about our own credentials over refusalWindow (critical), or
+// any engine renewal refused for the merchant over renewalRefusalWindow.
 func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	from := now.Add(-systemErrorWindow)
 	rows, err := p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "rail", "response_code"}}, from, now, now)
@@ -281,13 +287,15 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 		return nil, err
 	}
 	credentials := map[healthKey][]string{}
+	window := map[healthKey]time.Duration{}
 	for _, r := range rows {
 		k := healthKey{str(r["psp"]), str(r["owner"])}
 		keys[k] = struct{}{}
 		credentials[k] = append(credentials[k], str(r["response_code"]))
+		window[k] = refusalWindow
 	}
 	rows, err = p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"},
-		Filters: map[string][]string{"rail": {"nmi"}, "owner": {"engine"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry", "customer_retry"}}}, now.Add(-refusalWindow), now, now)
+		Filters: map[string][]string{"rail": {"nmi"}, "owner": {"engine"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry", "customer_retry"}}}, now.Add(-renewalRefusalWindow), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +303,13 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 	for _, r := range rows {
 		k := healthKey{str(r["psp"]), str(r["owner"])}
 		keys[k] = struct{}{}
-		renewalRefusals[k] = append(renewalRefusals[k], str(r["response_code"]))
+		window[k] = renewalRefusalWindow
+		switch code := str(r["response_code"]); {
+		case !slices.Contains(credentialCodes, code):
+			renewalRefusals[k] = append(renewalRefusals[k], code)
+		case !slices.Contains(credentials[k], code):
+			credentials[k] = append(credentials[k], code)
+		}
 	}
 	open, err := p.raised(ctx, findingSystemErrors)
 	if err != nil {
@@ -324,15 +338,15 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			sort.Strings(codes)
 			f.Severity = SeverityCritical
 			f.Evidence["credential_codes"] = codes
-			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
+			f.Evidence["window_minutes"] = int(window[k].Minutes())
 			f.RecommendedAction = fmt.Sprintf("%s answered %v in the last %d hours: our merchant account or credentials are refused, so every charge on it fails. Fix the account with the PSP now.",
-				k.account, codes, int(refusalWindow.Hours()))
+				k.account, codes, int(window[k].Hours()))
 		} else if len(refusals) > 0 {
 			sort.Strings(refusals)
 			f.Evidence["renewal_refusal_codes"] = refusals
-			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
-			f.RecommendedAction = fmt.Sprintf("%s refused engine renewals with %v in the last %d hours: NMI rejected our request or a processor feature, so the renewals are retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
-				k.account, refusals, int(refusalWindow.Hours()))
+			f.Evidence["window_minutes"] = int(window[k].Minutes())
+			f.RecommendedAction = fmt.Sprintf("%s refused engine renewals with %v in the last %d hours: NMI rejected our request or a processor feature, so the renewals are held and retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
+				k.account, refusals, int(window[k].Hours()))
 		}
 		out = append(out, f)
 	}

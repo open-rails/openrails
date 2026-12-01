@@ -23,6 +23,8 @@ import (
 // access_while_renewal_held=suspend, access ends at the allowance while nothing
 // is sent. An active subscription's sent renewal keeps access while unresolved
 // past its settle delay; proven nonexecution restores the held-renewal policy.
+// A renewal the PSP refused for the merchant (HoldRefusedRenewal) is held the
+// same way and sent again after intents.MerchantRefusalBackoff.
 //
 // The allowance is a bounded share of the period, never a fixed day (24h would
 // give an hourly member 24 free periods):
@@ -103,6 +105,28 @@ func (s *SubscriptionLifecycleService) EnsureRenewalGrace(ctx context.Context, d
 		return s.dunningAccess(ctx, d, s.newLifecycleEntitlementService(d), sub, s.now())
 	}
 	return pushRenewalGrace(ctx, d, s.newLifecycleEntitlementService(d), sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
+}
+
+// HoldRefusedRenewal holds the renewal due at due after its PSP refused the
+// merchant's own account or request: no dunning, access by the held-renewal
+// policy (restore: an unanswered send's grace ends first, as after proven
+// nonexecution), and no send before retryAt (nil: the schedule stands). The
+// caller owns the transaction and subscription lock.
+func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, retryAt *time.Time, restore bool) error {
+	if sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
+		return nil
+	}
+	if restore {
+		if err := s.SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
+			return err
+		}
+	}
+	if retryAt == nil {
+		return nil
+	}
+	at := retryAt.UTC()
+	sub.NextRetryAt = &at
+	return NewSubscriptionRepo(d).UpdateAt(ctx, sub, s.now())
 }
 
 // SetSubmittedRenewalGrace keeps access for an unanswered submission, or
