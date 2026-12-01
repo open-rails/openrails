@@ -97,32 +97,6 @@ func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedU
 	return result.RowsAffected(), nil
 }
 
-const deleteCustomerMessagesBefore = `-- name: DeleteCustomerMessagesBefore :execrows
-DELETE FROM billing.customer_messages m
-WHERE (m.merchant_id, m.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.customer_messages e
-    WHERE e.merchant_id = $1::uuid AND e.created_at < $2::timestamptz
-    ORDER BY e.created_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteCustomerMessagesBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-func (q *Queries) DeleteCustomerMessagesBefore(ctx context.Context, arg DeleteCustomerMessagesBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteCustomerMessagesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteFinishedOutboxIntentsBefore = `-- name: DeleteFinishedOutboxIntentsBefore :execrows
 DELETE FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
@@ -526,23 +500,17 @@ FROM (
         AND la.created_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT cm.merchant_id AS mid
-       FROM billing.customer_messages cm
-      WHERE ($1::uuid IS NULL OR cm.merchant_id > $1::uuid)
-        AND cm.created_at < $15::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT lr.merchant_id AS mid
        FROM billing.provider_listed_rebills lr
       WHERE ($1::uuid IS NULL OR lr.merchant_id > $1::uuid)
-        AND lr.listed_at < $16::timestamptz
+        AND lr.listed_at < $15::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
         AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $17::timestamptz
+        AND ut.period_ends_at < $16::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -564,7 +532,6 @@ type ListRetentionWorkMerchantsParams struct {
 	LimitWindowCutoff        time.Time
 	ReachedLimitWindowCutoff time.Time
 	ReplayCutoff             time.Time
-	MessageCutoff            time.Time
 	ListedRebillCutoff       time.Time
 	UsageTotalsCutoff        time.Time
 }
@@ -589,7 +556,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.LimitWindowCutoff,
 		arg.ReachedLimitWindowCutoff,
 		arg.ReplayCutoff,
-		arg.MessageCutoff,
 		arg.ListedRebillCutoff,
 		arg.UsageTotalsCutoff,
 	)

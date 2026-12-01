@@ -232,26 +232,6 @@ type BillingCustomerLowBalanceLine struct {
 	UpdatedAt  time.Time
 }
 
-// Each message to a customer about one billing fact on one channel (email today), and whether and when it was sent. Retention: rows are deleted two years (731 days) after created_at.
-type BillingCustomerMessage struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
-	EventID   uuid.UUID
-	EventType string
-	Channel   string
-	// Settled by the send job: sent, or why not; readonly is never sent later.
-	Status        string
-	Attempts      int32
-	LastErrorCode *string
-	Recipient     *string
-	// When the sender accepted the message.
-	SentAt    *time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // What each customer has paid per currency, net of refunds and chargebacks, and when it first paid; the merchant's trust-tier rules read it.
 type BillingCustomerPaidTotal struct {
 	MerchantID uuid.UUID
