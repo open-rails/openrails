@@ -374,8 +374,9 @@ FROM billing.reconciliation_findings f
 WHERE f.merchant_id = $1::uuid AND f.status = 'requires_review'
   AND f.finding_type = ANY($2::text[])
   AND f.acknowledged_episode IS DISTINCT FROM f.episode
-  AND NOT (f.snoozed_until > $3::timestamptz AND f.snoozed_episode = f.episode
-           AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity))
+  AND NOT COALESCE(f.snoozed_until > $3::timestamptz AND f.snoozed_episode = f.episode
+           AND (f.snoozed_severity IS NULL
+                OR array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)), false)
 `
 
 type CountFindingsNeedingAttentionParams struct {
@@ -557,8 +558,9 @@ WHERE f.merchant_id = $1::uuid
   AND ($4::text IS NULL OR f.severity = $4::text)
   AND ($5::uuid IS NULL OR f.psp_id = $5::uuid)
   AND ($6::boolean
-       OR NOT (f.snoozed_until > $7::timestamptz AND f.snoozed_episode = f.episode
-               AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)))
+       OR NOT COALESCE(f.snoozed_until > $7::timestamptz AND f.snoozed_episode = f.episode
+               AND (f.snoozed_severity IS NULL
+                    OR array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], f.snoozed_severity)), false))
   AND ($8::int IS NULL
        OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
           > ($8::int, $9::timestamptz, $10::uuid))
