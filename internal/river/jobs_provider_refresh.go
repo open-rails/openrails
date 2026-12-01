@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -266,6 +267,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 		if !overwrite {
 			stats.Gated++
 		}
+		if refreshPostures.Changed(mid, held) {
+			w.logPosture(tctx, logger, mid, held)
+		}
 		accounts, err := w.DB.Gen(tctx).ListPSPsForMerchant(tctx, mid)
 		if err != nil {
 			return err
@@ -342,6 +346,26 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 		return err
 	}
 	return nil
+}
+
+// refreshPostures is the posture each merchant's pull last logged.
+var refreshPostures logx.States
+
+// logPosture logs the merchant's controls and whether this run overwrites
+// and converges, or why not. A pull reads them as each of its runs (a link
+// each) starts, so an operator's change between runs shows here.
+func (w *ProviderRefreshWorker) logPosture(ctx context.Context, logger *slog.Logger, mid uuid.UUID, held string) {
+	var args []any
+	if c, err := (controls.View{DB: w.DB}).Get(ctx, mid); err != nil {
+		args = append(args, logx.Err(err))
+	} else {
+		args = append(args, "writes", c.Writes.String(), "destructive_armed", c.DestructiveArmed, "book_armed", c.BookArmed)
+	}
+	if held == "" {
+		logger.InfoContext(ctx, "Provider Refresh: the pull overwrites and converges", args...)
+		return
+	}
+	logger.InfoContext(ctx, "Provider Refresh: the pull is advisory: nothing is overwritten or converged", append(args, "held", held)...)
 }
 
 // runUnknownReconcile resolves the merchant's unverified subscriptions, every

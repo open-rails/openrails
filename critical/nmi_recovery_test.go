@@ -620,9 +620,11 @@ func TestNMIRecovery(t *testing.T) {
 			t.Run(profile, func(t *testing.T) {
 				a, p, sub := nmiMembership(t)
 				// The import's history is read before the cycle comes due, as
-				// it is once a book lands: what NMI holds of the cycle is the
-				// verifier's to read.
-				fleet := startFleet(t, a.world)
+				// it is once a book lands, and no daily read runs: what NMI
+				// holds of the cycle is the verifier's to read. A daily read
+				// meeting the off-schedule sale first places it on the vault's
+				// one subscription as the cycle's charge.
+				fleet := quietFleet(t, a.world)
 				settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
 				due := *sub.CurrentPeriodEndsAt
 				net := int64(2000)
