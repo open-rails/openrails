@@ -15,14 +15,14 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 **Reading.** `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page), `PruneNotificationJournal` (past 90 days) and `DeleteHostOutboxBefore`.
 
-**Balance notices.** `MoneyService.WatchBalanceInTx` looks at one balance under its lock and its `balance_watches` row. A crossing writes the host event (dedupe key by type, customer, currency and instant) and one customer fact (`notifyBalance`, id derived from the crossing); low and depleted in one look are one `balance_depleted`. `low_notified_at` and `depleted_at` hold a notice until a funding (`funded_at`) re-arms it. A depletion sends the host `balance.depleted` and the customer `balance_depleted` whatever emptied the balance (spending, a lapse, a refund, a chargeback or a revocation). A look that itself expired the lot that emptied it sends `balance_depleted` with reason `expired`; a lot that another posting expired first (a usage posting expires lapsed lots too) gets the generic text. A change that crosses a line queues an `openrails.balance_look` job (`balancelook.Args`, unique per balance and instant) in the change's transaction; a look schedules the next; a failed look is taken by the `openrails.balance_watch` scan (`ListDueBalanceWatches`). Balance facts are not published to the inbox.
+**Balance notices.** `MoneyService.ApplyBalanceAction` checks the live balance in the transaction that changed it. An alert episode opens once in `notification_issue_revisions` and records the host event and customer notice atomically. Crossing both thresholds in one transaction produces the two host events and one depleted customer notice. Funding above a line re-arms its alert. A credit expiration that depletes a balance records reason `expired`. Running accrual schedules its own future check. Balance facts are sent through the configured customer email path.
 
 ## Interfaces
 
 - Go: `Client.ListEvents`, `Client.EventReader`, `Server.ListEvents`.
 - HTTP: `GET /v1/app/events` (`merchant:events:read`).
 - Configuration: `settings.balance_notices`; the event log keeps 90 days (`retention.EventLog`).
-- Jobs: `openrails.balance_look`, `openrails.balance_watch`, `openrails.cleanup_expired_data`.
+- Jobs: `openrails.balance_deadline`, `openrails.credit_expiry`, `openrails.cleanup_expired_data`.
 
 ## Guarantees
 
@@ -56,7 +56,7 @@ Checks:
 - `Client.EventReader` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes `eventlog_events`, `notification_events` and `host_outbox` as rows (event retention) and `eventlog_streams` and `balance_watches` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification journal.
+`internal/retention/tables.go` classes `eventlog_events`, `notification_events` and `host_outbox` as rows (event retention) and `eventlog_streams` and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification journal.
 
 Checks:
 - `CleanupExpiredDataWorker.sweepDeployment` prunes the log and journal in bounded batches.
@@ -65,10 +65,10 @@ Checks:
 - `eventlog_immutable` refuses every update but an erasure's.
 
 ### 7. Work scales with activity
-Facts are pushed at commit; readers poll their own cursor. Balance looks are queued by the change that crosses a line or scheduled for the instant a look names; the hourly scan reads only due watches. Prune finds expired merchants through `eventlog_expired_merchants`.
+Facts are pushed at commit; readers poll their own cursor. Deductions record threshold crossings in their transaction. Scheduled deadlines settle expired lots and check crossings from accrual. The hourly scan retries due credit expiries. Prune finds expired merchants through `eventlog_expired_merchants`.
 
 Checks:
-- `ListDueBalanceWatches` is keyed on `next_check_at`, in batches of 200.
+- Balance checks run for changed balances, lot expiries and scheduled accrual deadlines.
 
 ### 8. Abuse protection
 No customer-facing entry point: the log is an application route.

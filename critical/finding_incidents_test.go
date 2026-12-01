@@ -94,14 +94,14 @@ func TestFindingIncidents(t *testing.T) {
 
 	t.Run("OR-J06-S13/a-reopened-finding-alerts-again", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		hostFleet(t, a.world)
+		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
 		subscription := uuid.NewString()
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
 		id := onlyFinding(t, a.world, "life.due_pass.refused").ID
 		sweepAlerts(t, a.world, database)
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, jobsAlerting(t, a.world, database, id))
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id))
 
 		clearRecord(t, a.world, database, "life.due_pass.refused", subscription)
 		closed, err := a.alpha.GetFinding(t.Context(), id)
@@ -113,18 +113,18 @@ func TestFindingIncidents(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 2, reopened.Episode, "seen again, it opens a new episode")
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 2, jobsAlerting(t, a.world, database, id), "a reopened finding alerts again")
+		require.Equal(t, 2, fleetFindingAlerts(t, fleet, id), "a reopened finding alerts again")
 	})
 
 	t.Run("OR-J06-S14/a-flapping-threshold-does-not-re-email", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		hostFleet(t, a.world)
+		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
 		subject := "psp:psp_" + uuid.NewString() + ":owner:engine"
 		raise(t, a.world, database, findings.Observation{FindingType: "life.payments.system_errors", SubjectKey: subject})
 		id := onlyFinding(t, a.world, "life.payments.system_errors").ID
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, jobsAlerting(t, a.world, database, id))
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id))
 		for range 3 {
 			clearRecord(t, a.world, database, "life.payments.system_errors", subject)
 			raise(t, a.world, database, findings.Observation{FindingType: "life.payments.system_errors", SubjectKey: subject})
@@ -133,7 +133,7 @@ func TestFindingIncidents(t *testing.T) {
 		flapped, err := a.alpha.GetFinding(t.Context(), id)
 		require.NoError(t, err)
 		require.EqualValues(t, 4, flapped.Episode)
-		require.Equal(t, 1, jobsAlerting(t, a.world, database, id), "a threshold crossing back and forth within a day alerts once")
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id), "a threshold crossing back and forth within a day alerts once")
 	})
 
 	t.Run("OR-J06-S15/the-bell-counts-findings-not-records-and-no-informational-one", func(t *testing.T) {
@@ -164,7 +164,7 @@ func TestFindingIncidents(t *testing.T) {
 
 	t.Run("OR-J06-S16/acknowledge-and-snooze-hold-an-episode-and-a-new-one-needs-its-own", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		hostFleet(t, a.world)
+		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
 		subscription := uuid.NewString()
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
@@ -175,7 +175,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.NotNil(t, acknowledged.Findings[0].AcknowledgedAt)
 		needing(t, a.world, 0, "an acknowledged episode leaves the bell")
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, jobsAlerting(t, a.world, database, id), "and is not alerted")
+		require.Zero(t, fleetFindingAlerts(t, fleet, id), "and is not alerted")
 
 		clearRecord(t, a.world, database, "life.due_pass.refused", subscription)
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: subscription})
@@ -193,7 +193,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, shown.Items, 1)
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, jobsAlerting(t, a.world, database, id), "its alert waits for the snooze's end")
+		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
 	})
 }
 
@@ -271,13 +271,6 @@ func fleetFindingAlerts(t *testing.T, fleet *river.Client[pgx.Tx], id billing.Fi
 		}
 	}
 	return n
-}
-
-// jobsAlerting counts the operator alerts queued for a finding, on a fleet
-// of w's that runs nothing.
-func jobsAlerting(t *testing.T, w *world, _ *db.DB, id billing.FindingID) int {
-	t.Helper()
-	return fleetFindingAlerts(t, hostFleet(t, w), id)
 }
 
 // alertNames reports whether an operator alert's fanout names the finding.

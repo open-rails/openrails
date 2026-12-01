@@ -689,7 +689,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Empty(t, m.reversals(t), "the refund waits with everything else")
 		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
 		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
-		setPosture(t, m.a, "full")
+		changePosture(t, m.a, billing.ProviderWritesFull)
 		require.Eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
@@ -727,7 +727,7 @@ func newSales(t *testing.T, configure ...func(*world)) *sales {
 	a, p := newPaymentWorld(t, configure...)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "download", UnitAmount: 10_000_000, Currency: "USD"})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	return &sales{a: a, p: p, price: price.ID, charges: map[billing.PaymentID][2]string{}}
 }
@@ -1023,7 +1023,7 @@ func disputeBlockedCard(t *testing.T) {
 	subscribe := func(key string, card billing.PaymentMethodID) billing.SubscriptionID {
 		product, err := m.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":paid"}})
 		require.NoError(t, err)
-		price, err := m.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := m.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &card}}
 		status, raw := m.a.request(t, http.MethodPost, "/v1/me/invoices", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
@@ -1214,16 +1214,25 @@ func waiting(t *testing.T, a *authorityWorld) *billing.Finding {
 	return nil
 }
 
-// setPosture stores the merchant's writes as an operator would.
+// setPosture stores the merchant's writes as fixture setup: it wakes nothing.
 func setPosture(t *testing.T, a *authorityWorld, mode string) {
 	t.Helper()
 	setWritePosture(t, a.world, mode, a.alpha.MerchantID())
 }
 
-// armMerchant arms the merchant's destructive actions as an operator would.
+// changePosture changes the merchant's writes as an operator does: the change
+// wakes what waits for it.
+func changePosture(t *testing.T, a *authorityWorld, mode billing.ProviderWrites) {
+	t.Helper()
+	_, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
+	require.NoError(t, err)
+}
+
+// armMerchant arms the merchant's destructive actions as an operator does.
 func armMerchant(t *testing.T, a *authorityWorld) {
 	t.Helper()
-	setControl(t, a.world, "destructive_armed", true, a.alpha.MerchantID())
+	_, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
+	require.NoError(t, err)
 }
 
 // absorbedRefund is the provider refund a prevented dispute took as its own.

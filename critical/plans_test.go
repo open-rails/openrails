@@ -33,8 +33,8 @@ func tierPlans(t *testing.T, a *authorityWorld, hours int) (basic, pro billing.P
 	plan := func(key string, rank int, mrr int64) billing.PriceID {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("level"), TierRank: rank, Entitlements: []string{"level:" + key}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", UnitAmount: mrr * months, Currency: "USD",
-			BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: mrr * months,
+			BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 		require.NoError(t, err)
 		return price.ID
 	}
@@ -97,10 +97,10 @@ func netExpansion(t *testing.T) {
 	}
 	basicProduct, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"solo:paid"}})
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", UnitAmount: 10_000_000, Currency: "USD",
-		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", UnitAmount: 10_000_000, Currency: "USD"})
+	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	require.Empty(t, plans(), "one recurring plan and a one-off price: no Plans section")
 

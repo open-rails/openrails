@@ -117,9 +117,6 @@ type PSPRead struct {
 	// Snapshot is the decider's evidence: the record while live (none when
 	// the provider ended it) and every transaction of its history.
 	Snapshot *RemoteSnapshot
-	// Earlier is an approved sale of its customer before Terms' start: that
-	// start is a bound, not its own.
-	Earlier *RemoteTransaction
 	// Cards are the provider's current details of the cards OpenRails holds
 	// on its customer.
 	Cards []PSPCard
@@ -546,7 +543,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 		if err != nil {
 			return err
 		}
-		currency[sub.ID] = price.Currency
+		currency[sub.ID] = models.DerefStr(price.Currency)
 	}
 	if len(ids) == 0 {
 		return nil

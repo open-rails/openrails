@@ -96,7 +96,7 @@ const (
 )
 
 // CreditGrantState is where a credit grant stands. The first that holds
-// wins: revoked; pending, when none of its units has posted; refund_pending,
+// wins: pending, when none of its units has posted; refund_pending,
 // while pending refunds of its payment hold units off its balance (RefundingAmount);
 // refunded, when settled refunds or chargebacks took all of it, whatever its expiry;
 // expired, past its expiry; spent, when nothing is left (what refunds took is
@@ -110,13 +110,12 @@ const (
 	CreditGrantRefundPending CreditGrantState = "refund_pending"
 	CreditGrantSpent         CreditGrantState = "spent"
 	CreditGrantExpired       CreditGrantState = "expired"
-	CreditGrantRevoked       CreditGrantState = "revoked"
 	CreditGrantRefunded      CreditGrantState = "refunded"
 )
 
 // CreditGrant is one lot of prepaid credit on a customer's balance, spent
 // soonest expiry first. Amount is what it delivered; RemainingAmount what is
-// left, and the spent, expired, revoked and refunded amounts what left it.
+// left, and the spent, expired and refunded amounts what left it.
 // RefundedAmount is what settled refunds and chargebacks took; RefundingAmount
 // what pending refunds hold off the balance until they settle (back on the lot
 // if refused).
@@ -130,7 +129,6 @@ type CreditGrant struct {
 	Amount          int64               `json:"amount,string"`
 	SpentAmount     int64               `json:"spent_amount,string"`
 	RemainingAmount int64               `json:"remaining_amount,string"`
-	RevokedAmount   int64               `json:"revoked_amount,string"`
 	ExpiredAmount   int64               `json:"expired_amount,string"`
 	RefundedAmount  int64               `json:"refunded_amount,string"`
 	RefundingAmount int64               `json:"refunding_amount,string"`
@@ -143,8 +141,6 @@ type CreditGrant struct {
 	StartsAt        time.Time           `json:"starts_at"`
 	ExpiresAt       *time.Time          `json:"expires_at"`
 	CreatedAt       time.Time           `json:"created_at"`
-	RevokedAt       *time.Time          `json:"revoked_at"`
-	RevokeReason    *string             `json:"revoke_reason"`
 	Replayed        bool                `json:"replayed"`
 }
 
@@ -171,29 +167,13 @@ type CreateCreditGrantBatchResult struct {
 	Items []CreditGrant `json:"items"`
 }
 
-// RevokeCreditGrantParams revokes a grant's unspent remainder. Revoking a
-// revoked grant returns it (Replayed).
-type RevokeCreditGrantParams struct {
-	Reason string `json:"reason"`
-}
-
-// ReinstateCreditGrantParams reverses a grant's revocation: the units it
-// froze return to the balance. Reinstating a live grant returns it
-// (Replayed), as does a retry under the same idempotency key; a lapsed grant
-// is not reinstated (credit_grant_unavailable).
-type ReinstateCreditGrantParams struct {
-	Reason string `json:"reason"`
-}
-
 // BalanceTransactionType is what a balance movement did.
 type BalanceTransactionType string
 
 const (
-	BalanceTransactionDeposit   BalanceTransactionType = "deposit"
-	BalanceTransactionSpend     BalanceTransactionType = "spend"
-	BalanceTransactionExpire    BalanceTransactionType = "expire"
-	BalanceTransactionRevoke    BalanceTransactionType = "revoke"
-	BalanceTransactionReinstate BalanceTransactionType = "reinstate"
+	BalanceTransactionDeposit BalanceTransactionType = "deposit"
+	BalanceTransactionSpend   BalanceTransactionType = "spend"
+	BalanceTransactionExpire  BalanceTransactionType = "expire"
 	// Refund takes units off the balance for a refund or chargeback of the
 	// payment that bought their lot: refund_pending until a refund settles,
 	// refund_failed if the provider refused it. RefundReversed gives units
@@ -450,7 +430,7 @@ type MerchantSettings struct {
 	DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
-	// credit lots, prices, credit grants and rate cards may count them; the
+	// credit lots, prices and credit grants may count them; the
 	// money settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
 }

@@ -246,18 +246,18 @@ products:
     display_name: Gold
     entitlements: [member:gold]
     prices:
-      monthly: {amount: 20 USD, billing_interval: 1 month}
-      launch: {amount: 15 USD, billing_interval: 1 month, archived: true}
+      monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 1 month}}
+      launch: {kind: fixed, archived: true, fixed: {amount: 15 USD, billing_interval: 1 month}}
     provider_prices:
       ccbill-monthly: {psp: ccbill, flex_id: "` + flex + `", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
   bronze:
     display_name: Bronze
     entitlements: [member:bronze]
     prices:
-      monthly: {amount: 5 USD, billing_interval: 1 month}
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
 `))
 		require.NoError(t, err)
-		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		require.Empty(t, receipt.Warnings)
@@ -435,16 +435,11 @@ products:
 		require.Equal(t, []*billing.CustomerContact{nil, nil, nil}, contacts())
 		directory.down.Store(false)
 		a.clock.Advance(time.Hour)
-		var in []billing.CreateCreditGrantParams
-		for i := range 6 {
-			in = append(in, billing.CreateCreditGrantParams{CustomerID: sub.CustomerID, Currency: "USD", Amount: 100, Source: "critical", SourceID: fmt.Sprintf("console-hold-%d", i)})
+		grants := destructiveAccesses(t, a, 6, "console-hold-access")
+		for _, grant := range grants[:5] {
+			require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
-		grants, err := a.alpha.CreateCreditGrants(t.Context(), in)
-		require.NoError(t, err)
-		for _, grant := range grants {
-			_, err = a.alphaRemote.RevokeCreditGrant(t.Context(), "", grant.ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
-		}
-		require.Error(t, err, "the sixth revoke is held")
+		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke is held")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)

@@ -28,17 +28,6 @@ FROM unnest(sqlc.arg(product_ids)::uuid[], sqlc.arg(keys)::text[]) AS s (product
 GROUP BY s.product_id, s.key
 ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + EXCLUDED.revision, updated_at = now();
 
--- name: RebuildPriceKeys :exec
--- A restored merchant's price keys, as writing its restored prices and their
--- PSP links one by one would leave them.
-INSERT INTO billing.price_keys (merchant_id, product_id, key, revision)
-SELECT p.merchant_id, p.product_id, p.key, (count(*) + sum(b.n))::bigint
-FROM billing.prices p
-CROSS JOIN LATERAL (SELECT count(*) AS n FROM billing.price_psp_bindings x WHERE x.merchant_id = p.merchant_id AND x.price_id = p.id) b
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-GROUP BY p.merchant_id, p.product_id, p.key
-ON CONFLICT (merchant_id, product_id, key) DO NOTHING;
-
 -- name: GetPriceIdentityBasis :one
 -- What a new price version's identity is made of: its product's key and its
 -- revision, one past its key's last.
@@ -56,7 +45,7 @@ SELECT p.provider_owned, s.rail AS binding_rail,
                WHERE b.merchant_id = p.merchant_id AND b.price_id = p.id AND b.psp_id <> sqlc.arg(psp_id)::uuid)::boolean AS bound_elsewhere
 FROM billing.prices p
 LEFT JOIN billing.psps s ON s.merchant_id = p.merchant_id AND s.id = sqlc.arg(psp_id)::uuid
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(price_id)::uuid
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(price_id)::uuid AND p.kind = 'fixed'
 FOR UPDATE OF p;
 
 -- name: ProductTierGroupBlocked :one

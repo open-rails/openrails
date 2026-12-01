@@ -292,7 +292,7 @@ function FindingsTab() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="min-w-48 [overflow-wrap:anywhere] whitespace-normal">
+                    <TableCell className="min-w-40 [overflow-wrap:anywhere] whitespace-normal">
                       {f.recommendation?.action ?? f.recommended_action ?? "—"}
                     </TableCell>
                     <TableCell className="min-w-24 whitespace-normal">
@@ -302,7 +302,8 @@ function FindingsTab() {
                       className="text-right"
                       onClick={(event) => event.stopPropagation()}
                     >
-                      <div className="flex justify-end gap-2">
+                      {/* Stacked, so a 1230px column shows the last one. */}
+                      <div className="flex flex-col items-end gap-1">
                         {canUpdate && !f.resolved_at && !f.acknowledged_at && (
                           <Button
                             variant="ghost"

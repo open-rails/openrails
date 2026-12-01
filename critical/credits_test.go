@@ -26,13 +26,16 @@ func TestCredits(t *testing.T) {
 
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 		require.NoError(t, err)
-		_, err = w.alpha.SetMeter(t.Context(), "compute", billing.SetMeterParams{
+		_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{
 			EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: catalog.RatePrice{Model: catalog.ModelDynamic, Currency: "USD"}}),
-		})
-		require.NoError(t, err)
+		}, billing.CreatePriceParams{Kind:
+
 		// A gate never reports the balance in flight: other gates see usage
 		// once it settles.
+		catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+		)
+		require.NoError(t, err)
+
 		lease := newLease()
 		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, InFlight: []billing.InFlight{{CustomerID: customer, Limit: "balance", Unit: "USD", Amount: 600}}})
 		require.Equal(t, "in_flight[0].limit", *requireCode(t, err, billing.CodeInvalidParam).Param)

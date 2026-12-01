@@ -15,8 +15,8 @@ import (
 const bindObservedInvoiceOwner = `-- name: BindObservedInvoiceOwner :execrows
 UPDATE billing.invoices o SET collection_owner = $1::text, psp_id = $2::uuid
 WHERE o.merchant_id = $3::uuid AND o.id = $4::uuid
-  AND (o.psp_id IS NULL OR o.psp_id = $2::uuid)
-  AND (o.collection_owner = $1::text OR
+  AND ((o.collection_owner = $1::text AND (o.psp_id IS NULL OR o.psp_id = $2::uuid)) OR
+      -- A checkout no provider bill holds is the provider's whose charge paid it, whichever PSP its last attempt used.
       (o.origin IN ('customer', 'merchant') AND NOT EXISTS (
        SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id = o.merchant_id AND b.invoice_id = o.id)))
 `

@@ -6,40 +6,31 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Limit is a usage limit the merchant declares: what counts toward it (its
-// Unit and Counts), when its window resets, and how a request that would
-// cross it is admitted. Products give it capacity.
+// Limit is one product's usage allowance and its counting window.
 type Limit struct {
-	Key     string               `json:"key"`
-	Unit    string               `json:"unit"`
-	Reset   catalog.LimitReset   `json:"reset"`
-	Overrun catalog.Overrun      `json:"overrun"`
-	Counts  []catalog.LimitCount `json:"counts"`
-	// Products are the products that give the limit capacity, by key.
-	Products []LimitProduct `json:"products"`
-	// Revision advances on every change to the limit.
-	Revision  int64     `json:"revision"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Key        string             `json:"key"`
+	ProductID  ProductID          `json:"product_id"`
+	ProductKey string             `json:"product"`
+	Meter      *string            `json:"meter"`
+	Unit       string             `json:"unit"`
+	Capacity   int64              `json:"capacity,string"`
+	Reset      catalog.LimitReset `json:"reset"`
+	Overrun    catalog.Overrun    `json:"overrun"`
+	Revision   int64              `json:"revision"`
+	CreatedAt  time.Time          `json:"created_at"`
+	UpdatedAt  time.Time          `json:"updated_at"`
 }
 
-// LimitProduct is the capacity one product gives a limit in each window.
-type LimitProduct struct {
-	ProductID  ProductID `json:"product_id"`
-	ProductKey string    `json:"product_key"`
-	Capacity   int64     `json:"capacity,string"`
-}
-
-// SetLimitParams declares a limit whole. Overrun defaults to
-// require_estimate. A currency unit takes no counts.
+// SetLimitParams declares a product allowance. Overrun defaults to
+// require_estimate. A currency unit takes no meter.
 type SetLimitParams struct {
-	Unit    string               `json:"unit"`
-	Reset   catalog.LimitReset   `json:"reset"`
-	Overrun catalog.Overrun      `json:"overrun,omitempty"`
-	Counts  []catalog.LimitCount `json:"counts,omitempty"`
-	// ExpectedRevision refuses the change with revision_mismatch unless the
-	// limit is at this revision; 0 expects no limit.
-	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+	Product          string             `json:"product"`
+	Meter            string             `json:"meter,omitempty"`
+	Unit             string             `json:"unit,omitempty"`
+	Capacity         int64              `json:"capacity,string"`
+	Reset            catalog.LimitReset `json:"reset"`
+	Overrun          catalog.Overrun    `json:"overrun,omitempty"`
+	ExpectedRevision *int64             `json:"expected_revision,omitempty"`
 }
 
 // CustomerLimitListParams names the customer whose limits are listed.
@@ -48,7 +39,7 @@ type CustomerLimitListParams struct {
 }
 
 // CustomerLimit is where one customer stands on one limit in its current
-// window. Capacity is its products' sum (or its override) plus the window's
+// window. Capacity is its product's allowance (or its override) plus the window's
 // adjustments; Used is settled usage and Held what live gates report in
 // flight;
 // Remaining is Capacity - Used - Held and may be negative. A window not yet
@@ -78,7 +69,7 @@ type LimitOverride struct {
 
 // AdjustCustomerLimitParams adds Amount (negative takes away) to the capacity of
 // the customer's current window of Limit only; the next window starts from
-// the products' capacity again. It opens a session or first-use window not
+// the product's allowance again. It opens a session or first-use window not
 // yet open. A rate limit takes no adjustment. SourceID identifies the
 // adjustment per customer for 61 days: a retry with the same terms answers
 // the customer's line without adding again, one with another limit or
@@ -86,6 +77,13 @@ type LimitOverride struct {
 type AdjustCustomerLimitParams struct {
 	Limit    string `json:"limit"`
 	Amount   int64  `json:"amount,string"`
+	SourceID string `json:"source_id"`
+}
+
+// ResetCustomerLimitParams starts a new counting boundary in the customer's
+// current calendar window. SourceID makes an identical retry idempotent.
+type ResetCustomerLimitParams struct {
+	Limit    string `json:"limit"`
 	SourceID string `json:"source_id"`
 }
 

@@ -808,10 +808,10 @@ func TestImportedAdminGrants(t *testing.T) {
 		check(gone, false)
 		var events, roots, supersedes, revokes int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE event='grant'), count(*) FILTER (WHERE event='supersede'), count(*) FILTER (WHERE event='revoke') FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()).Scan(&events, &roots, &supersedes, &revokes))
-		require.Equal(t, 12, events)
-		require.Equal(t, 6, roots, "one grant a window")
-		require.Equal(t, 5, supersedes, "each replaced window")
-		require.Equal(t, 1, revokes)
+		require.Equal(t, 10, events)
+		require.Equal(t, 5, roots, "one grant a window that grants")
+		require.Equal(t, 3, supersedes, "each replaced window")
+		require.Equal(t, 2, revokes, "each window ended by when it lands")
 		// The ordinary module projection can replay every stored grant twice.
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)

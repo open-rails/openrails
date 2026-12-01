@@ -91,7 +91,7 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		invoice := func(payment billing.InvoicePaymentParams, reusable *bool) billing.CreateMyInvoiceParams {
 			return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
@@ -154,10 +154,13 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewall-legit", DisplayName: "Firewall legit"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.
+
+			// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
+			// address and a long numeric order id hold no card either.
+			FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
-		// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
-		// address and a long numeric order id hold no card either.
+
 		const phone, solana, invoiceRef = "+4915112345678", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "1234567890123456789"
 		reference := uuid.NewString()
 		legit := &billing.BillingDetails{Name: ptr("Alice Buyer"), Phone: ptr(phone), Address: &billing.BillingAddress{Line1: ptr(solana), Line2: ptr(reference), Country: ptr("DE")}}

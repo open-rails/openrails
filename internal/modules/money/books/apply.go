@@ -199,8 +199,8 @@ func apply(ctx context.Context, d *db.DB, invoiceID uuid.UUID, services map[uuid
 	}
 
 	// Every transaction takes the general ledger's accounts in one order:
-	// receipts, cash applied, non-cash, then recognition. A receipt was booked
-	// when its payment was stored; one stored before the books is booked now.
+	// receipts, cash applied, non-cash, then recognition. Receipt posting
+	// uses the same idempotent coordinates as the payment writer.
 	b := New(q, mid.UUID())
 	for r, p := range receipts {
 		if sum(a.cash[r]) > 0 {

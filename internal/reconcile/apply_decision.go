@@ -42,6 +42,16 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil || d.ReadAt.IsZero() {
 		return applied, err
 	}
+	// The start the provider states settles an unknown one before the stamp
+	// dates it from the evidence, as a queued read's settlement does.
+	if d.StatedStart != nil && sub.StartedAt == nil {
+		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), id, nil, d.StatedStart, now, nil)
+			return err
+		}); err != nil {
+			return applied, fmt.Errorf("apply decision: the provider's start: %w", err)
+		}
+	}
 	return applied, subscriptions.StampProviderRead(ctx, database.Gen(ctx), merchantID, id, d.ReadAt)
 }
 
@@ -102,6 +112,9 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 		if DunsDecline(sub, d) {
 			return applyDunnedDecline(ctx, database, lc, sub, d)
+		}
+		if sub.CurrentPeriodEndsAt == nil && d.NewPeriodEnd == nil {
+			return false, nil // no paid period for a decline to follow
 		}
 		return transition(ctx, database, lc, sub, d, now)
 
@@ -312,6 +325,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			return nil
 		}
 		before := subscriptions.SnapshotOf(cur)
+		if d.Kind == TransitionPastDue && cur.CurrentPeriodEndsAt == nil && d.NewPeriodEnd != nil {
+			// A first read states the paid-through its decline follows.
+			paid := d.NewPeriodEnd.UTC()
+			cur.CurrentPeriodEndsAt = &paid
+		}
 		ev := eventFor(d, cur, now)
 		effects, err := subscriptions.Transition(cur, ev, now)
 		if err != nil {

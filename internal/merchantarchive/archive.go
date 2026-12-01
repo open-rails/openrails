@@ -14,8 +14,10 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -243,13 +245,17 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if usage.takes(p) {
 				return usage.add(ctx, p, values)
 			}
-			args := make([]any, len(values), len(values)+1)
+			derived, err := derive(p, values)
+			if err != nil {
+				return err
+			}
+			args := make([]any, len(values), len(values)+len(derived))
 			for i, v := range values {
 				if v != nil {
 					args[i] = *v
 				}
 			}
-			_, err := tx.Exec(ctx, insertQuery(p), args...)
+			_, err = tx.Exec(ctx, insertQuery(p, strings.Fields(derivedColumns[p.Name])...), append(args, derived...)...)
 			return err
 		})
 		if err != nil {
@@ -270,10 +276,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := usage.flush(ctx); err != nil {
 			return err
 		}
-		// Price keys are derived: as writing the restored prices and links leaves them.
-		if err := q.RebuildPriceKeys(ctx, id.UUID()); err != nil {
-			return err
-		}
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
@@ -287,9 +289,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		// A running charge restored is watched again, due at once.
-		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
+		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
+		if err != nil {
 			return err
+		}
+		for _, account := range accounts {
+			args := balancedeadline.Args{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+				return err
+			}
 		}
 		// Every customer with an open usage invoice, in grace or delinquent, is
 		// evaluated again at once.
@@ -383,14 +391,40 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return nil
 }
 
-// insertQuery inserts one archived row.
-func insertQuery(p contract.Profile) string {
-	cols, params := make([]string, len(p.Columns)), make([]string, len(p.Columns))
+// insertQuery inserts one archived row, then the derived text columns named.
+func insertQuery(p contract.Profile, derived ...string) string {
+	cols, params := make([]string, 0, len(p.Columns)+len(derived)), make([]string, 0, len(p.Columns)+len(derived))
 	for i, c := range p.Columns {
-		cols[i] = pgx.Identifier{c.Name}.Sanitize()
-		params[i] = fmt.Sprintf("$%d::text::%s", i+1, c.Type)
+		cols = append(cols, pgx.Identifier{c.Name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text::%s", i+1, c.Type))
+	}
+	for i, name := range derived {
+		cols = append(cols, pgx.Identifier{name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
+}
+
+// derive is the values of the row's derivedColumns, as their writers set
+// them.
+func derive(p contract.Profile, values []*string) ([]any, error) {
+	switch p.Name {
+	case "subscriptions":
+		// An unverified row awaits its provider until the destination reads it.
+		var reason any
+		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
+			reason = string(billing.UnverifiedAwaitingProvider)
+		}
+		return []any{reason}, nil
+	}
+	return nil, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func countQuery(p contract.Profile) string {

@@ -124,8 +124,12 @@ func liveDataLink(dl *ccbill.DataLinkClient) { dl.DevMode = false }
 func liveCCBillRefresh(t *testing.T, w *world) (uuid.UUID, func() error, func() error) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
+	// The refresh verifies unverified rows through the Verifier, as its
+	// worker is wired.
+	verifier := worldVerifier(w)
+	verifier.Builder.WireDataLink = liveDataLink
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
-		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Log: slog.Default()}
+		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Verifier: verifier, Log: slog.Default()}
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -355,7 +359,7 @@ func TestProviderTime(t *testing.T) {
 
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", UnitAmount: 6_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
 		require.NoError(t, err)
 		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)

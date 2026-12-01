@@ -38,18 +38,6 @@
       "feature": ""
     },
     {
-      "method": "POST",
-      "path": "/v1/admin/credit-grants/{id}/reinstate",
-      "auth": "merchant",
-      "feature": ""
-    },
-    {
-      "method": "POST",
-      "path": "/v1/admin/credit-grants/{id}/revoke",
-      "auth": "merchant",
-      "feature": ""
-    },
-    {
       "method": "GET",
       "path": "/v1/admin/customers",
       "auth": "merchant",

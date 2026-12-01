@@ -32,10 +32,10 @@ import (
 //     class's normal side. Reported, never a failure.
 //  7. Applications: no payment's cash is applied beyond its receipt
 //     (books.CheckApplications), and every completed revenue line has its
-//     revenue schedule (books.CheckSchedules). A line from before the books
-//     started, or a provider's tax and shipping, is a warning.
-//  8. Postings: every receipt and settled reversal of one stored since the
-//     books started has its general-ledger posting (books.CheckPostings).
+//     revenue schedule (books.CheckSchedules). Provider tax and shipping
+//     lines are warnings.
+//  8. Postings: every eligible receipt and settled reversal has a posting
+//     (books.CheckPostings).
 //
 // Each takes an explicitly selected merchant; ledger-audit calls once per merchant.
 
@@ -109,7 +109,6 @@ type RollupDrift struct {
 	Currency      string     `json:"currency"`
 	AccountType   string     `json:"account_type"`
 	PSPID         *uuid.UUID `json:"psp_id,omitempty"`
-	BankAccountID *uuid.UUID `json:"bank_account_id,omitempty"`
 	Bucket        *time.Time `json:"bucket,omitempty"`
 	TransferType  string     `json:"transfer_type,omitempty"`
 	ProductID     *uuid.UUID `json:"product_id,omitempty"`
@@ -136,7 +135,6 @@ type SignBreach struct {
 	Currency      string     `json:"currency"`
 	AccountType   string     `json:"account_type"`
 	PSPID         *uuid.UUID `json:"psp_id,omitempty"`
-	BankAccountID *uuid.UUID `json:"bank_account_id,omitempty"`
 	CustomerID    *uuid.UUID `json:"customer_id,omitempty"`
 	CreditsPosted int64      `json:"credits_posted"`
 	DebitsPosted  int64      `json:"debits_posted"`
@@ -158,7 +156,6 @@ type SideWarning struct {
 	AccountType   string     `json:"account_type"`
 	Class         string     `json:"class"`
 	PSPID         *uuid.UUID `json:"psp_id,omitempty"`
-	BankAccountID *uuid.UUID `json:"bank_account_id,omitempty"`
 	CreditsPosted int64      `json:"credits_posted"`
 	DebitsPosted  int64      `json:"debits_posted"`
 }
@@ -180,8 +177,7 @@ type IntegrityReport struct {
 	Sides        []SideWarning           `json:"side_warnings"`
 	Applications []books.Overapplication `json:"overapplied_payments"`
 	Unscheduled  []books.UnscheduledLine `json:"unscheduled_lines"`
-	// Awaiting are warnings: revenue lines unscheduled by design, until the
-	// books' rebuild or a tax booking.
+	// Awaiting contains warnings for provider tax and shipping.
 	Awaiting    []books.UnscheduledLine     `json:"awaiting_lines"`
 	Unposted    []books.UnpostedPayment     `json:"unposted_payments"`
 	Misbalanced []books.MisbalancedReversal `json:"misbalanced_reversals"`
@@ -248,7 +244,7 @@ func CheckSides(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]SideWarn
 	}
 	var out []SideWarning
 	for _, row := range rows {
-		out = append(out, SideWarning{Currency: row.Currency, AccountType: row.AccountType, Class: row.Class, PSPID: row.PspID, BankAccountID: row.BankAccountID,
+		out = append(out, SideWarning{Currency: row.Currency, AccountType: row.AccountType, Class: row.Class, PSPID: row.PspID,
 			CreditsPosted: row.CreditsPosted, DebitsPosted: row.DebitsPosted})
 	}
 	return out, nil
@@ -266,7 +262,7 @@ func CheckSignBreaches(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]S
 	}
 	var out []SignBreach
 	for _, row := range rows {
-		out = append(out, SignBreach{Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID, BankAccountID: row.BankAccountID, CustomerID: row.CustomerID,
+		out = append(out, SignBreach{Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID, CustomerID: row.CustomerID,
 			CreditsPosted: row.CreditsPosted, DebitsPosted: row.DebitsPosted})
 	}
 	return out, nil
@@ -370,7 +366,7 @@ func CheckRollupDrift(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]Ro
 	var out []RollupDrift
 	for _, row := range totals {
 		out = append(out, RollupDrift{
-			Book: row.Book, Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID, BankAccountID: row.BankAccountID,
+			Book: row.Book, Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID,
 			StoredCredits: row.StoredCredits, LoggedCredits: row.LoggedCredits,
 			StoredDebits: row.StoredDebits, LoggedDebits: row.LoggedDebits,
 		})
@@ -378,7 +374,7 @@ func CheckRollupDrift(ctx context.Context, q gen.DBTX, merchant uuid.UUID) ([]Ro
 	for _, row := range days {
 		bucket := row.BucketAt
 		out = append(out, RollupDrift{
-			Book: row.Book, Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID, BankAccountID: row.BankAccountID,
+			Book: row.Book, Currency: row.Currency, AccountType: row.AccountType, PSPID: row.PspID,
 			Bucket: &bucket, TransferType: row.TransferType, ProductID: row.ProductID,
 			StoredCredits: row.StoredCredits, LoggedCredits: row.LoggedCredits,
 			StoredDebits: row.StoredDebits, LoggedDebits: row.LoggedDebits,

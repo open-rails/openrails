@@ -92,12 +92,8 @@ func (q *Queries) GetLotReversalCash(ctx context.Context, arg GetLotReversalCash
 }
 
 const listMisbalancedReversals = `-- name: ListMisbalancedReversals :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT p.id, p.currency, p.amount, p.reversal_kind, m.cash::bigint AS moved
 FROM billing.payments p
-CROSS JOIN started s
 JOIN billing.payments o ON o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
 CROSS JOIN LATERAL (
     SELECT count(*) AS legs,
@@ -109,7 +105,7 @@ CROSS JOIN LATERAL (
     WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency AND t.book = 'general'
       AND t.source_id = p.id::text AND (t.source = 'payment' OR t.operation = 'purchased_credit_refund')
 ) m
-WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL AND p.created_at >= s.at
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND p.status = 'succeeded' AND p.amount <> 0
   AND o.reversal_kind IS NULL AND o.amount > 0 AND o.status IN ('succeeded', 'refunded') AND o.deleted_at IS NULL
   AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)
@@ -125,9 +121,8 @@ type ListMisbalancedReversalsRow struct {
 	Moved        int64
 }
 
-// A settled reversal of a receipt, stored since the merchant's books
-// started, whose general-ledger postings (its own and its credit lot's)
-// moved other cash than its amount. One with none is ListUnpostedPayments'.
+// A settled reversal whose postings moved cash that differs from its amount.
+// Missing postings are listed by ListUnpostedPayments.
 func (q *Queries) ListMisbalancedReversals(ctx context.Context, merchantID uuid.UUID) ([]ListMisbalancedReversalsRow, error) {
 	rows, err := q.db.Query(ctx, listMisbalancedReversals, merchantID)
 	if err != nil {
@@ -210,14 +205,10 @@ func (q *Queries) ListPaymentBooksLegs(ctx context.Context, arg ListPaymentBooks
 }
 
 const listUnpostedPayments = `-- name: ListUnpostedPayments :many
-WITH started AS (
-    SELECT (SELECT started_at FROM billing.books_starts WHERE merchant_id = $1::uuid) AS at
-)
 SELECT p.id, p.currency, p.amount, p.reversal_kind, p.created_at
 FROM billing.payments p
-CROSS JOIN started s
 LEFT JOIN billing.payments o ON o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL AND p.created_at >= s.at
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND (p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
            AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL)
        OR p.refunded_payment_id IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
@@ -242,8 +233,7 @@ type ListUnpostedPaymentsRow struct {
 }
 
 // A receipt, or a settled reversal of one, that the general ledger holds no
-// posting of, stored since the merchant's books started: none at the
-// payment's coordinates, and none its credit lot's poster made.
+// posting of at either the payment's coordinates or its credit lot's.
 func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID) ([]ListUnpostedPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, listUnpostedPayments, merchantID)
 	if err != nil {
@@ -332,24 +322,6 @@ func (q *Queries) PaymentPosted(ctx context.Context, arg PaymentPostedParams) (b
 	var posted bool
 	err := row.Scan(&posted)
 	return posted, err
-}
-
-const recordBooksStart = `-- name: RecordBooksStart :exec
-INSERT INTO billing.books_starts (merchant_id, started_at)
-VALUES ($1::uuid, $2::timestamptz)
-ON CONFLICT (merchant_id) DO NOTHING
-`
-
-type RecordBooksStartParams struct {
-	MerchantID uuid.UUID
-	StartedAt  time.Time
-}
-
-// The books start when the first receipt is booked; a later one changes
-// nothing.
-func (q *Queries) RecordBooksStart(ctx context.Context, arg RecordBooksStartParams) error {
-	_, err := q.db.Exec(ctx, recordBooksStart, arg.MerchantID, arg.StartedAt)
-	return err
 }
 
 const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :many

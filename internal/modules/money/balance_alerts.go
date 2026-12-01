@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/open-rails/openrails/catalog"
-
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/balancelook"
+	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/billingfact"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
@@ -27,14 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
-
-// A balance watch is the one stored instant per watched balance (every
-// prepaid one, every one with a running charge and every one holding a credit
-// lot that lapses): when it is next looked at. A change in what the customer
-// may spend marks it due (the ledger's ApplyIdempotent, an admission's hold),
-// and the watcher job looks at the due ones. Time alone moves a balance only
-// through a running charge's accrual and a credit lot's lapse, and a look
-// schedules both: the lapse is expired at the look its ends_at wakes.
 
 // lowBalanceLine is the amount a balance is low at or under: the customer's
 // own, else the merchant's, else none (0).
@@ -94,10 +85,9 @@ func balanceNotices(ctx context.Context, d *db.DB) (models.BalanceNoticeConfigur
 	return cfg.BalanceNotices, nil
 }
 
-// balanceView is one balance as a look or a read sees it, at asOf.
+// balanceView is one balance and its projected changes at asOf.
 type balanceView struct {
-	asOf    time.Time
-	charges []gen.BillingRunningCharge
+	asOf time.Time
 	// settings is the customer's money settings row; nil with none.
 	settings    *gen.BillingMoneySetting
 	arrears     bool
@@ -108,10 +98,7 @@ type balanceView struct {
 	floor, spendFloor int64
 	// available is the balance less pending usage and accrual.
 	available int64
-	// lapsed: a lot lapsed and its expiry has not posted. Its units are in
-	// the balance until it does, which the look does at once.
-	lapsed bool
-	lots   []creditLot
+	lots      []creditLot
 }
 
 // capacityFloors are the floors of a balance: capacity is zero at floor
@@ -136,7 +123,7 @@ func runningCharges(ctx context.Context, q *gen.Queries, bal *models.MoneyBalanc
 // viewBalance reads what projecting bal needs, given the customer's running
 // charges in its currency.
 func (s *MoneyService) viewBalance(ctx context.Context, q *gen.Queries, bal *models.MoneyBalance, charges []gen.BillingRunningCharge) (balanceView, error) {
-	v := balanceView{asOf: bal.AsOf, charges: charges}
+	v := balanceView{asOf: bal.AsOf, available: bal.Available()}
 	var err error
 	lines := runningLines(charges)
 	v.accrualRate = lines.ratePerHour
@@ -166,13 +153,6 @@ func (s *MoneyService) viewBalance(ctx context.Context, q *gen.Queries, bal *mod
 	for i, row := range rows {
 		v.lots[i] = creditLot{remaining: row.Available, endsAt: row.ExpiresAt}
 	}
-	lapsed, err := q.ListLapsedCreditLots(ctx, gen.ListLapsedCreditLotsParams{
-		MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency, AsOf: bal.AsOf,
-	})
-	if err != nil {
-		return v, err
-	}
-	v.lapsed, v.available = len(lapsed) > 0, bal.Available()
 	return v, nil
 }
 
@@ -210,85 +190,12 @@ func (v balanceView) project(line lowBalanceLine) balanceProjection {
 	return p
 }
 
-// next is when to look again: now while a lapsed lot is not expired, the
-// next lot's lapse, and each armed crossing an exact cause (a running
-// charge's accrual, a lapse) moves the balance to. Nil: only a mark.
-func (v balanceView) next(p balanceProjection, lowArmed, depletedArmed bool) *time.Time {
-	var next *time.Time
-	consider := func(at *time.Time) {
-		if at != nil && (next == nil || at.Before(*next)) {
-			t := *at
-			next = &t
-		}
-	}
-	if v.lapsed {
-		consider(&v.asOf)
-	}
-	for _, lot := range v.lots {
-		if lot.remaining > 0 {
-			consider(lot.endsAt)
-		}
-	}
-	if lowArmed {
-		consider(p.lowAt)
-	}
-	if depletedArmed {
-		consider(p.depletesAt)
-	}
-	return next
-}
-
-// watched reports whether the balance keeps a watch: every prepaid one, every
-// one with a running charge and every one holding a lot that lapses.
-func (v balanceView) watched() bool {
-	if !v.arrears || len(v.charges) > 0 || v.lapsed {
-		return true
-	}
-	for _, lot := range v.lots {
-		if lot.remaining > 0 && lot.endsAt != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// WatchBalanceInTx looks at one customer's balance under its lock: it expires
-// lapsed credit lots, tells the host and the customer of a low or depleted
-// balance once per crossing, and writes when to look next. A customer with no
-// watch, or one not due, is left alone; an arrears one with no running charge
-// and no lot that lapses loses its watch.
-func (s *MoneyService) WatchBalanceInTx(ctx context.Context, txDB *db.DB, customer identity.CustomerID, currency string) error {
-	if s == nil || txDB == nil {
-		return fmt.Errorf("balance watch requires a bound transaction")
-	}
-	merchantID, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	txSvc := s.WithDatabase(txDB)
-	q := txDB.Gen(ctx)
-	if _, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), currency); err != nil {
-		return err
-	}
-	key := gen.LockBalanceWatchParams{MerchantID: merchantID.UUID(), CustomerID: customer.UUID(), Currency: currency}
-	watch, err := q.LockBalanceWatch(ctx, key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	now := instant(txSvc.now())
-	// A look that ran while this one waited for the lock moved the watch on.
-	if watch.NextCheckAt == nil || watch.NextCheckAt.After(now) {
-		return nil
-	}
-	// Lots that lapsed are settled in the order they lapsed.
-	expired, err := txSvc.creditLots(q, key.MerchantID).ExpireLapsedBy(ctx, key.CustomerID, currency, now)
-	if err != nil {
-		return err
-	}
-	bal, err := txSvc.deriveBalance(ctx, q, key.MerchantID, key.CustomerID, currency)
+// ApplyBalanceAction evaluates the spendable balance after the transaction's writes
+// and records eligible alerts together with those writes.
+func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
+	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
+	svc := s.WithDatabase(s.db.InTx(q))
+	bal, err := svc.deriveBalance(ctx, q, change.MerchantID, change.CustomerID, change.Currency)
 	if err != nil {
 		return err
 	}
@@ -296,164 +203,128 @@ func (s *MoneyService) WatchBalanceInTx(ctx context.Context, txDB *db.DB, custom
 	if err != nil {
 		return err
 	}
-	view, err := txSvc.viewBalance(ctx, q, bal, charges)
+	view, err := svc.viewBalance(ctx, q, bal, charges)
 	if err != nil {
 		return err
 	}
-	if !view.watched() {
-		return q.DeleteBalanceWatch(ctx, gen.DeleteBalanceWatchParams{MerchantID: key.MerchantID, CustomerID: key.CustomerID, Currency: currency})
+	next, err := q.NextBalanceCreditExpiry(ctx, gen.NextBalanceCreditExpiryParams{
+		MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
-	line, err := effectiveLine(ctx, txDB, q, key.MerchantID, key.CustomerID, currency)
+	if view.arrears && len(charges) == 0 && next == nil && !change.Expired {
+		return nil
+	}
+	line, err := effectiveLine(ctx, svc.db, q, change.MerchantID, change.CustomerID, change.Currency)
 	if err != nil {
 		return err
 	}
-	out := view.project(line)
-
-	// Each notice is sent once per crossing. Only a funding re-arms it: a
-	// released hold does not, so a customer hovering at the line is told
-	// once.
-	lowNotifiedAt, depletedAt, fundedAt := watch.LowNotifiedAt, watch.DepletedAt, watch.FundedAt
-	if fundedAt != nil {
-		if !out.low {
-			lowNotifiedAt = nil
-		}
-		if !out.depleted {
-			depletedAt = nil
+	p := view.project(line)
+	if next != nil && !next.After(bal.AsOf) {
+		// Let the expiry transaction own any crossing caused by the lapse.
+		p.low = p.line > 0 && view.available <= satAdd(view.spendFloor, p.line)
+		p.depleted = view.available <= view.floor
+	}
+	lowKey := "balance.low:" + change.Currency
+	depletedKey := "balance.depleted:" + change.Currency
+	var rearm []string
+	if change.RearmLow || change.Funded && !p.low {
+		rearm = append(rearm, lowKey)
+	}
+	if change.Funded && !p.depleted {
+		rearm = append(rearm, depletedKey)
+	}
+	if len(rearm) > 0 {
+		if err := q.CloseBalanceAlerts(ctx, gen.CloseBalanceAlertsParams{
+			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKeys: rearm,
+		}); err != nil {
+			return err
 		}
 	}
 	event := billing.BalanceHostEvent{
-		CustomerID: billing.CustomerID(customer), Currency: catalog.Currency(currency), AvailableAmount: bal.Available(),
-		OwedAmount: view.owed, AccrualRatePerHour: view.accrualRate, LowBalanceAmount: out.line,
-		AsOf: bal.AsOf, DepletesAt: out.depletesAt,
+		CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
+		AvailableAmount: bal.Available(), OwedAmount: view.owed, AccrualRatePerHour: view.accrualRate,
+		LowBalanceAmount: p.line, AsOf: bal.AsOf, DepletesAt: p.depletesAt,
 	}
 	var notice models.NotificationEventType
-	if out.low && lowNotifiedAt == nil {
-		if err := enqueueBalanceEvent(ctx, q, key.MerchantID, billing.HostEventBalanceLow, event); err != nil {
+	var noticeID uuid.UUID
+	open := func(key string, hostType billing.HostEventType, customerType models.NotificationEventType) error {
+		id := uuidutil.NewV7()
+		n, err := q.OpenBalanceAlert(ctx, gen.OpenBalanceAlertParams{
+			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKey: key, SourceEvent: id,
+		})
+		if err != nil || n == 0 {
 			return err
 		}
-		lowNotifiedAt, notice = &bal.AsOf, models.NotificationBalanceLow
-	}
-	if out.depleted && depletedAt == nil {
-		if err := enqueueBalanceEvent(ctx, q, key.MerchantID, billing.HostEventBalanceDepleted, event); err != nil {
+		if err := enqueueBalanceEvent(ctx, q, change.MerchantID, hostType, event, id); err != nil {
 			return err
 		}
-		depletedAt, notice = &bal.AsOf, models.NotificationBalanceDepleted
-	}
-	// Low and depleted crossed in one look are one customer notice.
-	if notice != "" {
-		reason := ""
-		if notice == models.NotificationBalanceDepleted && expired > 0 {
-			reason = "expired"
-		}
-		if err := notifyBalance(ctx, q, key.MerchantID, notice, event, reason); err != nil {
-			return err
-		}
-		fundedAt = nil
-	}
-	next := view.next(out, lowNotifiedAt == nil, depletedAt == nil)
-	low, floor := view.lines(out)
-	if err := q.SetBalanceWatch(ctx, gen.SetBalanceWatchParams{
-		MerchantID: key.MerchantID, CustomerID: key.CustomerID, Currency: key.Currency,
-		NextCheckAt: next, DepletesAt: out.depletesAt,
-		LowNotifiedAt: lowNotifiedAt, DepletedAt: depletedAt, FundedAt: fundedAt, Now: bal.AsOf,
-		LowLineAmount: low, FloorAmount: floor, LookEachChange: view.moving(),
-	}); err != nil {
-		return err
-	}
-	return scheduleLook(ctx, q, key.MerchantID, key.CustomerID, currency, next)
-}
-
-// lines are what a change is judged against until the next look: the
-// available amount at or under which the balance is low (nil with no line),
-// and the one at which it is depleted.
-func (v balanceView) lines(p balanceProjection) (low, floor *int64) {
-	if p.line > 0 {
-		at := satAdd(v.spendFloor, p.line)
-		low = &at
-	}
-	return low, &v.floor
-}
-
-// moving reports a balance time moves: a running charge accrues, or a lot
-// lapses. A change moves its run-out, so each is looked at.
-func (v balanceView) moving() bool {
-	if v.accrualRate > 0 || v.lapsed {
-		return true
-	}
-	for _, lot := range v.lots {
-		if lot.remaining > 0 && lot.endsAt != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// scheduleLook queues the look for the instant a look said to look again, in
-// q's transaction. Without a River producer the billing pass looks at it.
-func scheduleLook(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, at *time.Time) error {
-	if at == nil {
+		notice, noticeID = customerType, id
 		return nil
 	}
-	when := at.UTC()
-	args := balancelook.Args{MerchantID: merchant, CustomerID: customer, Currency: currency, At: &when}
-	opts := args.InsertOpts()
-	opts.ScheduledAt = when
-	_, err := db.InsertRiverJobWith(ctx, q, args, &opts)
+	if p.low {
+		if err := open(lowKey, billing.HostEventBalanceLow, models.NotificationBalanceLow); err != nil {
+			return err
+		}
+	}
+	if p.depleted {
+		if err := open(depletedKey, billing.HostEventBalanceDepleted, models.NotificationBalanceDepleted); err != nil {
+			return err
+		}
+	}
+	if notice != "" {
+		reason := ""
+		if notice == models.NotificationBalanceDepleted && change.Expired {
+			reason = "expired"
+		}
+		if err := notifyBalance(ctx, q, change.MerchantID, notice, event, reason, noticeID); err != nil {
+			return err
+		}
+	}
+	// Accrual and expiry can move a balance without another request.
+	if view.accrualRate > 0 {
+		openKeys, err := q.ListOpenBalanceAlerts(ctx, gen.ListOpenBalanceAlertsParams{
+			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKeys: []string{lowKey, depletedKey},
+		})
+		if err != nil {
+			return err
+		}
+		consider := func(key string, at *time.Time) {
+			if at != nil && at.After(bal.AsOf) && (next == nil || at.Before(*next)) && !slices.Contains(openKeys, key) {
+				next = at
+			}
+		}
+		consider(lowKey, p.lowAt)
+		consider(depletedKey, p.depletesAt)
+	}
+	if next == nil {
+		return nil
+	}
+	args := balancedeadline.Args{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency, At: next.UTC()}
+	_, err = db.InsertRiverJobWith(ctx, q, args, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return nil
 	}
 	return err
 }
 
-// watchBalance writes when a customer's balance is next looked at after a
-// running charge starts or stops; a balance no longer watched loses its watch.
-func (s *MoneyService) watchBalance(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) error {
-	bal, err := s.deriveBalance(ctx, q, merchantID, customer, currency)
+// CheckBalanceDeadline settles due lots under the customer lock before checking
+// the balance. An expiry and a threshold crossing can share a deadline.
+func (s *MoneyService) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, customer identity.CustomerID, currency string) error {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	charges, err := runningCharges(ctx, q, bal)
-	if err != nil {
+	q := txDB.Gen(ctx)
+	if err := s.ExpireCreditLotsInTx(ctx, txDB, customer, currency, s.now()); err != nil {
 		return err
 	}
-	view, err := s.viewBalance(ctx, q, bal, charges)
-	if err != nil {
-		return err
-	}
-	if !view.watched() {
-		return q.DeleteBalanceWatch(ctx, gen.DeleteBalanceWatchParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
-	}
-	lowArmed, depletedArmed := true, true
-	watch, err := q.GetBalanceWatch(ctx, gen.GetBalanceWatchParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
-	switch {
-	case err == nil:
-		lowArmed, depletedArmed = watch.LowNotifiedAt == nil, watch.DepletedAt == nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		return err
-	}
-	line, err := effectiveLine(ctx, s.db, q, merchantID, customer, currency)
-	if err != nil {
-		return err
-	}
-	out := view.project(line)
-	next := view.next(out, lowArmed, depletedArmed)
-	// A funding may be waiting to re-arm a notice.
-	if watch.FundedAt != nil && (!lowArmed || !depletedArmed) {
-		next = &bal.AsOf
-	}
-	low, floor := view.lines(out)
-	if err := q.UpsertBalanceWatch(ctx, gen.UpsertBalanceWatchParams{
-		MerchantID: merchantID, CustomerID: customer, Currency: currency,
-		NextCheckAt: next, DepletesAt: out.depletesAt, Now: bal.AsOf,
-		LowLineAmount: low, FloorAmount: floor, LookEachChange: view.moving(),
-	}); err != nil {
-		return err
-	}
-	return scheduleLook(ctx, q, merchantID, customer, currency, next)
+	return db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false)
 }
 
 // LowBalanceLines are the effective low-balance lines of a customer's
-// balances in currencies, as its watch judges them. It reads through s's own
+// balances in currencies. It reads through s's own
 // connection.
 func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.CustomerID, currencies []string) ([]billing.EffectiveLowBalanceLine, error) {
 	if s == nil || s.db == nil {
@@ -490,7 +361,7 @@ func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.Cu
 // SetLowBalanceLineTx writes a customer's own low-balance line in a currency
 // (a nil amount inherits the merchant's) in the caller's transaction, under
 // the customer lock. It decides no billing mode. A changed line re-arms the
-// low notice and the watch is looked at on the next pass; the same line
+// low notice in this transaction; the same line
 // again writes nothing.
 func SetLowBalanceLineTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, line billing.LowBalanceLine, now time.Time) error {
 	current, err := customerLine(ctx, q, merchantID, customer, string(line.Currency))
@@ -514,7 +385,7 @@ func SetLowBalanceLineTx(ctx context.Context, q *gen.Queries, merchantID, custom
 	if err != nil {
 		return err
 	}
-	return ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency), RearmLow: true, Now: now})
+	return db.MarkBalanceChanged(ctx, q, merchantID, customer, string(line.Currency), false, true)
 }
 
 func equalPtr[T comparable](a, b *T) bool {
@@ -530,9 +401,8 @@ func ValidateLowBalanceLine(line billing.LowBalanceLine, param string) error {
 	return nil
 }
 
-// enqueueBalanceEvent writes one balance event to the host outbox, keyed by
-// the instant its crossing was seen.
-func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event billing.BalanceHostEvent) error {
+// enqueueBalanceEvent writes one host event per alert episode.
+func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event billing.BalanceHostEvent, id uuid.UUID) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -541,15 +411,13 @@ func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	_, err = hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
 		MerchantID: merchantID, EventType: string(eventType), SubjectType: "customer", SubjectID: event.CustomerID.UUID(),
 		Currency: &currency, OccurredAt: event.AsOf, Data: data,
-		DedupeKey: fmt.Sprintf("%s:%s:%s:%s", eventType, event.CustomerID, event.Currency, event.AsOf.Format(instantLayout)),
+		DedupeKey: fmt.Sprintf("%s:%s", eventType, id),
 	})
 	return err
 }
 
-// notifyBalance writes the customer's notification event of a crossing, its
-// id derived from the crossing so a retried look writes it once. It is
-// emailed when the merchant turns its type on.
-func notifyBalance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kind models.NotificationEventType, event billing.BalanceHostEvent, reason string) error {
+// notifyBalance records the customer notice and queues configured delivery.
+func notifyBalance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kind models.NotificationEventType, event billing.BalanceHostEvent, reason string, id uuid.UUID) error {
 	available, owed, line := event.AvailableAmount, event.OwedAmount, event.LowBalanceAmount
 	data, err := json.Marshal(billing.NotificationData{
 		Currency: event.Currency, AvailableAmount: &available, OwedAmount: &owed, LowBalanceAmount: &line, Reason: reason,
@@ -559,7 +427,7 @@ func notifyBalance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ki
 	}
 	customer := event.CustomerID.UUID()
 	_, err = billingfact.Record(ctx, q, billingfact.Fact{
-		ID:         uuidutil.DerivedV7(event.AsOf, customer, string(kind)+":"+string(event.Currency)+":"+event.AsOf.Format(instantLayout)),
+		ID:         id,
 		MerchantID: merchantID, CustomerID: customer, EventType: string(kind), Data: data, CreatedAt: event.AsOf,
 	})
 	return err

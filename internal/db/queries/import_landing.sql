@@ -60,7 +60,8 @@ WITH book AS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'canceled' AND s.deleted_at IS NULL
 ), n AS (
     SELECT s.id,
-        CASE WHEN x.cancel_type <> '' THEN x.cancel_type ELSE s.cancel_type END AS cancel_type,
+        -- A chargeback's end is never another kind's.
+        CASE WHEN x.cancel_type <> '' AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.cancel_type ELSE s.cancel_type END AS cancel_type,
         CASE WHEN x.cancel_feedback <> '' THEN x.cancel_feedback ELSE s.cancel_feedback END AS cancel_feedback,
         x.ended_at,
         CASE WHEN x.canceled_at IS NOT NULL AND x.canceled_at <= COALESCE(x.ended_at, x.canceled_at) THEN x.canceled_at ELSE s.canceled_at END AS canceled_at
