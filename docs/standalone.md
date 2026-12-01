@@ -1074,6 +1074,7 @@ the merchant the token is bound to.
 | `openrails book status`, `openrails book arm --by NAME` | the book identity |
 | `openrails usage attach` | record the configured ClickHouse as the event store in place of a lost one; usage not yet posted stays |
 | `openrails provider-refresh --merchant NAME` | queue a provider refresh and print its job |
+| `openrails messages resend --merchant NAME --status failed[,queued,sending] --since RFC3339 --until RFC3339 [--apply]` | resend messages in a creation time range; dry run by default |
 | `openrails disputes attach` | book an unmatched NMI chargeback against the charge it disputes |
 | `openrails intents`, `openrails intents resolve`, `openrails intents cancel`, `openrails intents-log` | the provider intent ledger |
 | `openrails proposals list`, `proposals show`, `proposals approve`, `proposals dismiss`, `proposals foreign`, `proposals runs` | review what provider reads propose |

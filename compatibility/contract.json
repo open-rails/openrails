@@ -1658,7 +1658,7 @@
       "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string    `json:\"currency\" river:\"unique\"`\n\tAt         time.Time `json:\"at\" river:\"unique\"`\n}"
     ],
     "internal/billingfact": [
-      "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n}"
+      "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n\tResend     time.Time `json:\"resend,omitzero\"`\n}"
     ],
     "internal/billingimport": [
       "type endRow struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tEndedAt        *time.Time `json:\"ended_at\"`\n\tCanceledAt     *time.Time `json:\"canceled_at\"`\n\tCancelType     string     `json:\"cancel_type\"`\n\tCancelFeedback string     `json:\"cancel_feedback\"`\n}",

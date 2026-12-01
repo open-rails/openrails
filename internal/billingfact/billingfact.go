@@ -35,6 +35,7 @@ const (
 type SendArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	MessageID  uuid.UUID `json:"message_id"`
+	Resend     time.Time `json:"resend,omitzero"`
 }
 
 func (SendArgs) Kind() string { return SendKind }

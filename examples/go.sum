@@ -196,8 +196,11 @@ github.com/open-rails/helpers v1.23.1 h1:kq3HMFyXKFfmmA6ork6sJZ2wp41xh7AIkREtWoS
 github.com/open-rails/helpers v1.23.1/go.mod h1:m1SkZLm3sGRcuZoq65CWXGk33goXW3IoKeJ9M62cbYY=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=
 github.com/open-rails/migratekit v1.13.0/go.mod h1:ONDMUycRcwAB+eKlPvho6mnNAZf9gf9+yqwCKDRuO9g=
+github.com/open-rails/user-intelligence v0.0.0-20261201181354-9cecaee1932d/go.mod h1:iYLgyckRQVqx9QkU7meukSc7BVwvBIx3o11/B36QFkw=
 github.com/open-rails/user-intelligence v0.0.0-20261201192540-2358181c0251 h1:V3Ruj+KnckTyc8/bfN9rIfmEdfN0HSdNsOmMEdgsIlY=
 github.com/open-rails/user-intelligence v0.0.0-20261201192540-2358181c0251/go.mod h1:Gq7JjAlIdJmeHHpTntpPUYfQnfEIQ/WhIacczbVLQkg=
+github.com/open-rails/user-intelligence v0.0.0-20261201202419-950dfce9f645 h1:8VNucKcy7VjP1GHUL+v2eIfyKwIEjJX/RbGIeh/o5E0=
+github.com/open-rails/user-intelligence v0.0.0-20261201202419-950dfce9f645/go.mod h1:Gq7JjAlIdJmeHHpTntpPUYfQnfEIQ/WhIacczbVLQkg=
 github.com/paulmach/orb v0.14.0 h1:GE96348pAD+JkRTp8z5YMiPd1lqUEcFIFGi20C2n5uM=
 github.com/paulmach/orb v0.14.0/go.mod h1:6scRWINywA2Jf05dcjOfLfxrUIMECvTSG2MVbRLxu/k=
 github.com/pelletier/go-toml/v2 v2.2.4 h1:mye9XuhQ6gvn5h28+VilKrrPoQVanw5PMw/TB0t5Ec4=

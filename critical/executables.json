@@ -3294,6 +3294,9 @@
     "OR-J39-S31": [
       "TestCustomerMessages/OR-J39-S31/competing-workers-that-saw-the-same-receipt-send-once"
     ],
+    "OR-J39-S32": [
+      "TestCustomerMessages/OR-J39-S32/an-operator-resends-a-failed-message-after-a-dry-run"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
