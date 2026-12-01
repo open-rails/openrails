@@ -6,11 +6,25 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // merchantScopeKey is the context key of the request's merchant scope.
 type merchantScopeKey struct{}
+
+// scopeOf is the merchant scope ctx carries; none once ForMerchant dropped it.
+func scopeOf(ctx context.Context) (*merchantScope, bool) {
+	scope, ok := ctx.Value(merchantScopeKey{}).(*merchantScope)
+	return scope, ok && scope != nil
+}
+
+// ForMerchant is ctx bound to merchant id in place of its caller's, without
+// the caller's scope: work there scopes itself to id afresh. Only for a record
+// every merchant reaches but one keeps, such as the deployment's open trip.
+func ForMerchant(ctx context.Context, id billing.MerchantID) context.Context {
+	return context.WithValue(merchant.WithID(ctx, id), merchantScopeKey{}, (*merchantScope)(nil))
+}
 
 // merchantScope names the merchant every statement and transaction on pool
 // in schema runs as. It holds no connection: each statement or transaction
@@ -80,7 +94,7 @@ func (d *DB) RunInMerchantConn(ctx context.Context, fn func(ctx context.Context)
 // A request can visit independent databases. Reuse only this pool's scope;
 // silently querying another database with the caller's scope changes authority.
 func (d *DB) merchantScope(ctx context.Context) (*merchantScope, error) {
-	scope, ok := ctx.Value(merchantScopeKey{}).(*merchantScope)
+	scope, ok := scopeOf(ctx)
 	if !ok || scope.pool != d.pool {
 		return nil, nil
 	}

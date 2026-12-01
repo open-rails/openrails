@@ -375,7 +375,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		return Hold{}, err
 	}
 	var out Hold
-	err = a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+	err = a.transaction(db.ForMerchant(ctx, billing.MerchantID(mid)), mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
 		row, err := q.GetDestructiveHold(ctx, gen.GetDestructiveHoldParams{MerchantID: mid, ID: id})
 		if err != nil {
 			return err
@@ -444,7 +444,7 @@ func (a *Admissions) GetHold(ctx context.Context, mid, id uuid.UUID) (Hold, erro
 		return Hold{}, err
 	}
 	var out Hold
-	err = a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(home)), func(ctx context.Context) error {
+	err = a.db.RunInMerchantConn(db.ForMerchant(ctx, billing.MerchantID(home)), func(ctx context.Context) error {
 		q := a.db.Gen(ctx)
 		row, err := q.GetDestructiveHold(ctx, gen.GetDestructiveHoldParams{MerchantID: home, ID: id})
 		if err != nil {
