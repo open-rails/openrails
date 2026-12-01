@@ -2509,15 +2509,6 @@
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/partial",
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/full"
     ],
-    "OR-J40-S60": [
-      "TestStripePayouts/OR-J40-S60/a-payout-and-its-reserve-lines-are-read-exactly-and-only-read"
-    ],
-    "OR-J40-S61": [
-      "TestStripePayouts/OR-J40-S61/a-payout-lands-a-reserve-is-held-and-released-and-a-failed-payout-comes-back"
-    ],
-    "OR-J40-S62": [
-      "TestStripePayouts/OR-J40-S62/after-a-known-history-the-books-balance-each-day-ledger-audit-is-clean-and-a-restore-carries-them"
-    ],
     "OR-J41-S18": [
       "TestRevenueReversals/OR-J41-S18/a-partial-refund-while-service-runs-is-a-price-reduction-with-catch-up"
     ],
@@ -3274,6 +3265,9 @@
     ],
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
+    ],
+    "OR-J40-S66": [
+      "TestProcessorFees/OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee"
     ],
     "OR-J40-S64": [
       "TestBooks/OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards"

@@ -1963,28 +1963,6 @@ CREATE UNIQUE INDEX rebill_cycles_subscription_id_due_at_key ON billing.rebill_c
 -- Ledger
 -- ---------------------------------------------------------------------------
 
--- A PSP's payout leaves its cash clearing for cash_in_transit and lands in a
--- bank account's bank_cash; what the PSP holds back sits in its
--- processor_reserve until released. Bank cash is scoped by bank account, as
--- cash clearing is by PSP.
-CREATE TABLE billing.bank_accounts (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    psp_id uuid NOT NULL,
-    ref text NOT NULL CHECK (ref <> '' AND octet_length(ref) <= 256),
-    name text CHECK (name <> ''),
-    last4 text CHECK (last4 ~ '^[0-9A-Za-z]{1,4}$'),
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT bank_accounts_psp_id_ref_key UNIQUE (merchant_id, psp_id, ref),
-    CONSTRAINT bank_accounts_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.bank_accounts IS 'A payout destination a PSP names, recorded by the first payout read naming it. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.bank_accounts.ref IS 'The PSP''s id for it: a Stripe external account (ba_, card_) or payout method.';
-COMMENT ON COLUMN billing.bank_accounts.name IS 'The bank''s name, or a card''s brand, as the PSP reports it.';
-
 CREATE TABLE billing.ledger_accounts (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -1999,18 +1977,16 @@ CREATE TABLE billing.ledger_accounts (
     book text NOT NULL,
     class text NOT NULL,
     psp_id uuid,
-    bank_account_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT ledger_accounts_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id),
     CONSTRAINT ledger_accounts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT ledger_accounts_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
-    CONSTRAINT ledger_accounts_bank_account_id_fkey FOREIGN KEY (merchant_id, bank_account_id) REFERENCES billing.bank_accounts (merchant_id, id),
     CONSTRAINT ledger_accounts_type_check CHECK (
         book = 'units' AND class = 'held' AND account_type = 'customer_units'
         OR book = 'units' AND class = 'owed' AND account_type = 'customer_owed'
         OR book = 'units' AND class = 'issued' AND account_type IN ('units_sold', 'units_granted')
         OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_refunded')
-        OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'cash_in_transit', 'processor_reserve', 'bank_cash', 'external_receipts', 'usage_receivable')
+        OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'external_receipts', 'usage_receivable')
         OR book = 'general' AND class = 'contra_asset' AND account_type = 'allowance_doubtful'
         OR book = 'general' AND class = 'liability' AND account_type IN ('unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit', 'tax_payable')
         OR book = 'general' AND class = 'revenue' AND account_type IN ('subscription_revenue', 'one_time_revenue', 'usage_revenue', 'breakage_revenue')
@@ -2018,16 +1994,15 @@ CREATE TABLE billing.ledger_accounts (
         OR book = 'general' AND class = 'expense' AND account_type IN ('processor_fees', 'chargeback_fees', 'bad_debt')
         OR book = 'general' AND class = 'equity' AND account_type = 'opening_balance_equity'),
     CONSTRAINT ledger_accounts_scope_check CHECK (CASE
-        WHEN account_type IN ('customer_units', 'customer_owed', 'usage_receivable', 'deferred_revenue_credit') THEN customer_id IS NOT NULL AND psp_id IS NULL AND bank_account_id IS NULL
-        WHEN account_type IN ('cash_clearing', 'cash_in_transit', 'processor_reserve') THEN customer_id IS NULL AND psp_id IS NOT NULL AND bank_account_id IS NULL
-        WHEN account_type = 'bank_cash' THEN customer_id IS NULL AND psp_id IS NULL AND bank_account_id IS NOT NULL
-        ELSE customer_id IS NULL AND psp_id IS NULL AND bank_account_id IS NULL
+        WHEN account_type IN ('customer_units', 'customer_owed', 'usage_receivable', 'deferred_revenue_credit') THEN customer_id IS NOT NULL AND psp_id IS NULL
+        WHEN account_type = 'cash_clearing' THEN customer_id IS NULL AND psp_id IS NOT NULL
+        ELSE customer_id IS NULL AND psp_id IS NULL
     END),
     -- The general ledger's sign rules are the chart's, and it holds only the
     -- registry's currencies (internal/currency), never a merchant's own unit.
     CONSTRAINT ledger_accounts_general_sign_check CHECK (book = 'units'
         OR debits_must_not_exceed_credits = (account_type IN ('allowance_doubtful', 'unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit'))
-        AND credits_must_not_exceed_debits = (account_type IN ('usage_receivable', 'cash_in_transit'))),
+        AND credits_must_not_exceed_debits = (account_type = 'usage_receivable')),
     CONSTRAINT ledger_accounts_general_currency_check CHECK (book = 'units'
         OR currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT ledger_accounts_owed_currency_check CHECK (account_type <> 'customer_owed'
@@ -2041,11 +2016,10 @@ COMMENT ON COLUMN billing.ledger_accounts.credits_posted IS 'Maintained counter:
 COMMENT ON COLUMN billing.ledger_accounts.debits_posted IS 'Maintained counter: posted debits, for O(1) balance reads.';
 COMMENT ON COLUMN billing.ledger_accounts.book IS 'units or general. A transfer never crosses books.';
 COMMENT ON COLUMN billing.ledger_accounts.class IS 'The account type''s class, which sets its normal side: units book held, owed, issued, retired or clearing; general ledger asset, contra_asset, liability, revenue, contra_revenue, expense or equity.';
-COMMENT ON COLUMN billing.ledger_accounts.psp_id IS 'The PSP of a cash_clearing, cash_in_transit or processor_reserve account, one per PSP and currency; NULL for every other account.';
-COMMENT ON COLUMN billing.ledger_accounts.bank_account_id IS 'The bank account of a bank_cash account, one per bank account and currency; NULL for every other account.';
+COMMENT ON COLUMN billing.ledger_accounts.psp_id IS 'The PSP of a cash_clearing account, one per PSP and currency; NULL for every other account.';
 COMMENT ON CONSTRAINT ledger_accounts_owed_currency_check ON billing.ledger_accounts IS 'Nothing is owed in a merchant''s unit: an arrears account holds a registry currency.';
 
-CREATE UNIQUE INDEX ledger_accounts_account_type_currency_psp_id_key ON billing.ledger_accounts (merchant_id, account_type, currency, psp_id, bank_account_id) NULLS NOT DISTINCT
+CREATE UNIQUE INDEX ledger_accounts_account_type_currency_psp_id_key ON billing.ledger_accounts (merchant_id, account_type, currency, psp_id) NULLS NOT DISTINCT
     WHERE customer_id IS NULL;
 CREATE UNIQUE INDEX ledger_accounts_customer_id_account_type_currency_key ON billing.ledger_accounts (merchant_id, customer_id, account_type, currency)
     WHERE customer_id IS NOT NULL;
@@ -2099,7 +2073,7 @@ CREATE TABLE billing.ledger_transfers (
     CONSTRAINT ledger_transfers_amount_positive_check CHECK (amount > 0),
     CONSTRAINT ledger_transfers_type_check CHECK (
         book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_funding', 'usage_reversed')
-        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'payout_sent', 'cash_deposited', 'reserve_held', 'reserve_released', 'opening_balance', 'usage_reversed')),
+        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'opening_balance', 'usage_reversed')),
     CONSTRAINT ledger_transfers_coordinate_not_blank_check CHECK (operation <> '' AND source <> '' AND source_id <> ''),
     CONSTRAINT ledger_transfers_revenue_schedule_check CHECK (book = 'general' OR revenue_schedule_id IS NULL)
 );
@@ -2174,11 +2148,10 @@ CREATE TABLE billing.ledger_type_totals (
     psp_id uuid,
     credits_posted bigint NOT NULL,
     debits_posted bigint NOT NULL,
-    bank_account_id uuid,
-    CONSTRAINT ledger_type_totals_account_type_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, psp_id, bank_account_id),
+    CONSTRAINT ledger_type_totals_account_type_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, psp_id),
     CONSTRAINT ledger_type_totals_posted_check CHECK (credits_posted >= 0 AND debits_posted >= 0)
 );
-COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.';
+COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP for cash clearing. It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.';
 
 CREATE TABLE billing.ledger_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2191,11 +2164,10 @@ CREATE TABLE billing.ledger_daily (
     product_id uuid,
     credits bigint NOT NULL,
     debits bigint NOT NULL,
-    bank_account_id uuid,
-    CONSTRAINT ledger_daily_bucket_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id),
+    CONSTRAINT ledger_daily_bucket_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id),
     CONSTRAINT ledger_daily_amounts_check CHECK (credits >= 0 AND debits >= 0)
 );
-COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account''s PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account''s PSP, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.ledger_daily.bucket_at IS 'The start of the 15-minute UTC bucket: date_bin(''15 minutes'', effective_at, ''2000-01-01 00:00:00+00'').';
 
 -- A rollup row is never deleted and its sums only grow.
@@ -2268,7 +2240,6 @@ BEGIN
        OR EXISTS (SELECT a.book, a.currency FROM billing.ledger_accounts a
            LEFT JOIN billing.ledger_type_totals t ON a.book='general' AND a.customer_id IS NULL AND t.merchant_id=a.merchant_id AND t.book=a.book
                 AND t.currency=a.currency AND t.account_type=a.account_type AND t.psp_id IS NOT DISTINCT FROM a.psp_id
-                AND t.bank_account_id IS NOT DISTINCT FROM a.bank_account_id
            WHERE a.merchant_id=p_merchant GROUP BY a.book, a.currency
            HAVING sum(CASE WHEN a.book='general' AND a.customer_id IS NULL THEN coalesce(t.credits_posted::numeric-t.debits_posted::numeric,0)
                            ELSE a.credits_posted::numeric-a.debits_posted::numeric END)<>0)
@@ -2278,22 +2249,22 @@ BEGIN
            AND (d.currency<>t.currency OR c.currency<>t.currency OR d.book<>t.book OR c.book<>t.book
                 OR (d.customer_id IS NOT NULL AND d.customer_id IS DISTINCT FROM t.customer_id)
                 OR (c.customer_id IS NOT NULL AND c.customer_id IS DISTINCT FROM t.customer_id)))
-       OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
+       OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type, a.psp_id,
                 CASE WHEN a.id=t.credit_account_id THEN t.amount ELSE 0 END AS credit,
                 CASE WHEN a.id=t.debit_account_id THEN t.amount ELSE 0 END AS debit
                 FROM billing.ledger_transfers t JOIN billing.ledger_accounts a ON a.merchant_id=t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
                 WHERE t.merchant_id=p_merchant),
-            logged AS (SELECT book, currency, account_type, psp_id, bank_account_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5),
-            kept AS (SELECT book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted FROM billing.ledger_type_totals WHERE merchant_id=p_merchant)
+            logged AS (SELECT book, currency, account_type, psp_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4),
+            kept AS (SELECT book, currency, account_type, psp_id, credits_posted, debits_posted FROM billing.ledger_type_totals WHERE merchant_id=p_merchant)
            (SELECT * FROM logged EXCEPT SELECT * FROM kept) UNION ALL (SELECT * FROM kept EXCEPT SELECT * FROM logged))
        OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type,
-                date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_at, t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
+                date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_at, t.transfer_type, a.psp_id, t.product_id,
                 CASE WHEN a.id=t.credit_account_id THEN t.amount ELSE 0 END AS credit,
                 CASE WHEN a.id=t.debit_account_id THEN t.amount ELSE 0 END AS debit
                 FROM billing.ledger_transfers t JOIN billing.ledger_accounts a ON a.merchant_id=t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
                 WHERE t.merchant_id=p_merchant),
-            logged AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5, 6, 7, 8),
-            kept AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits FROM billing.ledger_daily WHERE merchant_id=p_merchant)
+            logged AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5, 6, 7),
+            kept AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits FROM billing.ledger_daily WHERE merchant_id=p_merchant)
            (SELECT * FROM logged EXCEPT SELECT * FROM kept) UNION ALL (SELECT * FROM kept EXCEPT SELECT * FROM logged)) THEN
         RAISE EXCEPTION 'billing restore ledger integrity mismatch' USING ERRCODE='23514';
     END IF;
@@ -3829,25 +3800,6 @@ COMMENT ON COLUMN billing.stripe_fee_reads.ref IS 'A charge, payment intent or i
 COMMENT ON COLUMN billing.stripe_fee_reads.due_at IS 'Next read; backs off on failure and after eight waits (infinity) until books.fee.unread is fixed.';
 
 CREATE INDEX stripe_fee_reads_due_at_idx ON billing.stripe_fee_reads (due_at, merchant_id, psp_id, ref);
-
--- Stripe payouts the general ledger has yet to read to their end: a payout
--- leaves cash clearing for cash_in_transit and lands in bank_cash, and what
--- the PSP holds back sits in processor_reserve until released.
-CREATE TABLE billing.stripe_payout_reads (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    payout_id text NOT NULL CHECK (payout_id ~ '^po_[A-Za-z0-9_]{1,250}$'),
-    due_at timestamptz NOT NULL,
-    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    last_error text CHECK (last_error <> ''),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, payout_id),
-    CONSTRAINT stripe_payout_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.stripe_payout_reads IS 'A Stripe payout the general ledger has yet to read to its end.';
-COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'Next read: hourly from the arrival date until paid; backs off on failure and after eight waits (infinity) until books.payout.unread is fixed.';
-
-CREATE INDEX stripe_payout_reads_due_at_idx ON billing.stripe_payout_reads (due_at, merchant_id, psp_id, payout_id);
 
 -- ---------------------------------------------------------------------------
 -- Imports and history

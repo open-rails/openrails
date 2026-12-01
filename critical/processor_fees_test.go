@@ -17,11 +17,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // TestProcessorFees is the general ledger's processor fees: Stripe's, read
 // from the balance transactions of the charges, refunds and disputes recorded.
 func TestProcessorFees(t *testing.T) {
+	t.Run("OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		w, mid := m.a.world, m.a.alpha.MerchantID().UUID()
+		m.notice(t, "evt_payout_ignored", "payout.paid", stripemock.Object{"id": "po_ignored", "object": "payout", "status": "paid"})
+		require.False(t, runPass(t, quietFleet(t, w)))
+		require.Zero(t, m.p.core.Reads("/v1/payouts/po_ignored"))
+		require.Equal(t, 1, feeTransfers(t, w, mid, "processor_fee"))
+		require.Equal(t, [2]int64{590_000, 10_000_000}, feeTotal(t, w, mid, "cash_clearing", "USD"))
+		var removed bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_regclass($1) IS NULL AND to_regclass($2) IS NULL",
+			booksTable(w, "bank_accounts"), booksTable(w, "stripe_payout_reads")).Scan(&removed))
+		require.True(t, removed, "a fresh schema has no payout queue or bank accounts")
+	})
+
 	t.Run("OR-J40-S40/a-stripe-charge-fee-and-a-dispute-fee-post-once-exactly", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		w, mid := m.a.world, m.a.alpha.MerchantID().UUID()

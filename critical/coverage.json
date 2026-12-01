@@ -4028,21 +4028,6 @@
       "name": "Staff partial and full refunds of spent purchased credit return 409 resource_conflict and move nothing"
     },
     {
-      "id": "OR-J40-S60",
-      "journey": "J40",
-      "name": "A Stripe payout is read with its balance transactions and bank account expanded and its reserve lines a hundred at a time, at the pinned API version, writing nothing; its cents post as exact micros"
-    },
-    {
-      "id": "OR-J40-S61",
-      "journey": "J40",
-      "name": "A payout leaves cash clearing for cash in transit and lands in its bank account on its arrival date in the accounting timezone; its reserve line is held and a later one released; a payout that fails after landing and one canceled before come back; a read again posts nothing new; a read that keeps failing waits for books.payout.unread; a provider figure at a source of unknown basis is refused"
-    },
-    {
-      "id": "OR-J40-S62",
-      "journey": "J40",
-      "name": "After a known history of a sale, a reserve held and released, two payouts landing and a manual payout failing, each day in the accounting timezone moves each payout account as the history says, each day's legs balance, and ledger-audit is clean; the merchant's archive carries its bank accounts and payout books to an empty deployment"
-    },
-    {
       "id": "OR-J04-S80",
       "journey": "J04",
       "name": "Two billing passes started together: one runs its scans and the other exits without a report; the running pass holds a lease row, not a database session"
@@ -4401,6 +4386,11 @@
       "id": "OR-J40-S50",
       "journey": "J40",
       "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
+    },
+    {
+      "id": "OR-J40-S66",
+      "journey": "J40",
+      "name": "A Stripe payout notice is acknowledged without a provider payout read; the charge fee posts and a fresh database has no payout queue or bank accounts"
     },
     {
       "id": "OR-J40-S64",

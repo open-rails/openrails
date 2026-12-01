@@ -11,21 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A payout destination a PSP names, recorded by the first payout read naming it. Retention: permanent, never pruned.
-type BillingBankAccount struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	PspID      uuid.UUID
-	// The PSP's id for it: a Stripe external account (ba_, card_) or payout method.
-	Ref string
-	// The bank's name, or a card's brand, as the PSP reports it.
-	Name      *string
-	Last4     *string
-	Currency  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // The one cluster, database and schema this billing book was armed in; anywhere else the book is a readonly copy.
 type BillingBookIdentity struct {
 	Singleton        bool
@@ -882,26 +867,23 @@ type BillingLedgerAccount struct {
 	Book string
 	// The account type's class, which sets its normal side: units book held, owed, issued, retired or clearing; general ledger asset, contra_asset, liability, revenue, contra_revenue, expense or equity.
 	Class string
-	// The PSP of a cash_clearing, cash_in_transit or processor_reserve account, one per PSP and currency; NULL for every other account.
+	// The PSP of a cash_clearing account, one per PSP and currency; NULL for every other account.
 	PspID *uuid.UUID
-	// The bank account of a bank_cash account, one per bank account and currency; NULL for every other account.
-	BankAccountID *uuid.UUID
 }
 
-// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
+// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
 type BillingLedgerDaily struct {
 	MerchantID  uuid.UUID
 	Book        string
 	Currency    string
 	AccountType string
 	// The start of the 15-minute UTC bucket: date_bin('15 minutes', effective_at, '2000-01-01 00:00:00+00').
-	BucketAt      time.Time
-	TransferType  string
-	PspID         *uuid.UUID
-	ProductID     *uuid.UUID
-	Credits       int64
-	Debits        int64
-	BankAccountID *uuid.UUID
+	BucketAt     time.Time
+	TransferType string
+	PspID        *uuid.UUID
+	ProductID    *uuid.UUID
+	Credits      int64
+	Debits       int64
 }
 
 // Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. Its one writer, books.Write, keeps the ledger_accounts and credit_grants counters with it and the ledger_daily and ledger_type_totals rollups at commit. Retention: permanent, never pruned.
@@ -937,7 +919,7 @@ type BillingLedgerTransfer struct {
 	RevenueScheduleID *uuid.UUID
 }
 
-// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
+// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP for cash clearing. It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
 type BillingLedgerTypeTotal struct {
 	MerchantID    uuid.UUID
 	Book          string
@@ -946,7 +928,6 @@ type BillingLedgerTypeTotal struct {
 	PspID         *uuid.UUID
 	CreditsPosted int64
 	DebitsPosted  int64
-	BankAccountID *uuid.UUID
 }
 
 // A merchant's own unit and the scale the units book first counted it at. Retention: permanent, never pruned.
@@ -2160,18 +2141,6 @@ type BillingStripeFeeRead struct {
 	Ref  string
 	Kind string
 	// Next read; backs off on failure and after eight waits (infinity) until books.fee.unread is fixed.
-	DueAt     time.Time
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
-}
-
-// A Stripe payout the general ledger has yet to read to its end.
-type BillingStripePayoutRead struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	PayoutID   string
-	// Next read: hourly from the arrival date until paid; backs off on failure and after eight waits (infinity) until books.payout.unread is fixed.
 	DueAt     time.Time
 	Attempts  int32
 	LastError *string
