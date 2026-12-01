@@ -22,6 +22,19 @@ func DunningPolicy(ctx context.Context, d *db.DB) (collection.Policy, error) {
 	return collection.PolicyOf(cfg.DunningPolicy)
 }
 
+// ResumedAttemptsPerDay is the merchant's daily budget of resumed dunning
+// attempts, read on the caller's merchant-scoped handle.
+func ResumedAttemptsPerDay(ctx context.Context, d *db.DB) (int, error) {
+	cfg, _, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("load resumed attempts budget: %w", err)
+	}
+	if cfg.ResumedAttemptsPerDay == nil {
+		return collection.DefaultResumedAttemptsPerDay, nil
+	}
+	return *cfg.ResumedAttemptsPerDay, nil
+}
+
 // CasePolicy is the policy a membership's dunning case runs under: the one
 // recorded when it opened, else the merchant's current policy.
 func CasePolicy(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Policy, error) {

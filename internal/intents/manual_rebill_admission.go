@@ -31,6 +31,13 @@ func (h *ManualRebillHandler) EnqueueScheduled(ctx context.Context, subscription
 	return row, err
 }
 
+// ResumedRecoveryReason is the origin reason of a resumed case's attempt the
+// due pass admits at, naming its budget day (UTC): the merchant's daily
+// budget counts them (CountResumedAttempts).
+func ResumedRecoveryReason(at time.Time) string {
+	return "resumed recurring recovery, budget day " + at.UTC().Format(time.DateOnly)
+}
+
 var (
 	ErrRebillNotRetryable = errors.New("subscription is not retryable")
 	ErrRebillInProgress   = errors.New("subscription has an unresolved payment operation")
@@ -120,6 +127,9 @@ func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID,
 		}
 		key := subscriptions.ManualRebillIdempotencyKey(sub.ID, *sub.CurrentPeriodEndsAt, string(sub.Rail), quote.payload.Attempt)
 		origin, reason := OriginSystem, "scheduled recurring recovery"
+		if sub.ResumedAt != nil {
+			reason = ResumedRecoveryReason(now)
+		}
 		actor := ""
 		var subjects []string
 		if customer {

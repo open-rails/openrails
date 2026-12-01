@@ -1838,6 +1838,21 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 	return resumed, err
 }
 
+// DeferResumedAttempt moves a resumed case's due attempt to until, the next
+// budget day, when the merchant's daily budget of resumed attempts is spent.
+// The case's window runs from that attempt (CaseStart, CaseEnd), so it is
+// delayed, never shortened.
+func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, dbb *db.DB, sub *models.Subscription, until time.Time) error {
+	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if sub.ResumedAt == nil || sub.Status != models.StatusPastDue || sub.NextRetryAt == nil || !sub.NextRetryAt.Before(until) {
+			return nil
+		}
+		at := until.UTC()
+		sub.NextRetryAt = &at
+		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now())
+	})
+}
+
 // samePeriodEnd reports whether the locked row is still on the period a caller
 // decided on. A caller with no period belief (nil) accepts any.
 func samePeriodEnd(belief, current *time.Time) bool {

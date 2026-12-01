@@ -47,11 +47,20 @@ func CaseEnd(ctx context.Context, d *db.DB, policy collection.Policy, sub *model
 }
 
 // CaseStart is when sub's dunning case for the renewal due at due runs its
-// window from: a resumed case's first own attempt (ResumedAt), else due.
-// Declines before a pause never spend the window.
+// window from: a resumed case's first own attempt (ResumedAt), or while that
+// waits for the daily budget, its due time; else due. Declines before a
+// pause never spend the window, and the budget delays it but never shortens
+// it.
 func CaseStart(sub *models.Subscription, due time.Time) time.Time {
-	if sub.ResumedAt != nil && sub.ResumedAt.After(due) {
-		return sub.ResumedAt.UTC()
+	if sub.ResumedAt == nil {
+		return due
+	}
+	start := sub.ResumedAt.UTC()
+	if sub.LastRetryAt == nil && sub.NextRetryAt != nil && sub.NextRetryAt.After(start) {
+		start = sub.NextRetryAt.UTC()
+	}
+	if start.After(due) {
+		return start
 	}
 	return due
 }

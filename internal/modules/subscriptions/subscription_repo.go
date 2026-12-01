@@ -887,6 +887,28 @@ func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rail
 	return out, nil
 }
 
+// ListDueResumedSubscriptions is one page of the merchant's resumed dunning
+// cases due an attempt at now, in the order its daily budget takes them.
+func (r *SubscriptionRepo) ListDueResumedSubscriptions(ctx context.Context, now time.Time) ([]models.Subscription, error) {
+	scopeMerchantID, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Gen(ctx).ListDueResumedSubscriptions(ctx, gen.ListDueResumedSubscriptionsParams{MerchantID: scopeMerchantID.UUID(), Now: now, RowLimit: DueDunningBatch})
+	if err != nil {
+		return nil, err
+	}
+	subs, err := r.manyWithDetails(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.Subscription, 0, len(subs))
+	for _, s := range subs {
+		out = append(out, *s)
+	}
+	return out, nil
+}
+
 func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscriptionDecidedParams {
 	return gen.UpdateSubscriptionDecidedParams{
 		ID: p.ID, PriceID: p.PriceID, ProductID: p.ProductID, AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot, Status: p.Status,

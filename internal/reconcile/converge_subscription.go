@@ -56,6 +56,7 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		AdviceDeferred:     sub.AdviceDeferred(),
 		LastRetryAt:        sub.LastRetryAt,
 		ResumedAt:          sub.ResumedAt,
+		NextRetryAt:        sub.NextRetryAt,
 	}
 }
 

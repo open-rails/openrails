@@ -89,8 +89,9 @@ type SubscriptionState struct {
 	// none): NMI pauses a schedule on either.
 	CardAdvice billing.DeclineReason
 	// LastRetryAt is the last decline its dunning recorded (last_retry_at);
-	// ResumedAt marks a resumed case and where its window runs from.
-	LastRetryAt, ResumedAt *time.Time
+	// ResumedAt marks a resumed case and where its window runs from, and
+	// NextRetryAt is its next attempt (next_retry_at).
+	LastRetryAt, ResumedAt, NextRetryAt *time.Time
 }
 
 // ChargeEvidence is the first-party billing evidence (billing.payments +
@@ -764,11 +765,19 @@ const reasonDeclinedBeyondWindow = "declined_renewal_beyond_window"
 // long after the last invites disputes.
 const ResumeCutoff = 6 // months
 
-// caseStart is where sub's dunning window runs from: a resumed case's own
-// start, else its renewal's due date.
+// caseStart is where sub's dunning window runs from, as
+// subscriptions.CaseStart: a resumed case's own start, else its renewal's
+// due date.
 func caseStart(sub SubscriptionState, due time.Time) time.Time {
-	if sub.ResumedAt != nil && sub.ResumedAt.After(due) {
-		return *sub.ResumedAt
+	if sub.ResumedAt == nil {
+		return due
+	}
+	start := *sub.ResumedAt
+	if sub.LastRetryAt == nil && sub.NextRetryAt != nil && sub.NextRetryAt.After(start) {
+		start = *sub.NextRetryAt
+	}
+	if start.After(due) {
+		return start
 	}
 	return due
 }
