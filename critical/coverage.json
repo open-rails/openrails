@@ -5386,6 +5386,16 @@
       "id": "OR-J15-S28",
       "journey": "J15",
       "name": "When a PSP's read queue drains, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+    },
+    {
+      "id": "OR-J15-S29",
+      "journey": "J15",
+      "name": "A subscription period NMI charged twice raises one consistency.duplicate.provider_charge record for the extra charge, naming the charge kept; approving it refunds that charge alone at NMI, cancels nothing, and the period charged once raises nothing more"
+    },
+    {
+      "id": "OR-J15-S31",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it and holds the extra charge's refund on the intent ledger; its pending refund keeps the record from being raised again"
     }
   ]
 }

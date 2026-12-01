@@ -3474,6 +3474,12 @@
     ],
     "OR-J15-S28": [
       "TestRosterGaps/OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-is-unattributed"
+    ],
+    "OR-J15-S29": [
+      "TestDuplicateCharges/OR-J15-S29/a-period-charged-twice-raises-a-record-per-extra-charge-and-its-approval-refunds-only-that-charge"
+    ],
+    "OR-J15-S31": [
+      "TestDuplicateCharges/OR-J15-S31/a-read-only-merchants-approval-holds-the-extra-charges-refund"
     ]
   }
 }

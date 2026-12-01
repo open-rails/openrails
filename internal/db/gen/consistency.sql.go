@@ -14,11 +14,11 @@ import (
 
 const conDuplicateChargesSamePeriod = `-- name: ConDuplicateChargesSamePeriod :many
 WITH charges AS (
-    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at,
+    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at, p.transaction_id, p.rail,
            o.total,
            p.amount + COALESCE((SELECT SUM(r.amount) FROM billing.payments r
              WHERE r.merchant_id=p.merchant_id AND r.refunded_payment_id=p.id
-               AND r.status='succeeded' AND r.deleted_at IS NULL),0) AS net_amount
+               AND r.status IN ('succeeded','pending') AND r.deleted_at IS NULL),0) AS net_amount
     FROM billing.payments p
     JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id
     WHERE p.merchant_id=$1::uuid AND p.deleted_at IS NULL
@@ -26,20 +26,21 @@ WITH charges AS (
       AND p.money_movement='rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
       AND ($3::uuid IS NULL OR p.customer_id=$3::uuid)
 ), excess AS (
-    SELECT subscription_id, invoice_id, MIN(customer_id::text)::text AS user_id,
-           COUNT(*)::int AS count, ARRAY_AGG(id ORDER BY purchased_at DESC)::uuid[] AS payment_ids,
-           SUM(net_amount)::bigint AS total_amount, MIN(currency)::text AS currency,
-           MIN(purchased_at)::timestamptz AS first_date, MAX(purchased_at)::timestamptz AS last_date
+    SELECT subscription_id, invoice_id, MIN(customer_id::text)::text AS user_id, MAX(total)::bigint AS total,
+           MIN(currency)::text AS currency,
+           jsonb_agg(jsonb_build_object('id', id, 'amount', amount, 'net', net_amount, 'purchased_at', purchased_at,
+               'transaction_id', transaction_id, 'rail', rail) ORDER BY purchased_at, id) AS charges
     FROM charges GROUP BY subscription_id, invoice_id HAVING SUM(net_amount)>MAX(total)
 )
-SELECT e.subscription_id, e.invoice_id::text AS period_key, e.user_id,
-       l.product_id, l.product_key, e.count, e.payment_ids, e.total_amount, e.currency, e.first_date, e.last_date
+SELECT e.subscription_id, e.invoice_id::text AS period_key, e.user_id, s.psp_id,
+       l.product_id, l.product_key, e.total, e.currency, e.charges
 FROM excess e
+JOIN billing.subscriptions s ON s.merchant_id=$1::uuid AND s.id=e.subscription_id
 JOIN LATERAL (SELECT line.product_id, prod.key::text AS product_key
     FROM billing.invoice_lines line JOIN billing.products prod ON prod.merchant_id=line.merchant_id AND prod.id=line.product_id
     WHERE line.merchant_id=$1::uuid AND line.invoice_id=e.invoice_id
     ORDER BY line.position LIMIT 1) l ON true
-ORDER BY e.first_date, e.invoice_id
+ORDER BY e.invoice_id
 LIMIT $2::int
 `
 
@@ -53,19 +54,19 @@ type ConDuplicateChargesSamePeriodRow struct {
 	SubscriptionID *uuid.UUID
 	PeriodKey      string
 	UserID         string
+	PspID          uuid.UUID
 	ProductID      *uuid.UUID
 	ProductKey     string
-	Count          int32
-	PaymentIds     []uuid.UUID
-	TotalAmount    int64
+	Total          int64
 	Currency       string
-	FirstDate      time.Time
-	LastDate       time.Time
+	Charges        []byte
 }
 
-// A subscription invoice may have multiple genuine partial payments. Report
-// excess net captured money against its frozen total, never infer duplicate
-// periods from current price cadence or receipt-time proximity.
+// A subscription bill whose captured money, less what its refunds gave back
+// (settled or pending), exceeds its frozen total: its period was charged
+// twice. Genuine partial payments are not duplicates, so each charge carries
+// its net and the caller names only those past the total. Charges oldest
+// first.
 func (q *Queries) ConDuplicateChargesSamePeriod(ctx context.Context, arg ConDuplicateChargesSamePeriodParams) ([]ConDuplicateChargesSamePeriodRow, error) {
 	rows, err := q.db.Query(ctx, conDuplicateChargesSamePeriod, arg.MerchantID, arg.RowLimit, arg.CustomerID)
 	if err != nil {
@@ -79,14 +80,12 @@ func (q *Queries) ConDuplicateChargesSamePeriod(ctx context.Context, arg ConDupl
 			&i.SubscriptionID,
 			&i.PeriodKey,
 			&i.UserID,
+			&i.PspID,
 			&i.ProductID,
 			&i.ProductKey,
-			&i.Count,
-			&i.PaymentIds,
-			&i.TotalAmount,
+			&i.Total,
 			&i.Currency,
-			&i.FirstDate,
-			&i.LastDate,
+			&i.Charges,
 		); err != nil {
 			return nil, err
 		}

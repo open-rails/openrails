@@ -860,50 +860,21 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		emit(r.AccessID, r.UserID, r.ProductID, r.SourceType, r.SourceID, r.PaymentID)
 	}
 
-	// consistency.duplicate.provider_charge — more than one captured charge
-	// for one period of one subscription (the period each charge paid for, or
-	// for older rows the subscription's cadence). Distinct consecutive periods
-	// are never duplicates. EXCESS → ADMIN, surface-only: collecting money
-	// twice is never auto-undone (a refund is an operator decision); the
-	// finding carries the payment ids and a refund recommendation. Critical:
-	// money harm. Findings the scan no longer reports close themselves.
+	// consistency.duplicate.provider_charge: a subscription bill charged past
+	// its frozen total, its period charged twice. One record per extra charge,
+	// each with its own refund (held while the merchant is read-only), never
+	// automatic.
 	dupCharges, err := q.ConDuplicateChargesSamePeriod(ctx, gen.ConDuplicateChargesSamePeriodParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate charges: %w", err)
 	}
 	markTruncated(ctx, len(dupCharges), findingDuplicateCharge)
 	for i := range dupCharges {
-		d := dupCharges[i]
-		ids := make([]string, len(d.PaymentIds))
-		for j, id := range d.PaymentIds {
-			ids[j] = billing.PaymentID(id).String()
+		extra, err := duplicateChargeFindings(&dupCharges[i])
+		if err != nil {
+			return nil, err
 		}
-		subID := billing.SubscriptionID{}
-		if d.SubscriptionID != nil {
-			subID = billing.SubscriptionID(*d.SubscriptionID)
-		}
-		productID := ""
-		if d.ProductID != nil {
-			productID = billing.ProductID(*d.ProductID).String()
-		}
-		subject := "provider_charge:" + d.UserID + ":" + subID.String() + ":" + d.PeriodKey
-		out = append(out, ConvergeFinding{
-			Type:       findingDuplicateCharge,
-			Shape:      ShapeExcess,
-			Class:      ClassAdmin,
-			Severity:   "critical",
-			SubjectKey: subject,
-			Provider:   "self",
-			Evidence: map[string]any{
-				"customer_id": d.UserID, "subscription_id": subID.String(), "invoice_id": d.PeriodKey,
-				"product_id": productID, "product_key": d.ProductKey,
-				"charge_count": d.Count, "payment_ids": ids, "total_amount": strconv.FormatInt(d.TotalAmount, 10), "currency": d.Currency,
-				"first_date": d.FirstDate, "last_date": d.LastDate,
-			},
-			RecommendedAction: fmt.Sprintf("Customer %s has net captured money exceeding the frozen total of invoice %s for subscription %s (%q; net %s; payments %s). Review the invoice and refund only the verified excess; multiple partial payments are not inherently duplicates.",
-				d.UserID, d.PeriodKey, subID.String(), d.ProductKey, moneyutil.FormatAmount(d.TotalAmount, d.Currency), strings.Join(ids, ", ")),
-			// surface-only: a refund/credit is an operator decision, never automatic.
-		})
+		out = append(out, extra...)
 	}
 
 	// consistency.duplicate.ownership — more than one live paid ownership
