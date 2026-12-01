@@ -31,7 +31,7 @@ var pspsRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",
-		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unreachable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken"), Handler: h(handlers.CreatePSP)},
+		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken"), Handler: h(handlers.CreatePSP)},
 	{Method: GET, Path: "/v1/merchant/psps/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSP",
 		Args:      []any{billing.PSPID{}},
 		Doc:       "GetPSP reads one PSP.",
@@ -42,7 +42,7 @@ var pspsRoutes = []Route{
 		Args: []any{billing.PSPID{}},
 		Doc: "UpdatePSP changes a PSP's settings, rotates its credentials (checked with the provider first) or " +
 			"archives it. It needs merchant configuration held in Vault.",
-		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("psp_last_active", "psp_not_found"), Handler: h(handlers.UpdatePSP)},
+		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_last_active", "psp_not_found"), Handler: h(handlers.UpdatePSP)},
 	// or#288: which PSP a purchase would get, and why. A projection of the
 	// PSP catalog, so it takes the same read.
 	{Method: POST, Path: "/v1/merchant/psps/routing-preview", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "PreviewPSPRouting",

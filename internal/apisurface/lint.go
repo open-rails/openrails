@@ -67,7 +67,7 @@ var exceptions = []exception{
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},
 	{"untyped-const", "catalog.BalanceLimit", "the built-in limit key; limit keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
-	{"untyped-const", "billing.CardVaultPlatform", "a value of settings.card_vault, whose other values are PSP keys"},
+	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "adapters/fiber.RouteNamePrefix", "a prefix of Fiber's string route names"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
 	{"enum-field", "billing.ChangeEvidence.Read", "how a provider record was read, not a billing.Read"},

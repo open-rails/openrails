@@ -100,7 +100,6 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		psp := m.PSPs["stripe"]
 		psp.Archived = true
 		m.PSPs["stripe"] = psp
-		m.CardVault = ""
 		setCfgMerchant(&a.cfg, "alpha", m)
 		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)

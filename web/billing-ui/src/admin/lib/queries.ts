@@ -103,6 +103,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listProposals,
     listPaymentAttempts,
     listPSPs,
+    listCustodians,
     listConnections,
     listRails,
     previewPSPRouting,
@@ -583,6 +584,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.settings(), "psps"],
         queryFn: ({ signal }) => listPSPs(signal),
         meta: { errorAction: "Load PSPs" },
+      }),
+    custodians: () =>
+      queryOptions({
+        queryKey: [...queryKeys.settings(), "custodians"],
+        queryFn: ({ signal }) => listCustodians(signal),
+        meta: { errorAction: "Load card vaults" },
       }),
     rails: () =>
       queryOptions({

@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
@@ -230,16 +229,6 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 	if err != nil {
 		return nil, err
 	}
-	platform, err := s.PlatformCardCustodian(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	var platformConfig *config.ResolvedCustodian
-	var platformErr error
-	if platform != nil {
-		platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, platform.ID)
-	}
-
 	// One extra round trip for the whole catalog, not one per custodial PSP:
 	// several PSPs may reference the SAME custodian (that is the point of
 	// or#880's registry).
@@ -251,6 +240,11 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 	for _, c := range declared {
 		byID[c.ID] = c
 	}
+	// The hosted vault's public key, read once for every PSP storing cards
+	// in it.
+	var platformConfig *config.ResolvedCustodian
+	var platformErr error
+	platformRead := false
 	out := make([]PublicPSPConfig, 0, len(scopes))
 	for _, scope := range scopes {
 		var custodian *CustodianScope
@@ -260,7 +254,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 			}
 		}
 		if armed != nil {
-			ok, err := armed(armContext(ctx, platform, scope), scope)
+			ok, err := armed(ctx, scope)
 			if err != nil && storeFailure(err) {
 				return nil, fmt.Errorf("resolve %s account %s: %w", scope.Rail, scope.AccountID, err)
 			}
@@ -283,8 +277,12 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				continue
 			}
 		}
-		if platform != nil && scope.Rail == string(models.RailNMI) {
-			cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: models.CustodianPlatform, Flow: FlowTokenize, DisplayName: rails.DisplayName(models.RailNMI)}
+		if custodian != nil && custodian.Kind == models.CustodianPlatform {
+			if !platformRead {
+				platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
+				platformRead = true
+			}
+			cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: models.CustodianPlatform, Flow: FlowTokenize, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
 			if platformErr != nil {
 				cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
 			} else {
@@ -324,31 +322,18 @@ func (s *Service) ArmedPSPs(ctx context.Context, id billing.MerchantID, pspIDs [
 	if err != nil {
 		return nil, err
 	}
-	platform, err := s.PlatformCardCustodian(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	for _, pspID := range pspIDs {
 		scope, ok := j.byID(pspID.UUID())
 		if !ok || scope.Archived {
 			continue
 		}
-		ok, err := armed(armContext(ctx, platform, scope), scope)
+		ok, err := armed(ctx, scope)
 		if err != nil && storeFailure(err) {
 			return nil, fmt.Errorf("resolve %s account %s: %w", scope.Rail, scope.AccountID, err)
 		}
 		out[pspID] = err == nil && ok
 	}
 	return out, nil
-}
-
-// armContext is where scope resolves: the platform's card custodian holds
-// an NMI PSP's cards when the merchant uses it.
-func armContext(ctx context.Context, platform *CustodianScope, scope PSPScope) context.Context {
-	if platform != nil && scope.Rail == string(models.RailNMI) {
-		return db.WithCustodianID(ctx, platform.ID)
-	}
-	return ctx
 }
 
 // pspSelectors is every PSP key or rail the merchant's PSP routing

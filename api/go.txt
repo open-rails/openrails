@@ -410,7 +410,6 @@ pkg openrails/billing, const CardFieldNumber CardField = "number"
 pkg openrails/billing, const CardFieldPostalCode CardField = "postal_code"
 pkg openrails/billing, const CardVaultBasisTheory CardVaultKind = "basis_theory"
 pkg openrails/billing, const CardVaultHyperSwitch CardVaultKind = "hyperswitch"
-pkg openrails/billing, const CardVaultPlatform untyped string = "platform"
 pkg openrails/billing, const CatalogObjectLimit CatalogObjectKind = "limit"
 pkg openrails/billing, const CatalogObjectMeter CatalogObjectKind = "meter"
 pkg openrails/billing, const CatalogObjectPrice CatalogObjectKind = "price"
@@ -454,10 +453,8 @@ pkg openrails/billing, const CodeCardAttemptsBlocked ErrorCode = "card_attempts_
 pkg openrails/billing, const CodeCardDeclined ErrorCode = "card_declined"
 pkg openrails/billing, const CodeCardNotSaved ErrorCode = "card_not_saved"
 pkg openrails/billing, const CodeCardRequiresHTTPS ErrorCode = "card_requires_https"
-pkg openrails/billing, const CodeCardVaultUnknown ErrorCode = "card_vault_unknown"
 pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
-pkg openrails/billing, const CodeChargePSPIncompatible ErrorCode = "charge_psp_incompatible"
 pkg openrails/billing, const CodeChargePSPUnknown ErrorCode = "charge_psp_unknown"
 pkg openrails/billing, const CodeCredentialExpired ErrorCode = "credential_expired"
 pkg openrails/billing, const CodeCredentialRevoked ErrorCode = "credential_revoked"
@@ -562,7 +559,6 @@ pkg openrails/billing, const CodePermissionRequired ErrorCode = "permission_requ
 pkg openrails/billing, const CodePersonRequired ErrorCode = "person_required"
 pkg openrails/billing, const CodePlatformVaultMixedClass ErrorCode = "platform_vault_mixed_class"
 pkg openrails/billing, const CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
-pkg openrails/billing, const CodePlatformVaultUnreachable ErrorCode = "platform_vault_unreachable"
 pkg openrails/billing, const CodePriceChangeCurrencyMismatch ErrorCode = "price_change_currency_mismatch"
 pkg openrails/billing, const CodePriceChangeTargetArchived ErrorCode = "price_change_target_archived"
 pkg openrails/billing, const CodePriceIncreaseNoticeTooShort ErrorCode = "price_increase_notice_too_short"
@@ -1018,6 +1014,7 @@ pkg openrails/billing, const PaymentPending PaymentStatus = "pending"
 pkg openrails/billing, const PaymentRefund PaymentKind = "refund"
 pkg openrails/billing, const PaymentRefunded PaymentStatus = "refunded"
 pkg openrails/billing, const PaymentSucceeded PaymentStatus = "succeeded"
+pkg openrails/billing, const PlatformCustodian untyped string = "platform"
 pkg openrails/billing, const ProductAccessSourceGrace ProductAccessSourceType = "grace"
 pkg openrails/billing, const ProductAccessSourceGrant ProductAccessSourceType = "grant"
 pkg openrails/billing, const ProductAccessSourcePurchase ProductAccessSourceType = "purchase"
@@ -2817,7 +2814,6 @@ pkg openrails/billing, type MerchantCheckoutSettings struct, BillingFields *Bill
 pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []string `json:"embed_origins,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
-pkg openrails/billing, type MerchantConfigurationState struct, PlatformVault PlatformVaultState `json:"platform_vault"`
 pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantControls struct
@@ -2920,7 +2916,6 @@ pkg openrails/billing, type MerchantSettings struct, BalanceNotices *BalanceNoti
 pkg openrails/billing, type MerchantSettings struct, BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, BillingPolicyBindings []BillingPolicyBinding `json:"billing_policy_bindings,omitempty"`
-pkg openrails/billing, type MerchantSettings struct, CardVault string `json:"card_vault,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, ChargePSPs []string `json:"charge_psps,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Checkout *MerchantCheckoutSettings `json:"checkout,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Currencies []MerchantCurrency `json:"currencies,omitempty"`
@@ -3237,6 +3232,7 @@ pkg openrails/billing, type OutboxItem struct, Usage LeaseUsage `json:"usage"`
 pkg openrails/billing, type PSP struct
 pkg openrails/billing, type PSP struct, Archived bool `json:"archived"`
 pkg openrails/billing, type PSP struct, Armed bool `json:"armed"`
+pkg openrails/billing, type PSP struct, CardStorageOptions []string `json:"card_storage_options"`
 pkg openrails/billing, type PSP struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type PSP struct, Credentials map[string]PSPCredential `json:"credentials"`
 pkg openrails/billing, type PSP struct, Environment Environment `json:"environment"`
@@ -3639,8 +3635,6 @@ pkg openrails/billing, type PendingActionListParams struct
 pkg openrails/billing, type PendingActionListParams struct, embedded PageRequest
 pkg openrails/billing, type PendingActionListParams struct, embedded PendingActionFilter
 pkg openrails/billing, type Permission string
-pkg openrails/billing, type PlatformVaultState struct
-pkg openrails/billing, type PlatformVaultState struct, Available bool `json:"available"`
 pkg openrails/billing, type PreviewInvoiceParams struct
 pkg openrails/billing, type PreviewInvoiceParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type PreviewInvoiceParams struct, Lines []InvoiceLineParams `json:"lines"`

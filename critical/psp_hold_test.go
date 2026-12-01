@@ -44,7 +44,7 @@ func newHeldWorld(t *testing.T) *heldWorld {
 		w.deps.Logger = slog.New(slog.NewJSONHandler(h.logs, nil))
 		w.cfg.Vault, w.deps.Vault = h.vault.Config(), h.vault.Client()
 		merchant := cfgMerchant(w.cfg, "alpha")
-		merchant.DisplayName, merchant.PSPs, merchant.CardVault = "", nil, ""
+		merchant.DisplayName, merchant.PSPs = "", nil
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		beta := cfgMerchant(w.cfg, "beta")
 		beta.DisplayName = ""

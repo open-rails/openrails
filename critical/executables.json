@@ -1356,6 +1356,10 @@
     "OR-J12-S23": [
       "TestCardGuard/OR-J12-S23/an-ipv6-client-is-limited-by-its-64-not-by-each-address"
     ],
+    "OR-J12-S24": [
+      "TestCardStoragePerPSP/OR-J12-S24/a-psp-stores-new-cards-where-it-names-and-a-change-moves-none",
+      "TestCardStoragePerPSP/OR-J12-S24/without-a-hosted-vault-a-psp-cannot-name-it"
+    ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
     ],

@@ -7,8 +7,14 @@ export const billingAdminMessages = {
   "Light theme": "Light theme",
   "Sign out": "Sign out",
   "Sold by OpenRails": "Sold by OpenRails",
-  "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
-    "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
+  "OpenRails bills this price through your charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
+    "OpenRails bills this price through your charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
+  "Card storage": "Card storage",
+  "Card storage: ": "Card storage: ",
+  "Changing this moves no saved card; existing cards and subscriptions keep where they are.":
+    "Changing this moves no saved card; existing cards and subscriptions keep where they are.",
+  "NMI customer vault": "NMI customer vault",
+  "Hosted vault": "Hosted vault",
   "Sold via: ": "Sold via: ",
   "every method you have": "every method you have",
   "Solana plan ": "Solana plan ",

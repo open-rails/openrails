@@ -273,10 +273,7 @@ const (
 	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
 	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
 	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
-	CodePlatformVaultUnreachable ErrorCode = "platform_vault_unreachable"
-	CodeCardVaultUnknown         ErrorCode = "card_vault_unknown"
 	CodeChargePSPUnknown         ErrorCode = "charge_psp_unknown"
-	CodeChargePSPIncompatible    ErrorCode = "charge_psp_incompatible"
 	CodeWebhookInvalid           ErrorCode = "webhook_invalid"
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
 	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
@@ -520,12 +517,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPProbeLimited, 429, limit, "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."},
 	{CodeInvalidPSPReference, 400, invalid, "The PSP reference is invalid."},
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
-	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no platform vault for its posture, or its identity for this merchant names another vault tenant; save cards at a PSP's vault."},
-	{CodePlatformVaultMixedClass, 409, invalid, "The platform vault's charge PSPs mix live and test; one platform identity holds one money class."},
-	{CodePlatformVaultUnreachable, 409, invalid, "A charge PSP cannot charge cards from the platform vault (Stripe, or card_entry server); leave it out of charge_psps or save cards at a PSP's vault."},
-	{CodeCardVaultUnknown, 409, invalid, "settings.card_vault names no live card PSP of the merchant, nor platform."},
+	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian."},
+	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
 	{CodeChargePSPUnknown, 409, invalid, "settings.charge_psps names a PSP that is not a live card PSP of the merchant."},
-	{CodeChargePSPIncompatible, 409, invalid, "A charge PSP cannot charge cards from the card vault: a PSP-vaulted card charges only through its own account, a custodian's card through the PSPs naming that custodian."},
 	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},

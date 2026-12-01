@@ -2213,6 +2213,11 @@
       "name": "The purchase rate limit counts an IPv6 client by its /64, the block one subscriber is given: fresh addresses in one /64 share its limit, and another /64 has its own"
     },
     {
+      "id": "OR-J12-S24",
+      "journey": "J12",
+      "name": "A card PSP stores the cards it takes where its card storage names, the hosted vault only where the deployment has one, and a change moves no saved card"
+    },
+    {
       "id": "OR-J06-S30",
       "journey": "J06",
       "name": "A declared or changed Stripe PSP registers its webhook endpoint at once"

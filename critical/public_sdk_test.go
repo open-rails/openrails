@@ -79,7 +79,6 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: vault.URL()}
 			merchant := cfgMerchant(w.cfg, "alpha")
 			merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
-			merchant.CardVault = "nmi"
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := cards.alpha.ListPSPs(t.Context(), billing.PSPListParams{})

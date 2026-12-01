@@ -370,9 +370,9 @@ type BalanceNoticeAmount struct {
 	Amount int64 `json:"amount,string"`
 }
 
-// CardVaultPlatform is the card_vault holding new cards in the deployment's
-// platform vault, in the merchant's partition.
-const CardVaultPlatform = "platform"
+// PlatformCustodian is the custodian a PSP names to store its new cards in
+// the deployment's hosted vault, in the merchant's partition.
+const PlatformCustodian = "platform"
 
 // MerchantSettings is the policy part of a merchant's configuration, beside
 // its display name, alert webhooks, PSPs and custodians. Merchant
@@ -440,15 +440,9 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// CardVault is where new cards are saved: a card PSP's key, whose own
-	// vault (or the custodian it names) holds them, or CardVaultPlatform.
-	// Absent: each card is saved where the PSP that takes it keeps cards. It
-	// changes new cards only.
-	CardVault string `json:"card_vault,omitempty"`
-	// ChargePSPs are the card PSPs, in order, that new card charges go to:
-	// each must charge cards from CardVault. Absent: every armed card PSP
-	// that can, the CardVault PSP alone when it is a PSP. OpenRails-run
-	// renewals stay on the PSP their subscription was sold through.
+	// ChargePSPs are the card PSPs, in order, that new card charges go to.
+	// Absent: every armed card PSP. OpenRails-run renewals stay on the PSP
+	// their subscription was sold through.
 	ChargePSPs []string `json:"charge_psps,omitempty"`
 	// BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
 	BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`

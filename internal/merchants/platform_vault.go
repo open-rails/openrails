@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // WithPlatformVaultStore uses the engine's authenticated Vault connection.
@@ -47,27 +46,6 @@ func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.Mer
 	}
 	return &config.ResolvedCustodian{Key: c.Key, Custodian: c.Kind, Environment: c.Environment, AccountID: c.AccountID, APIKey: c.Secret(custodians.SecretAPIKey), PublicAPIKey: settings.PublicAPIKey, APIBaseURL: base,
 		AccountUpdater: settings.AccountUpdater, AccountUpdaterLookaheadDays: settings.LookaheadDays()}, nil
-}
-
-// PlatformCardCustodian is the platform vault holding new cards when the
-// merchant's card_vault is platform; nil otherwise. Existing instruments and
-// accepted attempts retain their own custodian when a merchant switches.
-func (s *Service) PlatformCardCustodian(ctx context.Context, id billing.MerchantID) (*CustodianScope, error) {
-	set, err := s.config.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if !merchantconfig.PlatformCardVault(set.Merchant.Value.MerchantSettings) {
-		return nil, nil
-	}
-	c, ok, err := s.CustodianScopeByKey(ctx, id, config.PlatformCustodianKey)
-	if err != nil {
-		return nil, err
-	}
-	if !ok || c.Archived || c.Kind != models.CustodianPlatform {
-		return nil, ErrPlatformVaultUnavailable
-	}
-	return &c, nil
 }
 
 // PlatformCustodianConfig reads operator-managed credentials, never a merchant

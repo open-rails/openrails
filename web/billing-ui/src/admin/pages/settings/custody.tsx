@@ -42,44 +42,25 @@ function vaultStatus(vault: Custodian): { label: string; tone: Tone } {
   return { label: "Active", tone: "settled" }
 }
 
-// Custody and charging remain independent choices. Selecting a new-card vault
-// never rewrites the saved instrument or mandate on an existing subscription.
+// The merchant's own card vaults. Each card PSP names where it stores new
+// cards in its Edit dialog; charging is a separate choice.
 export function CustodySettings() {
   const services = useAdminServices()
   const client = useQueryClient()
   const edits = useMerchantConfigEdits()
   const configuration = useQuery(services.adminQueries.merchantConfiguration())
   const psps = useQuery(services.adminQueries.psps())
-  const key = [...services.queryKeys.settings(), "custodians"]
-  const custodians = useQuery({
-    queryKey: key,
-    queryFn: ({ signal }) => services.listCustodians(signal),
-  })
+  const custodians = useQuery(services.adminQueries.custodians())
   const [editing, setEditing] = React.useState<Custodian | "new" | null>(null)
   const [merchant] = React.useState(() => services.selectedMerchant())
   const refresh = () =>
     client.invalidateQueries({ queryKey: services.queryKeys.settings() })
-  const update = useMutation({
-    mutationFn: async ({ psp, custody }: { psp: string; custody: string }) => {
-      if (merchant !== services.selectedMerchant())
-        throw new Error("Merchant changed; reopen settings")
-      const current = psps.data?.data.find((p) => p.id === psp)
-      if (!current) throw new Error("PSP is no longer available")
-      return services.updatePSP(psp, {
-        expected_revision: current.revision,
-        custodian: custody,
-      })
-    },
-    onSuccess: refresh,
-    onError: (error) => services.toastApiError(error, "Change card custody"),
-  })
   const routing = useMutation({
     mutationFn: async (form: FormData) => {
       if (!configuration.data || merchant !== services.selectedMerchant())
         throw new Error("Merchant changed; reopen settings")
       return services.updateMerchantConfiguration({
         expected_revision: configuration.data.revision,
-        card_vault: String(form.get("card_vault") ?? ""),
         charge_psps: form.getAll("charge_psps").map(String),
       })
     },
@@ -95,8 +76,9 @@ export function CustodySettings() {
       <div>
         <h2 className="text-base font-semibold">Card vaults</h2>
         <p className="text-sm text-muted-foreground">
-          Choose where new cards are stored and which accounts charge them.
-          Existing cards and subscriptions keep their accepted custody.
+          Basis Theory vaults a card PSP can store its new cards in, chosen in
+          the PSP's Edit dialog. Existing cards and subscriptions keep where
+          they are.
         </p>
       </div>
       {custodians.data.data.length > 0 && (
@@ -183,31 +165,6 @@ export function CustodySettings() {
           saved={refresh}
         />
       )}
-      {active
-        .filter((p) => p.rail === "nmi")
-        .map((psp) => (
-          <Label key={psp.id} className="grid gap-2">
-            {psp.key}: card storage
-            <select
-              className="rounded border bg-background p-2"
-              aria-label={`${psp.key} card storage`}
-              disabled={!edits || update.isPending}
-              value={psp.custodian ?? ""}
-              onChange={(e) =>
-                update.mutate({ psp: psp.id, custody: e.target.value })
-              }
-            >
-              <option value="">NMI customer vault</option>
-              {custodians.data.data
-                .filter((v) => !v.archived && v.environment === psp.environment)
-                .map((v) => (
-                  <option key={v.key} value={v.key}>
-                    {v.key} · Basis Theory
-                  </option>
-                ))}
-            </select>
-          </Label>
-        ))}
       <form
         key={`routing:${configuration.data.revision}`}
         className="grid gap-3"
@@ -216,32 +173,6 @@ export function CustodySettings() {
           routing.mutate(new FormData(e.currentTarget))
         }}
       >
-        <Label className="grid gap-2">
-          Vault for new cards
-          <select
-            name="card_vault"
-            className="rounded border bg-background p-2"
-            defaultValue={configuration.data.card_vault ?? ""}
-            disabled={!edits}
-          >
-            <option value="">No card vault selected</option>
-            {configuration.data.platform_vault.available && (
-              <option value="platform">
-                Hosted vault · isolated to this merchant
-              </option>
-            )}
-            {active.map((p) => (
-              <option key={p.id} value={p.key}>
-                {p.key} ·{" "}
-                {p.custodian
-                  ? "Basis Theory"
-                  : p.rail === "stripe"
-                    ? "Stripe"
-                    : "NMI customer vault"}
-              </option>
-            ))}
-          </select>
-        </Label>
         <fieldset className="grid gap-2" disabled={!edits}>
           <legend className="mb-2 font-medium">Charge PSPs</legend>
           <p className="text-sm text-muted-foreground">

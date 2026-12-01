@@ -61,7 +61,12 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				reject(merchantdocs.CustodianDoc(key), why)
 			}
 		}
-		if err := s.syncCardVault(ctx, q, id, previous, set, reject); err != nil {
+		if set.HasMerchant {
+			if err := ChargePSPRefusal(set.Merchant.Value.MerchantSettings, set.PSPs); err != nil {
+				reject(merchantdocs.MerchantDoc, err.Error())
+			}
+		}
+		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
 			return err
 		}
 		rows, err := q.ListPSPsForMerchant(ctx, id.UUID())
@@ -417,7 +422,7 @@ func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) e
 			}
 		}
 	}
-	if custodian != "" {
+	if custodian != "" && custodian != config.PlatformCustodianKey {
 		held, ok := set.Custodians[custodian]
 		if !ok {
 			return fmt.Errorf("custodian %q is not declared (declared: %s)", custodian, strings.Join(set.CustodianKeys(), ", "))

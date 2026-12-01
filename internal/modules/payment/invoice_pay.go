@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -298,16 +297,6 @@ func (s *InvoiceAttemptService) custodyOf(ctx context.Context, o InvoiceOption) 
 	if err != nil {
 		return "", nil, err
 	}
-	if svc := merchants.Of(s.db); svc != nil {
-		platform, err := svc.PlatformCardCustodian(ctx, mid)
-		if err != nil {
-			return "", nil, err
-		}
-		if platform != nil {
-			return models.CustodianPlatform, &platform.ID, nil
-		}
-	}
-
 	purchase := s.purchaseService
 	if purchase == nil {
 		return "", nil, errors.New("invoice payment is unavailable")

@@ -64,6 +64,7 @@ import {
 import { useConfigurationEdit } from "./configuration-edit"
 import {
   RAIL_NAMES,
+  cardStorageLabel,
   credentialLabel,
   environmentLabel,
   overlapSlot,
@@ -523,6 +524,7 @@ export function PSPsTab() {
 
   const psps = useQuery(adminQueries.psps())
   const rails = useQuery(adminQueries.rails())
+  const vaults = useQuery(adminQueries.custodians())
   const edits = useMerchantConfigEdits()
   if (psps.isPending || rails.isPending)
     return (
@@ -532,6 +534,9 @@ export function PSPsTab() {
     )
 
   const railDefinitions = rails.data ?? []
+  const vaultKinds: Record<string, string> = Object.fromEntries(
+    (vaults.data?.data ?? []).map((v) => [v.key, v.kind])
+  )
 
   return (
     <div className="grid gap-6">
@@ -591,6 +596,7 @@ export function PSPsTab() {
                   key={psp.id}
                   psp={psp}
                   railDefinitions={railDefinitions}
+                  vaultKinds={vaultKinds}
                   edits={edits}
                 />
               ))}
@@ -613,10 +619,12 @@ function credentialTitle(c: PSPCredential) {
 function PSPRow({
   psp,
   railDefinitions,
+  vaultKinds,
   edits,
 }: {
   psp: PSP
   railDefinitions: RailDefinition[]
+  vaultKinds: Record<string, string>
   edits: boolean
 }) {
   const {
@@ -694,6 +702,15 @@ function PSPRow({
           >
             {pspSubtitle(psp)}
           </span>
+          {(psp.card_storage_options?.length ?? 0) > 0 && (
+            <span
+              className="truncate text-xs text-muted-foreground"
+              data-testid="psp-card-storage"
+            >
+              <AdminMessage id={"Card storage: "} />
+              {adminText(cardStorageLabel(psp.rail, psp.custodian, vaultKinds))}
+            </span>
+          )}
         </div>
       </TableCell>
       <TableCell className="py-3">
@@ -753,6 +770,7 @@ function PSPRow({
               <EditPSPDialog
                 key={`${selectedMerchant() ?? ""}:${psp.id}`}
                 psp={psp}
+                vaultKinds={vaultKinds}
                 credentialKeys={(
                   definition?.credential_keys ?? Object.keys(psp.credentials ?? {})
                 ).filter((name) => !overlapSlot(name))}
@@ -808,9 +826,11 @@ const PUBLIC_SETTINGS: Record<
 // clear whenever it closes.
 export function EditPSPDialog({
   psp,
+  vaultKinds,
   credentialKeys,
 }: {
   psp: PSP
+  vaultKinds: Record<string, string>
   credentialKeys: string[]
 }) {
   const {
@@ -831,9 +851,12 @@ export function EditPSPDialog({
   const credentials = psp.credentials ?? {}
   const setting = PUBLIC_SETTINGS[psp.rail]
   const current = setting ? (psp[setting.key] ?? "") : ""
+  const storageOptions = psp.card_storage_options ?? []
+  const storage = psp.custodian ?? ""
   const form = useForm({
     defaultValues: {
       setting: current,
+      storage,
       credentials: {} as Record<string, string>,
     },
     onSubmit: async ({ value }) => {
@@ -849,6 +872,7 @@ export function EditPSPDialog({
           credentials: supplied,
         }
         if (setting && changed) params[setting.key] = value.setting.trim()
+        if (value.storage !== storage) params.custodian = value.storage
         await updatePSP.mutateAsync({ id: psp.id, psp: params })
         toast.success(`${psp.key} saved`)
         close(false)
@@ -947,6 +971,38 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
+          {storageOptions.length > 0 && (
+            <form.Field name="storage">
+              {(field) => (
+                <Field
+                  label={text("Card storage")}
+                  hint={text(
+                    "Changing this moves no saved card; existing cards and subscriptions keep where they are."
+                  )}
+                  id={`edit-${psp.id}-storage`}
+                >
+                  {storageOptions.length > 1 ? (
+                    <select
+                      id={adminId(`edit-${psp.id}-storage`)}
+                      className="rounded-md border bg-background p-2 text-sm"
+                      value={field.state.value}
+                      onChange={(event) => field.handleChange(event.target.value)}
+                    >
+                      {storageOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {text(cardStorageLabel(psp.rail, option, vaultKinds))}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-sm" id={adminId(`edit-${psp.id}-storage`)}>
+                      {text(cardStorageLabel(psp.rail, storage, vaultKinds))}
+                    </p>
+                  )}
+                </Field>
+              )}
+            </form.Field>
+          )}
           <form.Field name="credentials">
             {(field) => (
               <div className="grid gap-3" data-testid="psp-secrets">
@@ -992,17 +1048,19 @@ export function EditPSPDialog({
                 [
                   state.values.credentials,
                   state.values.setting,
+                  state.values.storage,
                   state.isSubmitting,
                 ] as const
               }
             >
-              {([values, settingValue, isSubmitting]) => (
+              {([values, settingValue, storageValue, isSubmitting]) => (
                 <Button
                   type="submit"
                   disabled={
                     isSubmitting ||
                     (!Object.values(values).some((value) => value.trim()) &&
-                      settingValue.trim() === current)
+                      settingValue.trim() === current &&
+                      storageValue === storage)
                   }
                 >
                   {isSubmitting ? text("Checking…") : text("Save")}
