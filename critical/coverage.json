@@ -3798,6 +3798,11 @@
       "name": "A reprocessed NMI batch books an entry without an id once, against the charge it first matched"
     },
     {
+      "id": "OR-J46-S27",
+      "journey": "J46",
+      "name": "A failed NMI chargeback match answers retryable and records nothing; the batch delivered again books the entry once"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"

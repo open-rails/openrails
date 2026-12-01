@@ -57,6 +57,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits", disputeCCBillFallback)
 	t.Run("OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse", disputeNMISameDay)
 	t.Run("OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once", disputeNMIReprocessed)
+	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1629,16 +1630,14 @@ func disputeNMISameDay(t *testing.T) {
 	}
 }
 
-// An NMI entry without an id is its case by its own fields, never by the charge
-// it matched: a batch that fails after booking it and is delivered again finds
-// that case, and the customer's other charge, now the closer unreversed one,
-// is never reversed.
-func disputeNMIReprocessed(t *testing.T) {
+// nmiTwoCharges is a membership's NMI charge and, two days later, the same
+// customer's one-off charge of the same amount on the same card.
+func nmiTwoCharges(t *testing.T) (*authorityWorld, billing.Payment, billing.PaymentID) {
+	t.Helper()
 	a, p, sub := nmiEngineMembership(t)
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
-	payment := paid.Items[0]
 	a.clock.Advance(2 * 24 * time.Hour)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-reprocessed-purchase", DisplayName: "NMI reprocessed purchase"})
 	require.NoError(t, err)
@@ -1652,58 +1651,49 @@ func disputeNMIReprocessed(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &invoice))
 	require.Equal(t, billing.InvoiceComplete, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
-	otherPayment := *invoice.Payment.PaymentID
-	startFleet(t, a.world)
+	return a, paid.Items[0], *invoice.Payment.PaymentID
+}
 
-	// The second entry's finding cannot be stored, so the batch fails after
-	// the first entry is booked and NMI delivers it again.
-	fn, table := pgx.Identifier{a.schema, "critical_refuse_cb_fault"}.Sanitize(), pgx.Identifier{a.schema, "operator_findings"}.Sanitize()
-	_, err = a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical finding storage fault'; END $$; "+
-		"CREATE TRIGGER critical_refuse_cb_fault BEFORE INSERT ON "+table+" FOR EACH ROW WHEN (NEW.recommended_action LIKE '%cb-fault%') EXECUTE FUNCTION "+fn+"()")
-	require.NoError(t, err)
-	remove := func(ctx context.Context) error {
-		_, err := a.pool.Exec(ctx, "DROP TRIGGER IF EXISTS critical_refuse_cb_fault ON "+table+"; DROP FUNCTION IF EXISTS "+fn+"()")
-		return err
-	}
-	t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
-	batch := map[string]any{"event_id": "reprocessed-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+// nmiReprocessedBatch is a batch whose first entry has no id and matches
+// payment; its second, cb-fault, matches no charge.
+func nmiReprocessedBatch(payment billing.Payment) map[string]any {
+	return map[string]any{"event_id": "reprocessed-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 		"merchant": map[string]string{"id": "critical-gateway"}, "count": 2,
 		"chargebacks": []map[string]string{
 			{"date": payment.CreatedAt.UTC().Format(time.DateOnly), "customer_name": "Alice", "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"},
 			{"id": "cb-fault", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************9999", "amount": "25.00", "reason_code": "10.4", "reason": "Fraud"},
 		}}}
-	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
-	require.Equal(t, http.StatusInternalServerError, status, body)
-	booked := func() billing.Dispute {
-		t.Helper()
-		cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
-		require.NoError(t, err)
-		var out []billing.Dispute
-		for _, c := range cases.Items {
-			if c.ProviderRef != "cb-fault" {
-				out = append(out, c)
-			}
-		}
-		require.Len(t, out, 1, "the entry is one case")
-		require.NotNil(t, out[0].PaymentID)
-		require.Equal(t, payment.ID, *out[0].PaymentID)
-		require.NotNil(t, out[0].ReversalPaymentID)
-		return out[0]
-	}
-	first := booked()
+}
 
-	require.NoError(t, remove(t.Context()))
-	status, body = nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
-	require.Equal(t, http.StatusOK, status, body)
-	waitDisputeJobs(t, a)
-	again := booked()
-	require.Equal(t, first.ID, again.ID)
-	require.Equal(t, first.ReversalPaymentID, again.ReversalPaymentID)
+// nmiEntryCases is every case but cb-fault's.
+func nmiEntryCases(t *testing.T, a *authorityWorld) []billing.Dispute {
+	t.Helper()
+	cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+	require.NoError(t, err)
+	var out []billing.Dispute
+	for _, c := range cases.Items {
+		if c.ProviderRef != "cb-fault" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// requireBookedOnce checks the entry is one case, charged back once against
+// payment, and the customer's other charge is untouched.
+func requireBookedOnce(t *testing.T, a *authorityWorld, payment billing.Payment, otherPayment billing.PaymentID) billing.Dispute {
+	t.Helper()
+	cases := nmiEntryCases(t, a)
+	require.Len(t, cases, 1, "the entry is one case")
+	booked := cases[0]
+	require.NotNil(t, booked.PaymentID)
+	require.Equal(t, payment.ID, *booked.PaymentID)
+	require.NotNil(t, booked.ReversalPaymentID)
 	read, err := a.alpha.GetPayment(t.Context(), payment.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 10_000_000, read.AmountRefunded)
 	require.Len(t, read.Refunds, 1)
-	require.Equal(t, *first.ReversalPaymentID, read.Refunds[0].ID)
+	require.Equal(t, *booked.ReversalPaymentID, read.Refunds[0].ID)
 	other, err := a.alpha.GetPayment(t.Context(), otherPayment)
 	require.NoError(t, err)
 	require.Zero(t, other.AmountRefunded, "the customer's other charge is not charged back")
@@ -1712,6 +1702,77 @@ func disputeNMIReprocessed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1, "only the unmatched entry needs a person")
 	require.Contains(t, findings.Items[0].SubjectKey, "cb-fault")
+	return booked
+}
+
+// An NMI entry without an id is its case by its own fields, never by the charge
+// it matched: a batch that fails after booking it and is delivered again finds
+// that case, and the customer's other charge, now the closer unreversed one,
+// is never reversed.
+func disputeNMIReprocessed(t *testing.T) {
+	a, payment, otherPayment := nmiTwoCharges(t)
+	startFleet(t, a.world)
+
+	// The second entry's finding cannot be stored, so the batch fails after
+	// the first entry is booked and NMI delivers it again.
+	fn, table := pgx.Identifier{a.schema, "critical_refuse_cb_fault"}.Sanitize(), pgx.Identifier{a.schema, "operator_findings"}.Sanitize()
+	_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical finding storage fault'; END $$; "+
+		"CREATE TRIGGER critical_refuse_cb_fault BEFORE INSERT ON "+table+" FOR EACH ROW WHEN (NEW.recommended_action LIKE '%cb-fault%') EXECUTE FUNCTION "+fn+"()")
+	require.NoError(t, err)
+	remove := func(ctx context.Context) error {
+		_, err := a.pool.Exec(ctx, "DROP TRIGGER IF EXISTS critical_refuse_cb_fault ON "+table+"; DROP FUNCTION IF EXISTS "+fn+"()")
+		return err
+	}
+	t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
+	batch := nmiReprocessedBatch(payment)
+	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusInternalServerError, status, body)
+	cases := nmiEntryCases(t, a)
+	require.Len(t, cases, 1)
+	first := cases[0]
+	require.NotNil(t, first.PaymentID)
+	require.Equal(t, payment.ID, *first.PaymentID)
+	require.NotNil(t, first.ReversalPaymentID)
+
+	require.NoError(t, remove(t.Context()))
+	status, body = nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusOK, status, body)
+	waitDisputeJobs(t, a)
+	again := requireBookedOnce(t, a, payment, otherPayment)
+	require.Equal(t, first.ID, again.ID)
+	require.Equal(t, first.ReversalPaymentID, again.ReversalPaymentID)
+}
+
+// A match that fails answers retryable and records nothing, never success with
+// the entry dropped; NMI's next delivery books it once.
+func disputeNMIMatchFails(t *testing.T) {
+	a, payment, otherPayment := nmiTwoCharges(t)
+
+	// The match reads a subscription charge's card through this function; it
+	// fails for this customer until restored. Nothing else runs meanwhile.
+	signature := pgx.Identifier{a.schema, "subscription_payment_method_id"}.Sanitize() + "(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text)"
+	var original string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT pg_get_functiondef(to_regprocedure($1))",
+		pgx.Identifier{a.schema}.Sanitize()+".subscription_payment_method_id(uuid, uuid, uuid, uuid, text, text)").Scan(&original))
+	_, err := a.pool.Exec(t.Context(), "CREATE OR REPLACE FUNCTION "+signature+" RETURNS uuid LANGUAGE plpgsql STABLE AS $$ BEGIN "+
+		"IF p_customer = '"+payment.CustomerID.UUID().String()+"' THEN RAISE EXCEPTION 'critical match fault'; END IF; RETURN p_own; END $$")
+	require.NoError(t, err)
+	restore := func(ctx context.Context) error {
+		_, err := a.pool.Exec(ctx, original)
+		return err
+	}
+	t.Cleanup(func() { require.NoError(t, restore(context.Background())) })
+	batch := nmiReprocessedBatch(payment)
+	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusInternalServerError, status, "a failed match is retried, not answered: %s", body)
+	require.Empty(t, nmiEntryCases(t, a), "nothing is recorded from a failed match")
+
+	require.NoError(t, restore(t.Context()))
+	startFleet(t, a.world)
+	status, body = nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusOK, status, body)
+	waitDisputeJobs(t, a)
+	requireBookedOnce(t, a, payment, otherPayment)
 }
 
 func disputeNMIRefunded(t *testing.T) {

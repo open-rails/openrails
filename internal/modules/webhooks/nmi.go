@@ -697,27 +697,23 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 		}
 		cbMetadata["reason"] = reasonText
 
-		match, reconcileMeta, reconcileErr := s.reconcileNMIChargebackEntry(ctx, rail, cb)
-		if reconcileErr != nil {
-			effects.reconcileErrors++
-			cbMetadata["reconciliation_status"] = "error"
-			cbMetadata["reconciliation_error"] = reconcileErr.Error()
-		} else {
-			for key, value := range reconcileMeta {
-				cbMetadata[key] = value
-			}
+		// A failed match is retried: the batch delivered again books nothing
+		// twice, as every entry is its case by its reference.
+		match, reconcileMeta, err := s.reconcileNMIChargebackEntry(ctx, rail, cb)
+		if err != nil {
+			return fmt.Errorf("match NMI chargeback %s: %w", cb.ID.Trimmed(), err)
 		}
-		var recorded *disputes.Case
-		if reconcileErr == nil {
-			var err error
-			if recorded, err = s.recordNMIChargeback(ctx, rail, cb, match, reasonCode, reasonText); err != nil {
-				return fmt.Errorf("record NMI chargeback %s: %w", cb.ID.Trimmed(), err)
-			}
+		for key, value := range reconcileMeta {
+			cbMetadata[key] = value
+		}
+		recorded, err := s.recordNMIChargeback(ctx, rail, cb, match, reasonCode, reasonText)
+		if err != nil {
+			return fmt.Errorf("record NMI chargeback %s: %w", cb.ID.Trimmed(), err)
 		}
 
 		// The charge the case is recorded against decides, so a heuristic
 		// that later finds another candidate never acts on that one.
-		if reconcileErr == nil && recorded != nil && recorded.PaymentID != nil && (match == nil || match.PaymentID != *recorded.PaymentID) {
+		if recorded != nil && recorded.PaymentID != nil && (match == nil || match.PaymentID != *recorded.PaymentID) {
 			payment, err := s.PaymentService.GetByID(ctx, *recorded.PaymentID)
 			if err != nil {
 				return fmt.Errorf("load attached NMI chargeback payment: %w", err)
@@ -728,7 +724,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			}
 		}
 
-		if reconcileErr == nil && match == nil {
+		if match == nil {
 			unmatchedCount++
 			cbMetadata["requires_manual_review"] = true
 			disputeID := ""
@@ -757,7 +753,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			}
 		}
 
-		if reconcileErr == nil && match != nil {
+		if match != nil {
 			reconciledCount++
 			if err := s.applyNMIChargeback(ctx, rail, cb, match, recorded, cbMetadata, processedSubs, &effects); err != nil {
 				return err
