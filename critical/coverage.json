@@ -5238,6 +5238,11 @@
       "name": "Provider imports count each PSP's catch-up from what imports landed and its daily read's mark, and Read now reads the subscriptions or customers a person names, or a window, refusing what names nothing"
     },
     {
+      "id": "OR-J61-S11",
+      "journey": "J61",
+      "name": "An imported live subscription keeps its member's access from landing until a read of its provider decides it: a live row, one named by a charge included, holds one open window before any read and an ended one none; the same book again opens no second window; a book's end of an unread row ends it; a read that ends the subscription ends its access, one that cannot tell keeps it, and one that finds a paid period supersedes the window with that period and its renewal grace, with no gap"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"

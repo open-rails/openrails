@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -28,8 +29,9 @@ type subFact struct {
 }
 
 // subscriptions lands the book's subscriptions. A new one lands unverified,
-// awaiting its provider's read, with no start or period; one with an end
-// lands canceled as its source ended it. One already held keeps every fact a
+// awaiting its provider's read, with no start or period, and its member keeps
+// its product until that read decides it (keepAccess); one with an end lands
+// canceled as its source ended it. One already held keeps every fact a
 // read of its provider established: the book fills in an end on a row no
 // read has settled, and why it ended and the customer's feedback where
 // nothing recorded them. A book never ends a row a read found live: that is a
@@ -110,6 +112,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	freshFacts := map[uuid.UUID]subFact{}
 	byID := map[uuid.UUID]gen.BillingSubscription{}
 	var retry []uuid.UUID
+	var unread []member
 	var ends, fills []endRow
 	endFacts := map[uuid.UUID]subFact{}
 	for _, f := range facts {
@@ -145,6 +148,9 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
+			if sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil {
+				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID})
+			}
 			l.skipped(l.heldOutcome(f, sub, ""))
 		case sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil:
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
@@ -159,6 +165,9 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		}
 	}
 	if err := l.landFresh(ctx, fresh, freshFacts); err != nil {
+		return err
+	}
+	if err := l.keepAccess(ctx, unread); err != nil {
 		return err
 	}
 	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
@@ -378,6 +387,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		landed[id] = true
 	}
 	var dated, ccbill, pending []uuid.UUID
+	var live []member
 	for _, r := range rows {
 		f := facts[r.ID]
 		if !landed[r.ID] {
@@ -386,6 +396,8 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		}
 		if r.Status == string(models.StatusCanceled) {
 			dated = append(dated, r.ID)
+		} else {
+			live = append(live, member{r.ID, r.CustomerID, r.ProductID})
 		}
 		if r.RailSubscriptionID == nil {
 			// Named by a charge: it holds its access while a read finds its
@@ -402,6 +414,9 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailSubscriptionID,
 			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead})
 	}
+	if err := l.keepAccess(ctx, live); err != nil {
+		return err
+	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
 	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
 		return err
@@ -414,6 +429,32 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		return nil
 	}
 	return l.q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: l.merchant, SubscriptionIds: dated})
+}
+
+// member is a subscription's customer and the product it grants.
+type member struct{ subscription, customer, product uuid.UUID }
+
+// keepAccess opens each live row's product to its member from now, open
+// ended, as renewal grace: unverified keeps access until a read of its
+// provider decides it, whose paid period supersedes the window (as of its
+// start) and whose end revokes it. A row whose window is open keeps it.
+func (l *landing) keepAccess(ctx context.Context, rows []member) error {
+	for _, r := range rows {
+		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
+			NotBefore: &l.now, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String()}); err != nil {
+			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
+		}
+	}
+	return nil
+}
+
+// endAccess ends, from now, the access an unread row kept: its book ended it.
+func (l *landing) endAccess(ctx context.Context, sub gen.BillingSubscription, end *billing.DeclaredEnd) error {
+	reason := models.AccessRevokeAdmin
+	if end.CancelType == billing.CancelTypeChargeback {
+		reason = models.AccessRevokeChargeback
+	}
+	return l.ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, l.now, reason, models.AccessSourceGrace)
 }
 
 // endUnread lands an end on rows no read of their provider has settled.
@@ -437,6 +478,9 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 		f := facts[r.ID]
 		o := l.heldOutcome(f, held[r.ID], "")
 		if ended[r.ID] {
+			if err := l.endAccess(ctx, held[r.ID], f.d.End); err != nil {
+				return err
+			}
 			l.updated(o)
 			l.reads = append(l.reads, r.ID)
 		} else {

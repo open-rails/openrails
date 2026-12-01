@@ -358,7 +358,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Equal(t, 1, subscriptions)
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE source_type='grant' AND customer_id=$2), count(*) FILTER (WHERE source_type='subscription') FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND deleted_at IS NULL AND revoked_at IS NULL", a.alpha.MerchantID().UUID(), valid.Customer.UUID()).Scan(&compWindows, &subscriptionWindows))
 		require.Equal(t, 1, compWindows)
-		require.Equal(t, 1, subscriptionWindows, "the synthetic window remains; the book's subscription grants nothing until its provider is read")
+		require.Equal(t, 1, subscriptionWindows, "the synthetic window remains; the book's subscription adds no paid window until its provider is read")
 		beforeReplay := state(false)
 		res, err = a.alphaRemote.ImportBilling(t.Context(), mixed)
 		require.NoError(t, err)
