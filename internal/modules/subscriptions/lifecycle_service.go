@@ -1803,20 +1803,22 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 // the pause, found unpaid on a live NMI schedule. The periods before due are
 // passed over unbilled: the case collects the renewal due at due, under the
 // merchant's current policy, with its first attempt due now. Its window runs
-// from that attempt (CaseStart), so earlier declines spend none of it.
-// Reports whether the case opened.
+// from that attempt (CaseStart), so earlier declines spend none of it. A
+// subscription no source dated (an import's first read) has no paid period
+// to pass over. Reports whether the case opened.
 func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time) (bool, error) {
 	belief := sub.CurrentPeriodEndsAt
-	if belief == nil {
-		return false, nil
-	}
 	resumed := false
 	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+		if (belief == nil) != (sub.CurrentPeriodEndsAt == nil) || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 			return nil
 		}
+		var paid time.Time
+		if belief != nil {
+			paid = belief.UTC()
+		}
 		now := s.now()
-		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: belief.UTC(), Due: due.UTC()}, now)
+		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: paid, Due: due.UTC()}, now)
 		if err != nil || len(effects) == 0 {
 			return err
 		}

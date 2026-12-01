@@ -5183,6 +5183,16 @@
       "name": "A subscription a book lands with its price and no start adds no MRR and is in no movement, none dated when it was found; when a read of NMI states its start it enters there, new, at what NMI charges, its history written from the read with no live line"
     },
     {
+      "id": "OR-J60-S23",
+      "journey": "J60",
+      "name": "The first read of an imported live NMI subscription no source dated decides it from NMI's record: its last attempt approved, it is active from NMI's start in the period NMI's live schedule is in (its next charge less one cycle, never before that approved charge, to the next charge) with that period's access; its last attempt declined, collection resumes on that period, past_due with access kept and nothing charged; no attempt at all, it stays unverified. NMI's terms are accepted before it is decided, and each approved charge is a payment of the cycle it began"
+    },
+    {
+      "id": "OR-J60-S24",
+      "journey": "J60",
+      "name": "The first read of an imported subscription its source holds live but whose schedule NMI deleted ends it on NMI's word (provider) with its access, its charges in its history notwithstanding: each is a payment of the cycle it began, and nothing is written to NMI"
+    },
+    {
       "id": "OR-J60-S40",
       "journey": "J60",
       "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"

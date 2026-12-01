@@ -205,6 +205,20 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 	}
 }
 
+// AcceptReadSchedule accepts, before a read of the subscription is decided,
+// the recurring terms its provider's live record states as its provider
+// schedule, as AcceptProviderSchedules does: its charges then land in their
+// cycles. Terms its price disagrees with are not accepted; a pass of
+// AcceptProviderSchedules raises their finding.
+func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription) error {
+	if entry == nil || entry.NextBillingAt == nil || sub.PriceID == uuid.Nil || sub.RailSubscriptionID == "" || !sub.Status.Live() ||
+		sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail != models.RailNMI && sub.Rail != models.RailCCBill {
+		return nil
+	}
+	_, err := w.acceptProviderSchedule(ctx, sub, entry, false, map[uuid.UUID]gen.BillingPrice{}, scheduleCauses{}, w.now())
+	return err
+}
+
 // acceptProviderSchedule answers the source reference of the subscription's
 // accepted schedule, accepting one from the provider's record when it has
 // none; "" when the record cannot be accepted (the finding says why).
