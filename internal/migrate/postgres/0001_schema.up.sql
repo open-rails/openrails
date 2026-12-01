@@ -135,28 +135,16 @@ $$;
 COMMENT ON FUNCTION billing.guard_merchant_name() IS 'A live merchant name is never another merchant''s unexpired former name; leaving the directory releases a merchant''s former names. Raises 23505 on merchant_slug_aliases_pkey.';
 REVOKE ALL ON FUNCTION billing.guard_merchant_name() FROM PUBLIC;
 
-CREATE FUNCTION billing.guard_merchant_restore() RETURNS trigger
+CREATE FUNCTION billing.guard_merchant_retirement() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
 BEGIN
     IF OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
         RAISE EXCEPTION 'merchant retirement is irreversible' USING ERRCODE='23514';
     END IF;
-    IF NEW.deleted_at IS NULL AND NEW.status='active' THEN
-
-        IF (
-        OLD.retired_at IS NOT NULL OR EXISTS (
-            SELECT 1 FROM billing.maintenance_runs r
-             WHERE r.merchant_id=OLD.id AND r.kind='merchant_purge'
-               AND r.affected->>'database_purged'='true'
-        )
-    ) THEN
-        RAISE EXCEPTION 'retired or purged merchant cannot be restored' USING ERRCODE='23514';
-        END IF;
-    END IF;
     RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION billing.guard_merchant_restore() FROM PUBLIC;
+REVOKE ALL ON FUNCTION billing.guard_merchant_retirement() FROM PUBLIC;
 
 CREATE FUNCTION billing.guard_merchant_tenant_binding() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -173,8 +161,8 @@ $$;
 
 CREATE TRIGGER guard_merchant_name BEFORE INSERT OR UPDATE OF slug, deleted_at ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_name();
-CREATE TRIGGER guard_merchant_restore BEFORE UPDATE ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_restore();
+CREATE TRIGGER guard_merchant_retirement BEFORE UPDATE OF retired_at ON billing.merchants
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_retirement();
 CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding();
 CREATE TRIGGER merchants_tenant_binding_immutable BEFORE UPDATE OF tenant_id, permission_group_id ON billing.merchants
@@ -649,175 +637,10 @@ COMMENT ON COLUMN billing.maintenance_runs.inventory_manifest IS 'Purge row coun
 COMMENT ON COLUMN billing.maintenance_runs.run_class IS 'Derived from the immutable kind. Child foreign keys include it, so stamped rows, intents and before-images reference only destructive runs.';
 
 CREATE INDEX maintenance_runs_kind_started_at_idx ON billing.maintenance_runs (merchant_id, kind, started_at DESC);
--- One receipt, on the maintenance ledger, protects the narrow
--- restore-only trigger suppression. An application-set GUC alone does nothing.
+-- One restore receipt per merchant: a restore lands once.
 CREATE UNIQUE INDEX maintenance_runs_merchant_id_key ON billing.maintenance_runs (merchant_id)
     WHERE kind = 'billing_restore';
 
-CREATE FUNCTION billing.guard_billing_restore_receipt() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $_$
-DECLARE item record; occupied boolean;
-BEGIN
-    IF TG_OP='DELETE' THEN
-        IF OLD.kind='billing_restore' THEN
-            RAISE EXCEPTION 'billing restore receipts are immutable' USING ERRCODE='23514';
-        END IF;
-        RETURN OLD;
-    END IF;
-    IF NEW.kind<>'billing_restore' AND (TG_OP='INSERT' OR OLD.kind<>'billing_restore') THEN RETURN NEW; END IF;
-    IF NEW.merchant_id IS DISTINCT FROM billing.current_merchant_id() THEN
-        RAISE EXCEPTION 'billing restore merchant mismatch' USING ERRCODE='42501';
-    END IF;
-    -- The merchant row is the serialization point used by begin_billing_restore
-    -- and by FK-backed first writes. No database-owner exemption or GUC-only
-    -- permission can create a receipt for an occupied destination.
-    PERFORM 1 FROM billing.merchants WHERE id=NEW.merchant_id AND status='active' AND deleted_at IS NULL FOR UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION 'billing restore merchant missing or inactive' USING ERRCODE='P0002'; END IF;
-    IF TG_OP='INSERT' THEN
-        IF NEW.status<>'running' OR NEW.finished_at IS NOT NULL OR NEW.summary IS NOT NULL THEN
-            RAISE EXCEPTION 'billing restore receipts must begin running and unfinished' USING ERRCODE='23514';
-        END IF;
-        FOR item IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='merchant_id' AND NOT a.attisdropped
-            WHERE n.nspname=TG_TABLE_SCHEMA AND c.relkind IN ('r','p')
-              -- Every merchant-scoped table but the directory's own identity rows
-              -- (former names, host claims); a test keeps this list complete.
-              AND c.relname = ANY(ARRAY[
-                  'access_report_lines',
-                  'access_reports',
-                  'balance_watches',
-                  'bank_accounts',
-                  'books_starts',
-                  'carts',
-                  'catalog_applications',
-                  'catalog_field_owners',
-                  'catalog_limits',
-                  'catalog_meters',
-                  'catalog_product_limits',
-                  'catalog_rate_cards',
-                  'credit_grant_events',
-                  'credit_grants',
-                  'credit_reversal_shares',
-                  'custodians',
-                  'customer_delinquency',
-                  'customer_invoice_profiles',
-                  'customer_limit_overrides',
-                  'customer_low_balance_lines',
-                  'customer_messages',
-                  'customer_paid_totals',
-                  'customers',
-                  'dashboard_configs',
-                  'destructive_actions',
-                  'destructive_holds',
-                  'destructive_run_before_images',
-                  'disputes',
-                  'eventlog_events',
-                  'fraud_reports',
-                  'grants',
-                  'host_outbox',
-                  'idempotency_keys',
-                  'invoice_attempts',
-                  'invoice_lines',
-                  'invoices',
-                  'lease_in_flight',
-                  'leases',
-                  'ledger_accounts',
-                  'ledger_daily',
-                  'ledger_transfers',
-                  'ledger_type_totals',
-                  'ledger_units',
-                  'limit_adjustments',
-                  'limit_windows',
-                  'maintenance_runs',
-                  'mandates',
-                  'merchant_leases',
-                  'money_settings',
-                  'mrr_movement_lines',
-                  'mrr_movements',
-                  'mrr_risk_cases',
-                  'mrr_risk_episodes',
-                  'nmi_bulk_checkpoints',
-                  'notification_events',
-                  'operation_log',
-                  'owed_items',
-                  'ownership_claims',
-                  'payment_attempts',
-                  'payment_method_versions',
-                  'payment_methods',
-                  'payments',
-                  'price_keys',
-                  'price_migrations',
-                  'price_psp_bindings',
-                  'prices',
-                  'product_access',
-                  'product_entitlements',
-                  'products',
-                  'provider_bills',
-                  'provider_charge_attributions',
-                  'provider_cycle_receipts',
-                  'provider_intents',
-                  'provider_listed_rebills',
-                  'provider_schedules',
-                  'psp_customers',
-                  'psp_freshness',
-                  'psp_reads',
-                  'psp_refresh_watermarks',
-                  'psps',
-                  'rebill_cycles',
-                  'reconciliation_findings',
-                  'reported_attempts',
-                  'revenue_schedules',
-                  'running_charges',
-                  'scheduled_changes',
-                  'solana_pay_receipts',
-                  'solana_pay_references',
-                  'solana_subscriptions',
-                  'stored_card_checks',
-                  'stripe_fee_reads',
-                  'stripe_payout_reads',
-                  'subscription_billing_changes',
-                  'subscription_cancellations',
-                  'subscription_end_claims',
-                  'subscription_mrr',
-                  'subscription_paid_through_claims',
-                  'subscription_status_transitions',
-                  'subscription_verifications',
-                  'subscriptions',
-                  'unpriced_purchases',
-                  'usage_card_prints',
-                  'usage_pending',
-                  'usage_receipts',
-                  'usage_totals',
-                  'webhook_events',
-                  'webhook_health',
-                  'webhook_health_daily']::text[])
-        LOOP
-            EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I WHERE merchant_id=$1)',TG_TABLE_SCHEMA,item.relname)
-                INTO occupied USING NEW.merchant_id;
-            IF occupied THEN RAISE EXCEPTION 'billing restore destination is not empty: %',item.relname USING ERRCODE='55000'; END IF;
-        END LOOP;
-        IF EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id=NEW.merchant_id
-            AND (c.destructive_armed OR c.first_pull_completed_at IS NOT NULL)) THEN
-            RAISE EXCEPTION 'billing restore destination is not empty: merchant_controls' USING ERRCODE='55000';
-        END IF;
-    ELSE
-        IF OLD.kind<>'billing_restore' OR NEW.kind<>'billing_restore'
-           OR OLD.status<>'running' OR NEW.status<>'completed'
-           OR NEW.finished_at IS NULL
-           OR (to_jsonb(NEW)-ARRAY['status','finished_at','summary','run_class']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['status','finished_at','summary','run_class'])
-           OR NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r WHERE r.id=OLD.id AND r.merchant_id=OLD.merchant_id
-               AND r.xmin=pg_current_xact_id_if_assigned()::xid)
-           OR OLD.id::text IS DISTINCT FROM current_setting('openrails.billing_restore_id',true)
-           OR NEW.summary->>'digest' IS NULL OR NEW.summary->>'digest' !~ '^[0-9a-f]{64}$'
-           OR jsonb_typeof(NEW.summary->'rows') IS DISTINCT FROM 'number'
-           OR (NEW.summary->>'rows')::numeric < 0
-           OR (NEW.summary->>'rows')::numeric <> trunc((NEW.summary->>'rows')::numeric) THEN
-            RAISE EXCEPTION 'invalid billing restore receipts transition' USING ERRCODE='23514';
-        END IF;
-    END IF;
-    RETURN NEW;
-END;
-$_$;
 
 CREATE FUNCTION billing.require_finished_billing_restore() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -833,8 +656,6 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER guard_billing_restore_receipt BEFORE INSERT OR DELETE OR UPDATE ON billing.maintenance_runs
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_restore_receipt();
 CREATE TRIGGER immutable_maintenance_run_facts BEFORE UPDATE ON billing.maintenance_runs
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('finished_at', 'status', 'summary', 'affected', 'reversed_at', 'reversed_by', 'note', 'run_class');
 CREATE TRIGGER immutable_maintenance_runs_delete BEFORE DELETE ON billing.maintenance_runs
@@ -844,47 +665,8 @@ CREATE TRIGGER immutable_maintenance_runs_truncate BEFORE TRUNCATE ON billing.ma
 CREATE CONSTRAINT TRIGGER require_finished_billing_restore AFTER INSERT OR UPDATE ON billing.maintenance_runs DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION billing.require_finished_billing_restore();
 
-CREATE FUNCTION billing.begin_billing_restore(p_merchant uuid) RETURNS uuid
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE receipt uuid;
-BEGIN
-    IF p_merchant IS DISTINCT FROM billing.current_merchant_id() THEN
-        RAISE EXCEPTION 'billing restore merchant mismatch' USING ERRCODE='42501';
-    END IF;
-    PERFORM 1 FROM billing.merchants WHERE id=p_merchant AND status='active' AND deleted_at IS NULL FOR UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION 'billing restore merchant missing or inactive' USING ERRCODE='P0002'; END IF;
-    SELECT id INTO receipt FROM billing.maintenance_runs WHERE merchant_id=p_merchant AND kind='billing_restore' AND status='completed';
-    IF receipt IS NOT NULL THEN RETURN receipt; END IF;
-    INSERT INTO billing.maintenance_runs(merchant_id,kind,actor) VALUES(p_merchant,'billing_restore','merchantarchive') RETURNING id INTO receipt;
-    PERFORM set_config('openrails.billing_restore_id',receipt::text,true);
-    RETURN receipt;
-END;
-$$;
-REVOKE ALL ON FUNCTION billing.begin_billing_restore(p_merchant uuid) FROM PUBLIC;
 
-CREATE FUNCTION billing.billing_restore_active(p_merchant uuid) RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF p_merchant IS DISTINCT FROM billing.current_merchant_id() THEN RETURN false; END IF;
-    RETURN EXISTS (SELECT 1 FROM billing.maintenance_runs r
-        WHERE r.merchant_id=p_merchant AND r.kind='billing_restore' AND r.status='running'
-        AND r.id::text=current_setting('openrails.billing_restore_id',true)
-        AND r.xmin=pg_current_xact_id_if_assigned()::xid);
-END;
-$$;
-REVOKE ALL ON FUNCTION billing.billing_restore_active(p_merchant uuid) FROM PUBLIC;
 
-CREATE FUNCTION billing.finish_billing_restore(p_merchant uuid, p_digest text, p_rows bigint) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $_$
-BEGIN
-    IF NOT billing.billing_restore_active(p_merchant) OR p_digest IS NULL OR p_rows IS NULL OR p_digest !~ '^[0-9a-f]{64}$' OR p_rows<0 THEN
-        RAISE EXCEPTION 'invalid billing restore finalization' USING ERRCODE='23514';
-    END IF;
-    UPDATE billing.maintenance_runs SET status='completed',finished_at=now(),summary=jsonb_build_object('digest',p_digest,'rows',p_rows)
-        WHERE merchant_id=p_merchant AND kind='billing_restore' AND id::text=current_setting('openrails.billing_restore_id',true);
-END;
-$_$;
-REVOKE ALL ON FUNCTION billing.finish_billing_restore(p_merchant uuid, p_digest text, p_rows bigint) FROM PUBLIC;
 
 CREATE TABLE billing.destructive_run_before_images (
     id uuid NOT NULL DEFAULT uuidv7(),
