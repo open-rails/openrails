@@ -332,6 +332,9 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if m.cancels[id] > 0 {
 				status = "1" // canceled, access through the paid period
 			}
+			if status == "2" && mem != nil && mem.Rebill != nil {
+				dates = "<nextBillingDate>" + mem.Rebill.UTC().Format("20060102") + "</nextBillingDate>"
+			}
 			_, _ = io.WriteString(w, "<results><subscriptionStatus>"+status+"</subscriptionStatus>"+dates+"</results>")
 		case "cancelSubscription":
 			m.cancels[id]++
