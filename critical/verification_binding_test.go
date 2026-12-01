@@ -135,7 +135,8 @@ func stripeMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 // importStripeMember lands customer's Stripe subscription remote, on Stripe
 // customer stripeCustomer and card method, under alpha's PSP key and price,
 // and settles it as the workers do: the book links the customer and the
-// card, and Stripe's read states its period and the invoice that paid it.
+// card, and the Verifier's read of Stripe, on the notice the landing sends,
+// states its period and the invoice that paid it.
 func importStripeMember(t *testing.T, a *authorityWorld, key string, price billing.PriceID, customer billing.CustomerID, stripeCustomer, method, remote string) *billing.Subscription {
 	t.Helper()
 	landBook(t, a.alpha, billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: key}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
@@ -143,6 +144,7 @@ func importStripeMember(t *testing.T, a *authorityWorld, key string, price billi
 		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: remote + "-card", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: method}},
 		Subscriptions:  []billing.DeclaredSubscription{{SourceID: remote, Customer: customer, Price: price, Rail: "stripe", RailSubscriptionID: remote}}})
 	settleImport(t, a.world)
+	verifyLanded(t, a.world)
 	sub, err := a.alpha.GetSubscription(t.Context(), onlySubscription(t, a.alpha, customer).ID)
 	require.NoError(t, err)
 	return sub

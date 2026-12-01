@@ -29,7 +29,7 @@ var registry = []Spec{
 	{Type: "card.account_updater.unauthorized", Label: "Card vault refused the account updater", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 
 	// The catalog.
-	{Type: "catalog.price.unmapped", Label: "Provider price maps to no price", Severity: SeverityHigh, Class: ClassIssue, Cause: "price", Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "catalog.price.unmapped", Label: "Provider price maps to no price", Severity: SeverityMedium, Class: ClassIssue, Cause: "price", Resolver: ResolvedByRecovery, Alert: AlertEmail},
 
 	// Consistency of OpenRails' own records and configuration.
 	{Type: "consistency.dangling_billing_policy", Label: "Billing policy names nothing", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},

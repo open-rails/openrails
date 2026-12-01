@@ -21,7 +21,9 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -316,18 +318,26 @@ products:
 		require.NoError(t, err)
 		var otherRevision int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT catalog_revision FROM "+table("merchants")+" WHERE id=$1", a.beta.MerchantID().UUID()).Scan(&otherRevision))
-		tx, err := a.pool.Begin(t.Context())
+		// One transaction's catalog writes, merchants interleaved, through
+		// the catalog's revision writer.
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		for _, edit := range []struct {
-			merchant uuid.UUID
-			id       billing.ProductID
-			name     string
-		}{{a.alpha.MerchantID().UUID(), product.ID, "First"}, {a.beta.MerchantID().UUID(), other.ID, "Other changed"}, {a.alpha.MerchantID().UUID(), product.ID, "Second"}} {
-			_, err = tx.Exec(t.Context(), "UPDATE "+table("products")+" SET display_name=$1 WHERE merchant_id=$2 AND id=$3", edit.name, edit.merchant, edit.id.UUID())
-			require.NoError(t, err)
-		}
-		require.NoError(t, tx.Commit(t.Context()))
+		require.NoError(t, database.RunInTx(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
+			for _, edit := range []struct {
+				merchant uuid.UUID
+				id       billing.ProductID
+				name     string
+			}{{a.alpha.MerchantID().UUID(), product.ID, "First"}, {a.beta.MerchantID().UUID(), other.ID, "Other changed"}, {a.alpha.MerchantID().UUID(), product.ID, "Second"}} {
+				if _, err := catalogrev.Write(ctx, q, edit.merchant, func(*gen.Queries) (int64, error) {
+					tag, err := tx.Exec(ctx, "UPDATE "+table("products")+" SET display_name=$1 WHERE merchant_id=$2 AND id=$3", edit.name, edit.merchant, edit.id.UUID())
+					return tag.RowsAffected(), err
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
 		require.Equal(t, beforeRevision+1, revision(), "interleaved merchants each advance once")
 		var otherAfter int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT catalog_revision FROM "+table("merchants")+" WHERE id=$1", a.beta.MerchantID().UUID()).Scan(&otherAfter))

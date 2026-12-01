@@ -43,14 +43,19 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 	return errs
 }
 
+// firstReadLookback is how far back a batch read looks for the attempts of a
+// row no source dated: past a year's cycle, so its last attempt is seen.
+const firstReadLookback = 400 * 24 * time.Hour
+
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
 	var since time.Time
 	for _, s := range subs {
+		at := now.Add(-firstReadLookback)
 		if s.CurrentPeriodEndsAt != nil {
-			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
-			if since.IsZero() || at.Before(since) {
-				since = at
-			}
+			at = s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
+		}
+		if since.IsZero() || at.Before(since) {
+			since = at
 		}
 	}
 	snaps, errs := readNMISchedules(ctx, database, client, subs, since, now)

@@ -52,9 +52,7 @@ func TestDunningPage(t *testing.T) {
 
 	t.Run("OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs", func(t *testing.T) {
 		t.Run("planned", func(t *testing.T) {
-			n := newResumedEnds(t)
-			_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
-			require.NoError(t, err)
+			n := newResumedEnds(t, resumedBudget(1))
 			n.pause(t, 4, "202")
 			perDay, cases := dunningPlan(t, n)
 			require.Equal(t, 1, perDay)

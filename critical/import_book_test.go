@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -120,14 +119,17 @@ func (c *claimWorld) record(t *testing.T, kind, source string) record {
 }
 
 // readAll runs the queued provider reads until each subscription is settled
-// on its schedule (one named by a charge finds it first).
+// on its schedule (one named by a charge finds it first) and its read is off
+// the queue: what the read decided, its charges included, is written by then.
 func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	t.Helper()
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
+	subscriptions := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
 	require.Eventually(t, func() bool {
 		for _, m := range ms {
-			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 {
+			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
+				c.count(t, "psp_reads", "subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
 				return false
 			}
 		}
@@ -740,12 +742,13 @@ func TestImportBook(t *testing.T) {
 	t.Run("OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access", func(t *testing.T) {
 		c := newClaimWorld(t)
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
-		// A lifetime product: its access has no end.
+		// A product of its own: a window derived from a start alone would
+		// grant it.
 		c.p.core.AddPlan(nmimock.Plan{ID: "forever", Name: "Forever", Amount: "10.00", Days: 7})
 		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-forever", DisplayName: "NMI forever", Entitlements: []string{"nmi:forever"}})
 		require.NoError(t, err)
 		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-forever", PSP: "nmi", PlanID: "forever",
-			Currency: "USD", AccessDurationHours: catalog.Null[int]()})
+			Currency: "USD"})
 		require.NoError(t, err)
 		member := func(start, next time.Time) claimed {
 			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})

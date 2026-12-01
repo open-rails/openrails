@@ -17,13 +17,22 @@ import (
 
 // newResumedEnds is newNMIEnds on a clock far enough back that a pause of
 // months still ends in the past: PostgreSQL refuses a payment dated ahead.
-func newResumedEnds(t *testing.T) *nmiEnds {
+func newResumedEnds(t *testing.T, configure ...func(*world)) *nmiEnds {
 	t.Helper()
-	a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) })
+	a, p := newNMIWorld(t, append([]func(*world){func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) }}, configure...)...)
 	sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 	armDestructive(t, a, true)
 	schedule := *sub.RailSubscriptionID
 	return &nmiEnds{a: a, p: p, sub: sub, schedule: schedule, vault: p.core.Schedule(schedule).Vault, due: *sub.CurrentPeriodEndsAt}
+}
+
+// resumedBudget declares alpha's resumed dunning attempts a day.
+func resumedBudget(perDay int) func(*world) {
+	return func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.ResumedAttemptsPerDay = &perDay
+		setCfgMerchant(&w.cfg, "alpha", m)
+	}
 }
 
 // pause is OpenRails collecting nothing from the schedule's renewal on, for
@@ -159,10 +168,8 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
-		n := newResumedEnds(t)
+		n := newResumedEnds(t, resumedBudget(1))
 		start := n.a.clock.Now() // UTC midnight
-		_, err := n.a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{ResumedAttemptsPerDay: ptr(1)}})
-		require.NoError(t, err)
 		n.a.clock.Advance(5 * 24 * time.Hour)
 		bob, bobVault := n.importBob(t) // paid five days after alice
 		n.card("202")

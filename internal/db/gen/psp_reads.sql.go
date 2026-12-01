@@ -53,11 +53,12 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 }
 
 const listDuePSPReads = `-- name: ListDuePSPReads :many
-SELECT subscription_id, max(attempts)::int AS attempts
-FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND due_at <= $3::timestamptz
-GROUP BY subscription_id
-ORDER BY min(due_at), subscription_id
+SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts
+FROM billing.psp_reads r
+JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
+GROUP BY s.merchant_id, s.id
+ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL), min(r.due_at), s.id
 LIMIT $4::int
 `
 
@@ -73,8 +74,9 @@ type ListDuePSPReadsRow struct {
 	Attempts       int32
 }
 
-// The PSP's subscriptions due by now, whatever their reasons, oldest due
-// first: one read answers every reason.
+// The PSP's subscriptions due by now, whatever their reasons: one read
+// answers every reason. A subscription not ended reads before an ended one,
+// then oldest due first, so what is live is known first.
 func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams) ([]ListDuePSPReadsRow, error) {
 	rows, err := q.db.Query(ctx, listDuePSPReads,
 		arg.MerchantID,

@@ -203,15 +203,16 @@ func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImporte
 const endUnreadSubscriptions = `-- name: EndUnreadSubscriptions :many
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
-    cancel_feedback = e.cancel_feedback, unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now(),
+    cancel_feedback = e.cancel_feedback, unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = $1::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
-FROM jsonb_to_recordset($2::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
-WHERE s.merchant_id = $1::uuid AND s.id = e.id AND s.status = 'unverified'
+FROM jsonb_to_recordset($3::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
+WHERE s.merchant_id = $2::uuid AND s.id = e.id AND s.status = 'unverified'
   AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
 `
 
 type EndUnreadSubscriptionsParams struct {
+	Now        time.Time
 	MerchantID uuid.UUID
 	Rows       []byte
 }
@@ -219,7 +220,7 @@ type EndUnreadSubscriptionsParams struct {
 // An end a book records on subscriptions no read of their provider has
 // settled: they end as their source ended them.
 func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubscriptionsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, endUnreadSubscriptions, arg.MerchantID, arg.Rows)
+	rows, err := q.db.Query(ctx, endUnreadSubscriptions, arg.Now, arg.MerchantID, arg.Rows)
 	if err != nil {
 		return nil, err
 	}
@@ -473,14 +474,15 @@ INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status,
     ended_at, rail, rail_subscription_id, cancel_feedback, cancel_type, canceled_at,
-    psp_id, collection_policy, unverified_reason, tier_group
+    psp_id, collection_policy, unverified_reason, tier_group, created_at, updated_at
 ) SELECT
     r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
     r.ended_at, r.rail, r.rail_subscription_id, r.cancel_feedback, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
-    (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = $1::uuid AND p.id = r.product_id FOR SHARE)
-FROM jsonb_to_recordset($2::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
+    (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = $1::uuid AND p.id = r.product_id FOR SHARE),
+    $2::timestamptz, $2::timestamptz
+FROM jsonb_to_recordset($3::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_feedback text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text)
@@ -491,14 +493,16 @@ RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscr
 
 type LandImportedSubscriptionsParams struct {
 	MerchantID uuid.UUID
+	Now        time.Time
 	Rows       []byte
 }
 
-// A book's new subscriptions, in its order: unverified awaiting their
-// provider's read with no start or period, or canceled as their source ended
-// them. One a unique key refuses is left out, its id not returned.
+// A book's new subscriptions, in its order, recorded at now: unverified
+// awaiting their provider's read with no start or period, or canceled as
+// their source ended them. One a unique key refuses is left out, its id not
+// returned.
 func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImportedSubscriptionsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, landImportedSubscriptions, arg.MerchantID, arg.Rows)
+	rows, err := q.db.Query(ctx, landImportedSubscriptions, arg.MerchantID, arg.Now, arg.Rows)
 	if err != nil {
 		return nil, err
 	}

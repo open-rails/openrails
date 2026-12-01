@@ -520,6 +520,26 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 	return items, nil
 }
 
+const openImportedPSPEpisodes = `-- name: OpenImportedPSPEpisodes :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
+SELECT $1::uuid, p.psp_id, $2::timestamptz FROM unnest($3::uuid[]) AS p (psp_id)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+    stale_since = LEAST(COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), EXCLUDED.stale_since), updated_at = now()
+`
+
+type OpenImportedPSPEpisodesParams struct {
+	MerchantID uuid.UUID
+	AsOf       time.Time
+	PspIds     []uuid.UUID
+}
+
+// A PSP a book queued reads of is stale from the book's as_of until they are
+// read and its catch-up ends the episode.
+func (q *Queries) OpenImportedPSPEpisodes(ctx context.Context, arg OpenImportedPSPEpisodesParams) error {
+	_, err := q.db.Exec(ctx, openImportedPSPEpisodes, arg.MerchantID, arg.AsOf, arg.PspIds)
+	return err
+}
+
 const openRestoredPSPEpisodes = `-- name: OpenRestoredPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT p.merchant_id, p.id, $1::timestamptz FROM billing.psps p

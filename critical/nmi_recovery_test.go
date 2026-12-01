@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -205,6 +206,7 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	sub, err := a.alpha.GetSubscription(t.Context(), subscriptions.Items[i].ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the schedule")
+	require.NotNil(t, sub.MandateID, "NMI's read records the schedule's recurring agreement: its signup sale stored the card")
 	require.Equal(t, "nmi_schedule", sub.CollectionPolicy)
 	require.NotNil(t, sub.RailSubscriptionID)
 	require.Equal(t, scheduleID, *sub.RailSubscriptionID)
@@ -246,9 +248,7 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
-	verifier := &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Notifications: rt.NotificationService, Log: slog.Default(),
-		Builder: reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
-			NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Log: slog.Default()}}
+	verifier := worldVerifier(w)
 	mid := w.alpha.MerchantID()
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
@@ -269,6 +269,26 @@ func settleImport(t *testing.T, w *world) {
 		}
 	}
 	t.Fatal("the provider refresh still snoozes after 20 runs")
+}
+
+// worldVerifier is the Verifier as the runtime's workers build it.
+func worldVerifier(w *world) *reconcile.Verifier {
+	rt := embedded.Graph(w.engine).Runtime
+	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Notifications: rt.NotificationService, Log: slog.Default(),
+		Builder: reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
+			NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Log: slog.Default()}}
+}
+
+// verifyLanded reads and decides alpha's unverified subscriptions as the
+// Verifier does on the notice each one sends when it lands unverified: no
+// fleet listens in a world that has not started one, and a refresh of a
+// disarmed merchant verifies nothing.
+func verifyLanded(t *testing.T, w *world) {
+	t.Helper()
+	mid := w.alpha.MerchantID()
+	require.NoError(t, embedded.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+		return worldVerifier(w).Pass(ctx, mid)
+	}))
 }
 
 func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) {

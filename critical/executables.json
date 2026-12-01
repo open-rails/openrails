@@ -3371,6 +3371,9 @@
     "OR-J60-S25": [
       "TestUndeclaredScheduleLands/OR-J60-S25/a-live-schedule-the-history-names-holds-its-access-from-when-it-is-recorded"
     ],
+    "OR-J60-S26": [
+      "TestBatchedProviderReads/OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones"
+    ],
     "OR-J60-S40": [
       "TestReadShutdown/OR-J60-S40/a-read-waiting-out-nmis-backoff-ends-with-its-job-and-the-fleet-stops-in-time"
     ],

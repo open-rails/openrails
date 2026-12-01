@@ -172,6 +172,16 @@ func (tw *trailWorld) findings(t *testing.T, kind string) map[string]billing.Fin
 	return out
 }
 
+// distinctFindings counts the findings a findings map holds: each is keyed
+// by its cause and by its last record.
+func distinctFindings(m map[string]billing.Finding) int {
+	ids := map[billing.FindingID]bool{}
+	for _, f := range m {
+		ids[f.ID] = true
+	}
+	return len(ids)
+}
+
 // pulled is a pull of what the PSP holds now: while it stages a
 // subscription unlanded, the import owns it (the backlog rule).
 func (tw *trailWorld) pulled(t *testing.T, key string) *billing.PSPImport {
@@ -220,7 +230,7 @@ func (tw *trailWorld) ownVault(t *testing.T, customer billing.CustomerID, vault 
 	t.Helper()
 	_, err := tw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: tw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
 		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", PSP: billing.PSPRef{Key: "nmi"}, RailCustomerRef: vault, RailMethodRef: tw.nmi.Vault(vault).BillingID}}})
+		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + vault, Customer: customer, Rail: "nmi", PSP: billing.PSPRef{Key: "nmi"}, RailCustomerRef: vault, RailMethodRef: tw.nmi.Vault(vault).BillingID}}})
 	require.NoError(t, err)
 }
 
@@ -272,7 +282,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "webhook", catalog["price:price_new"].ObservedVia)
 		require.Equal(t, "12.00", *catalog["price:price_new"].Terms.StatedAmount)
 		unmapped := tw.findings(t, "catalog.price.unmapped")
-		require.Len(t, unmapped, 1)
+		require.Equal(t, 1, distinctFindings(unmapped))
 		finding := unmapped["price_new"]
 		require.Equal(t, "medium", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
@@ -285,7 +295,7 @@ func TestProviderTrailing(t *testing.T) {
 		jobs := completedOnce(t, tw.fleet, kindObserve)
 		require.Len(t, jobs, 2, "the redelivery is deduplicated and the burst coalesces into one read")
 		unmapped = tw.findings(t, "catalog.price.unmapped")
-		require.Len(t, unmapped, 1, "a redelivery and a burst add nothing")
+		require.Equal(t, 1, distinctFindings(unmapped), "a redelivery and a burst add nothing")
 		require.Equal(t, finding.ID, unmapped["price_new"].ID)
 
 		tw.stripe.SetPriceActive("price_new", false)
@@ -562,7 +572,10 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_early_again", "recurring.subscription.update", map[string]any{"subscription_id": earlySub})
 		completedOnce(t, tw.fleet, kindConverge)
 		require.True(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), earlySub).ImportOwned, "the import stages it unlanded")
-		require.Equal(t, "medium", tw.findings(t, "catalog.price.unmapped")["silver"].Severity, "a park the import owns no longer counts")
+		// An open episode keeps its gravest severity; its count drops.
+		silver := tw.findings(t, "catalog.price.unmapped")["silver"]
+		require.Equal(t, "high", silver.Severity)
+		require.EqualValues(t, 0, silver.Evidence["parked"], "a park the import owns no longer counts")
 
 		// (a) One owner, mapped plan: adopted once.
 		aliceVault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -930,7 +943,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_later", "recurring.subscription.add", map[string]any{"subscription_id": later})
 		completedOnce(t, tw.fleet, kindConverge)
 		findings := tw.findings(t, "life.subscription.unattributed")
-		require.Len(t, findings, 1)
+		require.Equal(t, 1, distinctFindings(findings))
 		finding := findings[later]
 		require.Equal(t, "high", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
@@ -942,7 +955,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_later_again", "recurring.subscription.update", map[string]any{"subscription_id": later})
 		completedOnce(t, tw.fleet, kindConverge)
 		findings = tw.findings(t, "life.subscription.unattributed")
-		require.Len(t, findings, 1)
+		require.Equal(t, 1, distinctFindings(findings))
 		require.Equal(t, finding.ID, findings[later].ID, "another event raises nothing new")
 
 		tw.nmi.DeleteSchedule(later)

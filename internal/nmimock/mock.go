@@ -170,7 +170,7 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 	directPost := kind == routeDirectPost && !strings.Contains(string(body), "type=validate")
 	m.mu.Lock()
 	m.inFlight++
-	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, InFlight: m.inFlight})
+	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, Path: r.URL.Path, InFlight: m.inFlight})
 	arrival := len(m.arrivals) - 1
 	defer func() {
 		m.mu.Lock()

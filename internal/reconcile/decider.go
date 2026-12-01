@@ -198,9 +198,10 @@ const (
 	// on the schedule's current renewal (ResumeDue), the earlier periods
 	// passed over unbilled.
 	TransitionResume
-	// TransitionFirstPeriod: a subscription no source dated, whose provider's
-	// live schedule's last attempt was approved → active with the period that
-	// schedule is in (NewPeriodStart, NewPeriodEnd), granted.
+	// TransitionFirstPeriod: a subscription no source dated, whose provider
+	// holds it paid (NMI: its live schedule's last attempt approved; Stripe:
+	// active) → active with the period it is in (NewPeriodStart,
+	// NewPeriodEnd), granted.
 	TransitionFirstPeriod
 )
 
@@ -312,7 +313,8 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 // Law, in evidence order:
 //  1. A provider snapshot (when present and the row has a provider handle)
 //     decides. A row no source dated takes the period its live NMI schedule
-//     is in, or resumes collection on it (firstPeriodDecision). Otherwise:
+//     is in, or resumes collection on it, or the period Stripe holds it
+//     active in (firstPeriodDecision). Otherwise:
 //     verified renewal charge → renew; roster alive with a future
 //     boundary and no decline → adopt end (never lifting past_due); declared
 //     failure → past_due within the window, cancel beyond; roster dead or
@@ -834,16 +836,25 @@ const reasonResumeCutoff = "unpaid_past_resume_cutoff"
 
 // firstPeriodDecision is what a read decides of an NMI schedule's
 // subscription no source dated (an import's: no paid period) while NMI holds
-// the schedule live with its next charge ahead. The period it is in runs from
-// that charge less one cycle (NMI's, else its price's), never before its last
-// approved charge, to that charge. Its last attempt approved, it is active in
-// that period (TransitionFirstPeriod): NMI holds it live and recorded no
-// failure since. Its last attempt declined, the renewal is unpaid and
-// collection resumes on that period as after any pause (TransitionResume), or
-// it ends past ResumeCutoff. NMI recording no attempt at all proves nothing:
-// it stays as it is. ok is false for anything else.
+// the schedule live with its next charge ahead. Its last attempt approved, it
+// is active in the period that charge paid, from it to the next charge NMI
+// holds (TransitionFirstPeriod): NMI recorded no failure since, and an
+// introduction may run longer than the cycle after it. Its last attempt
+// declined, the renewal is unpaid and collection resumes on the period the
+// schedule is in, from its next charge less one cycle (NMI's, else its
+// price's), never before its last approved charge, as after any pause
+// (TransitionResume), or it ends past ResumeCutoff. NMI recording no attempt
+// at all proves nothing:
+// it stays as it is. A Stripe subscription's is stripeFirstPeriod's. ok is
+// false for anything else.
 func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
-	if sub.PeriodEnd != nil || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil || snap.Provider != ProviderNMI {
+	if sub.PeriodEnd != nil || snap == nil {
+		return Decision{}, false
+	}
+	if snap.Provider == ProviderStripe && sub.CollectionPolicy == models.CollectionPolicyProvider {
+		return stripeFirstPeriod(sub, snap, now)
+	}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap.Provider != ProviderNMI {
 		return Decision{}, false
 	}
 	var remote *RemoteSubscription
@@ -854,13 +865,6 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 		}
 	}
 	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
-		return Decision{}, false
-	}
-	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
-	if !cycle.known() {
-		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
-	}
-	if !cycle.known() {
 		return Decision{}, false
 	}
 	var txns []RemoteTransaction
@@ -884,20 +888,29 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	}
 	base := Decision{Backfill: txns, RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt}
 	next := remote.NextBillingAt.UTC()
-	start := cycle.add(next, -1)
-	if approved != nil && approved.OccurredAt.After(start) {
-		start = approved.OccurredAt.UTC()
-	}
 	switch {
 	case approved == nil && declined == nil:
 		base.Reason = "first_read_no_attempt"
 		return base, true
 	case declined == nil || approved != nil && !declined.OccurredAt.After(approved.OccurredAt):
-		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &start, &next, "first_read_current_period"
+		paid := approved.OccurredAt.UTC()
+		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &paid, &next, "first_read_current_period"
 		return base, true
 	}
 	// Unpaid: collected on the period NMI's schedule is in, unless its last
-	// paid one began more than ResumeCutoff months ago.
+	// paid one began more than ResumeCutoff months ago. That period needs a
+	// cycle: NMI's, else its price's.
+	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+	if !cycle.known() {
+		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
+	}
+	if !cycle.known() {
+		return Decision{}, false
+	}
+	start := cycle.add(next, -1)
+	if approved != nil && approved.OccurredAt.After(start) {
+		start = approved.OccurredAt.UTC()
+	}
 	due := start
 	if due.After(now) {
 		due = now
@@ -915,6 +928,40 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	}
 	base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "first_read_unpaid"
 	return base, true
+}
+
+// stripeFirstPeriod is what a read decides of a Stripe subscription no source
+// dated (an import's): Stripe holds a subscription active (or trialing) only
+// while its invoices are paid, and states the period it is in. Active, with
+// that period running, the row is active in it (TransitionFirstPeriod); any
+// other status is decided as any read is. Its invoices are its backfill.
+func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(sub.Rail, snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return Decision{}, false
+	}
+	start := remote.PeriodStart
+	if start == nil {
+		start = remote.LastBilledAt
+	}
+	if start == nil || !remote.NextBillingAt.After(*start) {
+		return Decision{}, false
+	}
+	var txns []RemoteTransaction
+	for _, t := range snap.Transactions {
+		if rails.SameSubscription(sub.Rail, t.SubscriptionID, sub.RailSubscriptionID) {
+			txns = append(txns, t)
+		}
+	}
+	from, to := start.UTC(), remote.NextBillingAt.UTC()
+	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: txns, RemoteCustomerID: remote.CustomerID,
+		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
 }
 
 // reasonAbsentFromRoster is a subscription an exhaustive roster omits. On NMI,

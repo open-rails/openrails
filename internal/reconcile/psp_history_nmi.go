@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -380,6 +381,13 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 	}
 	if _, err := WriteProviderTerms(ctx, d.Gen(ctx), merchantID, id, *terms, price.Currency, now); err != nil {
 		return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
+	}
+	if live {
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), id, charges, now)
+		}); err != nil {
+			d.Log.WarnContext(ctx, "psp history: the schedule's recurring agreement was not recorded", "subscription_id", id, logx.Err(err))
+		}
 	}
 	return id, "", nil
 }

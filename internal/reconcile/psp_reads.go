@@ -59,7 +59,8 @@ func QueueRequestedReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUI
 	if err != nil {
 		return 0, err
 	}
-	return len(ids), QueuePSPReads(ctx, d, merchantID, PSPReadRequested, ids, now)
+	_, err = queuePSPReads(ctx, d, merchantID, PSPReadRequested, ids, now)
+	return len(ids), err
 }
 
 // KindPSPReads reads one PSP's due rows.
@@ -158,36 +159,42 @@ func pspReadBackoff(attempts int32) time.Duration {
 // QueuePSPReads queues a read of each of ids for reason, due now, and runs
 // its PSP's job, in d's transaction. Nothing is read here.
 func QueuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason string, ids []uuid.UUID, now time.Time) error {
+	_, err := queuePSPReads(ctx, d, merchantID, reason, ids, now)
+	return err
+}
+
+// queuePSPReads is QueuePSPReads answering the PSPs whose reads it queued.
+func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason string, ids []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
-	psps, err := d.Gen(ctx).QueuePSPReads(ctx, gen.QueuePSPReadsParams{Reason: reason, DueAt: now, MerchantID: merchantID, Ids: ids})
+	rows, err := d.Gen(ctx).QueuePSPReads(ctx, gen.QueuePSPReadsParams{Reason: reason, DueAt: now, MerchantID: merchantID, Ids: ids})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	jobs := map[uuid.UUID]bool{}
-	for _, psp := range psps {
-		if jobs[psp] {
+	var psps []uuid.UUID
+	for _, psp := range rows {
+		if slices.Contains(psps, psp) {
 			continue
 		}
-		jobs[psp] = true
+		psps = append(psps, psp)
 		// A job asleep until a later row is due runs now.
 		if err := d.QueueRiverJobNowTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp}, nil); err != nil {
-			return fmt.Errorf("queue the PSP's reads: %w", err)
+			return nil, fmt.Errorf("queue the PSP's reads: %w", err)
 		}
 	}
-	return nil
+	return psps, nil
 }
 
 // QueueImportReads queues a read of each of ids an import landed whose rail
-// has a batch reader (NMI), in d's transaction.
-func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) error {
+// has a batch reader (NMI), in d's transaction, and answers the PSPs read.
+func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	rows, err := d.Gen(ctx).ListSubscriptionRails(ctx, gen.ListSubscriptionRailsParams{MerchantID: merchantID, Ids: ids})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var queued []uuid.UUID
 	for _, r := range rows {
@@ -195,7 +202,18 @@ func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids [
 			queued = append(queued, r.ID)
 		}
 	}
-	return QueuePSPReads(ctx, d, merchantID, PSPReadImport, queued, now)
+	return queuePSPReads(ctx, d, merchantID, PSPReadImport, queued, now)
+}
+
+// OpenImportedEpisodes makes each PSP a book queued reads of stale from the
+// book's as_of, in d's transaction: what OpenRails records of it is complete
+// through no later instant until the reads are done and its catch-up ends
+// the episode with what they found.
+func OpenImportedEpisodes(ctx context.Context, d *db.DB, merchantID uuid.UUID, psps []uuid.UUID, asOf time.Time) error {
+	if len(psps) == 0 {
+		return nil
+	}
+	return d.Gen(ctx).OpenImportedPSPEpisodes(ctx, gen.OpenImportedPSPEpisodesParams{MerchantID: merchantID, PspIds: psps, AsOf: asOf.UTC()})
 }
 
 // ReadQueued reads up to pspReadsPerRun of the PSP's due rows in its rail's
@@ -257,9 +275,14 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Its subscriptions read, the PSP's history is read next.
+			// Its subscriptions read, the PSP's history is read next, and a
+			// stale PSP's catch-up ends its episode with what they found.
 			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return queuePSPHistory(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
+				txdb := v.DB.NewWithPgxTx(tx)
+				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
+					return err
+				}
+				return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
 			})
 		} else if err != nil {
 			return err
@@ -547,6 +570,15 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			return linkBilledCard(ctx, d.NewWithPgxTx(tx), sub, *read.Billed, now)
 		}); err != nil {
 			d.Log.WarnContext(ctx, "psp reads: the card its provider bills was not linked", "subscription_id", sub.ID, logx.Err(err))
+		}
+	}
+	// A live schedule's recurring agreement, which OpenRails' own recovery
+	// charges cite, from its history.
+	if liveStatus(sub.Status) {
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), sub.ID, txns, now)
+		}); err != nil {
+			d.Log.WarnContext(ctx, "psp reads: the schedule's recurring agreement was not recorded", "subscription_id", sub.ID, logx.Err(err))
 		}
 	}
 	if !liveStatus(sub.Status) && len(txns) > 0 {

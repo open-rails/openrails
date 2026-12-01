@@ -245,6 +245,10 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 		start := rec.CurrentPeriodStart
 		sub.PeriodStart = &start
 	}
+	if !rec.StartedAt.IsZero() {
+		began := rec.StartedAt
+		sub.StartedAt = &began
+	}
 	// Only a subscription Stripe ended states its cancel, as the full read
 	// does: whose and when.
 	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
