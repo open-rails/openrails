@@ -1,11 +1,11 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, card, retry and book access
-// changes), its cancellations and the pending import end a reasoned cancel
-// supersedes, its verification, the ownership claims it releases, the
-// stored-card check it needs, the park it closes, its MRR (mrrhistory), its
-// revenue schedules' end (books) and its ended renewals (renewals). Every
-// writer of billing.subscriptions goes through Write; a merchant archive
-// restore writes rows as archived and calls none of it.
+// writer's transaction: its change log (status, card and retry changes), its
+// cancellations and the pending import end a decided cancel supersedes, its
+// verification, the ownership claims it releases, the stored-card check it
+// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
+// (books) and its ended renewals (renewals). Every writer of
+// billing.subscriptions goes through Write; a merchant archive restore writes
+// rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -34,6 +34,9 @@ type Attribution struct {
 	Decision string
 	// Undo is a destructive run's restore of its before-images.
 	Undo bool
+	// ProviderEnd is a cancel its provider decided: a read's or notice's end
+	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
+	ProviderEnd bool
 }
 
 // By is the context's attribution with decision.
@@ -103,7 +106,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := cancellation(ctx, q, old, s); err != nil {
 		return err
 	}
-	if err := dropPendingImportEnd(ctx, q, old, s); err != nil {
+	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
 	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
@@ -226,11 +229,12 @@ func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscr
 }
 
 // dropPendingImportEnd drops the end a book left pending on a subscription
-// once a cancel that says why decides it, whatever decided it: the book's end
-// is the weakest evidence and applies only to an end a read of its provider
-// gives no reason for (subscriptions.StampProviderRead).
-func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
-	if old == nil || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+// once a cancel that says why decides it by any path but its provider's
+// (a chargeback, a refund, a staff or member cancel, dunning): the book's end
+// is the weakest evidence. Its provider's own end keeps it, for the read's
+// stamp to fill what that end does not say (subscriptions.StampProviderRead).
+func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	if old == nil || by.ProviderEnd || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
 		return nil
 	}
 	if old.Status == s.Status && sameText(old.CancelType, s.CancelType) {

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -1042,6 +1043,68 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
 		require.NotNil(t, s.Feedback)
 		require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
+	})
+
+	t.Run("OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		a := ccbillWebhookWorld(t, func(w *world) {
+			declareCCBill(w, dataLink.URL())
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
+			// The refresh reads and ends live rows only under full writes.
+			w.posture = "full"
+		})
+		armWorldDestructive(t, a.world, true)
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		lapsed, paid := now.Add(-48*time.Hour), now.Add(10*ccbillDay)
+		late, member := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		lateRow, lateSale := legacyCCBillMember(late, price, "0223344556600000901", "0812233445500000901", lapsed)
+		memberRow, memberSale := legacyCCBillMember(member, price, "0223344556600000902", "0812233445500000902", paid)
+		land := importLegacyCCBill(t, a, now)
+		land(lateRow, lateSale)
+		land(memberRow, memberSale)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, member).Status, "CCBill's renewal pays her period")
+
+		// The source records why each left. CCBill still bills her, so her
+		// end waits on her record for CCBill to end her.
+		left := func(row billing.DeclaredSubscription, at time.Time, feedback string) billing.DeclaredSubscription {
+			row.End = &billing.DeclaredEnd{At: at, CancelType: billing.CancelTypeUser, Feedback: feedback}
+			return row
+		}
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+			Subscriptions: []billing.DeclaredSubscription{left(lateRow, lapsed, "too expensive"), left(memberRow, paid, "moving on")}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Contains(t, res.Skipped, memberRow.SourceID, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons[memberRow.SourceID]))
+
+		// No webhook came. DataLink lists a rebill that simply stopped after
+		// the paid time ran out, and her own cancel inside it, which CCBill
+		// states without her words.
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: lateRow.RailSubscriptionID, At: now.Add(-30 * time.Minute), Expires: lapsed})
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: memberRow.RailSubscriptionID, At: now.Add(-2 * time.Hour), Expires: paid})
+		fleet := quietFleet(t, a.world)
+		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
+
+		for _, want := range []struct {
+			customer billing.CustomerID
+			feedback string
+			why      string
+		}{{late, "too expensive", "the read states no reason: the book's lands"}, {member, "moving on", "CCBill's member cancel stands, the book's words with it"}} {
+			s := onlySubscription(t, a.alpha, want.customer)
+			require.Equal(t, billing.SubscriptionCanceled, s.Status, "the refresh ends it")
+			require.NotNil(t, s.CancelType)
+			require.Equal(t, billing.CancelTypeUser, *s.CancelType, want.why)
+			require.NotNil(t, s.CancelFeedback, want.why)
+			require.Equal(t, want.feedback, *s.CancelFeedback, want.why)
+		}
+		require.True(t, entitledTo(t, a.alpha, member, "ccbill:member"), "she keeps the time paid for")
+		var pending int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND pending_end IS NOT NULL",
+			a.alpha.MerchantID().UUID()).Scan(&pending))
+		require.Zero(t, pending, "each applied end is no longer pending")
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 }
 

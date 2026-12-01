@@ -74,7 +74,7 @@ func shortenedRecords(t *testing.T, w *world) []string {
 }
 
 func TestBookAccess(t *testing.T) {
-	t.Run("OR-J61-S22/an-imported-cancels-far-book-end-ends-at-nmis-paid-through", func(t *testing.T) {
+	t.Run("OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// Ann paid two weeks and left; NMI deleted her schedule. Her source
 		// kept re-adding time: its book ends her ten months out.
@@ -126,7 +126,7 @@ func TestBookAccess(t *testing.T) {
 		require.Len(t, shortenedRecords(t, c.a.world), 1)
 	})
 
-	t.Run("OR-J61-S23/an-imported-cancel-a-read-cannot-date-keeps-its-books-end", func(t *testing.T) {
+	t.Run("OR-J61-S31/an-imported-cancel-a-read-cannot-date-keeps-its-books-end", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// NMI holds Bea's deleted schedule and no charge of it.
 		bea := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(-6*claimDay))
@@ -147,7 +147,7 @@ func TestBookAccess(t *testing.T) {
 		require.Empty(t, shortenedRecords(t, c.a.world))
 	})
 
-	t.Run("OR-J61-S24/a-comp-running-past-the-paid-through-is-untouched", func(t *testing.T) {
+	t.Run("OR-J61-S32/a-comp-running-past-the-paid-through-is-untouched", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-10 * claimDay).Truncate(time.Second)
 		cal := c.schedule(t, start, start.Add(14*claimDay))
@@ -179,7 +179,7 @@ func TestBookAccess(t *testing.T) {
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "only the book's window is listed")
 	})
 
-	t.Run("OR-J61-S25/a-live-import-a-read-dates-keeps-its-renewal-grace", func(t *testing.T) {
+	t.Run("OR-J61-S33/a-live-import-a-read-dates-keeps-its-renewal-grace", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// Dee is live at NMI: charged three days ago, billed again in four.
 		start := c.now.Add(-3 * claimDay).Truncate(time.Second)
@@ -204,7 +204,7 @@ func TestBookAccess(t *testing.T) {
 		require.Empty(t, shortenedRecords(t, c.a.world))
 	})
 
-	t.Run("OR-J61-S26/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
+	t.Run("OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })

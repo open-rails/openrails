@@ -3513,6 +3513,9 @@
     "OR-J61-S21": [
       "TestImportBook/OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end"
     ],
+    "OR-J61-S22": [
+      "TestImportBook/OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book"
+    ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
     ],
@@ -3655,20 +3658,20 @@
     "OR-J07-S20": [
       "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
     ],
-    "OR-J61-S22": [
-      "TestBookAccess/OR-J61-S22/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
+    "OR-J61-S30": [
+      "TestBookAccess/OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
     ],
-    "OR-J61-S23": [
-      "TestBookAccess/OR-J61-S23/an-imported-cancel-a-read-cannot-date-keeps-its-books-end"
+    "OR-J61-S31": [
+      "TestBookAccess/OR-J61-S31/an-imported-cancel-a-read-cannot-date-keeps-its-books-end"
     ],
-    "OR-J61-S24": [
-      "TestBookAccess/OR-J61-S24/a-comp-running-past-the-paid-through-is-untouched"
+    "OR-J61-S32": [
+      "TestBookAccess/OR-J61-S32/a-comp-running-past-the-paid-through-is-untouched"
     ],
-    "OR-J61-S25": [
-      "TestBookAccess/OR-J61-S25/a-live-import-a-read-dates-keeps-its-renewal-grace"
+    "OR-J61-S33": [
+      "TestBookAccess/OR-J61-S33/a-live-import-a-read-dates-keeps-its-renewal-grace"
     ],
-    "OR-J61-S26": [
-      "TestBookAccess/OR-J61-S26/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
+    "OR-J61-S34": [
+      "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
     ]
   }
 }

@@ -5480,7 +5480,12 @@
     {
       "id": "OR-J61-S21",
       "journey": "J61",
-      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: a pending end applies only to an end a read gives no reason for"
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+    },
+    {
+      "id": "OR-J61-S22",
+      "journey": "J61",
+      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
     },
     {
       "id": "OR-J04-S99",
@@ -5678,27 +5683,27 @@
       "name": "A provisioning token cannot adopt a customer that signed in"
     },
     {
-      "id": "OR-J61-S22",
+      "id": "OR-J61-S30",
       "journey": "J61",
       "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
     },
     {
-      "id": "OR-J61-S23",
+      "id": "OR-J61-S31",
       "journey": "J61",
       "name": "An imported cancel a read cannot date (NMI holds no charge of it) keeps the end its book gave, still provisional, and nothing is recorded"
     },
     {
-      "id": "OR-J61-S24",
+      "id": "OR-J61-S32",
       "journey": "J61",
       "name": "A comp running past an imported cancel's paid-through is untouched: the read ends only the book's window, the member keeps access through the comp, and only the book's window is listed"
     },
     {
-      "id": "OR-J61-S25",
+      "id": "OR-J61-S33",
       "journey": "J61",
       "name": "A live import a read dates keeps its access through its paid period and its renewal grace: nothing of it is cut at the paid-through and nothing is recorded"
     },
     {
-      "id": "OR-J61-S26",
+      "id": "OR-J61-S34",
       "journey": "J61",
       "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: the book's end is kept, the change log records it and the read's finding lists it, and nothing is written to CCBill"
     }
