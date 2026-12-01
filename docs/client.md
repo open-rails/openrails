@@ -874,15 +874,7 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
   - name: tier-2
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
-Apply the tier allowances through the catalog:
-
-```yaml
-schema_version: 1
-limits:
-  starter-month: {tier: free, meter: rated-spend, unit: USD, capacity: '100000000', reset: {kind: month}}
-  tier-1-month: {tier: tier-1, meter: rated-spend, unit: USD, capacity: '500000000', reset: {kind: month}}
-  tier-2-month: {tier: tier-2, meter: rated-spend, unit: USD, capacity: '5000000000', reset: {kind: month}}
-```
+For a $100 monthly cap on the free tier, declare `tier: free`, `meter: rated-spend`, `unit: USD`, `capacity: "100000000"`, and `reset: {kind: month}` under a limit key in the catalog.
 
 
 ## Usage and running charges
