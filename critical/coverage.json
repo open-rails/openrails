@@ -5593,6 +5593,11 @@
       "name": "A lease sync refuses a usage item counting more than limits.MaxUnits toward a limit, alone, while the next settles; an in-flight amount past it holds that much and a view still answers"
     },
     {
+      "id": "OR-J23-S53",
+      "journey": "J23",
+      "name": "A limit window reads the same units however often the event store has run the read, once ClickHouse compiles it too"
+    },
+    {
       "id": "OR-J12-S75",
       "journey": "J12",
       "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"

@@ -3580,6 +3580,9 @@
     "OR-J23-S52": [
       "TestLimitDecisions/OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound"
     ],
+    "OR-J23-S53": [
+      "TestLimitDecisions/OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read"
+    ],
     "OR-J34-S45": [
       "TestDestructiveBreaker/OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker"
     ],

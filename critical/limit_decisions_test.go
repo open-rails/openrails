@@ -237,6 +237,22 @@ func TestLimitDecisions(t *testing.T) {
 		require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
 		require.EqualValues(t, 1, customerLimit(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
 	})
+	t.Run("OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, tokenPlan)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
+		first := admitOne(t, w.alpha, chatAdmission(customer, "first", "large", 500))
+		require.True(t, first.Allowed())
+		first.capture(t, chatUsage("large", 500))
+		// ClickHouse compiles an expression from its fourth run: the reads
+		// after that count the same units.
+		for range 5 {
+			five := customerLimit(t, w.alpha, customer, "five_hour")
+			require.EqualValues(t, 500, five.Used)
+			require.EqualValues(t, 500, five.Remaining)
+		}
+	})
 	t.Run("OR-J23-S13/a-session-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, tokenPlan)
