@@ -375,82 +375,47 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 		return resolveNMIBatch(ctx, database, lc, reader, psp, subs, now)
 	}
 	prober, fetcher := armed.Probers[provider], armed.Fetchers[provider]
-	if prober == nil && fetcher == nil {
-		return fmt.Errorf("verify: PSP %s has no %s reader; its rows stay unverified", psp, provider)
+	if prober == nil {
+		return fmt.Errorf("verify: PSP %s has no %s prober; its rows stay unverified", psp, provider)
 	}
-	window, err := readWindow(ctx, database, fetcher, provider, psp, subs, now)
-	if err != nil {
-		return err
-	}
-	floor := EvidenceFloorFor(ctx, database, subs[0].MerchantID)
 	failed := failures.New("subscriptions")
 	snaps := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
 	for _, sub := range subs {
-		if window != nil {
-			// The window decides a row it holds the evidence for; one it
-			// cannot is read alone.
-			cycle, err := dunningWindowOf(ctx, database, sub)
-			if err != nil {
-				return fmt.Errorf("verify %s: %w", sub.ID, err)
-			}
-			if prober == nil || Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: window, EvidenceFloor: floor}, now, cycle).Kind != TransitionNone {
-				snaps[sub.ID] = window
-				continue
-			}
-		}
 		snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
 			PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
 		if err != nil {
 			failed.Add(billing.SubscriptionID(sub.ID).String(), fmt.Errorf("%s probe: %w", provider, err))
 			continue
 		}
+		// A record a cycle or more past the row's period names only its
+		// latest bill: the subscription's history since is read with it, so
+		// every cycle it billed is recorded. A paced account is not read so.
+		if since, ok := missedCycles(sub, snap); ok && fetcher != nil && !Paced(fetcher) {
+			history, err := fetcher.Fetch(ctx, FetchParams{Since: since, Until: now, ObservedAt: now, SubscriptionID: sub.RailSubscriptionID,
+				CustomerID: snap.Subscriptions[0].CustomerID, PspID: psp.String(), SkipSolanaPlanDiscovery: true})
+			if err != nil {
+				failed.Add(billing.SubscriptionID(sub.ID).String(), fmt.Errorf("%s history read: %w", provider, err))
+				continue
+			}
+			snap = history
+		}
 		snaps[sub.ID] = snap
 	}
 	return errors.Join(failed.Err(), applyVerified(ctx, database, lc, provider, psp, subs, snaps, now, nil))
 }
 
-// readWindowSlack reaches back before the rows' oldest period end, and
-// readWindowCap bounds how far.
-const (
-	readWindowSlack = 48 * time.Hour
-	readWindowCap   = 3 * 365 * 24 * time.Hour
-)
-
-// readWindow is one read of the PSP from its rows' oldest period end: its
-// roster and its charges, which the rows' decisions backfill. A paced
-// provider (a live CCBill account, a request an hour) is not read whole: nil.
-// A roster too small to believe proves no absence.
-func readWindow(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, psp uuid.UUID, subs []*models.Subscription, now time.Time) (*RemoteSnapshot, error) {
-	if fetcher == nil || Paced(fetcher) {
-		return nil, nil
+// missedCycles reports whether the provider's record of sub runs a cycle or
+// more past its period, and from when its history is read: two days before
+// its period ended.
+func missedCycles(sub *models.Subscription, snap *RemoteSnapshot) (time.Time, bool) {
+	if snap == nil || len(snap.Subscriptions) != 1 || sub.CurrentPeriodEndsAt == nil {
+		return time.Time{}, false
 	}
-	since := now
-	for _, sub := range subs {
-		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Before(since) {
-			since = *sub.CurrentPeriodEndsAt
-		}
+	start := snap.Subscriptions[0].PeriodStart
+	if start == nil || !start.After(*sub.CurrentPeriodEndsAt) {
+		return time.Time{}, false
 	}
-	since = since.Add(-readWindowSlack)
-	if floor := now.Add(-readWindowCap); since.Before(floor) {
-		since = floor
-	}
-	snap, err := fetcher.Fetch(ctx, FetchParams{Since: since, Until: now, ObservedAt: now, PspID: psp.String(), SkipSolanaPlanDiscovery: true})
-	if err != nil {
-		return nil, fmt.Errorf("verify: %s read of PSP %s: %w", provider, psp, err)
-	}
-	mid := billing.MerchantID(subs[0].MerchantID)
-	q := database.Gen(ctx)
-	localLive, err := q.CountLiveLinkedSubscriptionsForPSP(ctx, gen.CountLiveLinkedSubscriptionsForPSPParams{MerchantID: mid.UUID(), PspID: psp})
-	if err != nil {
-		return nil, fmt.Errorf("verify: count live book of PSP %s: %w", psp, err)
-	}
-	if tripped, reason := (RosterBreaker{}).Implausible(provider, len(snap.Subscriptions), int(localLive)); tripped {
-		snap.Coverage.SubscriptionsExhaustive = false
-		database.Log.ErrorContext(ctx, "verify: roster ratio breaker tripped; absence will not be read as cancellation", "merchant_id", mid.String(), "psp_id", psp.String(),
-			"remote_live", len(snap.Subscriptions), "local_live", localLive)
-		recordGuardFinding(ctx, database.Log, q, mid, provider, "roster_ratio", reason)
-	}
-	return snap, nil
+	return sub.CurrentPeriodEndsAt.Add(-48 * time.Hour), true
 }
 
 // byPSP groups rows by the PSP that owns them, in first-seen order.

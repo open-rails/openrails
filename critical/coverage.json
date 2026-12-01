@@ -2565,7 +2565,7 @@
     {
       "id": "OR-J16-S75",
       "journey": "J16",
-      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing is verified with both renewals' charges recorded: the verifier reads the account once over the row's window, not only the latest invoice its record names, and the row is active with access"
+      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing, imported paid through its first month (a claim), is verified with every invoice Stripe collected recorded: its record names only the latest, so the verifier reads its history since its period ended; the row is active with access"
     },
     {
       "id": "OR-J16-S54",
