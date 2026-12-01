@@ -3,12 +3,17 @@
 package critical_test
 
 import (
+	"context"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -307,5 +312,44 @@ func TestDailyTransactionsRead(t *testing.T) {
 			require.NotEmpty(t, form.Get("start_date"), "the read is a date window from its mark")
 		}
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+}
+
+// A read waiting out NMI's rate-limit backoff in process ends with its job's
+// context: the fleet stops within its timeout and the read stays due.
+func TestReadShutdown(t *testing.T) {
+	t.Run("OR-J60-S40/a-read-waiting-out-nmis-backoff-ends-with-its-job-and-the-fleet-stops-in-time", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
+
+		// NMI answers the schedule's record with a 429 naming 25 seconds,
+		// within the read wait: the read waits it out in process.
+		record := func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/subscriptions/"+m.schedule)
+		}
+		c.p.core.TooManyRequests(record, 1, 25*time.Second)
+		mark := len(c.p.core.Arrivals())
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(c.p.core.Arrivals()[mark:], func(a nmimock.Arrival) bool { return a.Fault })
+		}, time.Minute, 20*time.Millisecond, "the reads job asks NMI for the schedule's record")
+		// The 429 reaches the read, which backs the account off and waits.
+		time.Sleep(time.Second)
+		running, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(rivertype.JobStateRunning))
+		require.NoError(t, err)
+		require.Len(t, running.Jobs, 1, "the reads job is held in the backoff")
+
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fleet.StopAndCancel(stop), "the held read ends with its job's context, long before the backoff does")
+		require.Nil(t, c.stored(t, m).Read, "nothing was read")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND attempts = 0 AND last_error IS NULL", id), "a shutdown is no failed read: the row stays due")
 	})
 }

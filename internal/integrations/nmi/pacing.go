@@ -141,46 +141,34 @@ func (c *NMIClient) pacer() *pacer {
 }
 
 // admit holds a send slot and waits for the request's instant. The error,
-// ErrRateLimited, means nothing was sent.
-func (p *pacer) admit(ctx context.Context, write bool) (release func(), err error) {
+// ErrRateLimited, means nothing was sent and no slot is held; release frees
+// each slot taken, once.
+func (p *pacer) admit(ctx context.Context, write bool) (func(), error) {
 	bulk := !write && isBulk(ctx)
+	var slots []chan struct{}
 	if bulk {
-		select {
-		case p.bulk <- struct{}{}:
-		case <-ctx.Done():
-			return nil, errors.Join(ErrRateLimited, ctx.Err())
-		}
-		defer func() {
-			if err != nil {
-				<-p.bulk
-			}
-		}()
+		slots = append(slots, p.bulk)
 	} else {
 		p.waiting.Add(1)
 		defer p.waiting.Add(-1)
 	}
 	if !write {
+		slots = append(slots, p.reads)
+	}
+	slots = append(slots, p.all)
+	held := 0
+	release := func() {
+		for i := held - 1; i >= 0; i-- {
+			<-slots[i]
+		}
+	}
+	for _, slot := range slots {
 		select {
-		case p.reads <- struct{}{}:
+		case slot <- struct{}{}:
+			held++
 		case <-ctx.Done():
+			release()
 			return nil, errors.Join(ErrRateLimited, ctx.Err())
-		}
-	}
-	select {
-	case p.all <- struct{}{}:
-	case <-ctx.Done():
-		if !write {
-			<-p.reads
-		}
-		return nil, errors.Join(ErrRateLimited, ctx.Err())
-	}
-	release = func() {
-		<-p.all
-		if !write {
-			<-p.reads
-		}
-		if bulk {
-			<-p.bulk
 		}
 	}
 	if err := p.wait(ctx, write, bulk); err != nil {
