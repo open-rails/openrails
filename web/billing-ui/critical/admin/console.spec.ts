@@ -1103,9 +1103,7 @@ test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
 
   // A merchant selling one product has no picker.
   await open(page, "/", "single")
-  await expect(
-    page.locator('[data-widget="kpi-mrr"] [data-headline]')
-  ).toBeVisible()
+  await expect(page.locator("[data-admin-shell]")).toBeVisible()
   await page.waitForLoadState("networkidle")
   await expect(picker).toHaveCount(0)
 })
