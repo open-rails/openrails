@@ -86,7 +86,7 @@ func CreateAlertWebhook(r *httprequest.Request) {
 	if !r.BindJSON(&in) {
 		return
 	}
-	hook, err := svc.CreateWebhook(r.Request.Context(), in, r.Header("Idempotency-Key"))
+	hook, err := svc.CreateWebhook(r.Request.Context(), in)
 	if err != nil {
 		handleAlertWriteError(r, err)
 		return

@@ -271,7 +271,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Settled by a person, the finding stays settled when the invoice is
 		// replayed.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "reconciliation_findings")+" SET status='fixed', resolution='auto_vanished', resolved_at=now() WHERE merchant_id=$1 AND finding_type='books.adjustment.unapplied'", mid)
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "operator_findings")+" SET status='fixed', resolution='auto_vanished', resolved_at=now() WHERE merchant_id=$1 AND finding_type='books.adjustment.unapplied'", mid)
 		require.NoError(t, err)
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)

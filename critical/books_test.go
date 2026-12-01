@@ -399,7 +399,7 @@ func TestBooks(t *testing.T) {
 			})
 		}
 		breach := func() (status string, findings int) {
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT max(status), count(*) FROM "+booksTable(w, "reconciliation_findings")+
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT max(status), count(*) FROM "+booksTable(w, "operator_findings")+
 				" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND cause_key='unapplied_cash/USD'", mid).Scan(&status, &findings))
 			return status, findings
 		}
@@ -410,7 +410,7 @@ func TestBooks(t *testing.T) {
 		output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
 		require.Contains(t, output, "sign: general/unapplied_cash")
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "reconciliation_findings")+" SET status='fixed', resolution='admin_fixed', resolved_at=now()"+
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "operator_findings")+" SET status='fixed', resolution='admin_fixed', resolved_at=now()"+
 			" WHERE merchant_id=$1 AND finding_type='books.sign_breach'", mid)
 		require.NoError(t, err)
 		require.NoError(t, draw("unfunded-again"))
@@ -430,7 +430,7 @@ func TestBooks(t *testing.T) {
 			return err
 		}))
 		var customerBreach string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT f.status FROM "+booksTable(w, "reconciliation_findings")+" f JOIN "+booksTable(w, "finding_subjects")+
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT f.status FROM "+booksTable(w, "operator_findings")+" f JOIN "+booksTable(w, "operator_finding_records")+
 			" s ON s.merchant_id=f.merchant_id AND s.finding_id=f.id WHERE f.merchant_id=$1 AND f.finding_type='books.sign_breach' AND f.cause_key='usage_receivable/USD' AND s.subject_key=$2",
 			mid, "customer:"+a.String()).Scan(&customerBreach))
 		require.Equal(t, "requires_review", customerBreach)
@@ -762,7 +762,7 @@ products:
 				return checkout(ctx, q, "GBP", fmt.Sprintf("unopened-%d", i))
 			}))
 		}
-		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "finding_subjects")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
+		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "operator_finding_records")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
 		require.NoError(t, err)
 		late, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)

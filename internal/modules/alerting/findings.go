@@ -14,7 +14,7 @@ import (
 
 // findingAlert is the alert of row's episode, naming the first of the records
 // its cause affects.
-func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest findingDigest) Alert {
+func (s *Service) findingAlert(row gen.BillingOperatorFinding, digest findingDigest) Alert {
 	return Alert{
 		Severity:      Severity(row.Severity),
 		Title:         findingTitle(row, digest),
@@ -24,7 +24,7 @@ func (s *Service) findingAlert(row gen.BillingReconciliationFinding, digest find
 	}
 }
 
-func findingTitle(row gen.BillingReconciliationFinding, digest findingDigest) string {
+func findingTitle(row gen.BillingOperatorFinding, digest findingDigest) string {
 	label := findings.LabelOf(row.FindingType)
 	if digest.total > 1 {
 		return fmt.Sprintf("%s: %d affected", label, digest.total)
@@ -32,7 +32,7 @@ func findingTitle(row gen.BillingReconciliationFinding, digest findingDigest) st
 	return label
 }
 
-func findingSummary(row gen.BillingReconciliationFinding, digest findingDigest) string {
+func findingSummary(row gen.BillingOperatorFinding, digest findingDigest) string {
 	var b strings.Builder
 	b.WriteString(findings.LabelOf(row.FindingType))
 	if row.RecommendedAction != nil && *row.RecommendedAction != "" {

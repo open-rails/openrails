@@ -97,7 +97,7 @@ WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = sqlc.arg(c
 
 -- name: ListVanishedBooksFindings :many
 -- Select open posting records the audit no longer reports.
-SELECT * FROM billing.finding_subjects
+SELECT * FROM billing.operator_finding_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND cleared_at IS NULL
   AND NOT (subject_key = ANY(sqlc.arg(reported)::text[]));

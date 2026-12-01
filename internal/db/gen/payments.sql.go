@@ -1270,7 +1270,7 @@ FROM (
          p.amount AS amount,
          p.currency AS currency,
          p.purchased_at AS purchased_at,
-         COALESCE(pm.card_last4, '')::text AS card_last4,
+         COALESCE(charged_card.last4, pm.card_last4, '')::text AS card_last4,
          CASE WHEN p.purchased_at < $1::timestamptz
                 THEN EXTRACT(EPOCH FROM ($1::timestamptz - p.purchased_at))
               WHEN p.purchased_at >= $2::timestamptz
@@ -1283,6 +1283,10 @@ FROM (
          count(*) OVER () AS candidates,
          count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
   FROM billing.payments p
+  -- The charge's card snapshot takes precedence over the customer's current cards.
+  CROSS JOIN LATERAL (
+    SELECT substring(regexp_replace(p.card_last4, '[^0-9]', '', 'g') FROM '[0-9]{4}$') AS last4
+  ) charged_card
   LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
     AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
     AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
@@ -1292,6 +1296,7 @@ FROM (
   LEFT JOIN LATERAL (
     SELECT cpm.id FROM billing.payment_methods cpm
     WHERE p.subscription_id IS NULL
+      AND charged_card.last4 IS NULL
       AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
       AND cpm.card_last4 = $3::text
     LIMIT 1) customer_card ON true
@@ -1304,9 +1309,8 @@ FROM (
     AND (p.currency, p.amount) IN (
       SELECT reading.currency, reading.amount
       FROM unnest($7::text[], $8::bigint[]) AS reading(currency, amount))
-    AND (pm.card_last4 = $3::text
-      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $3::text
-      OR customer_card.id IS NOT NULL)
+    AND (charged_card.last4 = $3::text
+      OR (charged_card.last4 IS NULL AND (pm.card_last4 = $3::text OR customer_card.id IS NOT NULL)))
     AND p.purchased_at >= $9::timestamptz
     AND p.purchased_at <= $10::timestamptz
 ) candidates

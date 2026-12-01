@@ -102,6 +102,10 @@ func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
+// ProviderConfirmedNote begins the note an end its provider confirmed leaves
+// in cancel_feedback: OpenRails' words, never the customer's feedback.
+const ProviderConfirmedNote = "provider-confirmed: "
+
 // Reasoned reports a cancel that says why: every kind but an end its
 // provider confirmed without a reason (provider) or whose source did not
 // record one (unknown).

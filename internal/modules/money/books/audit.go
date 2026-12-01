@@ -261,7 +261,7 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 		reported[MisbalancedFindingType] = append(reported[MisbalancedFindingType], subject)
 	}
 	for typ, subjects := range reported {
-		if _, err := findings.ClearWith(ctx, q, merchant, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		if _, err := findings.ClearWith(ctx, q, merchant, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 			return q.ListVanishedBooksFindings(ctx, gen.ListVanishedBooksFindingsParams{MerchantID: merchant, FindingType: typ, Reported: subjects})
 		}); err != nil {
 			return fmt.Errorf("books: close %s: %w", typ, err)

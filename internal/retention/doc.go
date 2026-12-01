@@ -13,7 +13,7 @@
 // Row periods: subscription_changes, operation_log, payment_attempts and
 // rebill_cycles 25 months; instruction-only
 // provider_intents 25 months after they last changed (the rest are
-// permanent); resolved reconciliation_findings 12 months; invoice_attempts that
+// permanent); resolved operator_findings 12 months; invoice_attempts that
 // never reached a provider 90 days, and unpaid closed invoices with none 397
 // days;
 // parked_provider_subscriptions 90 days after release; carts 30 days idle;

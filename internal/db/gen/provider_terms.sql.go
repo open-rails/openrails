@@ -75,7 +75,7 @@ func (q *Queries) ListCurrentProviderTerms(ctx context.Context, arg ListCurrentP
 
 const listPriceMismatchSubjects = `-- name: ListPriceMismatchSubjects :many
 
-SELECT cause_key::text FROM billing.reconciliation_findings
+SELECT cause_key::text FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
 ORDER BY cause_key
 `

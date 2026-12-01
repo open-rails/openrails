@@ -13,7 +13,7 @@ import (
 )
 
 const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :many
-UPDATE billing.reconciliation_findings
+UPDATE billing.operator_findings
 SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND cause_key = $4::text
@@ -187,7 +187,7 @@ func (q *Queries) GetParkBacklog(ctx context.Context, arg GetParkBacklogParams) 
 }
 
 const getProviderFinding = `-- name: GetProviderFinding :one
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND cause_key = $4::text
 `
@@ -199,14 +199,14 @@ type GetProviderFindingParams struct {
 	CauseKey    string
 }
 
-func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFindingParams) (BillingReconciliationFinding, error) {
+func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFindingParams) (BillingOperatorFinding, error) {
 	row := q.db.QueryRow(ctx, getProviderFinding,
 		arg.MerchantID,
 		arg.FindingType,
 		arg.PspID,
 		arg.CauseKey,
 	)
-	var i BillingReconciliationFinding
+	var i BillingOperatorFinding
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,

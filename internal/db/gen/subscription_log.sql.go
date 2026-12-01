@@ -149,8 +149,8 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 }
 
 const listLandedParkSubjects = `-- name: ListLandedParkSubjects :many
-SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.finding_subjects s
-JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.operator_finding_records s
+JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
 WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
   AND f.psp_id = $3::uuid
@@ -163,15 +163,15 @@ type ListLandedParkSubjectsParams struct {
 }
 
 // Select a landed subscription's open records on its PSP's park findings.
-func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingFindingSubject, error) {
+func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, listLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingFindingSubject
+	var items []BillingOperatorFindingRecord
 	for rows.Next() {
-		var i BillingFindingSubject
+		var i BillingOperatorFindingRecord
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.FindingID,
@@ -531,6 +531,40 @@ type ReverseSubscriptionCancellationParams struct {
 func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg ReverseSubscriptionCancellationParams) error {
 	_, err := q.db.Exec(ctx, reverseSubscriptionCancellation, arg.ReversedAt, arg.MerchantID, arg.SubscriptionID)
 	return err
+}
+
+const takePendingImportEnd = `-- name: TakePendingImportEnd :many
+UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL
+RETURNING pending_end
+`
+
+type TakePendingImportEndParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The end a book left pending on a subscription its provider is now ending,
+// spent as the end's own write takes it.
+func (q *Queries) TakePendingImportEnd(ctx context.Context, arg TakePendingImportEndParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, takePendingImportEnd, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var pending_end []byte
+		if err := rows.Scan(&pending_end); err != nil {
+			return nil, err
+		}
+		items = append(items, pending_end)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows

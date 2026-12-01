@@ -261,7 +261,7 @@ func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID
 }
 
 const listVanishedBooksFindings = `-- name: ListVanishedBooksFindings :many
-SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.operator_finding_records
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND cleared_at IS NULL
   AND NOT (subject_key = ANY($3::text[]))
@@ -274,15 +274,15 @@ type ListVanishedBooksFindingsParams struct {
 }
 
 // Select open posting records the audit no longer reports.
-func (q *Queries) ListVanishedBooksFindings(ctx context.Context, arg ListVanishedBooksFindingsParams) ([]BillingFindingSubject, error) {
+func (q *Queries) ListVanishedBooksFindings(ctx context.Context, arg ListVanishedBooksFindingsParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, listVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingFindingSubject
+	var items []BillingOperatorFindingRecord
 	for rows.Next() {
-		var i BillingFindingSubject
+		var i BillingOperatorFindingRecord
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.FindingID,
