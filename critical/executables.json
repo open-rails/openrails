@@ -1351,6 +1351,14 @@
     "OR-J16-S84": [
       "TestResumedCollection/OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first"
     ],
+    "OR-J16-S85": [
+      "TestDunningPage/OR-J16-S85/staff-stop-a-dunning-case-as-a-failed-payment"
+    ],
+    "OR-J16-S86": [
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/planned",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/past-the-cutoff"
+    ],
     "OR-J16-S54": [
       "TestDunningSchedule/OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning"
     ],
