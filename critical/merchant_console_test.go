@@ -573,6 +573,14 @@ func TestMerchantConsole(t *testing.T) {
 		require.True(t, psps.Data[0].Armed, "the PSP the fixture added is armed: %s", raw)
 	})
 
+	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-sidebar-is-the-viewports-height-whatever-the-page")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
 	t.Run("OR-J38-S34/console-failed-pull-and-read-only-access", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi", "stripe")
 		iw.stripe.Intercept(func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer sk_test_import" },

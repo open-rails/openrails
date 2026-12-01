@@ -3030,6 +3030,9 @@
     "OR-J38-S99": [
       "TestMerchantConsole/OR-J38-S99/console-overview-asks-for-a-payment-provider-until-one-is-armed"
     ],
+    "OR-J38-S100": [
+      "TestMerchantConsole/OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page"
+    ],
     "OR-J24-S76": [
       "TestUsageSeries/OR-J24-S76/an-hourly-series-across-a-clock-change-has-each-of-the-days-hours"
     ],

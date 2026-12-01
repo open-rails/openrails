@@ -1264,3 +1264,38 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   const resumed = reads
   await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(resumed)
 })
+
+// The sidebar is the viewport's height whatever the page: a short page does
+// not shorten it, and a long one scrolled to its end leaves it in place.
+test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
+  page,
+}) => {
+  const sidebar = page.locator('[data-slot="sidebar-container"]')
+  const box = async () => {
+    const found = await sidebar.boundingBox()
+    expect(found).not.toBeNull()
+    return found!
+  }
+  // A short page: the findings of a merchant with none.
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await open(page, "/ops")
+  await expect(sidebar).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect.poll(async () => Math.round((await box()).height)).toBe(600)
+
+  // A long page scrolled to its end: the sidebar stays at the top.
+  await page.setViewportSize({ width: 1280, height: 400 })
+  await open(page, "/")
+  await expect(sidebar).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollHeight > window.innerHeight
+    )
+  ).toBe(true)
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight)
+  )
+  await expect.poll(async () => Math.round((await box()).y)).toBe(0)
+  expect(Math.round((await box()).height)).toBe(400)
+})
