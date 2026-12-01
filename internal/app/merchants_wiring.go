@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	vaultapi "github.com/hashicorp/vault/api"
@@ -242,6 +243,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	settings, err := merchantconfig.Normalize(doc.DisplayName, doc.MerchantSettings)
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
+	}
+	if r.HostUserInfo && strings.TrimSpace(doc.Secrets.SCIMToken) != "" {
+		return reject("secrets.scim_token: this deployment serves no SCIM: it reads its customers from the host's directory (Deps.UserInfo)"), nil
 	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {

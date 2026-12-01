@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -465,6 +467,16 @@ func TestCustomerDirectory(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, customer.Contact, after.Contact)
 		balance(t, a.alpha, id, 1000, 0, 1000)
+
+		declared := newAuthorityWorld(t, func(w *world) {
+			declaration := cfgMerchant(w.cfg, "alpha")
+			declaration.Secrets.SCIMToken = "scim-" + strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")
+			setCfgMerchant(&w.cfg, "alpha", declaration)
+		})
+		_, _ = declared.alpha.GetMerchantConfiguration(t.Context())
+		require.Eventually(t, func() bool {
+			return strings.Contains(configurationRefusal(declared.engine), "merchants.alpha.merchant: secrets.scim_token")
+		}, 10*time.Second, 50*time.Millisecond)
 	})
 
 }
