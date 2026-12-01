@@ -714,14 +714,7 @@ a failed migration fails the start. `openrails migrate up` runs the same step on
 its own, as a deploy step; `openrails migrate status [--json]` compares the
 applied ledger with the binary's chain and exits non-zero on any mismatch. With ClickHouse, the same step creates or upgrades the event store's database, under the same lock.
 
-The schema is one baseline migration and numbered migrations after it, each an
-addition, so the previous build runs on a schema the next one migrated and
-rolling upgrades are safe. Released migrations never change: a database that
-applied a migration whose file differs from the binary's by even a byte is
-refused, and nothing is applied. Before v1 a release
-may break the schema in one step: its release notes say so, the previous build
-does not run on the migrated schema, there is no rollback past it, and every
-host sharing the schema upgrades together. Migrations are never reversed.
+Before v1 the schema is one baseline migration that a release may change. A database that applied a migration whose file differs from the binary's by even a byte is refused, and nothing is applied: a database an earlier release built is rebuilt (dropped, migrated fresh, its data imported again). From v1.0.0 the baseline never changes and the schema grows by numbered migrations, each an addition, so the previous build runs on a schema the next one migrated and rolling upgrades are safe. Migrations are never reversed.
 
 From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 ([compatibility](../compatibility/README.md)).
