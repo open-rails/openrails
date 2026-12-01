@@ -67,7 +67,7 @@ func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
 	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"},
 		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
 		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("5100")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "bob-nmi-membership", Customer: customer, Price: n.sub.PriceID, Rail: "nmi", RailSubscriptionID: scheduleID, StartedAt: started, PaidThrough: &due,
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "bob-nmi-membership", Customer: customer, Price: *n.sub.PriceID, Rail: "nmi", RailSubscriptionID: scheduleID, StartedAt: started, PaidThrough: &due,
 			PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID},
 			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
 		Transactions: []billing.DeclaredTransaction{{SourceID: "bob-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
