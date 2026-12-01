@@ -845,7 +845,7 @@
     {
       "id": "OR-J24-S25",
       "journey": "J24",
-      "name": "A trust level's policy is its own limit set, and usage reported with its attributes counts in its spend window"
+      "name": "A customer tier change selects a different catalog limit and usage already metered in that month keeps counting"
     },
     {
       "id": "OR-J24-S26",
@@ -870,7 +870,7 @@
     {
       "id": "OR-J24-S32",
       "journey": "J24",
-      "name": "Trust levels whose spend windows share a key but not a cap carry their own capacities and are each refused by their own cap"
+      "name": "Different effective customer tiers select distinct catalog limits with their own capacities"
     },
     {
       "id": "OR-J24-S33",
@@ -895,7 +895,7 @@
     {
       "id": "OR-J24-S38",
       "journey": "J24",
-      "name": "Usage counts in the spend windows of the invoker attributes it reports, batch usage with none in the customer's own"
+      "name": "Batch and invoker-attributed usage from one customer count in the customer's same tier limit"
     },
     {
       "id": "OR-J24-S39",
@@ -915,12 +915,12 @@
     {
       "id": "OR-J24-S42",
       "journey": "J24",
-      "name": "A view request no gate could decide on, or whose customer's policy cannot be resolved, is refused alone: the sync settles its usage (in no spend window for that customer) and answers its other views"
+      "name": "A missing FX quote leaves capture retryable and refuses only views that require that quote"
     },
     {
       "id": "OR-J24-S43",
       "journey": "J24",
-      "name": "Usage counts in the spend window current at its admission to the millisecond: items admitted either side of a window's end in one second count apart"
+      "name": "Usage counts toward the limit boundary active at admission, even for items admitted either side of a reset within one second"
     },
     {
       "id": "OR-J24-S45",
@@ -1180,7 +1180,7 @@
     {
       "id": "OR-J31-S14",
       "journey": "J31",
-      "name": "Open limit windows and staff adjustments move with the book: lifetime and current-window usage and adjustments survive a round trip"
+      "name": "Open limit windows and staff resets move with the book, preserving usage and reset replays"
     },
     {
       "id": "OR-J31-S15",
@@ -1545,12 +1545,12 @@
     {
       "id": "OR-J23-S09",
       "journey": "J23",
-      "name": "A customer override replaces its products' capacity and inherit restores it"
+      "name": "A customer settings request cannot replace the product allowance"
     },
     {
       "id": "OR-J23-S10",
       "journey": "J23",
-      "name": "A limit adjustment adds to the current window only, once per source_id"
+      "name": "Staff cannot add capacity to a customer limit window"
     },
     {
       "id": "OR-J23-S11",
@@ -1585,7 +1585,7 @@
     {
       "id": "OR-J23-S18",
       "journey": "J23",
-      "name": "Invokers with the same limits share their windows; another trust level is held against its own"
+      "name": "Different invokers of one customer share its effective tier's metered allowance"
     },
     {
       "id": "OR-J23-S19",
@@ -1620,7 +1620,7 @@
     {
       "id": "OR-J23-S33",
       "journey": "J23",
-      "name": "A spend window that names no currency is in its policy's policy_currency, converted to the request's"
+      "name": "USD and EUR rated spend both count in one USD-metered limit, and further admission in either currency is refused"
     },
     {
       "id": "OR-J23-S35",
@@ -1655,7 +1655,7 @@
     {
       "id": "OR-J23-S42",
       "journey": "J23",
-      "name": "One billing policy caps what is owed and spend per window, each refusing on its own, and a customer's own credit limit overrides the policy's cap"
+      "name": "The billing policy caps what is owed, the tier's metered limit caps spend, and a customer's credit limit can override the policy's credit line"
     },
     {
       "id": "OR-J23-S43",
@@ -1680,7 +1680,7 @@
     {
       "id": "OR-J23-S47",
       "journey": "J23",
-      "name": "A customer's explicit trust level beats the merchant's tier rules, and a request's own trust level picks that request's spend windows"
+      "name": "A named customer tier overrides earned rules for admission until staff clear it"
     },
     {
       "id": "OR-J23-S48",

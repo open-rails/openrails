@@ -12,10 +12,6 @@ type BillingPolicy struct {
 	// from it. Zero defers to the merchant's usage terms.
 	OutstandingCapAmount int64 `json:"outstanding_cap_amount,omitempty"`
 
-	// SpendWindows are the rolling new-spend ceilings: at most Limit of spend
-	// per WindowSeconds.
-	SpendWindows []BudgetWindowPolicy `json:"spend_windows,omitempty"`
-
 	// BadSpendWindows are wasted/failed-spend grace windows for the direct
 	// customer: at most Limit of wasted spend is forgiven per window, and overage
 	// is charged at report time.

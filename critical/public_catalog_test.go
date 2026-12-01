@@ -257,7 +257,7 @@ products:
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
-		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_product_limits"} {
+		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
@@ -274,7 +274,7 @@ products:
 			case "catalog_meters":
 				_, err := a.alphaRemote.SetMeter(t.Context(), "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
-			case "catalog_product_limits":
+			case "catalog_limits":
 				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Product: "measured", Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
 			}
@@ -590,7 +590,7 @@ products:
 		for key, meterKey := range map[string]string{"mixed": "Mixed Case", "jobs": "Jobs"} {
 			limit, err := a.alphaRemote.GetLimit(t.Context(), key)
 			require.NoError(t, err)
-			require.Equal(t, ptr(meterKey), limit.Meter)
+			require.Equal(t, meterKey, limit.Meter)
 		}
 		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
 		require.NoError(t, err)

@@ -50,6 +50,25 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
+// A metered usage limit granted by a product or an effective customer tier.
+type BillingCatalogLimit struct {
+	MerchantID uuid.UUID
+	Key        string
+	ProductID  *uuid.UUID
+	Tier       *string
+	// NULL represents the built-in rated-spend meter.
+	MeterKey      *string
+	Unit          string
+	Capacity      int64
+	ResetKind     string
+	WindowSeconds *int32
+	ResetAnchor   *string
+	Overrun       string
+	Revision      int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
 type BillingCatalogMeter struct {
 	MerchantID uuid.UUID
@@ -66,23 +85,6 @@ type BillingCatalogMeter struct {
 	GroupBy []byte
 	// Advances on every change to the meter definition.
 	Revision int64
-}
-
-// Usage allowance and window for one product, measured by a meter or rated currency.
-type BillingCatalogProductLimit struct {
-	MerchantID    uuid.UUID
-	Key           string
-	ProductID     uuid.UUID
-	MeterKey      *string
-	Unit          string
-	Capacity      int64
-	ResetKind     string
-	WindowSeconds *int32
-	ResetAnchor   *string
-	Overrun       string
-	Revision      int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -212,16 +214,6 @@ type BillingCustomerContact struct {
 	UpdatedAt time.Time
 }
 
-// A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
-type BillingCustomerLimitOverride struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Capacity   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
 // A customer's own low-balance threshold per currency for balance notices; without a row the merchant's default applies.
 type BillingCustomerLowBalanceLine struct {
 	MerchantID uuid.UUID
@@ -252,15 +244,15 @@ type BillingCustomerMessage struct {
 	UpdatedAt time.Time
 }
 
-// What each customer has paid per currency, net of refunds and chargebacks, and when it first paid; the merchant's trust-tier rules read it.
-type BillingCustomerPaidTotal struct {
+// The resolved earned trust tier and next evaluation per customer and currency.
+type BillingCustomerTier struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.
-	NetPaidAmount int64
-	// The earliest settled receipt's purchased_at; NULL when none counts.
-	FirstPaidAt *time.Time
+	// Computed from the active merchant rules. NULL while waiting for a configuration refresh.
+	EarnedTier *string
+	// The next age threshold or required configuration refresh.
+	NextTierAt *time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -801,32 +793,27 @@ type BillingLedgerUnit struct {
 	CreatedAt  time.Time
 }
 
-// One staff adjustment or reset of a customer's limit window. Retention: rows are deleted 61 days after created_at.
-type BillingLimitAdjustment struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	SourceID       string
-	LimitKey       string
-	Kind           string
-	Amount         int64
-	WindowStartsAt time.Time
-	CreatedAt      time.Time
+// A staff reset of a customer's calendar limit window. Retention: rows are deleted 61 days after reset_at.
+type BillingLimitReset struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	SourceID   string
+	LimitKey   string
+	ResetAt    time.Time
 }
 
 // How much of a usage limit a customer has used in each window (e.g. this hour or this billing period), against the capacity it had. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.
 type BillingLimitWindow struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	// A declared limit's key, or spend:<hash> for a billing policy's spend window.
+	// A catalog limit's key.
 	LimitKey string
 	// 1970-01-01 for the one row of a lifetime or rate limit.
 	WindowStartsAt time.Time
 	// NULL for a lifetime or rate limit.
 	WindowEndsAt *time.Time
-	// Capacity at the last write, before adjustments; reads use the live capacity.
+	// Capacity at the last write; reads use the live capacity.
 	Capacity int64
-	// Capacity staff added to this window only (negative takes it away).
-	Adjusted int64
 	// When usage and holds first reached capacity.
 	ReachedAt *time.Time
 	CreatedAt time.Time
@@ -906,6 +893,8 @@ type BillingMerchant struct {
 	RetiredAt               *time.Time
 	GroupReleaseCompletedAt *time.Time
 	CatalogRevision         int64
+	TierRulesRevision       int64
+	TierRulesDigest         *string
 	// Last rename; the rename interval counts from it.
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.

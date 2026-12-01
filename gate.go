@@ -242,6 +242,7 @@ type Ticket struct {
 	// view and takes are what the decision took of the gate's view.
 	view       *custView
 	takes      []take
+	spendRates map[string]float64
 	admittedAt time.Time
 	// build is the gate's sync count when the ticket was admitted: it is
 	// reported in flight once a sync built after it has passed.
@@ -360,9 +361,6 @@ func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.Lease
 		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
 	}
-	if p.TrustLevel != "" {
-		item.TrustLevel = &p.TrustLevel
-	}
 	if p.Resource != "" {
 		item.Resource = &p.Resource
 	}
@@ -453,7 +451,7 @@ func normalizeGateAdmit(p *billing.AdmitParams) error {
 	if p.InvokerType == "" {
 		p.InvokerType = billing.InvokerTypeCustomer
 	}
-	p.TrustLevel, p.Resource = strings.TrimSpace(p.TrustLevel), strings.TrimSpace(p.Resource)
+	p.Resource = strings.TrimSpace(p.Resource)
 	return nil
 }
 
@@ -475,7 +473,7 @@ func attrsKey(p billing.AdmitParams) string {
 		roles[i] = r.String()
 	}
 	slices.Sort(roles)
-	return strings.Join([]string{p.CustomerID.String(), p.Invoker, string(p.InvokerType), p.TrustLevel, strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
+	return strings.Join([]string{p.CustomerID.String(), p.Invoker, string(p.InvokerType), strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
 }
 
 func eventTypeOf(p billing.AdmitParams) string {
@@ -490,9 +488,6 @@ func viewParams(p billing.AdmitParams) billing.ViewParams {
 	v := billing.ViewParams{CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency}
 	if v.Roles == nil {
 		v.Roles = []uuid.UUID{}
-	}
-	if p.TrustLevel != "" {
-		v.TrustLevel = &p.TrustLevel
 	}
 	if p.Resource != "" {
 		v.Resource = &p.Resource

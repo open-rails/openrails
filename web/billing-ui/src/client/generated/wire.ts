@@ -20,12 +20,6 @@ export type AcknowledgeFindingsParams = {
   ids?: string[]
 }
 
-export type AdjustCustomerLimitParams = {
-  limit?: string
-  amount?: string
-  source_id?: string
-}
-
 export type AdminAccess = {
   admin: "none" | "read" | "update"
   catalog: "none" | "read" | "update"
@@ -101,6 +95,7 @@ export type ApplyFixedPrice = {
 export type ApplyLimit = {
   expected_revision?: number
   product?: string | null
+  tier?: string | null
   meter?: string | null
   unit?: string | null
   capacity?: string | null
@@ -246,7 +241,6 @@ export type BillingImportResult = {
 export type BillingPolicy = {
   name: string
   outstanding_cap_amount?: string
-  spend_windows?: BudgetWindow[]
   collection_threshold_amount?: string
   delinquency_grace_days?: number
   delinquency_amount_floor?: string
@@ -757,7 +751,6 @@ export type CustomerSettings = {
   credit_limits: CreditLimit[]
   trust_levels: TrustLevel[]
   low_balance_lines: LowBalanceLine[]
-  limits: LimitOverride[]
   billing_policy: string | null
   invoice_profile: InvoiceProfile | null
 }
@@ -1425,7 +1418,6 @@ export type LeaseUsage = {
   customer_id?: string
   invoker?: string
   invoker_type?: "customer" | "delegated"
-  trust_level?: string | null
   roles?: string[]
   resource?: string | null
   currency?: string
@@ -1453,9 +1445,10 @@ export type LeaseUsageResult = {
 
 export type Limit = {
   key: string
-  product_id: string
-  product: string
-  meter: string | null
+  product_id?: string
+  product?: string
+  tier?: string
+  meter: string
   unit: string
   capacity: string
   reset: LimitReset
@@ -1463,17 +1456,6 @@ export type Limit = {
   revision: number
   created_at: string
   updated_at: string
-}
-
-export type LimitCapacity = {
-  limit: string
-  capacity: string
-}
-
-export type LimitOverride = {
-  inherit?: boolean
-  limit: string
-  capacity: string
 }
 
 export type LimitReset = {
@@ -1488,9 +1470,9 @@ export type LimitSet = {
   trust_level: string
   trust_level_source: "default" | "explicit" | "rule"
   limits: string[]
-  capacities: LimitCapacity[]
+  spend_rates: Record<string, number> | null
   credit_line: string
-  balance_deny_code: "budget_exceeded" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  balance_deny_code: "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
   refusal: Refusal | null
 }
 
@@ -2525,7 +2507,7 @@ export type RefundPaymentParams = {
 }
 
 export type Refusal = {
-  deny_code: "budget_exceeded" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  deny_code: "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
   limit: string | null
   resets_at: string | null
   retry_after_seconds: number | null
@@ -2645,6 +2627,7 @@ export type SetDefaultPaymentMethodParams = {
 
 export type SetLimitParams = {
   product?: string
+  tier?: string
   meter?: string
   unit?: string
   capacity?: string
@@ -3011,7 +2994,6 @@ export type UpdateCustomerParams = {
   credit_limits?: CreditLimit[]
   trust_levels?: TrustLevel[]
   low_balance_lines?: LowBalanceLine[]
-  limits?: LimitOverride[]
   billing_policy?: string | null
   invoice_profile?: InvoiceProfile | null
 }
@@ -3206,6 +3188,7 @@ export type ViewCount = {
 
 export type ViewLimit = {
   limit: string
+  meter: string
   unit: string
   reset: LimitReset | null
   overrun: "admit_while_positive" | "require_estimate"
@@ -3237,7 +3220,6 @@ export type ViewParams = {
   customer_id?: string
   invoker?: string
   invoker_type?: "customer" | "delegated"
-  trust_level?: string | null
   roles?: string[]
   resource?: string | null
   currency?: string

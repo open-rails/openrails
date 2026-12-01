@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -16,11 +15,6 @@ import (
 // be a policy the API would have refused, and vice versa. Same contract as
 // NormalizePSPRouting (or#288): it REJECTS rather than repairs, because a
 // silently-dropped limit is a spend cap nobody chose.
-
-// MaxSpendWindowSeconds is the longest spend window a policy or a spend
-// delegation may declare. Admitted requests are kept for this long plus 30
-// days, so a longer window would count requests already dropped.
-const MaxSpendWindowSeconds = int64(retention.MaxSpendWindow / time.Second)
 
 // MaxBillingPolicyNameLength bounds a policy name. Names are merchant-chosen
 // identifiers that travel in manifests, bindings and API payloads, not prose.
@@ -66,17 +60,6 @@ func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.Billing
 		return models.BillingPolicy{}, fmt.Errorf("%s: outstanding_cap_amount must be non-negative", label)
 	}
 	out.OutstandingCapAmount = p.OutstandingCapAmount
-	windows, err := NormalizeBudgetWindows(label, "spend_windows", p.SpendWindows)
-	if err != nil {
-		return models.BillingPolicy{}, err
-	}
-	for i, w := range windows {
-		if w.WindowSeconds > MaxSpendWindowSeconds {
-			return models.BillingPolicy{}, fmt.Errorf("%s: spend_windows[%d].window_seconds must be at most %d (%d days)", label, i, MaxSpendWindowSeconds, MaxSpendWindowSeconds/86400)
-		}
-	}
-	out.SpendWindows = windows
-
 	if strings.TrimSpace(p.CollectionCycleBoundary) != "" {
 		return models.BillingPolicy{}, fmt.Errorf(
 			"%s: collection_cycle_boundary cannot be per-policy — a customer's statement periods must tile its lifetime with no gap or overlap, and rebinding is a live runtime lever, so a mid-cycle change would bill a stretch twice or never. Set invoice.billing_period_boundary on the merchant instead", label)

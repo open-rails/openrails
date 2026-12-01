@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/money/fees"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -248,6 +249,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindSubscriptionVerificationRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
+		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
+			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
+		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
 		{Kind: riverjobs.KindRevenueRecognition, Run: recognition.Pass, DueBy: recognition.DueBy},

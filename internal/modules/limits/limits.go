@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Definition is a declared limit as stored.
@@ -23,6 +26,7 @@ type Definition struct {
 	Key       string
 	ProductID uuid.UUID
 	Product   string
+	Tier      string
 	Meter     string
 	Capacity  int64
 	Unit      string
@@ -38,7 +42,8 @@ type Row struct {
 	Key           string
 	ProductID     uuid.UUID
 	ProductKey    string
-	MeterKey      *string
+	Tier          string
+	MeterKey      string
 	Capacity      int64
 	Unit          string
 	ResetKind     string
@@ -52,16 +57,13 @@ type Row struct {
 
 // Decode reads a stored limit.
 func (r Row) Decode() (Definition, error) {
-	d := Definition{Key: r.Key, ProductID: r.ProductID, Product: r.ProductKey, Capacity: r.Capacity, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
+	d := Definition{Key: r.Key, ProductID: r.ProductID, Product: r.ProductKey, Tier: r.Tier, Meter: r.MeterKey, Capacity: r.Capacity, Unit: r.Unit, Overrun: catalog.Overrun(r.Overrun), Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 	d.Reset.Kind = catalog.ResetKind(r.ResetKind)
 	if r.WindowSeconds != nil {
 		d.Reset.WindowSeconds = int(*r.WindowSeconds)
 	}
 	if r.ResetAnchor != nil {
 		d.Reset.Anchor = catalog.ResetAnchor(*r.ResetAnchor)
-	}
-	if r.MeterKey != nil {
-		d.Meter = *r.MeterKey
 	}
 	return d, nil
 }
@@ -111,38 +113,50 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // already read), the rest from PostgreSQL. ExceptLease leaves one lease's
 // in-flight report out of what it reads as held.
 type Customer struct {
-	Q           *gen.Queries
-	Events      *eventstore.Store
-	Loaded      []eventstore.LimitRow
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Period      PeriodFunc
-	Now         time.Time
-	ExceptLease *uuid.UUID
+	Q               *gen.Queries
+	Events          *eventstore.Store
+	Loaded          []eventstore.LimitRow
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Tiers           []string
+	CurrencyTiers   map[string]string
+	RequestCurrency string
+	Period          PeriodFunc
+	Now             time.Time
+	ExceptLease     *uuid.UUID
 }
 
-// capacities are the customer's base allowances from live products and overrides.
+// capacities are the customer's allowances from live products.
 func (c Customer) capacities(ctx context.Context) (map[string]int64, error) {
 	out := map[string]int64{}
-	products, err := c.Q.ListCustomerProductLimitCapacities(ctx, gen.ListCustomerProductLimitCapacitiesParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
+	products, err := c.Q.ListCustomerLimitCapacities(ctx, gen.ListCustomerLimitCapacitiesParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now, Tiers: c.Tiers})
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range products {
 		out[p.LimitKey] = p.Capacity
 	}
-	overrides, err := c.Q.ListCustomerLimitOverrides(ctx, gen.ListCustomerLimitOverridesParams{MerchantID: c.MerchantID, CustomerIds: []uuid.UUID{c.CustomerID}})
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range overrides {
-		out[o.LimitKey] = o.Capacity
-	}
 	return out, nil
 }
 
-// Granted are the limits some live product or override gives the customer
-// capacity in: the ones it is subject to.
+// allowance chooses the tier in the metered currency for rated spend.
+// Named-unit limits use the request's tier when a request currency is known.
+func (c Customer) allowance(def Definition, capacities map[string]int64) (int64, bool) {
+	capacity, granted := capacities[def.Key]
+	if !granted || def.Tier == "" || c.CurrencyTiers == nil {
+		return capacity, granted
+	}
+	currency := c.RequestCurrency
+	if def.Meter == catalog.RatedSpendMeter {
+		currency = def.Unit
+	}
+	if currency != "" && cmp.Or(c.CurrencyTiers[currency], merchantconfig.DefaultTrustLevel) != def.Tier {
+		return 0, false
+	}
+	return capacity, granted
+}
+
+// Granted are the limits a live product or a tier grants the customer.
 func (c Customer) Granted(ctx context.Context) (map[string]bool, error) {
 	capacities, err := c.capacities(ctx)
 	if err != nil {
@@ -163,7 +177,7 @@ func (c Customer) latest(ctx context.Context) (map[string]Stored, error) {
 	}
 	out := make(map[string]Stored, len(rows))
 	for _, r := range rows {
-		out[r.LimitKey] = Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, Adjusted: r.Adjusted, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}
+		out[r.LimitKey] = Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}
 	}
 	return out, nil
 }
@@ -178,8 +192,8 @@ func (c Customer) List(ctx context.Context) ([]billing.CustomerLimit, error) {
 	return c.read(ctx, defs, true)
 }
 
-// One is the customer's standing on one limit, capacity 0 when no product
-// or override gives it one.
+// One is the customer's standing on one limit, with zero capacity when no
+// live product grants it.
 func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerLimit, error) {
 	out, err := c.read(ctx, []Definition{def}, false)
 	if err != nil {
@@ -188,8 +202,8 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerLimi
 	return out[0], nil
 }
 
-// read is the customer's lines for defs; subject keeps only the limits a
-// product or override gives it capacity in.
+// read returns the customer's lines for defs; subject filters to the limits
+// granted by a live product.
 func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]billing.CustomerLimit, error) {
 	c.Now = c.Now.UTC()
 	capacities, err := c.capacities(ctx)
@@ -202,7 +216,7 @@ func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]
 	}
 	out := make([]billing.CustomerLimit, 0, len(defs))
 	for _, def := range defs {
-		capacity, granted := capacities[def.Key]
+		capacity, granted := c.allowance(def, capacities)
 		if subject && !granted {
 			continue
 		}
@@ -271,11 +285,10 @@ func (c Customer) stored(ctx context.Context, key string, w Window, newest *Stor
 	if err != nil {
 		return nil, err
 	}
-	return &Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, Adjusted: r.Adjusted, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}, nil
+	return &Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}, nil
 }
 
-// standing is the customer's line for one limit: base capacity plus the
-// window's adjustments, the units usage took and what is held. A granted
+// standing is the customer's allowance, usage and holds for one limit. A granted
 // limit found at capacity records reached_at.
 func (c Customer) standing(ctx context.Context, def Definition, base int64, granted bool, newest *Stored) (billing.CustomerLimit, error) {
 	line := billing.CustomerLimit{CustomerID: billing.CustomerID(c.CustomerID), Limit: def.Key, Unit: def.Unit, Capacity: base}
@@ -292,10 +305,10 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 	if stored, err := c.stored(ctx, def.Key, w, newest); err != nil {
 		return line, err
 	} else if stored != nil {
-		row = &gen.GetLimitWindowRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, Adjusted: stored.Adjusted, ReachedAt: stored.ReachedAt}
+		row = &gen.GetLimitWindowRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, ReachedAt: stored.ReachedAt}
 	}
 	h := c.holder()
-	s, err := h.standing(ctx, claim, row)
+	s, err := h.standing(ctx, claim)
 	if err != nil {
 		return line, err
 	}
@@ -325,93 +338,28 @@ func (c Customer) holder() Holder {
 
 // Applies reports whether def counts a request in currency of eventType
 // ("" for a host-stated request): a limit in the currency counts every one,
-// a named-unit limit those its counts read. Only a customer some product
-// or override gives capacity in is subject to it.
+// a named-unit limit those its counts read. A live product grants the customer's allowance.
 func Applies(def Definition, meters map[string]Meter, currency, eventType string) bool {
-	if syntax.LimitUnitCurrency(def.Unit) {
-		return def.Unit == currency
+	if def.Meter == catalog.RatedSpendMeter {
+		return moneyutil.ValidateCurrency(currency) == nil
 	}
 	return eventType != "" && Counts(def, meters, eventType)
 }
 
-// Claims are what a request makes of the declared limits the customer is
-// subject to: every limit in its currency claims amount, and every limit
-// whose counts read its usage claims the units the usage counts. A
-// host-stated request with no usage claims no named-unit limit; its capture
-// counts there.
-func (c Customer) Claims(ctx context.Context, defs []Definition, meters map[string]Meter, currency string, amount int64, usage *Usage) ([]Claim, error) {
-	eventType := ""
-	if usage != nil {
-		eventType = usage.EventType
-	}
-	claims, err := c.claims(ctx, defs, meters, currency, eventType)
-	if err != nil {
-		return nil, err
-	}
-	for i := range claims {
-		claims[i].Cost = amount
-		if claims[i].Unit != currency {
-			def, _ := find(defs, claims[i].Key)
-			if claims[i].Cost, err = Units(def, meters, *usage); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return claims, nil
-}
-
-// ClaimsFor are the claims a request of eventType in currency makes, with
-// no cost: a hold renewed for its invokers counts what it counted.
-func (c Customer) ClaimsFor(ctx context.Context, defs []Definition, meters map[string]Meter, currency, eventType string) ([]Claim, error) {
-	return c.claims(ctx, defs, meters, currency, eventType)
-}
-
-func (c Customer) claims(ctx context.Context, defs []Definition, meters map[string]Meter, currency, eventType string) ([]Claim, error) {
-	c.Now = c.Now.UTC()
-	var applicable []Definition
-	for _, def := range defs {
-		if Applies(def, meters, currency, eventType) {
-			applicable = append(applicable, def)
-		}
-	}
-	if len(applicable) == 0 {
-		return nil, nil
-	}
-	capacities, err := c.capacities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	latest, err := c.latest(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Claim, 0, len(applicable))
-	for _, def := range applicable {
-		capacity, granted := capacities[def.Key]
-		if !granted {
-			continue
-		}
-		var newest *Stored
-		if s, ok := latest[def.Key]; ok {
-			newest = &s
-		}
-		w, err := c.window(ctx, def, newest)
-		if err != nil {
-			return nil, err
-		}
-		claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: capacity, Overrun: def.Overrun}
-		if !w.Open {
-			claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
-		}
-		out = append(out, claim)
-	}
-	return out, nil
+// CurrentWindows returns the claims a customer sees now, including any
+// calendar reset that has taken effect.
+func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
+	return c.windows(ctx, defs, true)
 }
 
 // Windows places usage in its limit window. Calendar allowances count while
 // ungranted, so a later product upgrade sees the usage already incurred.
 // The intake caller applies its batched reset receipts at each admitted instant.
 func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
+	return c.windows(ctx, defs, false)
+}
+
+func (c Customer) windows(ctx context.Context, defs []Definition, applyCalendarResets bool) (map[string]Claim, error) {
 	c.Now = c.Now.UTC()
 	capacities, err := c.capacities(ctx)
 	if err != nil {
@@ -423,12 +371,12 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 	}
 	out := make(map[string]Claim, len(defs))
 	for _, def := range defs {
-		capacity, granted := capacities[def.Key]
+		capacity, granted := c.allowance(def, capacities)
 		var newest *Stored
 		if s, ok := latest[def.Key]; ok {
 			newest = &s
 		}
-		if def.Reset.Kind.Calendar() {
+		if def.Reset.Kind.Calendar() && !applyCalendarResets {
 			window, err := Locate(def.Reset, nil, Anchors{}, c.Now)
 			if err != nil {
 				return nil, err
@@ -438,7 +386,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 				Stored: newest != nil && newest.StartsAt.Equal(window.StartsAt)}
 			continue
 		}
-		if !granted && newest == nil {
+		if !granted && newest == nil && def.Tier == "" {
 			continue
 		}
 		w, err := c.window(ctx, def, newest)
@@ -487,87 +435,4 @@ func (c Customer) Next(ctx context.Context, def Definition, w Window) (*Window, 
 		return &next, err
 	}
 	return nil, nil
-}
-
-func find(defs []Definition, key string) (Definition, bool) {
-	for _, d := range defs {
-		if d.Key == key {
-			return d, true
-		}
-	}
-	return Definition{}, false
-}
-
-// MaxAdjustment bounds one adjustment's units.
-const MaxAdjustment = int64(1) << 53
-
-// Adjust adds amount to the capacity of the customer's current window of
-// def, opening a session or first-use window not yet open, and answers the
-// customer's line after and the window it adjusted. The caller holds the
-// customer's spend lock, which serializes window openings.
-func (c Customer) Adjust(ctx context.Context, def Definition, amount int64) (billing.CustomerLimit, time.Time, error) {
-	c.Now = c.Now.UTC()
-	if amount == 0 || amount > MaxAdjustment || amount < -MaxAdjustment {
-		return billing.CustomerLimit{}, time.Time{}, apperr.Invalidf("amount must be nonzero and at most %d either way", MaxAdjustment).WithParam("amount")
-	}
-	if def.Reset.Kind == catalog.ResetRate {
-		return billing.CustomerLimit{}, time.Time{}, apperr.Invalidf("limit %q refills continuously and takes no adjustment; set an override instead", def.Key).WithParam("limit")
-	}
-	capacities, err := c.capacities(ctx)
-	if err != nil {
-		return billing.CustomerLimit{}, time.Time{}, err
-	}
-	latest, err := c.latest(ctx)
-	if err != nil {
-		return billing.CustomerLimit{}, time.Time{}, err
-	}
-	var newest *Stored
-	if s, ok := latest[def.Key]; ok {
-		newest = &s
-	}
-	w, err := c.window(ctx, def, newest)
-	if err != nil {
-		return billing.CustomerLimit{}, time.Time{}, err
-	}
-	if !w.Open {
-		w = Opening(def.Reset, c.Now)
-	}
-	if err := c.Q.AdjustLimitWindow(ctx, gen.AdjustLimitWindowParams{
-		MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: def.Key,
-		WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Capacity: capacities[def.Key], Amount: amount,
-	}); err != nil {
-		return billing.CustomerLimit{}, time.Time{}, err
-	}
-	line, err := c.One(ctx, def)
-	return line, w.StartsAt, err
-}
-
-// SetOverrides writes a customer's overrides: each replaces what its
-// products give the limit, and Inherit clears it. Every limit is declared.
-func SetOverrides(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, overrides []billing.LimitOverride) error {
-	for _, o := range overrides {
-		if o.Inherit {
-			if err := q.DeleteCustomerLimitOverride(ctx, gen.DeleteCustomerLimitOverrideParams{MerchantID: merchantID, CustomerID: customerID, LimitKey: o.Limit}); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := q.UpsertCustomerLimitOverride(ctx, gen.UpsertCustomerLimitOverrideParams{MerchantID: merchantID, CustomerID: customerID, LimitKey: o.Limit, Capacity: o.Capacity}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Overrides are the customers' overrides, by limit.
-func Overrides(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID) (map[uuid.UUID][]billing.LimitOverride, error) {
-	rows, err := q.ListCustomerLimitOverrides(ctx, gen.ListCustomerLimitOverridesParams{MerchantID: merchantID, CustomerIds: customers})
-	if err != nil {
-		return nil, err
-	}
-	out := map[uuid.UUID][]billing.LimitOverride{}
-	for _, r := range rows {
-		out[r.CustomerID] = append(out[r.CustomerID], billing.LimitOverride{Limit: r.LimitKey, Capacity: r.Capacity})
-	}
-	return out, nil
 }

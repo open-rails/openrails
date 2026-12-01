@@ -152,24 +152,23 @@ func (b *usageAckBatch) Send() error {
 	return nil
 }
 
-// meteredPolicy binds every customer of alpha to a policy with an hourly
-// spend window and an hourly grace of 100 for failed usage.
+// meteredPolicy binds every customer of alpha to an hourly grace of 100
+// for failed usage.
 func meteredPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.BillingPolicies = []billing.BillingPolicy{{Name: "metered",
-		SpendWindows:    []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "USD"}},
 		BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "metered"}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
 // storeCounts are what the store counts of alpha's usage: raw events,
-// history's requests and the spend windows' units.
+// history's requests and the metered spend units.
 func storeCounts(t *testing.T, w *world) [3]uint64 {
 	t.Helper()
 	return [3]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"),
 		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"),
-		storeCount(t, w, "SELECT toUInt64(sum(units)) FROM {db}.limit_usage FINAL WHERE merchant_id = {m} AND startsWith(limit_key, 'spend:')")}
+		storeCount(t, w, "SELECT toUInt64(sum(units)) FROM {db}.limit_usage FINAL WHERE merchant_id = {m} AND limit_key = 'hourly'")}
 }
 
 type downRow struct{}
@@ -189,6 +188,7 @@ func TestUsageStore(t *testing.T) {
 		w := newWorld(t, meteredPolicy)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
+		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
 		lease := newLease()
 		items := unitItems(customer, 1, 3)
@@ -254,6 +254,7 @@ func TestUsageStore(t *testing.T) {
 			w.deps.ClickHouse = conn
 		})
 		customer, _ := fundedCustomer(t, w)
+		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
 		lease := newLease()
 		// ClickHouse applies the projections, then the client loses its
@@ -704,6 +705,7 @@ products:
 
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
 		source := newWorld(t, meteredPolicy)
+		setTierSpendLimit(t, source.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		product, _ := usageMeter(t, source.alpha, 100)
 		fixed, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
 			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})

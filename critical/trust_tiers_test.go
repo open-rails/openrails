@@ -3,6 +3,8 @@
 package critical_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // tieredSales is a world of $10 Stripe sales whose merchant graduates its
@@ -20,8 +23,8 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 	s := newSales(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.BillingPolicies = []billing.BillingPolicy{
-			{Name: "starter", SpendWindows: []billing.BudgetWindow{{Key: "starter-month", WindowSeconds: 30 * 24 * 3600, Limit: 5_000_000, Currency: "USD"}}},
-			{Name: "graduated", SpendWindows: []billing.BudgetWindow{{Key: "graduated-month", WindowSeconds: 30 * 24 * 3600, Limit: 50_000_000, Currency: "USD"}}},
+			{Name: "starter"},
+			{Name: "graduated"},
 		}
 		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}}
 		for _, tier := range tiers {
@@ -30,6 +33,12 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		m.TrustTiers = tiers
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
+	var document strings.Builder
+	document.WriteString("schema_version: 1\nlimits:\n  free-quota: {tier: free, meter: rated-spend, unit: USD, capacity: '5000000', reset: {kind: month}}\n")
+	for _, tier := range tiers {
+		document.WriteString(fmt.Sprintf("  %s-quota: {tier: %s, meter: rated-spend, unit: USD, capacity: '50000000', reset: {kind: month}}\n", tier.Name, tier.Name))
+	}
+	applyLimits(t, s.a.alpha, document.String())
 	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
 		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
 	}
@@ -64,9 +73,7 @@ func requireTrust(t *testing.T, s *sales, customer billing.CustomerID, level str
 	return billing.EffectiveTrustLevel{}
 }
 
-// requireGraduated asserts which policy a gate decides a $20 request
-// against: the graduated tier's $50 window admits it, the default's $5
-// refuses it.
+// requireGraduated checks a $20 request against the tier's monthly quota.
 func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id string, graduated bool) {
 	t.Helper()
 	d := admitOne(t, s.a.alpha, reservation(customer, id, 20_000_000))
@@ -75,33 +82,36 @@ func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id st
 		d.release(t)
 		return
 	}
-	requireDenied(t, d, billing.DenyBudgetExceeded)
+	requireLimitReached(t, d, "free-quota")
 }
 
-// viewSets are the limit sets a gate's sync resolves for each customer's own
-// requests in USD, naming level when it is set.
-func viewSets(t *testing.T, s *sales, level *string, customers ...billing.CustomerID) []*billing.LimitSet {
+// trustViews resolves the customer's own USD requests.
+func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billing.SyncLeasesResult {
 	t.Helper()
-	var views []billing.ViewParams
+	views := make([]billing.ViewParams, 0, len(customers))
 	for _, c := range customers {
-		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, TrustLevel: level, Roles: []uuid.UUID{}, Currency: "USD"})
+		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"})
 	}
-	out, err := s.a.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7())), Views: views})
-	require.NoError(t, err)
+	out := syncLease(t, s.a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: views})
 	require.Len(t, out.LimitSets, len(customers))
-	return out.LimitSets
+	return out
 }
 
-// requireSet asserts a limit set's trust tier, where it came from, and the
-// capacity its tier's policy gives its one spend window.
-func requireSet(t *testing.T, set *billing.LimitSet, level string, source billing.TrustLevelSource, capacity int64) {
+// requireTierView checks the stored tier and its metered limit in a fresh view.
+func requireTierView(t *testing.T, out *billing.SyncLeasesResult, i int, customer billing.CustomerID, tier string, source billing.TrustLevelSource, capacity int64) {
 	t.Helper()
+	set := out.LimitSets[i]
 	require.NotNil(t, set)
 	require.Nil(t, set.Refusal)
-	require.Equal(t, level, set.TrustLevel)
+	require.Equal(t, tier, set.TrustLevel)
 	require.Equal(t, source, set.TrustLevelSource)
-	require.Len(t, set.Capacities, 1)
-	require.EqualValues(t, capacity, set.Capacities[0].Capacity, "the %s tier's policy", level)
+	key := tier + "-quota"
+	view := viewOf(t, out, customer)
+	require.Len(t, view.Limits, 2, "balance and the customer's tier quota")
+	line := lineOf(t, view, key)
+	require.Equal(t, catalog.RatedSpendMeter, line.Meter)
+	require.EqualValues(t, capacity, line.Capacity)
+	require.Contains(t, set.Limits, key)
 }
 
 func TestTrustTiers(t *testing.T) {
@@ -127,12 +137,14 @@ func TestTrustTiers(t *testing.T) {
 		first := *requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000).FirstPaidAt
 		advanceTo(s.a.world, first.Add(7*24*time.Hour-time.Minute))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
-		requireSet(t, viewSets(t, s, nil, alice(s))[0], freeTier, billing.TrustLevelDefault, 5_000_000)
+		requireTierView(t, trustViews(t, s, alice(s)), 0, alice(s), freeTier, billing.TrustLevelDefault, 5_000_000)
 		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), "patient", billing.TrustLevelRule, 10_000_000)
-		sets := viewSets(t, s, nil, alice(s), bob(s))
-		requireSet(t, sets[0], "patient", billing.TrustLevelRule, 50_000_000)
-		requireSet(t, sets[1], freeTier, billing.TrustLevelDefault, 5_000_000)
+		out := trustViews(t, s, alice(s), bob(s))
+		requireTierView(t, out, 0, alice(s), "patient", billing.TrustLevelRule, 50_000_000)
+		requireTierView(t, out, 1, bob(s), freeTier, billing.TrustLevelDefault, 5_000_000)
 	})
 
 	t.Run("OR-J23-S45/a-tier-asking-an-amount-and-days-needs-both", func(t *testing.T) {
@@ -144,11 +156,12 @@ func TestTrustTiers(t *testing.T) {
 		first := *requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 20_000_000).FirstPaidAt
 		requireGraduated(t, s, bob(s), "paid-not-long", false)
 		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTrust(t, s, bob(s), "veteran", billing.TrustLevelRule, 20_000_000)
-		sets := viewSets(t, s, nil, alice(s), bob(s))
-		requireSet(t, sets[0], freeTier, billing.TrustLevelDefault, 5_000_000)
-		requireSet(t, sets[1], "veteran", billing.TrustLevelRule, 50_000_000)
+		out := trustViews(t, s, alice(s), bob(s))
+		requireTierView(t, out, 0, alice(s), freeTier, billing.TrustLevelDefault, 5_000_000)
+		requireTierView(t, out, 1, bob(s), "veteran", billing.TrustLevelRule, 50_000_000)
 	})
 
 	t.Run("OR-J23-S46/a-chargeback-or-refund-lowers-the-net-amount-paid-and-the-tier-drops", func(t *testing.T) {
@@ -171,7 +184,7 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 	})
 
-	t.Run("OR-J23-S47/an-explicit-trust-level-beats-the-rules-and-a-requests-beats-both", func(t *testing.T) {
+	t.Run("OR-J23-S47/a-named-customer-tier-controls-the-limit-until-cleared", func(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
 		s.buy(t, "explicit-1")
 		s.buy(t, "explicit-2")
@@ -181,11 +194,10 @@ func TestTrustTiers(t *testing.T) {
 		require.NoError(t, err)
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelExplicit, 20_000_000)
 		requireGraduated(t, s, alice(s), "held-back", false)
-		asked := reservation(alice(s), "asked", 20_000_000)
-		asked.TrustLevel = "builder"
-		d := admitOne(t, s.a.alpha, asked)
-		require.True(t, d.Allowed(), "a request's own trust level beats the customer's")
-		d.release(t)
+		_, err = s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "builder"}}})
+		require.NoError(t, err)
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelExplicit, 20_000_000)
+		requireGraduated(t, s, alice(s), "named-tier", true)
 
 		_, err = s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD"}}})
 		require.NoError(t, err)
@@ -197,10 +209,9 @@ func TestTrustTiers(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
 		s.buy(t, "view-1")
 		s.buy(t, "view-2")
-		sets := viewSets(t, s, nil, alice(s), bob(s))
-		requireSet(t, sets[0], "builder", billing.TrustLevelRule, 50_000_000)
-		requireSet(t, sets[1], freeTier, billing.TrustLevelDefault, 5_000_000)
-		requireSet(t, viewSets(t, s, ptr(freeTier), alice(s))[0], freeTier, billing.TrustLevelExplicit, 5_000_000)
+		out := trustViews(t, s, alice(s), bob(s))
+		requireTierView(t, out, 0, alice(s), "builder", billing.TrustLevelRule, 50_000_000)
+		requireTierView(t, out, 1, bob(s), freeTier, billing.TrustLevelDefault, 5_000_000)
 		// The gate decides on the set the view carries.
 		requireGraduated(t, s, alice(s), "on-the-view", true)
 		requireGraduated(t, s, bob(s), "on-the-view", false)
@@ -265,7 +276,7 @@ func TestTrustTiers(t *testing.T) {
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
 		bound := func(tiers ...billing.TrustTier) billing.MerchantDeclaration {
 			m := billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Tiered", MerchantSettings: billing.MerchantSettings{
-				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", SpendWindows: []billing.BudgetWindow{{Key: "month", WindowSeconds: 30 * 24 * 3600, Limit: 50_000_000, Currency: "USD"}}}},
+				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", OutstandingCapAmount: 50_000_000}},
 				BillingPolicyBindings: []billing.BillingPolicyBinding{{PolicyName: "capped", Tier: "builder"}, {PolicyName: "capped", Tier: "veteran"}},
 				TrustTiers:            tiers,
 			}}}
@@ -314,5 +325,21 @@ func TestTrustTiers(t *testing.T) {
 		after, err := a.alphaRemote.GetMerchantConfiguration(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, edited.Revision, after.Revision, "a refused edit writes nothing")
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tier-receipt", DisplayName: "Tier receipt"})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "tier-receipt", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		require.NoError(t, err)
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "tier-policy-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		require.NoError(t, err)
+		_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "tier-policy-receipt"})
+		require.NoError(t, err)
+		s := &sales{a: a}
+		requireTrust(t, s, customer, "builder", billing.TrustLevelRule, 5_000_000)
+		stricter := bound(usdTier("builder", 6_000_000, 0)).MerchantSettings
+		_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &stricter})
+		require.NoError(t, err)
+		requireTrust(t, s, customer, freeTier, billing.TrustLevelDefault, 5_000_000)
+
 	})
 }

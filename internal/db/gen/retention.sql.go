@@ -183,26 +183,26 @@ func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBefore
 	return result.RowsAffected(), nil
 }
 
-const deleteLimitAdjustmentsBefore = `-- name: DeleteLimitAdjustmentsBefore :execrows
-DELETE FROM billing.limit_adjustments a
+const deleteLimitResetsBefore = `-- name: DeleteLimitResetsBefore :execrows
+DELETE FROM billing.limit_resets a
 WHERE (a.merchant_id, a.customer_id, a.source_id) IN (
     SELECT e.merchant_id, e.customer_id, e.source_id
-    FROM billing.limit_adjustments e
-    WHERE e.merchant_id = $1::uuid AND e.created_at < $2::timestamptz
-    ORDER BY e.created_at
+    FROM billing.limit_resets e
+    WHERE e.merchant_id = $1::uuid AND e.reset_at < $2::timestamptz
+    ORDER BY e.reset_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
 `
 
-type DeleteLimitAdjustmentsBeforeParams struct {
+type DeleteLimitResetsBeforeParams struct {
 	MerchantID uuid.UUID
 	Cutoff     time.Time
 	RowLimit   int32
 }
 
-func (q *Queries) DeleteLimitAdjustmentsBefore(ctx context.Context, arg DeleteLimitAdjustmentsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLimitAdjustmentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+func (q *Queries) DeleteLimitResetsBefore(ctx context.Context, arg DeleteLimitResetsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLimitResetsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -521,9 +521,9 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_adjustments la
+       FROM billing.limit_resets la
       WHERE ($1::uuid IS NULL OR la.merchant_id > $1::uuid)
-        AND la.created_at < $14::timestamptz
+        AND la.reset_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT cm.merchant_id AS mid

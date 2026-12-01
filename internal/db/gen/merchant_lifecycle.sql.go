@@ -22,12 +22,12 @@ func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchan
 	return count, err
 }
 
-const countMerchantRowsCustomerPaidTotals = `-- name: CountMerchantRowsCustomerPaidTotals :one
-SELECT count(*) FROM billing.customer_paid_totals WHERE merchant_id = $1
+const countMerchantRowsCustomerTiers = `-- name: CountMerchantRowsCustomerTiers :one
+SELECT count(*) FROM billing.customer_tiers WHERE merchant_id = $1
 `
 
-func (q *Queries) CountMerchantRowsCustomerPaidTotals(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerPaidTotals, merchantID)
+func (q *Queries) CountMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerTiers, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -265,12 +265,12 @@ func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchan
 	return err
 }
 
-const purgeMerchantRowsCustomerPaidTotals = `-- name: PurgeMerchantRowsCustomerPaidTotals :exec
-DELETE FROM billing.customer_paid_totals WHERE merchant_id = $1
+const purgeMerchantRowsCustomerTiers = `-- name: PurgeMerchantRowsCustomerTiers :exec
+DELETE FROM billing.customer_tiers WHERE merchant_id = $1
 `
 
-func (q *Queries) PurgeMerchantRowsCustomerPaidTotals(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerPaidTotals, merchantID)
+func (q *Queries) PurgeMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerTiers, merchantID)
 	return err
 }
 
