@@ -550,6 +550,7 @@ provider's state; it keeps access until evidence arrives.
 |---|---|
 | `ListSubscriptions`, `GetSubscription` | read them, with price, product, access, scheduled change, card and recovery, their `State` (active, overdue, needs_payment_method, ending, ended, unconfirmed or pending; `CancelType` says why one ended) and `Terms` (what each cycle bills and its `MonthlyAmount`: the provider's stated terms, else the price's); `Dunning: true` lists open renewal cases, `State`, `ProductID` and `StartedAfter`/`StartedBefore` filter, `Sort: started_at` orders by the latest start |
 | `GetSubscriptionHistory` | its status and billing changes |
+| `GetDunningPlan` | the [resumed dunning](architecture/dunning.md) backlog as the daily budget will take it: each case's budget day, those awaiting a read, and those that end unpaid |
 | `CancelSubscription` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop |
 | `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot); a merchant's or a chargeback's cancel, or one that ended the subscription at its provider, is final |
 | `ListSubscriptionChangeOptions`, `PreviewSubscriptionChange` | the tiers it can move to, priced |

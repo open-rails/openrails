@@ -194,7 +194,8 @@ func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 			if now.After(limit) {
 				return &Backoff{Until: now.Add(readWait), Cause: "the account's other requests kept a bulk read waiting"}
 			}
-			if err := sleepUntil(ctx, now.Add(readSpacing/2+time.Duration(rand.Int64N(int64(25*time.Millisecond))))); err != nil {
+			jitter := time.Duration(rand.Int64N(int64(25 * time.Millisecond))) // #nosec G404 -- jitter, not a secret
+			if err := sleepUntil(ctx, now.Add(readSpacing/2+jitter)); err != nil {
 				return errors.Join(ErrRateLimited, err)
 			}
 			continue
@@ -211,7 +212,7 @@ func (p *pacer) wait(ctx context.Context, write, bulk bool) error {
 		}
 		if !ok {
 			// Readers wake a little apart so one does not lose every race.
-			at = at.Add(time.Duration(rand.Int64N(int64(25 * time.Millisecond))))
+			at = at.Add(time.Duration(rand.Int64N(int64(25 * time.Millisecond)))) // #nosec G404 -- jitter, not a secret
 		}
 		if err := sleepUntil(ctx, at); err != nil {
 			return errors.Join(ErrRateLimited, err)
@@ -245,7 +246,7 @@ func (p *pacer) limited(ctx context.Context, header http.Header) time.Duration {
 	wait := retryAfter(header, now)
 	if wait <= 0 {
 		d := min(backoffBase<<min(n-1, 10), backoffMax)
-		wait = d/2 + time.Duration(rand.Int64N(int64(d/2)+1))
+		wait = d/2 + time.Duration(rand.Int64N(int64(d/2)+1)) // #nosec G404 -- jitter, not a secret
 	}
 	wait = min(wait, maxRetryAfter)
 	schedule().Defer(context.WithoutCancel(ctx), p.key, now, now.Add(wait))

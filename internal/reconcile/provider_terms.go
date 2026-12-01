@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // Nothing is written unless both a charge and one cycle are stated; the same
 // terms write nothing. It reports whether the terms changed.
 func WriteProviderTerms(ctx context.Context, q *gen.Queries, merchant, subscription uuid.UUID, r RemoteSubscription, priceCurrency string, now time.Time) (bool, error) {
-	if (r.IntervalMonths > 0) == (r.IntervalDays > 0) || r.IntervalMonths < 0 || r.IntervalDays < 0 {
+	if (r.IntervalMonths > 0) == (r.IntervalDays > 0) || r.IntervalMonths < 0 || r.IntervalDays < 0 ||
+		r.IntervalMonths > math.MaxInt32 || r.IntervalDays > math.MaxInt32/24 {
 		return false, nil
 	}
 	var (
@@ -42,10 +44,10 @@ func WriteProviderTerms(ctx context.Context, q *gen.Queries, merchant, subscript
 	}
 	arg := gen.SetSubscriptionProviderTermsParams{Amount: amount, Currency: currency, Now: now.UTC(), MerchantID: merchant, ID: subscription}
 	if r.IntervalMonths > 0 {
-		months := int32(r.IntervalMonths)
+		months := int32(r.IntervalMonths) // #nosec G115 -- bounded above
 		arg.IntervalMonths = &months
 	} else {
-		hours := int32(r.IntervalDays * 24)
+		hours := int32(r.IntervalDays * 24) // #nosec G115 -- bounded above
 		arg.IntervalHours = &hours
 	}
 	n, err := q.SetSubscriptionProviderTerms(ctx, arg)
