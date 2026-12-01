@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -128,6 +129,35 @@ var ErrDefaultPaymentMethodRequired = apperr.New(http.StatusBadRequest, billing.
 
 // ErrDefaultPaymentMethodInvalid: the card cannot be the customer's default.
 var ErrDefaultPaymentMethodInvalid = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "the card cannot be the customer's default for the currency")
+
+// errDefaultNeedsPayment: the card carries no agreement a default can cite.
+var errDefaultNeedsPayment = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "Pay once with this card before making it your default.")
+
+// DefaultCandidate is the one rule for a card becoming a customer's default
+// for a currency, and the PSP and lineage it then collects through: the card
+// can be charged now, its rail charges saved cards, one PSP routes it, and
+// cite finds on that PSP an agreement of kinds the customer's unscheduled
+// collection cites. A card that fails is ErrDefaultPaymentMethodInvalid.
+func DefaultCandidate(ctx context.Context, custody *merchants.Service, merchantID uuid.UUID, card *models.PaymentMethod, cite func(psp uuid.UUID, kinds []string) (*charge.Mandate, error)) (uuid.UUID, *charge.Mandate, error) {
+	if !card.Chargeable() {
+		return uuid.Nil, nil, fmt.Errorf("%w: the card cannot be charged", ErrDefaultPaymentMethodInvalid)
+	}
+	if descriptor, ok := rails.Lookup(card.Rail); !ok || !descriptor.SupportsChargeSavedMethod {
+		return uuid.Nil, nil, fmt.Errorf("%w: rail %q charges no saved card", ErrDefaultPaymentMethodInvalid, card.Rail)
+	}
+	psp, err := charge.RouteCard(ctx, custody, merchantID, card)
+	if err != nil {
+		return uuid.Nil, nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
+	}
+	lineage, err := cite(psp, mandates.CitableKinds(string(card.Rail), charge.AgreementUnscheduled))
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	if lineage == nil {
+		return uuid.Nil, nil, errDefaultNeedsPayment
+	}
+	return psp, lineage, nil
+}
 
 // ErrCardNotForSubscription: the card cannot pay a subscription through its
 // provider account (another rail, or another account's vault).
@@ -246,24 +276,17 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return nil, nil, err
 	}
-	if !paymentmethods.Chargeable(method) {
-		return nil, nil, fmt.Errorf("%w: the card cannot be charged", ErrDefaultPaymentMethodInvalid)
-	}
-	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
-		return nil, nil, fmt.Errorf("%w: rail %q charges no saved card", ErrDefaultPaymentMethodInvalid, method.Rail)
-	}
-	psp, err := charge.RoutePSP(ctx, charge.CustodyOf(d), method)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
-	}
-	// The default carries the customer's consent to collection in the
-	// currency: its unscheduled mandate cites the card's own lineage.
-	unscheduled, err := mandates.Citable(ctx, q, merchantID, c.Customer, method.ID, psp, method.Rail, charge.AgreementUnscheduled)
+	card, err := models.PaymentMethodFromGen(method)
 	if err != nil {
 		return nil, nil, err
 	}
-	if unscheduled == nil {
-		return nil, nil, apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "Pay once with this card before making it your default.")
+	// The default carries the customer's consent to collection in the
+	// currency: its unscheduled mandate cites the card's own lineage.
+	psp, unscheduled, err := DefaultCandidate(ctx, charge.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
+		return mandates.CitableOf(ctx, q, merchantID, c.Customer, method.ID, psp, kinds)
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	var previous *uuid.UUID
 	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency})
@@ -297,14 +320,10 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			if !sub.Status.Live() || (previous != nil && *previous == method.ID) {
 				continue
 			}
-			target, err := models.PaymentMethodFromGen(method)
-			if err != nil {
-				return nil, nil, err
-			}
-			if ValidatePaymentMethodProviderAccount(target, sub) != nil {
+			if ValidatePaymentMethodProviderAccount(card, sub) != nil {
 				return nil, nil, fmt.Errorf("%w: subscription %s", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID))
 			}
-			if err := ValidatePaymentMethodSourceCustody(target); err != nil {
+			if err := ValidatePaymentMethodSourceCustody(card); err != nil {
 				return nil, nil, err
 			}
 			if c.Swaps == nil {

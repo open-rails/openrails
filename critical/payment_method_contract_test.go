@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -110,6 +111,48 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Contains(t, string(listed), `"default_eligible":true`)
 		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
+	})
+	t.Run("OR-J12-S81/a-parked-card-is-not-offered-as-a-default", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var saved billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &saved))
+		require.True(t, saved.DefaultEligible)
+		require.NotEmpty(t, saved.Mandates)
+
+		// A sale NMI refuses for a vault it no longer holds parks the card.
+		vaults := journal.core.Vaults()
+		require.Len(t, vaults, 1)
+		journal.core.RemoveVault(vaults[0].ID)
+		invoice := nmiCheckoutInvoice(t, a, "parks-the-card", false)
+		status, raw = payMyRenewal(t, a, invoice, saved.ID, invoice.ID.String())
+		require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
+		var parkReason *string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&parkReason))
+		require.NotNil(t, parkReason, "the refused sale parks the card")
+
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var methods billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 1)
+		parked := methods.Items[0]
+		require.Len(t, parked.Mandates, len(saved.Mandates), "parking keeps the card's agreements")
+		for i, m := range parked.Mandates {
+			require.Equal(t, saved.Mandates[i].ID, m.ID)
+			require.Equal(t, billing.MandateActive, m.Status)
+		}
+		require.False(t, parked.DefaultEligible, "a parked card is not offered as a default")
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 	})
 	t.Run("OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
