@@ -2462,7 +2462,7 @@
       "TestRevenueRecognition/OR-J41-S14/an-end-before-the-schedule-exists-reaches-it"
     ],
     "OR-J41-S15": [
-      "TestRevenueRecognition/OR-J41-S15/ledger-audit-warns-of-lines-from-before-the-books-and-a-tax-line-and-fails-a-later-unscheduled-line"
+      "TestRevenueRecognition/OR-J41-S15/ledger-audit-fails-unscheduled-revenue-at-any-date-and-keeps-tax-a-warning"
     ],
     "OR-J41-S16": [
       "TestRevenueRecognition/OR-J41-S16/no-payment-is-applied-beyond-what-it-brought-when-its-invoice-is-applied-again"
@@ -2525,7 +2525,7 @@
       "TestRevenueReversals/OR-J41-S22/a-duplicate-captures-refund-returns-it-from-unapplied-cash"
     ],
     "OR-J41-S23": [
-      "TestRevenueReversals/OR-J41-S23/a-refund-of-a-payment-from-before-the-books-is-never-refused"
+      "TestRevenueReversals/OR-J41-S23/a-first-missing-receipt-is-audited-and-can-still-be-refunded"
     ],
     "OR-J41-S24": [
       "TestRevenueReversals/OR-J41-S24/a-usage-invoices-refund-is-contra-and-its-chargeback-reopens-the-owed"
@@ -2555,7 +2555,7 @@
       "TestRevenueReversals/OR-J41-S32/a-reversal-posted-for-other-cash-than-its-amount-fails-ledger-audit"
     ],
     "OR-J41-S33": [
-      "TestRevenueReversals/OR-J41-S33/a-usage-payment-starts-the-books"
+      "TestRevenueReversals/OR-J41-S33/a-usage-payment-posts-and-a-missing-reversal-fails-the-audit"
     ],
     "OR-J41-S34": [
       "TestRevenueReversals/OR-J41-S34/a-refund-after-an-early-end-takes-the-forfeit-first"

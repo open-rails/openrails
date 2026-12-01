@@ -249,7 +249,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [retention.sql](../internal/db/queries/retention.sql) | 16 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `subscription_billing_changes`, `subscription_status_transitions`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 5 | `reconciliation_findings`, `revenue_schedules` |
-| [reversals.sql](../internal/db/queries/reversals.sql) | 3 | `books_starts`, `finding_subjects`, `revenue_schedules` |
+| [reversals.sql](../internal/db/queries/reversals.sql) | 2 | `finding_subjects`, `revenue_schedules` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [scheduled_changes.sql](../internal/db/queries/scheduled_changes.sql) | 8 | `destructive_actions`, `provider_intents`, `scheduled_changes` |
 | [solana_crankers.sql](../internal/db/queries/solana_crankers.sql) | 1 | `solana_crankers` |
@@ -265,9 +265,9 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
 
-The migrations declare these 120 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
+The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `book_identity`, `books_starts`, `carts`, `catalog_applications`, `catalog_field_owners`
+- `book_identity`, `carts`, `catalog_applications`, `catalog_field_owners`
 - `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_invoice_profiles`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`

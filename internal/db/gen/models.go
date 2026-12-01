@@ -25,14 +25,6 @@ type BillingBookIdentity struct {
 	TaggingStartedAt time.Time
 }
 
-// When each merchant's general ledger booked its first receipt. Retention: permanent, never pruned.
-type BillingBooksStart struct {
-	MerchantID uuid.UUID
-	// When the first receipt was booked, by the payment writer's clock.
-	StartedAt time.Time
-	CreatedAt time.Time
-}
-
 // A customer's cart, priced live as an invoice preview. Retention: carts are deleted 30 days after last_changed_at.
 type BillingCart struct {
 	MerchantID uuid.UUID

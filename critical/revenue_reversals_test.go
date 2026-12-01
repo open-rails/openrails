@@ -164,14 +164,13 @@ func TestRevenueReversals(t *testing.T) {
 		audit := "id:" + a.alpha.MerchantID().String()
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", audit), "Ledger integrity OK")
 
-		// A refund row written past the poster commits: the books never
-		// refuse. ledger-audit names it and raises a finding.
-		// Stored by the payment writer's own clock, as the books' start is.
+		// A backdated refund row written past the poster still needs a
+		// posting. The audit names it and raises a finding.
 		skipped := uuid.New()
 		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
 			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, created_at, refunded_payment_id, reversal_kind, refund_reason, money_movement)"+
-			" SELECT merchant_id, $3, customer_id, invoice_id, channel, rail, psp_id, 're_skipped', -3000000, list_amount, currency, 'succeeded', $4, $4, id, 'refund', 'requested_by_customer', 'rail'"+
-			" FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), payment, skipped, a.clock.Now())
+			" SELECT merchant_id, $3, customer_id, invoice_id, channel, rail, psp_id, 're_skipped', -3000000, list_amount, currency, 'succeeded', $4, $5, id, 'refund', 'requested_by_customer', 'rail'"+
+			" FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), payment, skipped, a.clock.Now(), a.clock.Now().Add(-24*time.Hour))
 		require.NoError(t, err)
 		output, err := hostCLIResult(t, a.world, "ledger-audit", "--merchant", audit)
 		require.Error(t, err)
@@ -225,25 +224,40 @@ func TestRevenueReversals(t *testing.T) {
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
-	t.Run("OR-J41-S23/a-refund-of-a-payment-from-before-the-books-is-never-refused", func(t *testing.T) {
+	t.Run("OR-J41-S23/a-first-missing-receipt-is-audited-and-can-still-be-refunded", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		customer := uuid.MustParse(a.alice.ID)
 		psp := worldStripePSP(t, a)
 		now := a.clock.Now().UTC().Truncate(time.Microsecond)
-		// A charge from before the books, for its invoice: no posting holds its
-		// money.
+		// The merchant's first receipt has no posting.
 		paid, yesterday := uuid.New(), now.Add(-24*time.Hour)
 		invoice, _ := rawInvoice(t, a.world, customer, "USD", &yesterday, rawLine{amount: 10_000_000})
 		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
 			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, money_movement)"+
-			" VALUES ($1, $2, $3, $4, 'rail', 'stripe', $5, 'ch_before_books', 10000000, 10000000, 'USD', 'succeeded', $6, 'rail')", a.alpha.MerchantID().UUID(), paid, customer, invoice, psp, yesterday)
+			" VALUES ($1, $2, $3, $4, 'rail', 'stripe', $5, 'ch_missing_receipt', 10000000, 10000000, 'USD', 'succeeded', $6, 'rail')", a.alpha.MerchantID().UUID(), paid, customer, invoice, psp, yesterday)
 		require.NoError(t, err)
+
+		bookkeeping := uuid.New()
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
+			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, money_movement)"+
+			" VALUES ($1, $2, $3, $4, 'rail', 'stripe', $5, 'bookkeeping_anchor', 10000000, 10000000, 'USD', 'succeeded', $6, 'none')",
+			a.alpha.MerchantID().UUID(), bookkeeping, customer, invoice, psp, yesterday)
+		require.NoError(t, err)
+		audit := "id:" + a.alpha.MerchantID().String()
+		output, err := hostCLIResult(t, a.world, "ledger-audit", "--merchant", audit)
+		require.Error(t, err)
+		require.Contains(t, output, "unposted receipt: payment="+paid.String())
+		require.NotContains(t, output, bookkeeping.String(), "a bookkeeping anchor moved no money")
+		missing, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.entry.missing"})
+		require.NoError(t, err)
+		require.Len(t, missing.Items, 1)
+		require.Equal(t, "payment:"+paid.String(), missing.Items[0].SubjectKey)
 
 		// Its refund posts: the money leaves unapplied cash, which goes below
 		// zero, and that is a finding, not a refusal.
 		database := configuredDB(t, a.world)
 		ctx := db.WithPSPID(merchant.WithID(t.Context(), a.alpha.MerchantID()), psp)
-		refund, err := payments.NewPaymentService(database, a.clock).RefundObservedWithReason(ctx, paid, "re_before_books", 4_000_000, billing.RefundRequestedByCustomer, now)
+		refund, err := payments.NewPaymentService(database, a.clock).RefundObservedWithReason(ctx, paid, "re_missing_receipt", 4_000_000, billing.RefundRequestedByCustomer, now)
 		require.NoError(t, err)
 		require.Equal(t, []glRow{{Type: "cash_returned", Operation: "refund", Source: "payment", SourceID: refund.ID.String(), Debit: "unapplied_cash", Credit: "cash_clearing", Amount: 4_000_000, At: now}},
 			glFor(t, a.world, "payment", refund.ID.String()))
@@ -605,6 +619,9 @@ func TestRevenueReversals(t *testing.T) {
 			})
 			return err
 		}))
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "payments")+" SET created_at=$3 WHERE merchant_id=$1 AND id=$2",
+			a.alpha.MerchantID().UUID(), r, a.clock.Now().Add(-24*time.Hour))
+		require.NoError(t, err)
 		output, err := hostCLIResult(t, a.world, "ledger-audit", "--merchant", audit)
 		require.Error(t, err)
 		require.Contains(t, output, "misbalanced refund: payment="+r.String())
@@ -614,7 +631,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, "payment:"+r.String(), found.Items[0].SubjectKey)
 	})
 
-	t.Run("OR-J41-S33/a-usage-payment-starts-the-books", func(t *testing.T) {
+	t.Run("OR-J41-S33/a-usage-payment-posts-and-a-missing-reversal-fails-the-audit", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false)
 		oneUsage(t, a.alpha, usageInput(customer, "first-receipt", 3))
 		a.clock.Advance(time.Second)
@@ -623,14 +640,12 @@ func TestRevenueReversals(t *testing.T) {
 		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
 		invoice := oneUsageInvoice(t, a, customer)
 		var paid uuid.UUID
-		var started time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND invoice_id=$2",
 			a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&paid))
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT started_at FROM "+booksTable(a.world, "books_starts")+" WHERE merchant_id=$1",
-			a.alpha.MerchantID().UUID()).Scan(&started), "the usage payment, the merchant's first receipt, started the books")
 		audit := "id:" + a.alpha.MerchantID().String()
+		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", audit), "Ledger integrity OK")
 
-		// So a reversal of it stored past the poster is named.
+		// A missing reversal fails even after a correctly posted usage payment.
 		skipped := uuid.New()
 		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
 			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, created_at, refunded_payment_id, reversal_kind, money_movement)"+
