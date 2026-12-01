@@ -239,17 +239,15 @@ func (s *Service) ListPricesByProduct(ctx context.Context, id billing.ProductID,
 		return nil, apperr.Invalidf("product_id required")
 	}
 	productID := id.UUID()
-	var raws []*models.Price
-	if activeOnly {
-		raws, err = prices.GetActiveByProductID(ctx, productID)
-	} else {
-		raws, err = prices.GetByProductID(ctx, productID)
-	}
+	raws, err := prices.GetByProductID(ctx, productID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]billing.Price, 0, len(raws))
 	for _, p := range raws {
+		if activeOnly && p.Archived {
+			continue
+		}
 		out = append(out, *priceToCatalogPrice(p))
 	}
 	return out, nil
@@ -266,6 +264,9 @@ func (s *Service) ListPrices(ctx context.Context, params billing.PriceListParams
 	if err != nil {
 		return billing.ListPage[billing.Price]{}, err
 	}
+	if params.Kind != "" && params.Kind != catalogwire.PriceFixed && params.Kind != catalogwire.PriceMetered {
+		return billing.ListPage[billing.Price]{}, apperr.Invalidf("kind must be fixed or metered").WithParam("kind")
+	}
 	ids := make([]string, 0, len(params.IDs))
 	if params.IDs == nil {
 		ids = nil
@@ -273,7 +274,7 @@ func (s *Service) ListPrices(ctx context.Context, params billing.PriceListParams
 	for _, id := range params.IDs {
 		ids = append(ids, id.String())
 	}
-	filter := catalog.PriceFilter{IDs: ids, Archived: params.Archived, Currency: moneyutil.NormalizeCurrency(string(params.Currency)),
+	filter := catalog.PriceFilter{IDs: ids, Kind: params.Kind, Archived: params.Archived, Currency: moneyutil.NormalizeCurrency(string(params.Currency)),
 		ProductKey: strings.TrimSpace(params.ProductKey), Key: strings.TrimSpace(params.Key), Recurring: params.Recurring}
 	if !params.ProductID.IsZero() {
 		id := params.ProductID.UUID()
@@ -336,8 +337,9 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	if err := validateCreditPrice(product.CreditGrant, billing.CreatePriceParams{Currency: catalogwire.Currency(current.Currency), UnitAmount: current.Amount, BillingIntervalHours: current.BillingIntervalHours, CustomerAmount: current.CustomerAmount,
-		TrialUnitAmount: current.TrialUnitAmount, TrialDurationHours: current.TrialDurationHours, Quantity: current.Quantity}); err != nil {
+	view := current.View()
+	request := billing.CreatePriceParams{Currency: view.Currency, Kind: view.Kind, FixedPriceTerms: view.FixedPriceTerms, Metered: view.Metered}
+	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
 		return nil, err
 	}
 	wasArchived := current.Archived
@@ -345,6 +347,11 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 		tid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if request.Metered != nil {
+			if err := s.checkMeteredPrice(ctx, s.catalogDatabase().Gen(ctx), tid.UUID(), request); err != nil {
+				return nil, err
+			}
 		}
 		displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), current.ProductID, current.Key)
 		if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {

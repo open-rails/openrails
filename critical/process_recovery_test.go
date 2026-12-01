@@ -307,6 +307,37 @@ func (replayedOperation) Kind() string                   { return "openrails.pro
 func (j replayedOperation) MarshalJSON() ([]byte, error) { return j.Payload, nil }
 
 func TestProcessRecovery(t *testing.T) {
+	t.Run("OR-J14-S16/three-processes-settle-one-nmi-renewal", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		queue := hostFleet(t, a.world)
+		for range 3 {
+			startWorkerProcess(t, a.world, nil)
+		}
+
+		var passes []int64
+		for range 3 {
+			job, err := queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			require.NoError(t, err)
+			passes = append(passes, job.Job.ID)
+		}
+		require.Eventually(t, func() bool {
+			for _, id := range passes {
+				job, err := queue.JobGet(t.Context(), id)
+				if err != nil || job.State != rivertype.JobStateCompleted {
+					return false
+				}
+			}
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
+		}, 25*time.Second, 50*time.Millisecond, "all three due passes complete and one renewal settles")
+		p.money(t, 2, 2000)
+		require.Len(t, p.core.Attempts(), 2, "signup and one renewal are the only attempts")
+		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 2)
+	})
 	t.Run("OR-J14-S05/settled-renewal-survives-death-before-queue-ack", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt

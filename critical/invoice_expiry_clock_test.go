@@ -66,7 +66,7 @@ func uniqueSale(t *testing.T, a *authorityWorld, key string) billing.PriceID {
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Unique " + key, Ownership: catalog.OwnershipUnique, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: 5_000_000, Currency: "USD"})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -77,7 +77,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		passlessFleet(t, s.world)
 		product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-expiring", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
 		require.NoError(t, err)
-		price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD", SellVia: []catalog.SellVia{catalog.SellViaSolana}})
+		price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
 		created := openPurchase(t, s.authorityWorld, price.ID, 1)

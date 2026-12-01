@@ -28,9 +28,7 @@ export type OpenRailsErrorCode =
   | "catalog_revision_conflict"
   | "credential_expired"
   | "credential_revoked"
-  | "credit_grant_held"
   | "credit_grant_not_found"
-  | "credit_grant_unavailable"
   | "csrf_origin_denied"
   | "currency_unsupported"
   | "custodian_capture_unavailable"
@@ -45,7 +43,6 @@ export type OpenRailsErrorCode =
   | "database_busy"
   | "default_payment_method_invalid"
   | "default_payment_method_required"
-  | "default_rate_card_not_found"
   | "destructive_actions_held"
   | "embed_origins_required"
   | "entitlement_required"
@@ -90,7 +87,7 @@ export type OpenRailsErrorCode =
   | "message_send_failed"
   | "message_template_invalid"
   | "meter_in_use"
-  | "meter_rate_card_conflict"
+  | "meter_price_conflict"
   | "method_not_allowed"
   | "metrics_query_invalid"
   | "pay_url_attempts_exhausted"
@@ -150,7 +147,6 @@ export type OpenRailsErrorCode =
   | "psp_probe_limited"
   | "purchase_review_resolved"
   | "quantity_not_allowed"
-  | "rate_card_product_not_found"
   | "rate_limit_exceeded"
   | "rebill_terms_committed"
   | "refund_failed"
@@ -198,7 +194,6 @@ export type OpenRailsErrorCode =
   | "usage_meter_not_found"
   | "usage_not_priced"
   | "usage_out_of_order"
-  | "usage_rate_card_invalid"
   | "webhook_account_mismatch"
   | "webhook_invalid"
 
@@ -236,9 +231,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
-  credit_grant_held: { status: 409, type: "invalid_request_error", meaning: "A refund of the grant's payment is in flight: retry once it settles." },
   credit_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The credit grant does not exist." },
-  credit_grant_unavailable: { status: 409, type: "invalid_request_error", meaning: "The credit grant expired, ended or has no remaining credit." },
   csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
   custodian_capture_unavailable: { status: 503, type: "api_error", meaning: "The card custodian cannot capture cards right now." },
@@ -253,12 +246,11 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default for the currency." },
   default_payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The customer has no default card for the currency." },
-  default_rate_card_not_found: { status: 404, type: "invalid_request_error", meaning: "The meter has no default rate card." },
   destructive_actions_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open." },
   embed_origins_required: { status: 400, type: "invalid_request_error", meaning: "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins." },
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
-  event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off." },
+  event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off." },
   expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again." },
   finding_action_failed: { status: 502, type: "api_error", meaning: "Running the finding's recommendation failed; the finding stays open with the error in its notes." },
   finding_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The finding carries no recommendation to approve; ignore it or fix it out of band." },
@@ -298,7 +290,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   message_send_failed: { status: 502, type: "api_error", meaning: "The email sender did not accept the message." },
   message_template_invalid: { status: 400, type: "invalid_request_error", meaning: "The message template does not render against its event type's sample data; the message says why." },
   meter_in_use: { status: 409, type: "invalid_request_error", meaning: "The meter is referenced and cannot change this way." },
-  meter_rate_card_conflict: { status: 409, type: "invalid_request_error", meaning: "The meter and its rate card disagree." },
+  meter_price_conflict: { status: 409, type: "invalid_request_error", meaning: "The meter and its metered price disagree." },
   method_not_allowed: { status: 405, type: "invalid_request_error", meaning: "The path exists but not for this method; Allow lists its methods." },
   metrics_query_invalid: { status: 400, type: "invalid_request_error", meaning: "The metrics query is invalid; metadata.errors lists why." },
   pay_url_attempts_exhausted: { status: 409, type: "invalid_request_error", meaning: "The pay URL took its most card attempts; the merchant creates a new invoice." },
@@ -358,7 +350,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   psp_probe_limited: { status: 429, type: "rate_limit_error", meaning: "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again." },
   purchase_review_resolved: { status: 409, type: "invalid_request_error", meaning: "The purchase review was already resolved." },
   quantity_not_allowed: { status: 422, type: "invalid_request_error", meaning: "A quantity was sent for a price that is not sold per seat." },
-  rate_card_product_not_found: { status: 404, type: "invalid_request_error", meaning: "The rate card names a product that does not exist." },
   rate_limit_exceeded: { status: 429, type: "rate_limit_error", meaning: "Too many requests; Retry-After says when to try again." },
   rebill_terms_committed: { status: 409, type: "invalid_request_error", meaning: "An accepted recurring payment owns the pending price terms." },
   refund_failed: { status: 502, type: "api_error", meaning: "The provider refused the refund." },
@@ -404,9 +395,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start." },
   usage_meter_invalid: { status: 400, type: "invalid_request_error", meaning: "The meter definition is invalid." },
   usage_meter_not_found: { status: 404, type: "invalid_request_error", meaning: "The usage meter does not exist." },
-  usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field." },
+  usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field." },
   usage_out_of_order: { status: 409, type: "invalid_request_error", meaning: "A usage item skips a number the lease has not settled; send the items in order." },
-  usage_rate_card_invalid: { status: 400, type: "invalid_request_error", meaning: "The usage rate card is invalid." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
   webhook_invalid: { status: 400, type: "invalid_request_error", meaning: "The outbound webhook is invalid." },
 }

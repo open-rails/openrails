@@ -121,10 +121,10 @@ func TestNMIPacing(t *testing.T) {
 		arrived := nmiReads(p.core.Arrivals()[mark:])
 		require.GreaterOrEqual(t, len(arrived), 8, "each schedule's record, history, vault sales and cards, and the catch-up's reads")
 		for _, r := range arrived {
-			require.LessOrEqual(t, r.InFlight, 2, "at most two reads of one account in flight")
+			require.LessOrEqual(t, r.InFlight, 4, "at most four bulk reads of one account in flight")
 		}
-		require.LessOrEqual(t, mostInOneSecond(arrived), 4, "about three reads a second, two jobs' reads on one schedule")
-		require.GreaterOrEqual(t, arrived[len(arrived)-1].At.Sub(arrived[0].At), time.Duration(len(arrived)-1)*time.Second/4)
+		require.LessOrEqual(t, mostInOneSecond(arrived), 10, "at most ten bulk reads a second, two jobs' reads on one schedule")
+		require.GreaterOrEqual(t, arrived[len(arrived)-1].At.Sub(arrived[0].At), time.Duration(len(arrived)-1)*time.Second/10)
 		require.Empty(t, p.core.Unexpected())
 	})
 

@@ -151,7 +151,7 @@ func raiseSignBreach(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ac
 	if err != nil {
 		return err
 	}
-	action := "The general ledger's " + accountType + " in " + currency + " crossed its sign rule. Find the posting that drew it (a reversal of money received before the books, or a writer bound by a balance it cannot read) and correct it."
+	action := "The general ledger's " + accountType + " in " + currency + " crossed its sign rule. Find the posting that drew it and reconcile the balance."
 	if _, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchant, FindingType: SignBreachFindingType, CauseKey: cause, SubjectKey: subject,
 		Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw,

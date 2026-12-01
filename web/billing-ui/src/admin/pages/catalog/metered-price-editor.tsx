@@ -38,15 +38,15 @@ import {
   SelectValue,
 } from "#orck/admin/components/ui/select"
 import { Switch } from "#orck/admin/components/ui/switch"
-import type { Meter, Product } from "#orck/client/generated/wire"
-import type { DefaultUsageRateCardRequest } from "#orck/admin/lib/api/endpoints"
+import type { Meter, Price, Product } from "#orck/client/generated/wire"
 import { DIALOG_WIDE } from "#orck/admin/lib/dialog-width"
 
 import {
-  buildRateCardRequest,
-  RateCardFormError,
-  rateCardFormValues,
-  summarizeRateCard,
+  buildMeteredPriceRequest,
+  type MeteredPriceDraft,
+  MeteredPriceFormError,
+  meteredPriceFormValues,
+  summarizeMeteredPrice,
 } from "./metering-model"
 
 interface FormIssue {
@@ -54,10 +54,11 @@ interface FormIssue {
   message: string
 }
 
-const RateCardIssueContext = React.createContext<FormIssue | null>(null)
+const MeteredPriceIssueContext = React.createContext<FormIssue | null>(null)
 
-export function RateCardEditor({
+export function MeteredPriceEditor({
   meter,
+  price,
   writesAllowed = false,
   products,
   productsPending = false,
@@ -65,6 +66,7 @@ export function RateCardEditor({
   productsForbidden = false,
 }: {
   meter: Meter
+  price?: Price
   writesAllowed?: boolean
   products: Product[]
   productsPending?: boolean
@@ -79,32 +81,33 @@ export function RateCardEditor({
   const [submitError, setSubmitError] = React.useState<FormIssue | null>(null)
   const confirm = useConfirm()
   const queryClient = useQueryClient()
-  const saveDefault = useMutation(
-    adminMutations.putDefaultUsageRateCard(queryClient)
+  const saveDefault = useMutation(adminMutations.createPrice(queryClient))
+  const activeProducts = products.filter(
+    (product) =>
+      !product.archived && (!price || price.product_id === product.id)
   )
-  const activeProducts = products.filter((product) => !product.archived)
-  const existing = meter.rate_card
+  const existing = price
   const savePending = saveDefault.isPending
   const form = useForm({
-    defaultValues: rateCardFormValues(existing),
+    defaultValues: meteredPriceFormValues(existing),
     onSubmit: async ({ value }) => {
       setSubmitError(null)
       try {
-        const rateCard = buildRateCardRequest(value)
+        const meteredPrice = buildMeteredPriceRequest(value)
         if (
           existing &&
           !(await confirm({
-            title: "Replace the default rate?",
+            title: "Replace the metered price?",
             description:
               "Amounts already charged do not change. New events use the new rate; admitted work keeps its pinned rate.",
-            confirmLabel: "Replace rate",
-            cancelLabel: "Keep current rate",
+            confirmLabel: "Replace price",
+            cancelLabel: "Keep current price",
           }))
         )
           return
-        await persist(rateCard)
+        await persist(meteredPrice)
       } catch (error) {
-        if (error instanceof RateCardFormError) {
+        if (error instanceof MeteredPriceFormError) {
           setSubmitError({
             fieldId: error.fieldId,
             message: error.message,
@@ -114,18 +117,25 @@ export function RateCardEditor({
           })
           return
         }
-        toastApiError(error, "Save rate card")
+        toastApiError(error, "Save metered price")
       }
     },
   })
 
-  const persist = async (rateCard: DefaultUsageRateCardRequest) => {
+  const persist = async (draft: MeteredPriceDraft) => {
     try {
-      await saveDefault.mutateAsync({ meter, rateCard })
-      toast.success(existing ? "Default rate replaced" : "Default rate added")
+      await saveDefault.mutateAsync({
+        kind: "metered",
+        product_id: draft.product_id,
+        key: existing?.key ?? meter.key,
+        expected_revision: existing?.revision,
+        currency: draft.currency,
+        metered: { meter: meter.key, ...draft.terms },
+      })
+      toast.success(existing ? "Metered price revised" : "Metered price added")
       setOpen(false)
     } catch (error) {
-      toastApiError(error, "Save default rate")
+      toastApiError(error, "Save metered price")
     }
   }
 
@@ -134,7 +144,7 @@ export function RateCardEditor({
   }
 
   return (
-    <RateCardIssueContext.Provider value={submitError}>
+    <MeteredPriceIssueContext.Provider value={submitError}>
       <Dialog
         open={open}
         onOpenChange={(next) => {
@@ -150,7 +160,7 @@ export function RateCardEditor({
                 icon={existing ? Edit02Icon : Money03Icon}
                 className="size-4"
               />
-              {existing ? "Edit default rate" : "Add default rate"}
+              {existing ? "Edit metered price" : "Add metered price"}
             </Button>
           }
         />
@@ -168,7 +178,7 @@ export function RateCardEditor({
           >
             <DialogHeader>
               <DialogTitle>
-                {existing ? "Edit default rate" : "Add default rate"}
+                {existing ? "Edit metered price" : "Add metered price"}
               </DialogTitle>
               <DialogDescription>
                 <AdminMessage
@@ -255,12 +265,19 @@ export function RateCardEditor({
                           onChange={(event) =>
                             field.handleChange(event.target.value.toUpperCase())
                           }
-                          maxLength={3}
+                          maxLength={12}
                           placeholder={adminText("USD")}
                           className="uppercase"
                           autoComplete="off"
                           {...fieldIssueProps("rate-currency", submitError)}
                         />
+                        <p className="text-xs text-muted-foreground">
+                          <AdminMessage
+                            id={
+                              "Leave blank to use the event currency. Enter amounts in native units when the scale is unspecified."
+                            }
+                          />
+                        </p>
                         <FieldIssue fieldId="rate-currency" />
                       </div>
                     )}
@@ -283,7 +300,11 @@ export function RateCardEditor({
                   {model === "package" && <PackageFields form={form} />}
                   {model === "dynamic" && (
                     <p className="text-sm text-muted-foreground">
-                      <AdminMessage id={"Charge each event’s stated amount when it reports positive units. Missing amounts or zero units charge nothing."} />
+                      <AdminMessage
+                        id={
+                          "Charge each event’s stated amount when it reports positive units. Missing amounts or zero units charge nothing."
+                        }
+                      />
                     </p>
                   )}
                 </section>
@@ -292,7 +313,9 @@ export function RateCardEditor({
 
             <FilterFields form={form} meter={meter} />
             <form.Subscribe selector={(state) => state.values.model}>
-              {(model) => model !== "dynamic" && <AllowanceFields form={form} />}
+              {(model) =>
+                model !== "dynamic" && <AllowanceFields form={form} />
+              }
             </form.Subscribe>
 
             <form.Subscribe selector={(state) => state.values}>
@@ -325,32 +348,32 @@ export function RateCardEditor({
                   ? "Saving…"
                   : existing
                     ? "Review replacement"
-                    : "Save default rate"}
+                    : "Save metered price"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
-    </RateCardIssueContext.Provider>
+    </MeteredPriceIssueContext.Provider>
   )
 }
 
-type RateCardFormValuesCompat = ReturnType<typeof rateCardFormValues>
-type RateCardValidator = FormValidateOrFn<RateCardFormValuesCompat> | undefined
-type RateCardAsyncValidator =
-  FormAsyncValidateOrFn<RateCardFormValuesCompat> | undefined
+type EditorValues = ReturnType<typeof meteredPriceFormValues>
+type MeteredPriceValidator = FormValidateOrFn<EditorValues> | undefined
+type MeteredPriceAsyncValidator =
+  FormAsyncValidateOrFn<EditorValues> | undefined
 type MeteringForm = ReactFormExtendedApi<
-  RateCardFormValuesCompat,
-  RateCardValidator,
-  RateCardValidator,
-  RateCardAsyncValidator,
-  RateCardValidator,
-  RateCardAsyncValidator,
-  RateCardValidator,
-  RateCardAsyncValidator,
-  RateCardValidator,
-  RateCardAsyncValidator,
-  RateCardAsyncValidator,
+  EditorValues,
+  MeteredPriceValidator,
+  MeteredPriceValidator,
+  MeteredPriceAsyncValidator,
+  MeteredPriceValidator,
+  MeteredPriceAsyncValidator,
+  MeteredPriceValidator,
+  MeteredPriceAsyncValidator,
+  MeteredPriceValidator,
+  MeteredPriceAsyncValidator,
+  MeteredPriceAsyncValidator,
   unknown
 >
 
@@ -372,7 +395,9 @@ function PricingModelField({
           <Select
             value={field.state.value}
             onValueChange={(value) =>
-              field.handleChange(value as "per_unit" | "tiered" | "package" | "dynamic")
+              field.handleChange(
+                value as "per_unit" | "tiered" | "package" | "dynamic"
+              )
             }
           >
             <SelectTrigger id={adminId("rate-model")} className="w-full">
@@ -388,7 +413,10 @@ function PricingModelField({
               <SelectItem value="package">
                 <AdminMessage id={"Package"} />
               </SelectItem>
-              <SelectItem value="dynamic" disabled={meter.aggregation !== "sum"}>
+              <SelectItem
+                value="dynamic"
+                disabled={meter.aggregation !== "sum"}
+              >
                 <AdminMessage id={"Dynamic (event amount)"} />
               </SelectItem>
             </SelectContent>
@@ -509,7 +537,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
 function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
   const { id: adminId, text: adminText } = useAdminUI()
 
-  const formIssue = React.useContext(RateCardIssueContext)
+  const formIssue = React.useContext(MeteredPriceIssueContext)
   return (
     <>
       <form.Field name="matrixDimension">
@@ -638,6 +666,27 @@ function TieredFields({ form }: { form: MeteringForm }) {
 
   return (
     <>
+      <form.Field name="tierMode">
+        {(field) => (
+          <div className="grid gap-2">
+            <Label htmlFor={adminId("tier-mode")}>Tier pricing</Label>
+            <Select
+              value={field.state.value}
+              onValueChange={(value) =>
+                field.handleChange(value === "volume" ? "volume" : "graduated")
+              }
+            >
+              <SelectTrigger id={adminId("tier-mode")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="graduated">Graduated</SelectItem>
+                <SelectItem value="volume">Volume discount</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </form.Field>
       <form.Field name="tiers" mode="array">
         {(field) => (
           <div className="grid gap-2">
@@ -780,7 +829,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
 function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
   const { id: adminId, text: adminText } = useAdminUI()
 
-  const formIssue = React.useContext(RateCardIssueContext)
+  const formIssue = React.useContext(MeteredPriceIssueContext)
   return (
     <section className="grid gap-3 border-t pt-5">
       <div>
@@ -936,15 +985,16 @@ function AllowanceFields({ form }: { form: MeteringForm }) {
   )
 }
 
-function RateSummary({ values }: { values: RateCardFormValuesCompat }) {
+function RateSummary({ values }: { values: EditorValues }) {
   let summary = "Complete the required fields to preview this rate."
   try {
-    const request = buildRateCardRequest(values)
-    summary = summarizeRateCard({
-      price: request.price,
-    } as Meter["rate_card"])
-    if (request.allowance?.included !== undefined) {
-      summary += ` · ${request.allowance.included.toLocaleString()} included`
+    const request = buildMeteredPriceRequest(values)
+    summary = summarizeMeteredPrice({
+      currency: request.currency,
+      metered: { meter: "", ...request.terms },
+    })
+    if (request.terms.allowance?.included !== undefined) {
+      summary += ` · ${request.terms.allowance.included.toLocaleString()} included`
     }
   } catch {
     // Incomplete form state is expected while editing.
@@ -976,7 +1026,7 @@ function TextField({
 }) {
   const { id: adminId } = useAdminUI()
 
-  const issue = useRateCardIssue(id)
+  const issue = useMeteredPriceIssue(id)
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={adminId(id)}>{label}</Label>
@@ -1015,7 +1065,7 @@ function RowTextField({
 }) {
   const { id: adminId } = useAdminUI()
 
-  const issue = useRateCardIssue(id)
+  const issue = useMeteredPriceIssue(id)
   return (
     <div className="grid gap-1.5">
       <Label
@@ -1038,8 +1088,8 @@ function RowTextField({
   )
 }
 
-function useRateCardIssue(fieldId: string): string | undefined {
-  const issue = React.useContext(RateCardIssueContext)
+function useMeteredPriceIssue(fieldId: string): string | undefined {
+  const issue = React.useContext(MeteredPriceIssueContext)
   return issue?.fieldId === fieldId ? issue.message : undefined
 }
 
@@ -1054,7 +1104,7 @@ function fieldIssueProps(fieldId: string, issue: FormIssue | null) {
 function FieldIssue({ fieldId }: { fieldId: string }) {
   const { id: adminId } = useAdminUI()
 
-  const message = useRateCardIssue(fieldId)
+  const message = useMeteredPriceIssue(fieldId)
   if (!message) return null
   return (
     <p id={adminId(`${fieldId}-error`)} className="text-xs text-destructive">

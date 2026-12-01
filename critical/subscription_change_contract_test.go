@@ -27,7 +27,7 @@ func upgradePrice(t *testing.T, a *authorityWorld, sub *billing.Subscription) *b
 	require.NoError(t, err)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "higher-membership", DisplayName: "Higher membership", TierGroup: ptr("membership-level"), TierRank: 2, Entitlements: []string{"membership:higher"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	return price
 }
@@ -231,7 +231,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		seats, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}})
+		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		invoice := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -293,7 +293,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		higher, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-higher", DisplayName: "Higher NMI membership", TierGroup: ptr("nmi-level"), TierRank: 2, Entitlements: []string{"nmi:higher"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", UnitAmount: 20_000_000, Currency: "USD", BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.Advance(6 * 24 * time.Hour)

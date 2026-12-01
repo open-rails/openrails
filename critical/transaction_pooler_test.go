@@ -228,9 +228,9 @@ func TestTransactionPooler(t *testing.T) {
 		// merchant's, in their transactions.
 		for i, client := range []*openrails.Client{w.alpha, w.beta} {
 			wg.Go(func() {
-				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}\n"))
+				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {kind: fixed, fixed: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+					_, err = client.ApplyCatalog(t.Context(), document)
 				}
 				errs <- err
 			})
@@ -402,17 +402,15 @@ func TestTransactionPooler(t *testing.T) {
 		for status := range statuses {
 			counts[status]++
 		}
-		require.Equal(t, len(r.grants), counts[http.StatusOK]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusOK], 2, "the actor's limit admits at most two")
-		var active []billing.CreditGrant
+		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
+		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the actor's limit admits at most two")
+		var active []billing.ProductAccessGrant
 		for _, grant := range r.grants {
-			got, err := r.alpha.GetCreditGrant(t.Context(), grant.ID)
-			require.NoError(t, err)
-			if got.State == billing.CreditGrantActive {
+			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
 				active = append(active, grant)
 			}
 		}
-		require.Len(t, active, len(r.grants)-counts[http.StatusOK], "each answer matches its grant")
+		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, "the actor stays held: %s", raw)
 		requireNoSettingSurvives(t)

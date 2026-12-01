@@ -60,6 +60,9 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 	out := []billing.SubscriptionChangeOption{}
 	for _, product := range products.Items {
 		for _, price := range prices[product.ID] {
+			if price.Metered != nil {
+				continue
+			}
 			req := &SubscriptionChangeRequest{SubscriptionID: sub.ID, PriceID: price.PublicID.String(), Staff: staff}
 			// A seat count the target can't take previews its fewest seats:
 			// the change can still pick a count it allows.

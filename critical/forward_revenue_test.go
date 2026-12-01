@@ -32,7 +32,7 @@ func TestForwardRevenue(t *testing.T) {
 func committedMRR(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 	monthly := func(key string, amount int64) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	}
 	planA, planB, high := monthly("cmrr-a", 10_000_000), monthly("cmrr-b", 10_000_000), monthly("cmrr-high", 10_000_000)
 	a1 := buyAs(t, a, p, a.aliceToken, planA, 10_000_000, "cmrr-alice-a")
@@ -42,7 +42,7 @@ func committedMRR(t *testing.T) {
 	require.NoError(t, err)
 	lower, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "cmrr-low", DisplayName: "Low", TierGroup: ptr("cmrr-level"), TierRank: 1, Entitlements: []string{"cmrr-low:paid"}})
 	require.NoError(t, err)
-	low, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", UnitAmount: 4_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	low, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
 	var instants []time.Time
@@ -100,7 +100,7 @@ func expectedRenewals(t *testing.T) {
 	start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, time.UTC)
 	window := start.AddDate(0, -3, 0)
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(window.Add(-36 * time.Hour).Sub(w.clock.Now())) })
-	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carol, dave, erin := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
 	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
 	cancel := func(token string, sub *billing.Subscription) {

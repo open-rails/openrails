@@ -1586,15 +1586,8 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog applies a catalog document as the apply manager. Each product, price key and meter in it applies whole, unless a field it names was set differently by an edit: that object is skipped and listed in the receipt's Conflicts, the rest applies, and the document is not recorded as applied, so applying it again retries the skipped objects. params.Force overwrites those fields instead. The receipt lists deleted objects in Changes with Deleted true, empty Fields and their last Revision before deletion. A document that applied whole and changed the catalog or its ownership is remembered by its canonical content hash: applying it again returns the original receipt even after later catalog edits. It is an operator action, never a side effect of starting: run it from a command (openrails catalog apply, or the host's own) or the console.",
+        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Completed changes replay by their content hash. Applying a catalog is an operator action.",
         "parameters": [
-          {
-            "name": "force",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "name": "OpenRails-Expected-Merchant",
             "in": "header",
@@ -1646,12 +1639,14 @@
           "currency_unsupported",
           "event_store_required",
           "meter_in_use",
+          "meter_price_conflict",
           "price_not_sellable",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
           "resource_conflict",
-          "revision_mismatch"
+          "revision_mismatch",
+          "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -1665,7 +1660,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Without the event store it leaves out meters, limits and rate cards.",
+        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. Without the event store it leaves out meters, limits and metered prices.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -1796,7 +1791,7 @@
           "catalog"
         ],
         "operationId": "GetMeter",
-        "description": "GetMeter reads one meter with its rate card.",
+        "description": "GetMeter reads one meter and the identity of its current metered price.",
         "parameters": [
           {
             "name": "key",
@@ -1842,15 +1837,12 @@
           "root": "root:catalog:read"
         },
         "x-openrails-errors": [
-          "default_rate_card_not_found",
           "invalid_param",
           "meter_in_use",
-          "meter_rate_card_conflict",
-          "rate_card_product_not_found",
+          "meter_price_conflict",
           "revision_mismatch",
           "usage_meter_invalid",
-          "usage_meter_not_found",
-          "usage_rate_card_invalid"
+          "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -1861,7 +1853,7 @@
           "catalog"
         ],
         "operationId": "SetMeter",
-        "description": "SetMeter declares the meter under key, creating it or changing its definition, and with params.RateCard sets or (null) removes the rate card that prices its usage. A meter with recorded usage keeps its definition (billing.ErrConflict, code meter_in_use).",
+        "description": "SetMeter creates or edits the measurement definition under key. A meter with recorded usage keeps its definition (billing.ErrConflict, code meter_in_use).",
         "parameters": [
           {
             "name": "key",
@@ -1919,15 +1911,12 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "default_rate_card_not_found",
           "invalid_param",
           "meter_in_use",
-          "meter_rate_card_conflict",
-          "rate_card_product_not_found",
+          "meter_price_conflict",
           "revision_mismatch",
           "usage_meter_invalid",
-          "usage_meter_not_found",
-          "usage_rate_card_invalid"
+          "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -2294,7 +2283,7 @@
           "catalog"
         ],
         "operationId": "DeleteProduct",
-        "description": "DeleteProduct deletes a product nothing ever referred to, with its prices: reads leave it out, and creating its key again revives it. A product a purchase, subscription, grant, access, purchase, migration, provider write, PSP link or rate card refers to is refused (billing.ErrConflict, code product_in_use): archive it with UpdateProduct instead. A stale ExpectedRevision is refused with revision_mismatch.",
+        "description": "DeleteProduct deletes a product nothing ever referred to, with its prices: reads leave it out, and creating its key again revives it. A product a purchase, subscription, grant, access, purchase, migration, provider write or PSP link refers to is refused (billing.ErrConflict, code product_in_use): archive it with UpdateProduct instead. A stale ExpectedRevision is refused with revision_mismatch.",
         "parameters": [
           {
             "name": "id",
@@ -2357,7 +2346,7 @@
           "catalog"
         ],
         "operationId": "CreatePrice",
-        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A price's terms never change; selling on other terms means another price.",
+        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A fixed price defines checkout or renewal terms. A metered price defines how measured usage is charged.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2407,6 +2396,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "currency_unsupported",
+          "event_store_required",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -2414,7 +2404,8 @@
           "product_not_found",
           "resource_conflict",
           "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "trial_unsupported_on_rail",
+          "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -2468,6 +2459,17 @@
             "in": "query",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fixed",
+                "metered"
+              ]
             }
           },
           {
@@ -6271,163 +6273,6 @@
         ]
       }
     },
-    "/v1/admin/credit-grants/{id}/revoke": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "RevokeCreditGrant",
-        "description": "RevokeCreditGrant revokes a grant's unspent remainder. Revoking a revoked grant returns it with Replayed set, as does a retry under the same idempotencyKey, even after the grant was reinstated. Without a key, revoking a reinstated grant revokes it again.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RevokeCreditGrantParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreditGrant"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:manage",
-          "root": "root:customer:manage"
-        },
-        "x-openrails-errors": [
-          "credit_grant_held",
-          "credit_grant_not_found",
-          "credit_grant_unavailable",
-          "invalid_param"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/admin/credit-grants/{id}/reinstate": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "ReinstateCreditGrant",
-        "description": "ReinstateCreditGrant reverses a grant's revocation: the units it froze return to the balance. Reinstating a live grant returns it with Replayed set, as does a retry under the same idempotencyKey, even after a later revocation; a lapsed grant is refused.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReinstateCreditGrantParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreditGrant"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:manage",
-          "root": "root:customer:manage"
-        },
-        "x-openrails-errors": [
-          "credit_grant_not_found",
-          "credit_grant_unavailable",
-          "invalid_param"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/admin/customers/{customer_id}/balance/transactions": {
       "get": {
         "tags": [
@@ -7611,7 +7456,7 @@
           "catalog"
         ],
         "operationId": "GetLimit",
-        "description": "GetLimit reads one limit with the products that give it capacity.",
+        "description": "GetLimit reads one product allowance.",
         "parameters": [
           {
             "name": "key",
@@ -7668,7 +7513,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its unit (billing.ErrConflict).",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its product, measurement and window (billing.ErrConflict).",
         "parameters": [
           {
             "name": "key",
@@ -7971,6 +7816,82 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AdjustCustomerLimitParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerLimit"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-operation-limit": "grant",
+        "x-openrails-errors": [
+          "idempotency_key_reused",
+          "invalid_customer_id",
+          "invalid_param",
+          "limit_not_found",
+          "service_credential_customer_scope_denied"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/admin/customers/{customer_id}/limit-resets": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ResetCustomerLimit",
+        "description": "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetCustomerLimitParams"
               }
             }
           }
@@ -15550,8 +15471,8 @@
           "schema_version": {
             "type": "integer"
           },
-          "prune": {
-            "type": "boolean"
+          "expected_catalog_revision": {
+            "type": "integer"
           },
           "entitlement_replacements": {
             "type": "array",
@@ -15582,10 +15503,145 @@
           "schema_version"
         ]
       },
+      "ApplyFixedPrice": {
+        "type": "object",
+        "properties": {
+          "unit_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_unit_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_amount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerAmount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Quantity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sell_via": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "card",
+                    "solana"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "ApplyLimit": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "product": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capacity": {
             "oneOf": [
               {
                 "type": "string"
@@ -15618,25 +15674,15 @@
                 "type": "null"
               }
             ]
-          },
-          "counts": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/LimitCount"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
       "ApplyMeter": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "event_type": {
             "oneOf": [
               {
@@ -15703,59 +15749,23 @@
       "ApplyPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "id": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "metered"
+            ]
           },
           "currency": {
             "oneOf": [
               {
                 "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unit_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 1200
               },
               {
                 "type": "null"
@@ -15772,64 +15782,11 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "fixed": {
+            "$ref": "#/components/schemas/ApplyFixedPrice"
           },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "customer_amount": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/CustomerAmount"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "quantity": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Quantity"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sell_via": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "card",
-                    "solana"
-                  ]
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "metered": {
+            "$ref": "#/components/schemas/MeteredPrice"
           },
           "amount": {
             "type": "string",
@@ -15867,6 +15824,54 @@
               {
                 "type": "string",
                 "description": "A positive whole number of hours, days, or weeks, normalized to trial_duration_hours. Calendar units are not fixed durations."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1200
               },
               {
                 "type": "null"
@@ -15924,11 +15929,17 @@
             }
           }
         ],
-        "description": "Omitted fields preserve existing terms on updates. amount supplies both unit_amount and currency and cannot be null. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive."
+        "description": "Omitted fields preserve existing terms on updates. amount supplies both unit_amount and currency and cannot be null. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive.",
+        "required": [
+          "kind"
+        ]
       },
       "ApplyProduct": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "display_name": {
             "oneOf": [
               {
@@ -16027,38 +16038,15 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ApplyProviderPrice"
             }
-          },
-          "rate_cards": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/RateCard"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "limits": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
       "ApplyProviderPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "psp": {
             "type": "string"
           },
@@ -16267,8 +16255,6 @@
               "refund_failed",
               "refund_pending",
               "refund_reversed",
-              "reinstate",
-              "revoke",
               "spend"
             ]
           },
@@ -17044,6 +17030,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -17071,9 +17058,6 @@
           },
           "revision": {
             "type": "integer"
-          },
-          "deleted": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -17081,8 +17065,7 @@
           "key",
           "product_key",
           "fields",
-          "revision",
-          "deleted"
+          "revision"
         ]
       },
       "CatalogConflict": {
@@ -17091,6 +17074,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -17110,67 +17094,33 @@
               }
             ]
           },
-          "currency": {
+          "expected_revision": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CatalogFieldConflict"
-            }
+          "current_revision": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "object",
           "key",
           "product_key",
-          "currency",
-          "fields"
-        ]
-      },
-      "CatalogFieldConflict": {
-        "type": "object",
-        "properties": {
-          "field": {
-            "type": "string"
-          },
-          "file_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "live_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "set_by": {
-            "type": "string"
-          },
-          "set_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "field",
-          "file_value",
-          "live_value",
-          "set_by",
-          "set_at"
+          "expected_revision",
+          "current_revision"
         ]
       },
       "CatalogWarning": {
@@ -17699,12 +17649,6 @@
       "CreatePriceParams": {
         "type": "object",
         "properties": {
-          "customer_amount": {
-            "$ref": "#/components/schemas/CustomerAmount"
-          },
-          "quantity": {
-            "$ref": "#/components/schemas/Quantity"
-          },
           "product_id": {
             "type": "string"
           },
@@ -17717,38 +17661,21 @@
           "key": {
             "type": "string"
           },
-          "unit_amount": {
+          "kind": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "enum": [
+              "fixed",
+              "metered"
+            ]
           },
           "currency": {
             "type": "string"
           },
-          "access_duration_hours": {
-            "type": "integer"
+          "fixed": {
+            "$ref": "#/components/schemas/FixedPriceTerms"
           },
-          "billing_interval_hours": {
-            "type": "integer"
-          },
-          "billing_interval_months": {
-            "type": "integer"
-          },
-          "trial_unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "trial_duration_hours": {
-            "type": "integer"
-          },
-          "sell_via": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "card",
-                "solana"
-              ]
-            }
+          "metered": {
+            "$ref": "#/components/schemas/MeteredPrice"
           },
           "archived": {
             "type": "boolean"
@@ -18077,10 +18004,6 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "revoked_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "expired_amount": {
             "type": "string",
             "description": "A number as a decimal string."
@@ -18101,7 +18024,6 @@
               "pending",
               "refund_pending",
               "refunded",
-              "revoked",
               "scheduled",
               "spent"
             ]
@@ -18176,27 +18098,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "revoked_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "revoke_reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "replayed": {
             "type": "boolean"
           }
@@ -18208,7 +18109,6 @@
           "amount",
           "spent_amount",
           "remaining_amount",
-          "revoked_amount",
           "expired_amount",
           "refunded_amount",
           "refunding_amount",
@@ -18221,8 +18121,6 @@
           "starts_at",
           "expires_at",
           "created_at",
-          "revoked_at",
-          "revoke_reason",
           "replayed"
         ]
       },
@@ -20129,9 +20027,7 @@
               "catalog_revision_conflict",
               "credential_expired",
               "credential_revoked",
-              "credit_grant_held",
               "credit_grant_not_found",
-              "credit_grant_unavailable",
               "csrf_origin_denied",
               "currency_unsupported",
               "custodian_capture_unavailable",
@@ -20146,7 +20042,6 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
-              "default_rate_card_not_found",
               "destructive_actions_held",
               "embed_origins_required",
               "entitlement_required",
@@ -20191,7 +20086,7 @@
               "message_send_failed",
               "message_template_invalid",
               "meter_in_use",
-              "meter_rate_card_conflict",
+              "meter_price_conflict",
               "method_not_allowed",
               "metrics_query_invalid",
               "pay_url_attempts_exhausted",
@@ -20251,7 +20146,6 @@
               "psp_probe_limited",
               "purchase_review_resolved",
               "quantity_not_allowed",
-              "rate_card_product_not_found",
               "rate_limit_exceeded",
               "rebill_terms_committed",
               "refund_failed",
@@ -20299,7 +20193,6 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
-              "usage_rate_card_invalid",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -20916,14 +20809,98 @@
           "urgent"
         ]
       },
-      "FlatPrice": {
+      "FixedPriceTerms": {
         "type": "object",
         "properties": {
-          "amount": {
+          "unit_amount": {
             "type": "string",
             "description": "A number as a decimal string."
+          },
+          "customer_amount": {
+            "$ref": "#/components/schemas/CustomerAmount"
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Quantity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_unit_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sell_via": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "card",
+                "solana"
+              ]
+            }
           }
-        }
+        },
+        "required": [
+          "unit_amount",
+          "quantity",
+          "access_duration_hours",
+          "billing_interval_hours",
+          "billing_interval_months",
+          "trial_unit_amount",
+          "trial_duration_hours",
+          "sell_via"
+        ]
       },
       "Forecast": {
         "type": "object",
@@ -22683,8 +22660,28 @@
           "key": {
             "type": "string"
           },
+          "product_id": {
+            "type": "string"
+          },
+          "product": {
+            "type": "string"
+          },
+          "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit": {
             "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "reset": {
             "$ref": "#/components/schemas/LimitReset"
@@ -22695,18 +22692,6 @@
               "admit_while_positive",
               "require_estimate"
             ]
-          },
-          "counts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCount"
-            }
-          },
-          "products": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitProduct"
-            }
           },
           "revision": {
             "type": "integer"
@@ -22722,11 +22707,13 @@
         },
         "required": [
           "key",
+          "product_id",
+          "product",
+          "meter",
           "unit",
+          "capacity",
           "reset",
           "overrun",
-          "counts",
-          "products",
           "revision",
           "created_at",
           "updated_at"
@@ -22748,32 +22735,6 @@
           "capacity"
         ]
       },
-      "LimitCount": {
-        "type": "object",
-        "properties": {
-          "meter": {
-            "type": "string"
-          },
-          "weight": {
-            "type": "integer"
-          },
-          "per": {
-            "type": "integer"
-          },
-          "filter": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          }
-        },
-        "required": [
-          "meter"
-        ]
-      },
       "LimitOverride": {
         "type": "object",
         "properties": {
@@ -22793,26 +22754,6 @@
           "capacity"
         ]
       },
-      "LimitProduct": {
-        "type": "object",
-        "properties": {
-          "product_id": {
-            "type": "string"
-          },
-          "product_key": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "product_id",
-          "product_key",
-          "capacity"
-        ]
-      },
       "LimitReset": {
         "type": "object",
         "properties": {
@@ -22822,9 +22763,11 @@
               "billing_period",
               "fixed",
               "lifetime",
+              "month",
               "rate",
               "rolling",
-              "session"
+              "session",
+              "week"
             ]
           },
           "window_seconds": {
@@ -23659,10 +23602,10 @@
           "billing_supported": {
             "type": "boolean"
           },
-          "rate_card": {
+          "price_id": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/MeterRateCard"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -23703,7 +23646,7 @@
           "unit",
           "group_by",
           "billing_supported",
-          "rate_card",
+          "price_id",
           "revision",
           "has_activity",
           "last_event_at",
@@ -23711,67 +23654,10 @@
           "updated_at"
         ]
       },
-      "MeterRateCard": {
+      "MeteredPrice": {
         "type": "object",
         "properties": {
-          "product_id": {
-            "type": "string"
-          },
-          "product_key": {
-            "type": "string"
-          },
-          "filter": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "price": {
-            "$ref": "#/components/schemas/RatePrice"
-          },
-          "allowance": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Allowance"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "product_id",
-          "product_key",
-          "filter",
-          "price",
-          "allowance",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "MeterRateCardParams": {
-        "type": "object",
-        "properties": {
-          "product_id": {
+          "meter": {
             "type": "string"
           },
           "filter": {
@@ -23783,13 +23669,17 @@
               }
             }
           },
-          "price": {
-            "$ref": "#/components/schemas/RatePrice"
-          },
           "allowance": {
             "$ref": "#/components/schemas/Allowance"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePrice"
           }
-        }
+        },
+        "required": [
+          "meter",
+          "pricing"
+        ]
       },
       "MetricsBatchAnswer": {
         "type": "object",
@@ -26865,25 +26755,6 @@
       "Price": {
         "type": "object",
         "properties": {
-          "customer_amount": {
-            "$ref": "#/components/schemas/CustomerAmount"
-          },
-          "quantity": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Quantity"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "revision": {
-            "type": "integer"
-          },
-          "version": {
-            "type": "integer"
-          },
           "id": {
             "type": "string"
           },
@@ -26893,76 +26764,30 @@
           "product_id": {
             "type": "string"
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "metered"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          },
           "archived": {
             "type": "boolean"
-          },
-          "unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
           },
           "currency": {
             "type": "string"
           },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "fixed": {
+            "$ref": "#/components/schemas/FixedPriceTerms"
           },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sell_via": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "card",
-                "solana"
-              ]
-            }
+          "metered": {
+            "$ref": "#/components/schemas/MeteredPrice"
           },
           "provider": {
             "oneOf": [
@@ -26994,21 +26819,13 @@
           }
         },
         "required": [
-          "quantity",
-          "revision",
-          "version",
           "id",
           "key",
           "product_id",
+          "kind",
+          "revision",
+          "version",
           "archived",
-          "unit_amount",
-          "currency",
-          "access_duration_hours",
-          "billing_interval_hours",
-          "billing_interval_months",
-          "trial_unit_amount",
-          "trial_duration_hours",
-          "sell_via",
           "provider",
           "solana_plan",
           "created_at",
@@ -27725,9 +27542,7 @@
               "catalog_revision_conflict",
               "credential_expired",
               "credential_revoked",
-              "credit_grant_held",
               "credit_grant_not_found",
-              "credit_grant_unavailable",
               "csrf_origin_denied",
               "currency_unsupported",
               "custodian_capture_unavailable",
@@ -27742,7 +27557,6 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
-              "default_rate_card_not_found",
               "destructive_actions_held",
               "embed_origins_required",
               "entitlement_required",
@@ -27787,7 +27601,7 @@
               "message_send_failed",
               "message_template_invalid",
               "meter_in_use",
-              "meter_rate_card_conflict",
+              "meter_price_conflict",
               "method_not_allowed",
               "metrics_query_invalid",
               "pay_url_attempts_exhausted",
@@ -27847,7 +27661,6 @@
               "psp_probe_limited",
               "purchase_review_resolved",
               "quantity_not_allowed",
-              "rate_card_product_not_found",
               "rate_limit_exceeded",
               "rebill_terms_committed",
               "refund_failed",
@@ -27895,7 +27708,6 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
-              "usage_rate_card_invalid",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -28751,42 +28563,6 @@
           "environments"
         ]
       },
-      "RateCard": {
-        "type": "object",
-        "properties": {
-          "ordinal": {
-            "type": "integer"
-          },
-          "meter": {
-            "type": "string"
-          },
-          "filter": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "allowance": {
-            "$ref": "#/components/schemas/Allowance"
-          },
-          "payment_term": {
-            "type": "string",
-            "enum": [
-              "in_advance",
-              "in_arrears"
-            ]
-          },
-          "price": {
-            "$ref": "#/components/schemas/RatePrice"
-          }
-        },
-        "required": [
-          "price"
-        ]
-      },
       "RatePrice": {
         "type": "object",
         "properties": {
@@ -28794,17 +28570,10 @@
             "type": "string",
             "enum": [
               "dynamic",
-              "flat",
               "package",
               "per_unit",
               "tiered"
             ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "flat": {
-            "$ref": "#/components/schemas/FlatPrice"
           },
           "per_unit": {
             "$ref": "#/components/schemas/PerUnitPrice"
@@ -28951,14 +28720,6 @@
           "retry_after_seconds"
         ]
       },
-      "ReinstateCreditGrantParams": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
       "Renewal": {
         "type": "object",
         "properties": {
@@ -29062,6 +28823,17 @@
           "attempts"
         ]
       },
+      "ResetCustomerLimitParams": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        }
+      },
       "ResolveFindingParams": {
         "type": "object",
         "properties": {
@@ -29086,14 +28858,6 @@
         "type": "object",
         "properties": {
           "payment_method_id": {
-            "type": "string"
-          }
-        }
-      },
-      "RevokeCreditGrantParams": {
-        "type": "object",
-        "properties": {
-          "reason": {
             "type": "string"
           }
         }
@@ -29417,8 +29181,18 @@
       "SetLimitParams": {
         "type": "object",
         "properties": {
+          "product": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "reset": {
             "$ref": "#/components/schemas/LimitReset"
@@ -29429,12 +29203,6 @@
               "admit_while_positive",
               "require_estimate"
             ]
-          },
-          "counts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCount"
-            }
           },
           "expected_revision": {
             "type": "integer"
@@ -29485,16 +29253,6 @@
             "additionalProperties": {
               "type": "string"
             }
-          },
-          "rate_card": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/MeterRateCardParams"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "expected_revision": {
             "type": "integer"
@@ -32042,41 +31800,6 @@
               "sum",
               "unique_count"
             ]
-          },
-          "group_by": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "filter": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "weight": {
-            "type": "integer"
-          },
-          "per": {
-            "type": "integer"
           }
         },
         "required": [
@@ -32084,11 +31807,7 @@
           "meter",
           "event_type",
           "value_property",
-          "aggregation",
-          "group_by",
-          "filter",
-          "weight",
-          "per"
+          "aggregation"
         ]
       },
       "ViewLimit": {
@@ -32197,102 +31916,15 @@
           "drain_per_hour"
         ]
       },
-      "ViewParams": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
-          "trust_level": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "event_type": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "ViewPricing": {
+      "ViewMeteredPrice": {
         "type": "object",
         "properties": {
           "currency": {
             "type": "string"
           },
-          "event_type": {
+          "price_id": {
             "type": "string"
           },
-          "counts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ViewCount"
-            }
-          },
-          "rate_cards": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ViewRateCard"
-            }
-          },
-          "price_bounds": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PriceBound"
-            }
-          }
-        },
-        "required": [
-          "currency",
-          "event_type",
-          "counts",
-          "rate_cards",
-          "price_bounds"
-        ]
-      },
-      "ViewRateCard": {
-        "type": "object",
-        "properties": {
           "meter": {
             "type": "string"
           },
@@ -32365,6 +31997,99 @@
           "filter",
           "allowance",
           "price"
+        ]
+      },
+      "ViewParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "trust_level": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "event_type": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ViewPricing": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ViewCount"
+            }
+          },
+          "metered_prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ViewMeteredPrice"
+            }
+          },
+          "price_bounds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PriceBound"
+            }
+          }
+        },
+        "required": [
+          "currency",
+          "event_type",
+          "counts",
+          "metered_prices",
+          "price_bounds"
         ]
       },
       "ViewRefusal": {
@@ -32751,20 +32476,10 @@
       "type": "authentication_error",
       "meaning": "The credential or its session was revoked."
     },
-    "credit_grant_held": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "A refund of the grant's payment is in flight: retry once it settles."
-    },
     "credit_grant_not_found": {
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "The credit grant does not exist."
-    },
-    "credit_grant_unavailable": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The credit grant expired, ended or has no remaining credit."
     },
     "csrf_origin_denied": {
       "status": 403,
@@ -32836,11 +32551,6 @@
       "type": "invalid_request_error",
       "meaning": "The customer has no default card for the currency."
     },
-    "default_rate_card_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The meter has no default rate card."
-    },
     "destructive_actions_held": {
       "status": 409,
       "type": "invalid_request_error",
@@ -32864,7 +32574,7 @@
     "event_store_required": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off."
+      "meaning": "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off."
     },
     "expected_count_mismatch": {
       "status": 409,
@@ -33061,10 +32771,10 @@
       "type": "invalid_request_error",
       "meaning": "The meter is referenced and cannot change this way."
     },
-    "meter_rate_card_conflict": {
+    "meter_price_conflict": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The meter and its rate card disagree."
+      "meaning": "The meter and its metered price disagree."
     },
     "method_not_allowed": {
       "status": 405,
@@ -33361,11 +33071,6 @@
       "type": "invalid_request_error",
       "meaning": "A quantity was sent for a price that is not sold per seat."
     },
-    "rate_card_product_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The rate card names a product that does not exist."
-    },
     "rate_limit_exceeded": {
       "status": 429,
       "type": "rate_limit_error",
@@ -33594,17 +33299,12 @@
     "usage_not_priced": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, or no rate card in its currency); param names the field."
+      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."
     },
     "usage_out_of_order": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "A usage item skips a number the lease has not settled; send the items in order."
-    },
-    "usage_rate_card_invalid": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "The usage rate card is invalid."
     },
     "webhook_account_mismatch": {
       "status": 400,

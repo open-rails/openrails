@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 const Kind = "openrails.usage_erasure"
@@ -41,6 +42,9 @@ func (Args) InsertOpts() river.InsertOpts {
 // customer with no row has no usage to wait for.
 func Erase(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID, customer uuid.UUID) error {
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err := usagedelivery.Erase(ctx, q, merchantID, customer); err != nil {
 		return err
 	}
 	return store.EraseCustomer(ctx, billing.CustomerID(customer))

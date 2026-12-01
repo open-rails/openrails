@@ -187,7 +187,10 @@ const byName = (a: string, b: string) => a.localeCompare(b)
 function catalogTree(products: Product[], prices: Price[]): Catalog {
   const priced = new Map<string, Price[]>()
   for (const price of prices)
-    priced.set(price.product_id, [...(priced.get(price.product_id) ?? []), price])
+    priced.set(price.product_id, [
+      ...(priced.get(price.product_id) ?? []),
+      price,
+    ])
   const branches = products
     .map((product): ProductBranch => {
       const all = [...(priced.get(product.id) ?? [])].sort(
@@ -231,7 +234,9 @@ function CatalogTree() {
   const products = useQuery(
     adminQueries.allProducts({ errorAction: "Load products" })
   )
-  const prices = useQuery(adminQueries.allPrices({ errorAction: "Load prices" }))
+  const prices = useQuery(
+    adminQueries.allPrices({ errorAction: "Load prices" })
+  )
   const tree = React.useMemo(
     () =>
       products.data && prices.data
@@ -586,13 +591,13 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
   const writesAllowed = React.useContext(CatalogWritesContext)
   const provider = price.provider
   const recurring = Boolean(
-    price.billing_interval_hours || price.billing_interval_months
+    price.fixed?.billing_interval_hours || price.fixed?.billing_interval_months
   )
-  const access = price.access_duration_hours ?? 0
+  const access = price.fixed?.access_duration_hours ?? 0
   // A recurring price's access follows its hourly billing interval unless it
   // states another.
   const ownAccess =
-    access > 0 && (!recurring || access !== price.billing_interval_hours)
+    access > 0 && (!recurring || access !== price.fixed?.billing_interval_hours)
   return (
     <TreeNode
       kind="price"
@@ -611,9 +616,9 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               {text("access")} {formatHours(access)}
             </span>
           )}
-          {price.trial_duration_hours ? (
+          {price.fixed?.trial_duration_hours ? (
             <span>
-              {text("trial")} {formatHours(price.trial_duration_hours)}
+              {text("trial")} {formatHours(price.fixed?.trial_duration_hours)}
             </span>
           ) : null}
           {provider && <Badge variant="secondary">{provider.psp}</Badge>}
@@ -650,23 +655,23 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
           {ownAccess && (
             <FieldLine name="access_duration">{formatHours(access)}</FieldLine>
           )}
-          {price.trial_duration_hours ? (
+          {price.fixed?.trial_duration_hours ? (
             <FieldLine name="trial">
-              {formatHours(price.trial_duration_hours)}
-              {price.trial_unit_amount
-                ? ` · ${formatNativeAmount(price.trial_unit_amount, price.currency)}`
+              {formatHours(price.fixed?.trial_duration_hours)}
+              {price.fixed?.trial_unit_amount && price.currency
+                ? ` · ${formatNativeAmount(price.fixed?.trial_unit_amount, price.currency)}`
                 : ""}
             </FieldLine>
           ) : null}
-          {price.quantity && (
+          {price.fixed?.quantity && (
             <FieldLine name="quantity">
-              {price.quantity.min}–{price.quantity.max}
+              {price.fixed?.quantity.min}–{price.fixed?.quantity.max}
             </FieldLine>
           )}
           {!provider && (
             <FieldLine name="sell_via">
-              {price.sell_via?.length
-                ? price.sell_via.join(", ")
+              {price.fixed?.sell_via?.length
+                ? price.fixed?.sell_via.join(", ")
                 : text("every method")}
             </FieldLine>
           )}
@@ -676,9 +681,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               data-key={provider.psp}
               className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
             >
-              <span className="text-muted-foreground">
-                {text("provider")}:
-              </span>
+              <span className="text-muted-foreground">{text("provider")}:</span>
               <span>{provider.psp}</span>
               <span className="text-muted-foreground">{provider.rail}</span>
               {Object.entries(provider.ids ?? {})
@@ -701,9 +704,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               data-key="solana"
               className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
             >
-              <span className="text-muted-foreground">
-                {text("provider")}:
-              </span>
+              <span className="text-muted-foreground">{text("provider")}:</span>
               <span>solana</span>
               <span className="[overflow-wrap:anywhere]">
                 plan={price.solana_plan}
@@ -773,14 +774,16 @@ function documentLiveFirst(document: Application): Application {
     products:
       products &&
       Object.fromEntries(
-        Object.entries(products).map(([key, product]): [string, ApplyProduct] => [
-          key,
-          {
-            ...product,
-            prices: liveFirst(product.prices),
-            provider_prices: liveFirst(product.provider_prices),
-          },
-        ])
+        Object.entries(products).map(
+          ([key, product]): [string, ApplyProduct] => [
+            key,
+            {
+              ...product,
+              prices: liveFirst(product.prices),
+              provider_prices: liveFirst(product.provider_prices),
+            },
+          ]
+        )
       ),
   }
 }
@@ -1123,10 +1126,19 @@ function PriceDialog({ product }: { product: Product }) {
       try {
         await createPrice.mutateAsync({
           product_id: product.id,
-          unit_amount: unitAmount,
+          kind: "fixed",
           currency: value.currency,
-          ...(accessHours ? { access_duration_hours: accessHours } : {}),
-          ...billing,
+          fixed: {
+            unit_amount: unitAmount,
+            access_duration_hours: accessHours ?? null,
+            billing_interval_hours: null,
+            billing_interval_months: null,
+            trial_unit_amount: null,
+            trial_duration_hours: null,
+            quantity: null,
+            sell_via: [],
+            ...billing,
+          },
         })
         form.reset()
         toast.success("Price created")

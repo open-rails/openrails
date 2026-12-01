@@ -237,7 +237,7 @@ func AdoptProviderSchedule(ctx context.Context, d *db.DB, sub *models.Subscripti
 	if reason != "" {
 		return "", fmt.Errorf("%w: %s", ErrScheduleTerms, reason)
 	}
-	bill, err := scheduleBill(ctx, d.Gen(ctx), sub, price, price.Currency, amount, sub.Quantity, hours)
+	bill, err := scheduleBill(ctx, d.Gen(ctx), sub, price, models.DerefStr(price.Currency), amount, sub.Quantity, hours)
 	if err != nil {
 		return "", err
 	}

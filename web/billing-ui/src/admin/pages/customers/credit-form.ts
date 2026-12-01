@@ -1,7 +1,4 @@
-import type {
-  CreditGrant,
-  CreditGrantInput,
-} from "#orck/admin/lib/api/credit-types"
+import type { CreditGrantInput } from "#orck/admin/lib/api/credit-types"
 import { amountFromInput } from "#orck/admin/lib/format"
 
 export function creditGrantInput(
@@ -37,21 +34,4 @@ export function creditGrantInput(
     expires_at: expires,
     description: input.description.trim() || undefined,
   }
-}
-
-export function canRevokeCredit(grant: CreditGrant): boolean {
-  return (
-    (grant.state === "active" || grant.state === "scheduled") &&
-    /^\d+$/.test(grant.remaining_amount) &&
-    BigInt(grant.remaining_amount) > 0n
-  )
-}
-
-export function creditRevokeInput(grant: CreditGrant, reason: string) {
-  if (!canRevokeCredit(grant))
-    throw new Error("This grant has no remaining credit to revoke.")
-  reason = reason.trim()
-  if (!reason || reason.length > 500)
-    throw new Error("Enter a reason of up to 500 characters.")
-  return { grant: grant.id, reason }
 }

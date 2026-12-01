@@ -28,7 +28,7 @@ type totalKey struct {
 	merchant       uuid.UUID
 	book, currency string
 	accountType    string
-	psp, bank      uuid.UUID // uuid.Nil: none
+	psp            uuid.UUID // uuid.Nil: none
 }
 
 // dailyKey is one ledger_daily row.
@@ -73,7 +73,7 @@ func (r *rollups) add(tr gen.BillingLedgerTransfer, debit, credit gen.LockLedger
 		sums    sums
 	}{{debit, sums{debits: tr.Amount}}, {credit, sums{credits: tr.Amount}}} {
 		a := leg.account
-		k := totalKey{merchant: tr.MerchantID, book: tr.Book, currency: tr.Currency, accountType: a.AccountType, psp: orNil(a.PspID), bank: orNil(a.BankAccountID)}
+		k := totalKey{merchant: tr.MerchantID, book: tr.Book, currency: tr.Currency, accountType: a.AccountType, psp: orNil(a.PspID)}
 		addSums(r.totals, k, leg.sums)
 		addSums(r.daily, dailyKey{total: k, bucket: bucket, transferType: tr.TransferType, product: product}, leg.sums)
 		if a.Book == string(General) && a.CustomerID == nil && (a.DebitsMustNotExceedCredits || a.CreditsMustNotExceedDebits) {
@@ -183,13 +183,12 @@ func checkBooked(ctx context.Context, q *gen.Queries, merchant, lot uuid.UUID) e
 }
 
 type totalRow struct {
-	Book          string     `json:"book"`
-	Currency      string     `json:"currency"`
-	AccountType   string     `json:"account_type"`
-	PspID         *uuid.UUID `json:"psp_id"`
-	BankAccountID *uuid.UUID `json:"bank_account_id"`
-	Credits       int64      `json:"credits"`
-	Debits        int64      `json:"debits"`
+	Book        string     `json:"book"`
+	Currency    string     `json:"currency"`
+	AccountType string     `json:"account_type"`
+	PspID       *uuid.UUID `json:"psp_id"`
+	Credits     int64      `json:"credits"`
+	Debits      int64      `json:"debits"`
 }
 
 type dailyRow struct {
@@ -203,14 +202,14 @@ func (r *rollups) settleMerchant(ctx context.Context, q *gen.Queries, merchant u
 	var totals []totalRow
 	for k, s := range r.totals {
 		if k.merchant == merchant {
-			totals = append(totals, totalRow{k.book, k.currency, k.accountType, nilIf(k.psp), nilIf(k.bank), s.credits, s.debits})
+			totals = append(totals, totalRow{k.book, k.currency, k.accountType, nilIf(k.psp), s.credits, s.debits})
 		}
 	}
 	var daily []dailyRow
 	for k, s := range r.daily {
 		t := k.total
 		if t.merchant == merchant {
-			daily = append(daily, dailyRow{totalRow{t.book, t.currency, t.accountType, nilIf(t.psp), nilIf(t.bank), s.credits, s.debits}, k.bucket, k.transferType, nilIf(k.product)})
+			daily = append(daily, dailyRow{totalRow{t.book, t.currency, t.accountType, nilIf(t.psp), s.credits, s.debits}, k.bucket, k.transferType, nilIf(k.product)})
 		}
 	}
 	rawTotals, err := json.Marshal(totals)
@@ -225,7 +224,7 @@ func (r *rollups) settleMerchant(ctx context.Context, q *gen.Queries, merchant u
 		return cmp.Or(strings.Compare(a.AccountType, b.AccountType), strings.Compare(a.Currency, b.Currency))
 	})
 	for _, t := range moved {
-		rule, ok := r.rules[totalKey{merchant, t.Book, t.Currency, t.AccountType, orNil(t.PspID), orNil(t.BankAccountID)}]
+		rule, ok := r.rules[totalKey{merchant, t.Book, t.Currency, t.AccountType, orNil(t.PspID)}]
 		if ok && (rule.debitsWithinCredits && t.DebitsPosted > t.CreditsPosted || rule.creditsWithinDebits && t.CreditsPosted > t.DebitsPosted) {
 			if err := raiseSignBreach(ctx, q, merchant, t.AccountType, t.Currency, nil, t.CreditsPosted, t.DebitsPosted); err != nil {
 				return err

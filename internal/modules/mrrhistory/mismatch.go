@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -140,7 +141,7 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		"examples":      examples,
 		"psp_ids":       psps,
 		"provider":      map[string]any{"amount": strconv.FormatInt(m.amount, 10), "currency": m.currency, "cycle": m.cycle},
-		"price":         map[string]any{"id": price.PublicID, "amount": strconv.FormatInt(price.Amount, 10), "currency": price.Currency, "cycle": priceCycle},
+		"price":         map[string]any{"id": price.PublicID, "amount": strconv.FormatInt(models.DerefInt64(price.Amount), 10), "currency": price.Currency, "cycle": priceCycle},
 	})
 	if err != nil {
 		return err
@@ -148,7 +149,7 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 	action := fmt.Sprintf("%d subscriptions on %s are billed %s %s at their provider; the catalog says %s %s (possible misconfiguration). "+
 		"Map them to the price they are charged, or correct the price. Their MRR counts what the provider charges.",
 		count, price.PublicID, moneyutil.FormatAmount(m.amount, m.currency), every(m.cycle),
-		moneyutil.FormatAmount(price.Amount, price.Currency), every(priceCycle))
+		moneyutil.FormatAmount(models.DerefInt64(price.Amount), models.DerefStr(price.Currency)), every(priceCycle))
 	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: m.subject(),
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err

@@ -364,7 +364,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			journal.money(t, 0, 0)
 			product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
 			require.NoError(t, err)
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 23_000_000, Currency: "USD", BillingIntervalHours: ptr(24)})
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
 			buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()

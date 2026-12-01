@@ -268,6 +268,23 @@ func TestPSPHistoryRead(t *testing.T) {
 			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND status = 'succeeded'",
 				before.TransactionID, m.customer.UUID()) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the sale no subscription spans is its customer's payment, $4.00 exactly")
+		// Real NMI history is backdated to the provider's transaction.
+		// Its receipt and completed invoice already have their accounting.
+		var paid uuid.UUID
+		var storedAt time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id, created_at FROM "+booksTable(c.a.world, "payments")+" WHERE merchant_id=$1 AND transaction_id=$2",
+			c.a.alpha.MerchantID().UUID(), before.TransactionID).Scan(&paid, &storedAt))
+		require.True(t, storedAt.Before(c.now))
+		var posted, scheduled bool
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT "+
+			"EXISTS (SELECT 1 FROM "+booksTable(c.a.world, "ledger_transfers")+" t WHERE t.merchant_id=p.merchant_id AND t.book='general' AND t.operation='cash' AND t.source='payment' AND t.source_id=p.id::text), "+
+			"EXISTS (SELECT 1 FROM "+booksTable(c.a.world, "revenue_schedules")+" r WHERE r.merchant_id=p.merchant_id AND r.invoice_id=p.invoice_id) "+
+			"FROM "+booksTable(c.a.world, "payments")+" p WHERE p.merchant_id=$1 AND p.id=$2",
+			c.a.alpha.MerchantID().UUID(), paid).Scan(&posted, &scheduled))
+		require.True(t, posted)
+		require.True(t, scheduled)
+
 		// One finding of the cause on the PSP; each charge is a record of it.
 		require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
 		require.Eventually(t, func() bool {
@@ -473,7 +490,11 @@ func TestFirstRead(t *testing.T) {
 		current := started.Add(2 * cycle)
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
 			annID, started, current, next), "%+v", c.stored(t, ann))
-		for _, at := range []time.Time{current.Add(time.Hour), c.now, next.Add(-time.Hour)} {
+		// Her access is held from the period's start; the product grants its
+		// key only from when it was created, now.
+		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at = $4 AND (ends_at IS NULL OR ends_at >= $5) AND revoked_at IS NULL AND deleted_at IS NULL",
+			ann.customer.UUID(), annID.String(), current, next), "her access window is the period NMI's schedule is in")
+		for _, at := range []time.Time{c.now, next.Add(-time.Hour)} {
 			got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)

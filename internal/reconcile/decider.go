@@ -297,6 +297,9 @@ type Decision struct {
 	// for first-party evidence, which rests on what OpenRails knows of the
 	// PSP.
 	ReadAt time.Time
+	// StatedStart is the start the read's provider record states, nil when
+	// it states none: the read settles a row's unknown start to it.
+	StatedStart *time.Time
 }
 
 // DunsDecline reports that OpenRails' dunning owns the retries after this
@@ -336,6 +339,13 @@ func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
 	if snap := ev.Snapshot; snap != nil {
 		d.ReadAt = snap.FetchedAt
+		for _, r := range snap.Subscriptions {
+			if r.StartedAt != nil && rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+				at := r.StartedAt.UTC()
+				d.StatedStart = &at
+				break
+			}
+		}
 	}
 	return d
 }
@@ -845,7 +855,7 @@ const reasonResumeCutoff = "unpaid_past_resume_cutoff"
 // price's), never before its last approved charge, as after any pause
 // (TransitionResume), or it ends past ResumeCutoff. NMI recording no attempt
 // at all proves nothing:
-// it stays as it is. A Stripe subscription's is stripeFirstPeriod's. ok is
+// it stays as it is. Stripe's and CCBill's are stripeFirstPeriod's and ccbillFirstPeriod's. ok is
 // false for anything else.
 func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
 	if sub.PeriodEnd != nil || snap == nil {
@@ -853,6 +863,9 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	}
 	if snap.Provider == ProviderStripe && sub.CollectionPolicy == models.CollectionPolicyProvider {
 		return stripeFirstPeriod(sub, snap, now)
+	}
+	if snap.Provider == ProviderCCBill && sub.CollectionPolicy == models.CollectionPolicyProvider {
+		return ccbillFirstPeriod(sub, snap, now)
 	}
 	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap.Provider != ProviderNMI {
 		return Decision{}, false
@@ -943,6 +956,13 @@ func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Tim
 			break
 		}
 	}
+	if remote != nil && remote.Status == SubscriptionStatusPastDue && remote.LastBilledAt != nil && !remote.LastBilledAt.After(now) {
+		// Stripe retries the renewal that opened its current period: the row
+		// was paid through that period's start, and is past due from it.
+		paid := remote.LastBilledAt.UTC()
+		return Decision{Kind: TransitionPastDue, NewPeriodEnd: &paid, GraceEndsAt: laterOf(paid, now).Add(PeriodGrace), Backfill: subscriptionTransactions(sub, snap),
+			RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt, Reason: "first_read_stripe_retrying"}, true
+	}
 	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
 		return Decision{}, false
 	}
@@ -953,15 +973,48 @@ func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Tim
 	if start == nil || !remote.NextBillingAt.After(*start) {
 		return Decision{}, false
 	}
+	from, to := start.UTC(), remote.NextBillingAt.UTC()
+	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: subscriptionTransactions(sub, snap), RemoteCustomerID: remote.CustomerID,
+		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
+}
+
+// ccbillFirstPeriod is what a read decides of a CCBill subscription no source
+// dated (an import's): CCBill holds a member live with its next rebill ahead
+// only while it is paid, so the row is active in the cycle of its price that
+// ends at that rebill (TransitionFirstPeriod). Without a cycle, with the
+// member not live, or with a cancellation or expiry in the read, it is
+// decided as any read is.
+func ccbillFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		r := &snap.Subscriptions[i]
+		if !rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		if r.Status != SubscriptionStatusActive {
+			return Decision{}, false
+		}
+		remote = r
+	}
+	cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) || !cycle.known() {
+		return Decision{}, false
+	}
+	to := remote.NextBillingAt.UTC()
+	from := cycle.add(to, -1)
+	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: subscriptionTransactions(sub, snap), RemoteCustomerID: remote.CustomerID,
+		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
+}
+
+// subscriptionTransactions are the read's transactions of sub.
+func subscriptionTransactions(sub SubscriptionState, snap *RemoteSnapshot) []RemoteTransaction {
 	var txns []RemoteTransaction
 	for _, t := range snap.Transactions {
 		if rails.SameSubscription(sub.Rail, t.SubscriptionID, sub.RailSubscriptionID) {
 			txns = append(txns, t)
 		}
 	}
-	from, to := start.UTC(), remote.NextBillingAt.UTC()
-	return Decision{Kind: TransitionFirstPeriod, NewPeriodStart: &from, NewPeriodEnd: &to, Backfill: txns, RemoteCustomerID: remote.CustomerID,
-		ReadAt: snap.FetchedAt, Reason: "first_read_current_period"}, true
+	return txns
 }
 
 // reasonAbsentFromRoster is a subscription an exhaustive roster omits. On NMI,

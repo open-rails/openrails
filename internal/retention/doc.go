@@ -34,6 +34,7 @@
 // by UTC quarter hour, has no TTL and names no invoker (a customer's erasure
 // clears the raw events'); a merchant purge deletes its rows. What posted is
 // in PostgreSQL, permanently, and no posting reads the store's rollups.
+// The usage delivery payload is state and is deleted after acknowledgment.
 //
 // The cleanup job (openrails.cleanup_expired_data) deletes 1,000 rows per
 // statement and at most 50,000 per merchant per pass. subscription_status_transitions refuses other

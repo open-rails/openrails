@@ -4,11 +4,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,6 +24,22 @@ func ValidateValues(p Profile, values []*string) error {
 	if len(values) != len(p.Columns) {
 		return fmt.Errorf("invalid row width for %s", p.Name)
 	}
+	if p.Name == "prices" {
+		raw, key, revision := value(p, values, "public_id"), value(p, values, "key"), value(p, values, "revision")
+		if raw == nil || key == nil || revision == nil {
+			return fmt.Errorf("price lacks its canonical identity")
+		}
+		id, err := billing.ParsePriceID(*raw)
+		if err != nil || id.IsZero() {
+			return fmt.Errorf("invalid canonical price identity")
+		}
+		productKey, _ := url.PathUnescape(strings.SplitN(id.String(), ":", 2)[0])
+		n, err := strconv.ParseInt(*revision, 10, 64)
+		expected, idErr := billing.NewPriceID(productKey, *key, n+1)
+		if err != nil || idErr != nil || expected != id {
+			return fmt.Errorf("price identifier disagrees with its key or version")
+		}
+	}
 	if p.Name == "provider_bills" || p.Name == "provider_schedules" {
 		if err := validateProviderBillValues(p, values); err != nil {
 			return err
@@ -31,6 +49,16 @@ func ValidateValues(p Profile, values []*string) error {
 		invoice := value(p, values, "invoice_id")
 		if invoice == nil || strings.TrimSpace(*invoice) == "" {
 			return fmt.Errorf("payments without invoice identity are incompatible with this archive contract; historical invoices are not reconstructed")
+		}
+	}
+	if p.Name == "prices" {
+		publicID := value(p, values, "public_id")
+		if publicID == nil {
+			return fmt.Errorf("price requires its immutable public ID")
+		}
+		parsed, err := billing.ParsePriceID(*publicID)
+		if err != nil || parsed.IsZero() {
+			return fmt.Errorf("price has an invalid public ID")
 		}
 	}
 	if p.Name == "catalog_applications" {
@@ -378,6 +406,9 @@ func solanaPlanBinding(p Profile, values []*string) bool {
 	_, ok := cfg["merchant_address"]
 	return ok
 }
+
+// Value is the row's value of the named column, nil when absent or NULL.
+func (p Profile) Value(values []*string, name string) *string { return value(p, values, name) }
 
 func value(p Profile, values []*string, name string) *string {
 	for i, c := range p.Columns {

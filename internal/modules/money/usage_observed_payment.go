@@ -270,9 +270,6 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			PSP: &receipt.psp, Amount: charged, Currency: invoice.Currency, At: facts.PaidAt}); err != nil {
 			return err
 		}
-		if err := books.Started(ctx, q, mid.UUID(), invoice.Currency, s.now()); err != nil {
-			return err
-		}
 		transfer, err := ledger.New(q, mid.UUID()).PayOwed(ctx, invoice.CustomerID, invoice.Currency, due, ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID)
 		if err != nil {
 			return err

@@ -147,7 +147,7 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 // SubjectsCleared settles records a statement just cleared (each row moved
 // from open to cleared): every finding's open count drops by its records, an
 // open finding whose last record cleared closes (auto_vanished), and a parked
-// Stripe fee or payout read whose unread record a person cleared is read
+// Stripe fee read whose unread record a person cleared is read
 // again. Every writer that clears records calls it in the same transaction.
 func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
 	if len(rows) == 0 {
@@ -194,18 +194,14 @@ func ResolveConfig(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 	})
 }
 
-// Unread Stripe reads park at infinity behind these findings; clearing one of
-// their records (psp_id/ref, psp_id/payout_id) reads it again.
-const (
-	feeUnreadType    = "books.fee.unread"
-	payoutUnreadType = "books.payout.unread"
-)
+// Unread fee reads park behind this finding. Clearing one requeues its read.
+const feeUnreadType = "books.fee.unread"
 
 func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
-	var feePSPs, payoutPSPs []uuid.UUID
-	var feeRefs, payoutRefs []string
+	var psps []uuid.UUID
+	var refs []string
 	for _, r := range rows {
-		if r.FindingType != feeUnreadType && r.FindingType != payoutUnreadType {
+		if r.FindingType != feeUnreadType {
 			continue
 		}
 		psp, ref, ok := strings.Cut(r.SubjectKey, "/")
@@ -213,21 +209,13 @@ func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, row
 		if !ok || err != nil || ref == "" {
 			continue
 		}
-		if r.FindingType == feeUnreadType {
-			feePSPs, feeRefs = append(feePSPs, id), append(feeRefs, ref)
-		} else {
-			payoutPSPs, payoutRefs = append(payoutPSPs, id), append(payoutRefs, ref)
-		}
+		psps, refs = append(psps, id), append(refs, ref)
 	}
-	if len(feeRefs) > 0 {
-		if err := q.RequeueParkedStripeFeeReads(ctx, gen.RequeueParkedStripeFeeReadsParams{MerchantID: merchantID, PspIds: feePSPs, Refs: feeRefs}); err != nil {
-			return fmt.Errorf("requeue stripe fee reads: %w", err)
-		}
+	if len(refs) == 0 {
+		return nil
 	}
-	if len(payoutRefs) > 0 {
-		if err := q.RequeueParkedStripePayoutReads(ctx, gen.RequeueParkedStripePayoutReadsParams{MerchantID: merchantID, PspIds: payoutPSPs, PayoutIds: payoutRefs}); err != nil {
-			return fmt.Errorf("requeue stripe payout reads: %w", err)
-		}
+	if err := q.RequeueParkedStripeFeeReads(ctx, gen.RequeueParkedStripeFeeReadsParams{MerchantID: merchantID, PspIds: psps, Refs: refs}); err != nil {
+		return fmt.Errorf("requeue stripe fee reads: %w", err)
 	}
 	return nil
 }

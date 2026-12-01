@@ -19,7 +19,6 @@ var registry = []Spec{
 	{Type: "books.fee.unread", Label: "Stripe fees unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "books.line.unapplied", Label: "Invoice line not booked", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "books.payment.pruned", Label: "Booked payment pruned", Severity: SeverityHigh, Class: ClassIssue, Cause: "run", Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "books.payout.unread", Label: "Stripe payouts unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "books.reversal.misbalanced", Label: "Reversal misbalanced in the ledger", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "books.sign_breach", Label: "Ledger account crossed its sign rule", Severity: SeverityHigh, Class: ClassIssue, Cause: "account", Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "books.subscription.pruned", Label: "Recognising subscription pruned", Severity: SeverityHigh, Class: ClassIssue, Cause: "run", Resolver: ResolvedByPerson, Alert: AlertEmail},

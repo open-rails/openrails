@@ -181,8 +181,8 @@ func TestBackgroundJobs(t *testing.T) {
 			require.NoError(t, err)
 		}
 		insert("openrails.usage_invoices", "state='running', attempted_at=now()-interval '11 minutes', attempted_by=ARRAY['stuck']")
-		insert("openrails.balance_look", "state='discarded', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute', "+
-			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: the look failed', 'trace', '')]")
+		insert(balanceDeadlineKind, "state='discarded', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute', "+
+			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: the balance deadline failed', 'trace', '')]")
 		insert("openrails.billing_pass", "state='completed', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute'")
 
 		var kinds []billing.WorkerHealth
@@ -193,15 +193,15 @@ func TestBackgroundJobs(t *testing.T) {
 		}
 		require.EqualValues(t, 1, health["openrails.usage_invoices"].Overrunning)
 		require.EqualValues(t, 600, health["openrails.usage_invoices"].TimeoutSeconds)
-		require.EqualValues(t, 1, health["openrails.balance_look"].Discarded)
-		require.NotNil(t, health["openrails.balance_look"].LastError)
-		require.Equal(t, "critical: the look failed", *health["openrails.balance_look"].LastError)
+		require.EqualValues(t, 1, health[balanceDeadlineKind].Discarded)
+		require.NotNil(t, health[balanceDeadlineKind].LastError)
+		require.Equal(t, "critical: the balance deadline failed", *health[balanceDeadlineKind].LastError)
 		require.NotNil(t, health["openrails.billing_pass"].LastCompletedAt)
 		require.NotNil(t, health["openrails.billing_pass"].PeriodSeconds)
 		require.EqualValues(t, 3600, *health["openrails.billing_pass"].PeriodSeconds)
 		require.NotContains(t, health, "openrails.customer_messages_dispatch", "a fact queues its message's job; no pass dispatches")
 		require.NotContains(t, health, "openrails.nmi_history", "NMI's own history is no job")
-		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.balance_watch", "openrails.delinquency", "openrails.invoice_expiry",
+		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.credit_expiry", "openrails.delinquency", "openrails.invoice_expiry",
 			"openrails.revenue_recognition", "openrails.stored_card_refresh_due"} {
 			require.NotContains(t, health, scan, "a scan runs in the billing pass; it is no job kind")
 		}

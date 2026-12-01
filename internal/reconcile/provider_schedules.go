@@ -111,8 +111,8 @@ func scheduleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription,
 // them: settled history before its first cycle, or the cycle they pay. A
 // record that disagrees, or no record, keeps the finding open with the
 // provider's evidence. Host and legacy rows never shape the schedule. Only
-// NMI's record states recurring terms today; a rail whose pull reads none
-// (CCBill) keeps its schedules unresolved.
+// NMI's record states recurring terms; a CCBill schedule takes its price's
+// from the earliest DataLink rebill billing that price.
 
 // ProviderScheduleResult counts one pull's schedule acceptances.
 type ProviderScheduleResult struct{ Accepted, Unresolved, Replayed int }
@@ -172,6 +172,13 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 			}
 			if !sub.Status.Live() || sub.RailSubscriptionID == "" {
 				continue
+			}
+			if sub.Rail == models.RailCCBill {
+				// CCBill's roster states no terms: its rebills date them.
+				if err := w.acceptCCBillRebillSchedule(ctx, sub, snap, now); err != nil {
+					failed.Add(billing.SubscriptionID(sub.ID).String(), err)
+					continue
+				}
 			}
 			entry := roster[sub.RailSubscriptionID]
 			source, err := w.acceptProviderSchedule(ctx, sub, entry, exhaustive, prices, causes, now)
@@ -267,7 +274,7 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 			}
 			return err
 		}
-		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, price.Currency, amount, locked.Quantity, hours)
+		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, models.DerefStr(price.Currency), amount, locked.Quantity, hours)
 		if err != nil {
 			return err
 		}
@@ -310,8 +317,8 @@ func providerTerms(entry *RemoteSubscription, price gen.BillingPrice, quantity *
 	if quantity != nil && *quantity > 0 {
 		seats = int64(*quantity)
 	}
-	want := price.Amount * seats
-	currency := moneyutil.NormalizeCurrency(price.Currency)
+	want := models.DerefInt64(price.Amount) * seats
+	currency := moneyutil.NormalizeCurrency(models.DerefStr(price.Currency))
 	minor, err := moneyutil.DecimalToRailMinor(currency, entry.Amount)
 	if err == nil {
 		amount, err = moneyutil.RailMinorToNative(currency, minor)
