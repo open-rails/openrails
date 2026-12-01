@@ -298,6 +298,14 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					next = &now
 					return nil
 				}
+				// A read queued while the drain walked (a person's Read now)
+				// found this job running: it is read before the drain ends.
+				if at, err := txdb.Gen(ctx).NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
+					next = &at
+					return nil
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
 					return err
 				}

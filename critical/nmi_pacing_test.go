@@ -119,7 +119,7 @@ func TestNMIPacing(t *testing.T) {
 		}
 
 		arrived := nmiReads(p.core.Arrivals()[mark:])
-		require.GreaterOrEqual(t, len(arrived), 8, "each schedule's record, history, vault sales and cards, and the catch-up's reads")
+		require.GreaterOrEqual(t, len(arrived), 7, "each schedule's record, its transactions, its vault's cards, the history and the catch-up's reads")
 		for _, r := range arrived {
 			require.LessOrEqual(t, r.InFlight, 4, "at most four bulk reads of one account in flight")
 		}
