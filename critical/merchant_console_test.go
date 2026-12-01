@@ -762,6 +762,21 @@ func TestMerchantConsole(t *testing.T) {
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
+	t.Run("OR-J38-S58/console-customer-page-shows-spending-limits-where-credit-is-sold", func(t *testing.T) {
+		// A merchant selling credit: Alice's page shows what she may run up
+		// and spend, and staff set her limit there.
+		s, _ := unitPaymentWorld(t, 0)
+		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
+		s.buy(t, credits["usd"], 20_000_000, "limits-buy-credits")
+		staff := consoleStaff(t, s.a, "console-support", billing.MerchantCustomerRead, billing.MerchantCustomerManage, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}, "customer": s.alice.String()}, nil,
+			"console-customer-page-shows-spending-limits-where-credit-is-sold")
+		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
+		customer, err := s.a.alpha.GetCustomer(t.Context(), s.alice)
+		require.NoError(t, err)
+		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: 25_000_000})
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)

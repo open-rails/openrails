@@ -1381,6 +1381,8 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
   })
   await expect(access.getByText("Subscription", { exact: true })).toBeVisible()
   await expect(access).not.toContainText("subscription")
+  // A merchant selling subscriptions alone sets no spending limits.
+  await expect(page.locator('[data-section="spending-limits"]')).toHaveCount(0)
 })
 
 test("console-subscriptions-name-product-amount-and-state", async ({
@@ -1484,4 +1486,20 @@ test("console-invoices-name-their-origin-and-find-a-customer", async ({
   await expect(page).toHaveURL(new RegExp(`customer_id=${fx.customer}`))
   await expect(page.locator("tbody tr")).toHaveCount(1)
   await expect(row).toBeVisible()
+})
+
+test("console-customer-page-shows-spending-limits-where-credit-is-sold", async ({
+  page,
+}) => {
+  const fx = await fixture<{ customer: string }>(page)
+  await open(page, `/customers/${fx.customer}`)
+  const panel = page.locator('[data-section="spending-limits"]')
+  await expect(panel).toBeVisible()
+  // Per currency: no limit yet, her trust level and what she paid.
+  const usd = panel.locator('tr[data-currency="USD"]')
+  await expect(usd).toContainText("None")
+  await expect(usd).toContainText("$20.00")
+  await panel.getByLabel("New credit limit").fill("25")
+  await panel.getByRole("button", { name: "Set credit limit" }).click()
+  await expect(usd).toContainText("$25.00")
 })
