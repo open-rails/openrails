@@ -262,6 +262,10 @@ server's `email_smtp`), from the profile's `from_email`, to the address in your
 directory. A message is a notification [event](client.md#events) whose type is
 on; it is queued with its fact, so a replayed fact sends once.
 
+The profile's `from_email` is checked for syntax only and sets From and the SMTP envelope sender through the deployment's own mail account; test messages go to an unverified `alert_email`. This is safe only for single-tenant use with configuration editors trusted to send as that address: use a domain the mail account may send for (SPF/DKIM), and restrict who sets `from_email` before taking outside merchants (a sender-domain allow-list is planned).
+
+There is no Reply-To: a customer who replies writes to the From address, so a merchant without `from_email` gets replies at the deployment's address; set `from_email`.
+
 **On by default:** receipts (`one_off_purchase_completed`, `premium_started`,
 `refund_completed`), payment problems (`payment_method_failed`,
 `payment_method_update_required`, `payment_authentication_required`), the
