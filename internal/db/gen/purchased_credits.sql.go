@@ -84,6 +84,27 @@ func (q *Queries) GetCreditReversalShare(ctx context.Context, arg GetCreditRever
 	return i, err
 }
 
+const getPurchasedCreditExpiredBalance = `-- name: GetPurchasedCreditExpiredBalance :one
+SELECT
+ COALESCE(sum(CASE WHEN cr.account_type='units_expired' THEN lt.amount WHEN dr.account_type='units_expired' THEN -lt.amount ELSE 0 END),0)::bigint AS expired
+FROM billing.ledger_transfers lt
+JOIN billing.ledger_accounts dr ON dr.merchant_id=lt.merchant_id AND dr.id=lt.debit_account_id
+JOIN billing.ledger_accounts cr ON cr.merchant_id=lt.merchant_id AND cr.id=lt.credit_account_id
+WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
+`
+
+type GetPurchasedCreditExpiredBalanceParams struct {
+	MerchantID    uuid.UUID
+	CreditGrantID uuid.UUID
+}
+
+func (q *Queries) GetPurchasedCreditExpiredBalance(ctx context.Context, arg GetPurchasedCreditExpiredBalanceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getPurchasedCreditExpiredBalance, arg.MerchantID, arg.CreditGrantID)
+	var expired int64
+	err := row.Scan(&expired)
+	return expired, err
+}
+
 const getPurchasedCreditPendingRefunds = `-- name: GetPurchasedCreditPendingRefunds :one
 SELECT COALESCE(sum(-amount),0)::bigint AS amount
 FROM billing.payments
@@ -158,39 +179,11 @@ func (q *Queries) GetPurchasedCreditRepaidOwed(ctx context.Context, arg GetPurch
 	return amount, err
 }
 
-const getPurchasedCreditRetiredBalance = `-- name: GetPurchasedCreditRetiredBalance :one
-SELECT
- COALESCE(sum(CASE WHEN cr.account_type='units_expired' THEN lt.amount WHEN dr.account_type='units_expired' THEN -lt.amount ELSE 0 END),0)::bigint AS expired,
- COALESCE(sum(CASE WHEN cr.account_type='units_revoked' THEN lt.amount WHEN dr.account_type='units_revoked' THEN -lt.amount ELSE 0 END),0)::bigint AS revoked
-FROM billing.ledger_transfers lt
-JOIN billing.ledger_accounts dr ON dr.merchant_id=lt.merchant_id AND dr.id=lt.debit_account_id
-JOIN billing.ledger_accounts cr ON cr.merchant_id=lt.merchant_id AND cr.id=lt.credit_account_id
-WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
-`
-
-type GetPurchasedCreditRetiredBalanceParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-type GetPurchasedCreditRetiredBalanceRow struct {
-	Expired int64
-	Revoked int64
-}
-
-func (q *Queries) GetPurchasedCreditRetiredBalance(ctx context.Context, arg GetPurchasedCreditRetiredBalanceParams) (GetPurchasedCreditRetiredBalanceRow, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditRetiredBalance, arg.MerchantID, arg.CreditGrantID)
-	var i GetPurchasedCreditRetiredBalanceRow
-	err := row.Scan(&i.Expired, &i.Revoked)
-	return i, err
-}
-
 const getPurchasedCreditReversalState = `-- name: GetPurchasedCreditReversalState :one
 SELECT
  (COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.transfer_type='credit_refund'),0)
   - COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.transfer_type='credit_refund_restore'),0))::bigint AS withdrawn,
  COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.source='expired_credit'),0)::bigint AS expired,
- COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.source='revoked_credit'),0)::bigint AS revoked,
  COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.source='repaid_owed'),0)::bigint AS repaid
 FROM billing.ledger_transfers lt
 WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
@@ -206,22 +199,16 @@ type GetPurchasedCreditReversalStateParams struct {
 type GetPurchasedCreditReversalStateRow struct {
 	Withdrawn int64
 	Expired   int64
-	Revoked   int64
 	Repaid    int64
 }
 
 // Where the units one reversal took of the lot were: withdrawn from the
 // balance (when it was requested, and as it settled, less what went back),
-// expired, revoked or repaid owed.
+// expired or repaid owed.
 func (q *Queries) GetPurchasedCreditReversalState(ctx context.Context, arg GetPurchasedCreditReversalStateParams) (GetPurchasedCreditReversalStateRow, error) {
 	row := q.db.QueryRow(ctx, getPurchasedCreditReversalState, arg.MerchantID, arg.CreditGrantID, arg.ReversalID)
 	var i GetPurchasedCreditReversalStateRow
-	err := row.Scan(
-		&i.Withdrawn,
-		&i.Expired,
-		&i.Revoked,
-		&i.Repaid,
-	)
+	err := row.Scan(&i.Withdrawn, &i.Expired, &i.Repaid)
 	return i, err
 }
 

@@ -38,16 +38,11 @@ func TestBooks(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fundBooks(t, w, customer, "USD", 1000)
 		c, psp := customer.UUID(), fixturePSP(t, w)
-		bank := fixtureBankAccount(t, w, psp, "USD")
 
 		// Every account type opens through the chart, in its book and class,
 		// with its sign rules, scoped as the chart says: a merchant-wide
-		// general-ledger account by Open, before any business transaction,
-		// bank cash in its bank account's currency.
+		// general-ledger account by Open, before any business transaction.
 		booksOpen(t, w, mid, "USD")
-		var opened int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_accounts")+" WHERE merchant_id=$1 AND account_type='bank_cash' AND bank_account_id=$2 AND currency='USD'", mid, bank).Scan(&opened))
-		require.Equal(t, 1, opened, "Open gives a bank account its bank cash")
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 			for _, a := range books.Chart() {
 				r := books.Ref{Type: a.Type}
@@ -56,8 +51,6 @@ func TestBooks(t *testing.T) {
 					r.Customer = &c
 				case books.PSP:
 					r.PSP = &psp
-				case books.Bank:
-					r.Bank = &bank
 				}
 				if _, _, err := books.EnsureAccount(ctx, q, mid, r, "USD"); err != nil {
 					return err
@@ -66,17 +59,17 @@ func TestBooks(t *testing.T) {
 			return nil
 		}))
 		type stored struct {
-			book, class               string
-			dmnec, cmned              bool
-			customer, hasPSP, hasBank bool
+			book, class      string
+			dmnec, cmned     bool
+			customer, hasPSP bool
 		}
-		rows, err := w.pool.Query(t.Context(), "SELECT account_type, book, class, debits_must_not_exceed_credits, credits_must_not_exceed_debits, customer_id IS NOT NULL, psp_id IS NOT NULL, bank_account_id IS NOT NULL FROM "+booksTable(w, "ledger_accounts")+" WHERE merchant_id=$1 AND currency='USD'", mid)
+		rows, err := w.pool.Query(t.Context(), "SELECT account_type, book, class, debits_must_not_exceed_credits, credits_must_not_exceed_debits, customer_id IS NOT NULL, psp_id IS NOT NULL FROM "+booksTable(w, "ledger_accounts")+" WHERE merchant_id=$1 AND currency='USD'", mid)
 		require.NoError(t, err)
 		accounts := map[string]stored{}
 		for rows.Next() {
 			var typ string
 			var s stored
-			require.NoError(t, rows.Scan(&typ, &s.book, &s.class, &s.dmnec, &s.cmned, &s.customer, &s.hasPSP, &s.hasBank))
+			require.NoError(t, rows.Scan(&typ, &s.book, &s.class, &s.dmnec, &s.cmned, &s.customer, &s.hasPSP))
 			accounts[typ] = s
 		}
 		require.NoError(t, rows.Err())
@@ -85,7 +78,7 @@ func TestBooks(t *testing.T) {
 			require.Equal(t, stored{
 				book: string(a.Book), class: string(a.Class),
 				dmnec: a.DebitsMustNotExceedCredits, cmned: a.CreditsMustNotExceedDebits,
-				customer: a.Scope == books.Customer, hasPSP: a.Scope == books.PSP, hasBank: a.Scope == books.Bank,
+				customer: a.Scope == books.Customer, hasPSP: a.Scope == books.PSP,
 			}, accounts[string(a.Type)], a.Type)
 		}
 
@@ -117,8 +110,6 @@ func TestBooks(t *testing.T) {
 			{"general", "asset", "customer_balance", nil, "EUR", false, "ledger_accounts_type_check"},
 			{"units", "retired", "units_redeemed", &c, "EUR", false, "ledger_accounts_scope_check"},
 			{"general", "asset", "cash_clearing", nil, "EUR", false, "ledger_accounts_scope_check"},
-			{"general", "asset", "cash_in_transit", nil, "EUR", false, "ledger_accounts_general_sign_check"},
-			{"general", "asset", "bank_cash", nil, "EUR", false, "ledger_accounts_scope_check"},
 			{"general", "liability", "unapplied_cash", nil, "EUR", false, "ledger_accounts_general_sign_check"},
 			{"general", "revenue", "usage_revenue", nil, "EUR", true, "ledger_accounts_general_sign_check"},
 			{"general", "revenue", "usage_revenue", nil, "GOLD", false, "ledger_accounts_general_currency_check"},
@@ -959,7 +950,7 @@ products:
 		// activity are Go's: no SQL function or trigger keeps them.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
-				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_events_apply", "credit_grant_refunding",
+				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_refunding",
 				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
 				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
 				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})
@@ -971,7 +962,7 @@ products:
 		// invariant and append-only facts whose counters only grow.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "credit_grant_events", "customer_paid_totals", "network_activity_daily"})
+			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "customer_paid_totals", "network_activity_daily"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -981,7 +972,6 @@ products:
 			"ledger_type_totals.guard_ledger_type_totals", "ledger_type_totals.immutable_ledger_type_totals_truncate",
 			"ledger_daily.guard_ledger_daily", "ledger_daily.immutable_ledger_daily_truncate",
 			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
-			"credit_grant_events.immutable_credit_grant_events", "credit_grant_events.immutable_credit_grant_events_truncate",
 		}, triggers)
 		// A counter never goes back, whoever writes it.
 		customer := billing.CustomerID(uuid.New())
@@ -1185,15 +1175,6 @@ func fixturePSP(t *testing.T, w *world) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
 	require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+booksTable(w, "psps")+" (merchant_id, key, rail, environment, account_id) VALUES ($1, 'books', 'nmi', 'test', $2) RETURNING id", w.alpha.MerchantID().UUID(), uuid.NewString()).Scan(&id))
-	return id
-}
-
-// fixtureBankAccount is a bank account psp pays alpha out to.
-func fixtureBankAccount(t *testing.T, w *world, psp uuid.UUID, currency string) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+booksTable(w, "bank_accounts")+" (merchant_id, psp_id, ref, last4, currency) VALUES ($1, $2, $3, '6789', $4) RETURNING id",
-		w.alpha.MerchantID().UUID(), psp, "ba_"+strings.ReplaceAll(uuid.NewString(), "-", ""), currency).Scan(&id))
 	return id
 }
 

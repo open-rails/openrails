@@ -823,16 +823,19 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Len(t, after.Items, 1, "and the charge is a person's to refund")
 	})
 
-	t.Run("OR-J41-S15/ledger-audit-warns-of-lines-from-before-the-books-and-a-tax-line-and-fails-a-later-unscheduled-line", func(t *testing.T) {
+	t.Run("OR-J41-S15/ledger-audit-fails-unscheduled-revenue-at-any-date-and-keeps-tax-a-warning", func(t *testing.T) {
 		w := newWorld(t)
 		audit := "id:" + w.alpha.MerchantID().String()
 		customer := uuid.New()
-		// An invoice completed two days before the merchant's books started,
-		// from before OpenRails kept them.
-		before := time.Now().Add(-48 * time.Hour)
-		legacy, legacyLine := rawInvoice(t, w, customer, "USD", &before, rawLine{amount: 10_000_000})
+		// The first completed revenue line has no schedule.
+		before := w.clock.Now().Add(-48 * time.Hour)
+		older, olderLine := rawInvoice(t, w, customer, "USD", &before, rawLine{amount: 10_000_000})
+		oldMissing := "unscheduled line: invoice=" + older.String() + " line=" + olderLine.String() + " amount=10.00 USD"
+		output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", audit)
+		require.Error(t, err)
+		require.Contains(t, output, oldMissing)
 
-		// The books start: a provider's sale, its tax unapplied.
+		// The provider's sale schedules revenue and leaves its tax unapplied.
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", UnitAmount: 10_000_000, Currency: "USD"})
@@ -851,18 +854,13 @@ func TestRevenueRecognition(t *testing.T) {
 		// An invoice priced in the merchant's own unit: the books keep no unit.
 		gems, _ := rawInvoice(t, w, customer, "GEMS", nil, rawLine{amount: 500})
 
-		output := hostCLI(t, w, "ledger-audit", "--merchant", audit)
-		require.Contains(t, output, "Ledger integrity OK")
-		require.Contains(t, output, "unscheduled line: invoice="+legacy.String()+" line="+legacyLine.String()+" amount=10.00 USD completed before the books started, awaiting their rebuild (warning)")
-		require.Contains(t, output, "unapplied adjustment: invoice="+sold.Invoice.ID.String())
-		require.NotContains(t, output, gems.String())
-
-		// A line completed since the books started has no excuse.
 		late, lateLine := rawInvoice(t, w, customer, "USD", nil, rawLine{amount: 7_000_000})
 		output, err = hostCLIResult(t, w, "ledger-audit", "--merchant", audit)
 		require.Error(t, err)
-		require.Contains(t, output, "unscheduled line: invoice="+late.String()+" line="+lateLine.String()+" amount=7.00 USD; ", "a failure, before the warnings")
-		require.Contains(t, output, "completed before the books started")
+		require.Contains(t, output, oldMissing)
+		require.Contains(t, output, "unscheduled line: invoice="+late.String()+" line="+lateLine.String()+" amount=7.00 USD")
+		require.Contains(t, output, "unapplied adjustment: invoice="+sold.Invoice.ID.String())
+		require.NotContains(t, output, gems.String())
 	})
 
 	t.Run("OR-J41-S16/no-payment-is-applied-beyond-what-it-brought-when-its-invoice-is-applied-again", func(t *testing.T) {

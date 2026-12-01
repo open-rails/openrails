@@ -11,45 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// When a customer's balance is next looked at and what the last look found.
-type BillingBalanceWatch struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// to_timestamp(0) once a change marks it due; NULL with nothing scheduled.
-	NextCheckAt *time.Time
-	// When capacity reaches zero at the current running charges and lot lapses, as last computed; NULL when nothing exact moves it.
-	DepletesAt *time.Time
-	// balance.low for the current crossing; a look above the line after a funding clears it.
-	LowNotifiedAt *time.Time
-	// balance.depleted for the current crossing; a look above zero after a funding clears it.
-	DepletedAt *time.Time
-	UpdatedAt  time.Time
-	// A funding since the last notice; only funding re-arms a notice, and a notice clears it.
-	FundedAt *time.Time
-	// The available amount (balance less held) at or under which the balance is low, as last found; NULL with no line.
-	LowLineAmount *int64
-	// The available amount at or under which the balance is depleted, as last found.
-	FloorAmount *int64
-	// Every change is looked at: a running charge or lapsing lot moves the run-out, or no look has stored the lines yet.
-	LookEachChange bool
-}
-
-// A payout destination a PSP names, recorded by the first payout read naming it. Retention: permanent, never pruned.
-type BillingBankAccount struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	PspID      uuid.UUID
-	// The PSP's id for it: a Stripe external account (ba_, card_) or payout method.
-	Ref string
-	// The bank's name, or a card's brand, as the PSP reports it.
-	Name      *string
-	Last4     *string
-	Currency  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // The one cluster, database and schema this billing book was armed in; anywhere else the book is a readonly copy.
 type BillingBookIdentity struct {
 	Singleton        bool
@@ -62,14 +23,6 @@ type BillingBookIdentity struct {
 	BookID uuid.UUID
 	// When tagging began; an untagged object created earlier predates it.
 	TaggingStartedAt time.Time
-}
-
-// When each merchant's general ledger booked its first receipt. Retention: permanent, never pruned.
-type BillingBooksStart struct {
-	MerchantID uuid.UUID
-	// When the first receipt was booked, by the payment writer's clock.
-	StartedAt time.Time
-	CreatedAt time.Time
 }
 
 // A customer's cart, priced live as an invoice preview. Retention: carts are deleted 30 days after last_changed_at.
@@ -216,34 +169,17 @@ type BillingCreditGrant struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	// When the lot's live revocation took effect: set and cleared with its credit_grant_events.
-	RevokedAt *time.Time
-	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.
+	// Units the ledger credited to the lot on its balance account: deposits, bonuses and restores. Kept by books.Write.
 	UnitsCredited int64
-	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.
+	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
 	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
 	UnitsRefunding int64
 	CreatedAt      time.Time
 	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
-	// Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
+	// Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
-}
-
-// Append-only revocations and reinstatements of credit lots; each sets or clears its lot's revoked_at. The units they move are ledger transfers. Retention: permanent, never pruned.
-type BillingCreditGrantEvent struct {
-	MerchantID    uuid.UUID
-	ID            uuid.UUID
-	CreditGrantID uuid.UUID
-	Event         string
-	// When the event takes effect (valid time); created_at is when it was recorded.
-	EffectiveAt time.Time
-	Reason      *string
-	Actor       *string
-	CreatedAt   time.Time
-	// The Idempotency-Key the event was made under, if any: a retry under it replays the event.
-	RequestKey *string
 }
 
 // Each settled reversal's share of the paid credit lot its payment bought. Retention: permanent, never pruned.
@@ -923,26 +859,23 @@ type BillingLedgerAccount struct {
 	Book string
 	// The account type's class, which sets its normal side: units book held, owed, issued, retired or clearing; general ledger asset, contra_asset, liability, revenue, contra_revenue, expense or equity.
 	Class string
-	// The PSP of a cash_clearing, cash_in_transit or processor_reserve account, one per PSP and currency; NULL for every other account.
+	// The PSP of a cash_clearing account, one per PSP and currency; NULL for every other account.
 	PspID *uuid.UUID
-	// The bank account of a bank_cash account, one per bank account and currency; NULL for every other account.
-	BankAccountID *uuid.UUID
 }
 
-// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
+// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
 type BillingLedgerDaily struct {
 	MerchantID  uuid.UUID
 	Book        string
 	Currency    string
 	AccountType string
 	// The start of the 15-minute UTC bucket: date_bin('15 minutes', effective_at, '2000-01-01 00:00:00+00').
-	BucketAt      time.Time
-	TransferType  string
-	PspID         *uuid.UUID
-	ProductID     *uuid.UUID
-	Credits       int64
-	Debits        int64
-	BankAccountID *uuid.UUID
+	BucketAt     time.Time
+	TransferType string
+	PspID        *uuid.UUID
+	ProductID    *uuid.UUID
+	Credits      int64
+	Debits       int64
 }
 
 // Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. Its one writer, books.Write, keeps the ledger_accounts and credit_grants counters with it and the ledger_daily and ledger_type_totals rollups at commit. Retention: permanent, never pruned.
@@ -978,7 +911,7 @@ type BillingLedgerTransfer struct {
 	RevenueScheduleID *uuid.UUID
 }
 
-// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
+// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP for cash clearing. It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
 type BillingLedgerTypeTotal struct {
 	MerchantID    uuid.UUID
 	Book          string
@@ -987,7 +920,6 @@ type BillingLedgerTypeTotal struct {
 	PspID         *uuid.UUID
 	CreditsPosted int64
 	DebitsPosted  int64
-	BankAccountID *uuid.UUID
 }
 
 // A merchant's own unit and the scale the units book first counted it at. Retention: permanent, never pruned.
@@ -2207,18 +2139,6 @@ type BillingStripeFeeRead struct {
 	CreatedAt time.Time
 }
 
-// A Stripe payout the general ledger has yet to read to its end.
-type BillingStripePayoutRead struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	PayoutID   string
-	// Next read: hourly from the arrival date until paid; backs off on failure and after eight waits (infinity) until books.payout.unread is fixed.
-	DueAt     time.Time
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
-}
-
 // Core subscription records tracking user billing relationships
 type BillingSubscription struct {
 	ID uuid.UUID
@@ -2401,6 +2321,16 @@ type BillingUsageCardPrint struct {
 	Print      string
 	Card       []byte
 	CreatedAt  time.Time
+}
+
+// Accepted lease usage awaiting ClickHouse. Retention: state, deleted on acknowledgment. The lease may be pruned before delivery.
+type BillingUsageDelivery struct {
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	LeaseID     uuid.UUID
+	CustomerIds []uuid.UUID
+	Events      []byte
+	CreatedAt   time.Time
 }
 
 // The usage posting queue: a customer and currency with unposted usage or running charges.

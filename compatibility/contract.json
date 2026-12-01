@@ -130,10 +130,8 @@
       "func (c *Client) QueryMetricsBatch(ctx context.Context, params billing.QueryMetricsBatchParams, answer func(billing.MetricsBatchAnswer) error) error",
       "func (c *Client) RecordExternalPayment(ctx context.Context, params billing.RecordExternalPaymentParams) (*billing.Payment, error)",
       "func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error)",
-      "func (c *Client) ReinstateCreditGrant(ctx context.Context, idempotencyKey string, id billing.CreditGrantID, params billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)",
       "func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error)",
       "func (c *Client) ResumeSubscription(ctx context.Context, id billing.SubscriptionID) (*billing.Subscription, error)",
-      "func (c *Client) RevokeCreditGrant(ctx context.Context, idempotencyKey string, id billing.CreditGrantID, params billing.RevokeCreditGrantParams) (*billing.CreditGrant, error)",
       "func (c *Client) RevokeProductAccess(ctx context.Context, id billing.ProductAccessID, params billing.RevokeProductAccessParams) error",
       "func (c *Client) SetCustodian(ctx context.Context, key string, params billing.SetCustodianParams) (*billing.Custodian, error)",
       "func (c *Client) SetDashboard(ctx context.Context, params billing.SetDashboardParams) (*billing.Dashboard, error)",
@@ -264,7 +262,7 @@
       "const (\n\tAlertSeverityWarning  AlertSeverity = \"warning\"\n\tAlertSeverityCritical AlertSeverity = \"critical\"\n)",
       "const (\n\tAlertWebhookGeneric AlertWebhookFormat = \"generic\"\n\tAlertWebhookDiscord AlertWebhookFormat = \"discord\"\n\tAlertWebhookSlack   AlertWebhookFormat = \"slack\"\n)",
       "const (\n\tAttemptApproved AttemptOutcome = \"approved\"\n\n\tAttemptDeclined AttemptOutcome = \"declined\"\n\n\tAttemptRefused AttemptOutcome = \"refused\"\n\n\tAttemptError AttemptOutcome = \"error\"\n)",
-      "const (\n\tBalanceTransactionDeposit   BalanceTransactionType = \"deposit\"\n\tBalanceTransactionSpend     BalanceTransactionType = \"spend\"\n\tBalanceTransactionExpire    BalanceTransactionType = \"expire\"\n\tBalanceTransactionRevoke    BalanceTransactionType = \"revoke\"\n\tBalanceTransactionReinstate BalanceTransactionType = \"reinstate\"\n\n\tBalanceTransactionRefund         BalanceTransactionType = \"refund\"\n\tBalanceTransactionRefundPending  BalanceTransactionType = \"refund_pending\"\n\tBalanceTransactionRefundFailed   BalanceTransactionType = \"refund_failed\"\n\tBalanceTransactionRefundReversed BalanceTransactionType = \"refund_reversed\"\n\n\tBalanceTransactionOwedAccrual  BalanceTransactionType = \"owed_accrual\"\n\tBalanceTransactionOwedPayment  BalanceTransactionType = \"owed_payment\"\n\tBalanceTransactionOwedWriteoff BalanceTransactionType = \"owed_writeoff\"\n\n\tBalanceTransactionOwedRepayment BalanceTransactionType = \"owed_repayment\"\n\n\tBalanceTransactionOwedReopened BalanceTransactionType = \"owed_reopened\"\n)",
+      "const (\n\tBalanceTransactionDeposit BalanceTransactionType = \"deposit\"\n\tBalanceTransactionSpend   BalanceTransactionType = \"spend\"\n\tBalanceTransactionExpire  BalanceTransactionType = \"expire\"\n\n\tBalanceTransactionRefund         BalanceTransactionType = \"refund\"\n\tBalanceTransactionRefundPending  BalanceTransactionType = \"refund_pending\"\n\tBalanceTransactionRefundFailed   BalanceTransactionType = \"refund_failed\"\n\tBalanceTransactionRefundReversed BalanceTransactionType = \"refund_reversed\"\n\n\tBalanceTransactionOwedAccrual  BalanceTransactionType = \"owed_accrual\"\n\tBalanceTransactionOwedPayment  BalanceTransactionType = \"owed_payment\"\n\tBalanceTransactionOwedWriteoff BalanceTransactionType = \"owed_writeoff\"\n\n\tBalanceTransactionOwedRepayment BalanceTransactionType = \"owed_repayment\"\n\n\tBalanceTransactionOwedReopened BalanceTransactionType = \"owed_reopened\"\n)",
       "const (\n\tBillingFieldRequired BillingFieldMode = \"required\"\n\n\tBillingFieldOptional BillingFieldMode = \"optional\"\n\n\tBillingFieldHidden BillingFieldMode = \"hidden\"\n\n\tBillingFieldAuto BillingFieldMode = \"auto\"\n)",
       "const (\n\tBillingModePrepaid BillingMode = \"prepaid\"\n\tBillingModeArrears BillingMode = \"arrears\"\n)",
       "const (\n\tBlockerReadonly PendingActionBlocker = \"writes_readonly\"\n\n\tBlockerLimited PendingActionBlocker = \"writes_limited\"\n\n\tBlockerRebillsHeld PendingActionBlocker = \"rebills_held\"\n\n\tBlockerDestructiveDisarmed PendingActionBlocker = \"destructive_disarmed\"\n)",
@@ -279,7 +277,7 @@
       "const (\n\tCodeAsOfRequired                   ErrorCode = \"as_of_required\"\n\tCodeBillingArchiveUnavailable      ErrorCode = \"billing_archive_unavailable\"\n\tCodeBillingArchiveInvalidArtifact  ErrorCode = \"billing_archive_invalid_artifact\"\n\tCodeBillingArchiveMerchantMismatch ErrorCode = \"billing_archive_merchant_mismatch\"\n\tCodeBillingArchiveNotEmpty         ErrorCode = \"billing_archive_not_empty\"\n\tCodeBillingArchiveUnsupportedState ErrorCode = \"billing_archive_unsupported_state\"\n\tCodeBillingArchivePlatformCards    ErrorCode = \"billing_archive_platform_cards\"\n\tCodeBillingArchiveIntegrity        ErrorCode = \"billing_archive_integrity\"\n)",
       "const (\n\tCodeCardDeclined ErrorCode = \"card_declined\"\n\n\tCodePaymentMethodStale ErrorCode = \"payment_method_stale\"\n\n\tCodePaymentProviderRejected ErrorCode = \"payment_provider_rejected\"\n\n\tCodePaymentMethodRequired ErrorCode = \"payment_method_required\"\n)",
       "const (\n\tCodeCredentialExpired                    ErrorCode = \"credential_expired\"\n\tCodeCredentialRevoked                    ErrorCode = \"credential_revoked\"\n\tCodeServiceCredentialCustomerScopeDenied ErrorCode = \"service_credential_customer_scope_denied\"\n\tCodeHostPrincipalInvalid                 ErrorCode = \"host_principal_invalid\"\n\tCodePermissionRequired                   ErrorCode = \"permission_required\"\n\tCodeMerchantUnresolved                   ErrorCode = \"merchant_unresolved\"\n\tCodeCustomerIssuerMismatch               ErrorCode = \"customer_issuer_mismatch\"\n\tCodeCustomerTenantMismatch               ErrorCode = \"customer_tenant_mismatch\"\n\tCodeInvokerScopedPrincipal               ErrorCode = \"invoker_scoped_principal\"\n\tCodeApplicationRequired                  ErrorCode = \"application_required\"\n\tCodeStepUpRequired                       ErrorCode = \"step_up_required\"\n\tCodeStepUpUnavailable                    ErrorCode = \"step_up_unavailable\"\n\tCodeAuthenticationUnavailable            ErrorCode = \"authentication_unavailable\"\n\tCodeAuthorizationUnavailable             ErrorCode = \"authorization_unavailable\"\n\tCodeCustomerSessionRequired              ErrorCode = \"customer_session_required\"\n)",
-      "const (\n\tCodeCreditGrantNotFound            ErrorCode = \"credit_grant_not_found\"\n\tCodeCreditGrantHeld                ErrorCode = \"credit_grant_held\"\n\tCodeCreditGrantUnavailable         ErrorCode = \"credit_grant_unavailable\"\n\tCodeCurrencyUnsupported            ErrorCode = \"currency_unsupported\"\n\tCodeMerchantUnitUnsupported        ErrorCode = \"merchant_unit_unsupported\"\n\tCodeRunningChargeNotFound          ErrorCode = \"running_charge_not_found\"\n\tCodeInvalidSettlementStatusRequest ErrorCode = \"invalid_settlement_status_request\"\n\tCodeCustomerNotFound               ErrorCode = \"customer_not_found\"\n\tCodeInvalidCustomerID              ErrorCode = \"invalid_customer_id\"\n\tCodeBillingPolicyNotFound          ErrorCode = \"billing_policy_not_found\"\n\tCodeHostEventNotFound              ErrorCode = \"host_event_not_found\"\n)",
+      "const (\n\tCodeCreditGrantNotFound            ErrorCode = \"credit_grant_not_found\"\n\tCodeCurrencyUnsupported            ErrorCode = \"currency_unsupported\"\n\tCodeMerchantUnitUnsupported        ErrorCode = \"merchant_unit_unsupported\"\n\tCodeRunningChargeNotFound          ErrorCode = \"running_charge_not_found\"\n\tCodeInvalidSettlementStatusRequest ErrorCode = \"invalid_settlement_status_request\"\n\tCodeCustomerNotFound               ErrorCode = \"customer_not_found\"\n\tCodeInvalidCustomerID              ErrorCode = \"invalid_customer_id\"\n\tCodeBillingPolicyNotFound          ErrorCode = \"billing_policy_not_found\"\n\tCodeHostEventNotFound              ErrorCode = \"host_event_not_found\"\n)",
       "const (\n\tCodeDatabaseBusy           ErrorCode = \"database_busy\"\n\tCodeIdempotencyKeyRequired ErrorCode = \"idempotency_key_required\"\n\tCodeCSRFOriginDenied       ErrorCode = \"csrf_origin_denied\"\n\tCodeCaptchaRequired        ErrorCode = \"captcha_required\"\n\tCodeCaptchaInvalid         ErrorCode = \"captcha_invalid\"\n\tCodeCardRequiresHTTPS      ErrorCode = \"card_requires_https\"\n)",
       "const (\n\tCodeDefaultPaymentMethodRequired ErrorCode = \"default_payment_method_required\"\n\n\tCodeDefaultPaymentMethodInvalid ErrorCode = \"default_payment_method_invalid\"\n)",
       "const (\n\tCodeFindingNotActionable     ErrorCode = \"finding_not_actionable\"\n\tCodeFindingActionFailed      ErrorCode = \"finding_action_failed\"\n\tCodePSPNotFound              ErrorCode = \"psp_not_found\"\n\tCodePSPExists                ErrorCode = \"psp_exists\"\n\tCodePSPKeyTaken              ErrorCode = \"psp_key_taken\"\n\tCodePSPCredentialsRejected   ErrorCode = \"psp_credentials_rejected\"\n\tCodePSPEnvironmentRefused    ErrorCode = \"psp_environment_refused\"\n\tCodePSPLastActive            ErrorCode = \"psp_last_active\"\n\tCodePSPClaimRequiresProof    ErrorCode = \"psp_claim_requires_proof\"\n\tCodeInvalidPSPReference      ErrorCode = \"invalid_psp_reference\"\n\tCodeMerchantConfigReadOnly   ErrorCode = \"merchant_config_read_only\"\n\tCodePlatformVaultUnavailable ErrorCode = \"platform_vault_unavailable\"\n\tCodePlatformVaultMixedClass  ErrorCode = \"platform_vault_mixed_class\"\n\tCodeWebhookInvalid           ErrorCode = \"webhook_invalid\"\n\tCodeWebhookAccountMismatch   ErrorCode = \"webhook_account_mismatch\"\n\tCodeMetricsQueryInvalid      ErrorCode = \"metrics_query_invalid\"\n\tCodeDashboardInvalid         ErrorCode = \"dashboard_invalid\"\n\tCodeMessageTemplateInvalid   ErrorCode = \"message_template_invalid\"\n\tCodeAlertEmailRequired       ErrorCode = \"alert_email_required\"\n\tCodeMessageSendFailed        ErrorCode = \"message_send_failed\"\n)",
@@ -299,7 +297,7 @@
       "const (\n\tCollectChargeAutomatically InvoiceCollectionMethod = \"charge_automatically\"\n\tCollectSendInvoice         InvoiceCollectionMethod = \"send_invoice\"\n)",
       "const (\n\tCountrySourceBillingAddress CountrySource = \"billing_address\"\n\n\tCountrySourceCard CountrySource = \"card\"\n\n\tCountrySourceIP CountrySource = \"ip\"\n)",
       "const (\n\tCreditFundingPurchase  CreditFundingSource = \"purchase\"\n\tCreditFundingRecurring CreditFundingSource = \"recurring\"\n\tCreditFundingGrant     CreditFundingSource = \"grant\"\n\tCreditFundingPromotion CreditFundingSource = \"promotion\"\n\tCreditFundingImport    CreditFundingSource = \"import\"\n)",
-      "const (\n\tCreditGrantActive        CreditGrantState = \"active\"\n\tCreditGrantScheduled     CreditGrantState = \"scheduled\"\n\tCreditGrantPending       CreditGrantState = \"pending\"\n\tCreditGrantRefundPending CreditGrantState = \"refund_pending\"\n\tCreditGrantSpent         CreditGrantState = \"spent\"\n\tCreditGrantExpired       CreditGrantState = \"expired\"\n\tCreditGrantRevoked       CreditGrantState = \"revoked\"\n\tCreditGrantRefunded      CreditGrantState = \"refunded\"\n)",
+      "const (\n\tCreditGrantActive        CreditGrantState = \"active\"\n\tCreditGrantScheduled     CreditGrantState = \"scheduled\"\n\tCreditGrantPending       CreditGrantState = \"pending\"\n\tCreditGrantRefundPending CreditGrantState = \"refund_pending\"\n\tCreditGrantSpent         CreditGrantState = \"spent\"\n\tCreditGrantExpired       CreditGrantState = \"expired\"\n\tCreditGrantRefunded      CreditGrantState = \"refunded\"\n)",
       "const (\n\tCreditGrantFundingGrant     CreditGrantFunding = \"grant\"\n\tCreditGrantFundingPromotion CreditGrantFunding = \"promotion\"\n\tCreditGrantFundingImport    CreditGrantFunding = \"import\"\n)",
       "const (\n\tCustomerTypeNew CustomerType = \"new\"\n\n\tCustomerTypeReturning CustomerType = \"returning\"\n\n\tCustomerTypeReactivated CustomerType = \"reactivated\"\n)",
       "const (\n\tDeclineCauseCustomer DeclineCause = \"customer\"\n\n\tDeclineCauseIssuer DeclineCause = \"issuer\"\n\n\tDeclineCauseFraud DeclineCause = \"fraud\"\n\n\tDeclineCauseMerchant DeclineCause = \"merchant\"\n\n\tDeclineCauseProcessing DeclineCause = \"processing\"\n\n\tDeclineCauseUnknown DeclineCause = \"unknown\"\n)",
@@ -790,7 +788,7 @@
       "type CreateTestMessageParams struct {\n\tEventType string           `json:\"event_type\"`\n\tLanguage  string           `json:\"language\"`\n\tTemplate  *MessageTemplate `json:\"template\"`\n}",
       "type CreatedProvisioningToken struct {\n\tProvisioningToken\n\tToken string `json:\"token\"`\n}",
       "type CreditFundingSource string",
-      "type CreditGrant struct {\n\tID              CreditGrantID       `json:\"id\"`\n\tCustomerID      CustomerID          `json:\"customer_id\"`\n\tCurrency        catalog.Currency    `json:\"currency\"`\n\tAmount          int64               `json:\"amount,string\"`\n\tSpentAmount     int64               `json:\"spent_amount,string\"`\n\tRemainingAmount int64               `json:\"remaining_amount,string\"`\n\tRevokedAmount   int64               `json:\"revoked_amount,string\"`\n\tExpiredAmount   int64               `json:\"expired_amount,string\"`\n\tRefundedAmount  int64               `json:\"refunded_amount,string\"`\n\tRefundingAmount int64               `json:\"refunding_amount,string\"`\n\tState           CreditGrantState    `json:\"state\"`\n\tFundingSource   CreditFundingSource `json:\"funding_source\"`\n\tPaidAmount      *int64              `json:\"paid_amount,string\"`\n\tPaidCurrency    *catalog.Currency   `json:\"paid_currency\"`\n\tSourceID        *string             `json:\"source_id\"`\n\tDescription     *string             `json:\"description\"`\n\tStartsAt        time.Time           `json:\"starts_at\"`\n\tExpiresAt       *time.Time          `json:\"expires_at\"`\n\tCreatedAt       time.Time           `json:\"created_at\"`\n\tRevokedAt       *time.Time          `json:\"revoked_at\"`\n\tRevokeReason    *string             `json:\"revoke_reason\"`\n\tReplayed        bool                `json:\"replayed\"`\n}",
+      "type CreditGrant struct {\n\tID              CreditGrantID       `json:\"id\"`\n\tCustomerID      CustomerID          `json:\"customer_id\"`\n\tCurrency        catalog.Currency    `json:\"currency\"`\n\tAmount          int64               `json:\"amount,string\"`\n\tSpentAmount     int64               `json:\"spent_amount,string\"`\n\tRemainingAmount int64               `json:\"remaining_amount,string\"`\n\tExpiredAmount   int64               `json:\"expired_amount,string\"`\n\tRefundedAmount  int64               `json:\"refunded_amount,string\"`\n\tRefundingAmount int64               `json:\"refunding_amount,string\"`\n\tState           CreditGrantState    `json:\"state\"`\n\tFundingSource   CreditFundingSource `json:\"funding_source\"`\n\tPaidAmount      *int64              `json:\"paid_amount,string\"`\n\tPaidCurrency    *catalog.Currency   `json:\"paid_currency\"`\n\tSourceID        *string             `json:\"source_id\"`\n\tDescription     *string             `json:\"description\"`\n\tStartsAt        time.Time           `json:\"starts_at\"`\n\tExpiresAt       *time.Time          `json:\"expires_at\"`\n\tCreatedAt       time.Time           `json:\"created_at\"`\n\tReplayed        bool                `json:\"replayed\"`\n}",
       "type CreditGrantFunding string",
       "type CreditGrantID uuid.UUID",
       "type CreditGrantListParams struct {\n\tCustomerID CustomerID       `form:\"customer_id\"`\n\tCurrency   catalog.Currency `form:\"currency\"`\n\tSourceID   string           `form:\"source_id\"`\n\n\tIDs []CreditGrantID `form:\"ids,comma\"`\n\tPageRequest\n}",
@@ -1197,14 +1195,12 @@
       "type RefundPaymentParams struct {\n\tAmount       int64        `json:\"amount,omitempty,string\"`\n\tFull         bool         `json:\"full,omitempty\"`\n\tReason       string       `json:\"reason,omitempty\"`\n\tRefundReason RefundReason `json:\"refund_reason,omitempty\"`\n\tRevokeAccess bool         `json:\"revoke_access,omitempty\"`\n}",
       "type RefundReason string",
       "type Refusal struct {\n\tDenyCode          DenyCode   `json:\"deny_code\"`\n\tLimit             *string    `json:\"limit\"`\n\tResetsAt          *time.Time `json:\"resets_at\"`\n\tRetryAfterSeconds *int64     `json:\"retry_after_seconds\"`\n}",
-      "type ReinstateCreditGrantParams struct {\n\tReason string `json:\"reason\"`\n}",
       "type RenameMerchantParams struct {\n\tName string `json:\"name\"`\n}",
       "type Renewal struct {\n\tID             RenewalID        `json:\"id\"`\n\tSubscriptionID SubscriptionID   `json:\"subscription_id\"`\n\tCustomerID     CustomerID       `json:\"customer_id\"`\n\tPSPID          PSPID            `json:\"psp_id\"`\n\tRail           Rail             `json:\"rail\"`\n\tOwner          string           `json:\"owner\"`\n\tDueAt          time.Time        `json:\"due_at\"`\n\tAmount         int64            `json:\"amount,string\"`\n\tCurrency       catalog.Currency `json:\"currency\"`\n\n\tFirstOutcome string     `json:\"first_outcome\"`\n\tOutcome      string     `json:\"outcome\"`\n\tMissedAt     *time.Time `json:\"missed_at\"`\n\tMissReason   string     `json:\"miss_reason\"`\n\tCollectedAt  *time.Time `json:\"collected_at\"`\n\n\tRecoveredBy string    `json:\"recovered_by\"`\n\tClosesAt    time.Time `json:\"closes_at\"`\n\n\tAttempts []PaymentAttempt `json:\"attempts\"`\n}",
       "type RenewalID uuid.UUID",
       "type RenewalListParams struct {\n\tPageRequest\n\tIDs            []RenewalID    `form:\"ids,comma\"`\n\tOwner          []string       `form:\"owner,comma\"`\n\tFirstOutcome   []string       `form:\"first_outcome,comma\"`\n\tMissReason     []string       `form:\"miss_reason,comma\"`\n\tOutcome        []string       `form:\"outcome,comma\"`\n\tPSPID          PSPID          `form:\"psp_id\"`\n\tSubscriptionID SubscriptionID `form:\"subscription_id\"`\n\tDueSince       time.Time      `form:\"due_since\"`\n\tDueUntil       time.Time      `form:\"due_until\"`\n}",
       "type ResolveFindingParams struct {\n\tOutcome    FindingOutcome `json:\"outcome\"`\n\tSubjectKey string         `json:\"subject_key,omitzero\"`\n\tNotes      string         `json:\"notes\"`\n\n\tOverrideParams json.RawMessage `json:\"override_params,omitzero\"`\n}",
       "type RetrySubscriptionNowParams struct {\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id,omitempty\"`\n}",
-      "type RevokeCreditGrantParams struct {\n\tReason string `json:\"reason\"`\n}",
       "type RevokeProductAccessParams struct {\n\tReason string `json:\"reason\"`\n}",
       "type RunID uuid.UUID",
       "type RunningCharge struct {\n\tID              RunningChargeID    `json:\"id\"`\n\tReference       string             `json:\"reference\"`\n\tCustomerID      CustomerID         `json:\"customer_id\"`\n\tCurrency        catalog.Currency   `json:\"currency\"`\n\tRatePerHour     int64              `json:\"rate_per_hour,string\"`\n\tState           RunningChargeState `json:\"state\"`\n\tStartedAt       time.Time          `json:\"started_at\"`\n\tStoppedAt       *time.Time         `json:\"stopped_at\"`\n\tChargedAmount   int64              `json:\"charged_amount,string\"`\n\tPostedAmount    int64              `json:\"posted_amount,string\"`\n\tAsOf            time.Time          `json:\"as_of\"`\n\tOverdraftAmount int64              `json:\"overdraft_amount,string\"`\n\tResource        *string            `json:\"resource\"`\n\tCreatedAt       time.Time          `json:\"created_at\"`\n\tUpdatedAt       time.Time          `json:\"updated_at\"`\n}",
@@ -1658,8 +1654,8 @@
       "type Info struct {\n\tTenantID   string `json:\"tenant_id,omitempty\"`\n\tMerchantID string `json:\"merchant_id\"`\n\tDigest     string `json:\"digest\"`\n\tRows       int64  `json:\"rows\"`\n}",
       "type Record struct {\n\tKind   string    `json:\"kind\"`\n\tTable  string    `json:\"table,omitempty\"`\n\tValues []*string `json:\"values,omitempty\"`\n\tRows   *int64    `json:\"rows,omitempty\"`\n\tDigest string    `json:\"digest,omitempty\"`\n}"
     ],
-    "internal/balancelook": [
-      "type Args struct {\n\tMerchantID uuid.UUID  `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID  `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string     `json:\"currency\" river:\"unique\"`\n\tAt         *time.Time `json:\"at,omitempty\" river:\"unique\"`\n}"
+    "internal/balancedeadline": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string    `json:\"currency\" river:\"unique\"`\n\tAt         time.Time `json:\"at\" river:\"unique\"`\n}"
     ],
     "internal/billingfact": [
       "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n}"
@@ -1932,7 +1928,7 @@
       "type UnpostedPayment struct {\n\tPaymentID uuid.UUID `json:\"payment_id\"`\n\n\tKind     string `json:\"kind\"`\n\tCurrency string `json:\"currency\"`\n\tAmount   int64  `json:\"amount\"`\n}",
       "type UnscheduledLine struct {\n\tInvoiceID     uuid.UUID `json:\"invoice_id\"`\n\tInvoiceLineID uuid.UUID `json:\"invoice_line_id\"`\n\tCurrency      string    `json:\"currency\"`\n\tAmount        int64     `json:\"amount\"`\n\tReason        string    `json:\"reason\"`\n}",
       "type dailyRow struct {\n\ttotalRow\n\tBucketAt     time.Time  `json:\"bucket_at\"`\n\tTransferType string     `json:\"transfer_type\"`\n\tProductID    *uuid.UUID `json:\"product_id\"`\n}",
-      "type totalRow struct {\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPspID         *uuid.UUID `json:\"psp_id\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id\"`\n\tCredits       int64      `json:\"credits\"`\n\tDebits        int64      `json:\"debits\"`\n}"
+      "type totalRow struct {\n\tBook        string     `json:\"book\"`\n\tCurrency    string     `json:\"currency\"`\n\tAccountType string     `json:\"account_type\"`\n\tPspID       *uuid.UUID `json:\"psp_id\"`\n\tCredits     int64      `json:\"credits\"`\n\tDebits      int64      `json:\"debits\"`\n}"
     ],
     "internal/modules/money/fees": [
       "type balanceTransaction struct {\n\tID       string `json:\"id\"`\n\tFee      int64  `json:\"fee\"`\n\tCurrency string `json:\"currency\"`\n\tCreated  int64  `json:\"created\"`\n}"
@@ -1942,14 +1938,9 @@
       "type CounterDrift struct {\n\tAccountID     uuid.UUID  `json:\"account_id\"`\n\tMerchantID    uuid.UUID  `json:\"merchant_id\"`\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tCustomerID    *uuid.UUID `json:\"customer_id,omitempty\"`\n\tStoredCredits int64      `json:\"stored_credits\"`\n\tLoggedCredits int64      `json:\"logged_credits\"`\n\tStoredDebits  int64      `json:\"stored_debits\"`\n\tLoggedDebits  int64      `json:\"logged_debits\"`\n}",
       "type IntegrityReport struct {\n\tConservation []ConservationBreach `json:\"conservation_breaches\"`\n\tCounters     []CounterDrift       `json:\"counter_drifts\"`\n\tLots         []LotDrift           `json:\"lot_drifts\"`\n\tRollups      []RollupDrift        `json:\"rollup_drifts\"`\n\tSigns        []SignBreach         `json:\"sign_breaches\"`\n\n\tSides        []SideWarning           `json:\"side_warnings\"`\n\tApplications []books.Overapplication `json:\"overapplied_payments\"`\n\tUnscheduled  []books.UnscheduledLine `json:\"unscheduled_lines\"`\n\n\tAwaiting    []books.UnscheduledLine     `json:\"awaiting_lines\"`\n\tUnposted    []books.UnpostedPayment     `json:\"unposted_payments\"`\n\tMisbalanced []books.MisbalancedReversal `json:\"misbalanced_reversals\"`\n\n\tReceivables []books.ReceivableDrift `json:\"receivable_drifts\"`\n}",
       "type LotDrift struct {\n\tCreditGrantID     uuid.UUID `json:\"credit_grant_id\"`\n\tMerchantID        uuid.UUID `json:\"merchant_id\"`\n\tCustomerID        uuid.UUID `json:\"customer_id\"`\n\tUnit              string    `json:\"unit\"`\n\tStoredCredited    int64     `json:\"stored_credited\"`\n\tLoggedCredited    int64     `json:\"logged_credited\"`\n\tStoredDebited     int64     `json:\"stored_debited\"`\n\tLoggedDebited     int64     `json:\"logged_debited\"`\n\tStoredRefunding   int64     `json:\"stored_refunding\"`\n\tExpectedRefunding int64     `json:\"expected_refunding\"`\n\n\tStoredDeferredCredited int64 `json:\"stored_deferred_credited\"`\n\tLoggedDeferredCredited int64 `json:\"logged_deferred_credited\"`\n\tStoredDeferredDebited  int64 `json:\"stored_deferred_debited\"`\n\tLoggedDeferredDebited  int64 `json:\"logged_deferred_debited\"`\n}",
-      "type RollupDrift struct {\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id,omitempty\"`\n\tBucket        *time.Time `json:\"bucket,omitempty\"`\n\tTransferType  string     `json:\"transfer_type,omitempty\"`\n\tProductID     *uuid.UUID `json:\"product_id,omitempty\"`\n\tStoredCredits int64      `json:\"stored_credits\"`\n\tLoggedCredits int64      `json:\"logged_credits\"`\n\tStoredDebits  int64      `json:\"stored_debits\"`\n\tLoggedDebits  int64      `json:\"logged_debits\"`\n}",
-      "type SideWarning struct {\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tClass         string     `json:\"class\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id,omitempty\"`\n\tCreditsPosted int64      `json:\"credits_posted\"`\n\tDebitsPosted  int64      `json:\"debits_posted\"`\n}",
-      "type SignBreach struct {\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id,omitempty\"`\n\tCustomerID    *uuid.UUID `json:\"customer_id,omitempty\"`\n\tCreditsPosted int64      `json:\"credits_posted\"`\n\tDebitsPosted  int64      `json:\"debits_posted\"`\n}"
-    ],
-    "internal/modules/money/payouts": [
-      "type balanceTransaction struct {\n\tID          string `json:\"id\"`\n\tAmount      int64  `json:\"amount\"`\n\tFee         int64  `json:\"fee\"`\n\tCurrency    string `json:\"currency\"`\n\tCreated     int64  `json:\"created\"`\n\tAvailableOn int64  `json:\"available_on\"`\n\tType        string `json:\"type\"`\n}",
-      "type destination struct {\n\tID       string `json:\"id\"`\n\tObject   string `json:\"object\"`\n\tBankName string `json:\"bank_name\"`\n\tBrand    string `json:\"brand\"`\n\tLast4    string `json:\"last4\"`\n\tCurrency string `json:\"currency\"`\n}",
-      "type payout struct {\n\tID                   string `json:\"id\"`\n\tAmount               int64  `json:\"amount\"`\n\tCurrency             string `json:\"currency\"`\n\tArrivalDate          int64  `json:\"arrival_date\"`\n\tAutomatic            bool   `json:\"automatic\"`\n\tStatus               string `json:\"status\"`\n\tReconciliationStatus string `json:\"reconciliation_status\"`\n\tPayoutMethod         string `json:\"payout_method\"`\n}"
+      "type RollupDrift struct {\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tBucket        *time.Time `json:\"bucket,omitempty\"`\n\tTransferType  string     `json:\"transfer_type,omitempty\"`\n\tProductID     *uuid.UUID `json:\"product_id,omitempty\"`\n\tStoredCredits int64      `json:\"stored_credits\"`\n\tLoggedCredits int64      `json:\"logged_credits\"`\n\tStoredDebits  int64      `json:\"stored_debits\"`\n\tLoggedDebits  int64      `json:\"logged_debits\"`\n}",
+      "type SideWarning struct {\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tClass         string     `json:\"class\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tCreditsPosted int64      `json:\"credits_posted\"`\n\tDebitsPosted  int64      `json:\"debits_posted\"`\n}",
+      "type SignBreach struct {\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPSPID         *uuid.UUID `json:\"psp_id,omitempty\"`\n\tCustomerID    *uuid.UUID `json:\"customer_id,omitempty\"`\n\tCreditsPosted int64      `json:\"credits_posted\"`\n\tDebitsPosted  int64      `json:\"debits_posted\"`\n}"
     ],
     "internal/modules/mrrhistory": [
       "type line struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tMovementID     *uuid.UUID `json:\"movement_id\"`\n\tSubscriptionID uuid.UUID  `json:\"subscription_id\"`\n\tProductID      uuid.UUID  `json:\"product_id\"`\n\tPriceID        uuid.UUID  `json:\"price_id\"`\n\tMRRBefore      int64      `json:\"mrr_before\"`\n\tMRRAfter       int64      `json:\"mrr_after\"`\n\tCause          string     `json:\"cause\"`\n\tOccurredAt     time.Time  `json:\"occurred_at\"`\n\tCurrency       string     `json:\"currency\"`\n\tImported       bool       `json:\"imported\"`\n}",
@@ -2165,6 +2156,9 @@
       "type limitPosition struct {\n\tKey string `json:\"k\"`\n}",
       "type storedCatalogReceipt struct {\n\tReplayed        bool `json:\"replayed\"`\n\tProductsChanged int  `json:\"products_changed\"`\n\tPricesChanged   int  `json:\"prices_changed\"`\n}",
       "type usageCursor struct {\n\tAmount   int64                `json:\"a\"`\n\tKey      string               `json:\"k\"`\n\tCurrency string               `json:\"c\"`\n\tZone     string               `json:\"z\"`\n\tGroupBy  billing.UsageGroupBy `json:\"g\"`\n\tFrom     time.Time            `json:\"f\"`\n\tTo       time.Time            `json:\"t\"`\n}"
+    ],
+    "internal/usagedelivery": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tDeliveryID uuid.UUID `json:\"delivery_id\"`\n}"
     ],
     "internal/usageerasure": [
       "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n}"
@@ -2743,7 +2737,7 @@
       "regexp": "regexp",
       "sha256": "crypto/sha256"
     },
-    "internal/balancelook/look.go": {
+    "internal/balancedeadline/deadline.go": {
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "time": "time",
@@ -3801,6 +3795,7 @@
     },
     "internal/merchantarchive/archive.go": {
       "archivewire": "github.com/open-rails/openrails/internal/archivewire",
+      "balancedeadline": "github.com/open-rails/openrails/internal/balancedeadline",
       "billing": "github.com/open-rails/openrails/billing",
       "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "clockwork": "github.com/jonboulle/clockwork",
@@ -4015,6 +4010,7 @@
       "strconv": "strconv",
       "strings": "strings",
       "time": "time",
+      "usagedelivery": "github.com/open-rails/openrails/internal/usagedelivery",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
@@ -4167,33 +4163,7 @@
       "pagination": "github.com/open-rails/openrails/internal/pagination",
       "syntax": "github.com/open-rails/openrails/internal/catalogrules/syntax",
       "time": "time",
-      "uuid": "github.com/google/uuid",
-      "v5": "github.com/jackc/pgx/v5"
-    },
-    "internal/modules/money/payouts/stripe.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "books": "github.com/open-rails/openrails/internal/modules/money/books",
-      "calendarutil": "github.com/open-rails/openrails/internal/shared/calendarutil",
-      "context": "context",
-      "db": "github.com/open-rails/openrails/internal/db",
-      "errors": "errors",
-      "failures": "github.com/open-rails/openrails/internal/failures",
-      "fees": "github.com/open-rails/openrails/internal/modules/money/fees",
-      "findings": "github.com/open-rails/openrails/internal/findings",
-      "fmt": "fmt",
-      "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "http": "net/http",
-      "json": "encoding/json",
-      "logx": "github.com/open-rails/openrails/internal/logx",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
-      "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
-      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
-      "recommend": "github.com/open-rails/openrails/internal/reconcile/recommend",
-      "slog": "log/slog",
-      "strings": "strings",
-      "stripeapi": "github.com/open-rails/openrails/internal/integrations/stripeapi",
-      "time": "time",
-      "url": "net/url",
+      "usagedelivery": "github.com/open-rails/openrails/internal/usagedelivery",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
@@ -5694,6 +5664,19 @@
       "strings": "strings",
       "time": "time"
     },
+    "internal/usagedelivery/delivery.go": {
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "eventstore": "github.com/open-rails/openrails/internal/eventstore",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "river": "github.com/riverqueue/river",
+      "slices": "slices",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/usageerasure/usageerasure.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
@@ -5702,6 +5685,7 @@
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
+      "usagedelivery": "github.com/open-rails/openrails/internal/usagedelivery",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },

@@ -3,13 +3,10 @@ package merchantarchive
 // ownedTables is the reviewed inventory of OpenRails tables. A schema may be
 // shared with the host, so the archive judges only these; each needs a decision.
 var ownedTables = []string{
-	"books_starts",
-	"bank_accounts",
 	"eventlog_events",
 	"eventlog_streams",
 	"eventlog_migrations",
 	"customer_destructive_reservations",
-	"balance_watches",
 	"book_identity",
 	"event_store",
 	"carts",
@@ -20,7 +17,6 @@ var ownedTables = []string{
 	"catalog_product_limits",
 	"catalog_rate_cards",
 	"change_log",
-	"credit_grant_events",
 	"credit_grants",
 	"credit_reversal_shares",
 	"invoice_attempts",
@@ -45,6 +41,7 @@ var ownedTables = []string{
 	"idempotency_keys",
 	"lease_in_flight",
 	"leases",
+	"usage_deliveries",
 	"ledger_accounts",
 	"ledger_daily",
 	"ledger_transfers",
@@ -112,7 +109,6 @@ var ownedTables = []string{
 	"subscription_verifications",
 	"stored_card_checks",
 	"stripe_fee_reads",
-	"stripe_payout_reads",
 	"subscription_mrr",
 	"subscriptions",
 	"usage_card_prints",

@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage is taken in, not posted: intake adds each item's quantities and
@@ -316,7 +317,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err := s.lockWhereGuarded(ctx, q, b, defs, priced); err != nil {
 		return nil, err
 	}
-	if err := b.chargeFailures(ctx, now); err != nil {
+	if err := b.chargeFailures(ctx, q, now); err != nil {
 		return nil, err
 	}
 	for i, it := range items {
@@ -750,15 +751,20 @@ func failedLimitKey(currency, window string, delegated bool, invoker string) str
 // transaction's earlier batches and the batch's earlier items took (the
 // store takes none of the transaction's usage before it commits). A
 // delegated invoker's failure, or one with no grace windows, is not charged.
-func (b *UsageIntake) chargeFailures(ctx context.Context, now time.Time) error {
+func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
 	var customers []billing.CustomerID
+	var customerIDs []uuid.UUID
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
 			customers = append(customers, billing.CustomerID(it.Customer.UUID()))
+			customerIDs = append(customerIDs, it.Customer.UUID())
 		}
 	}
 	if len(customers) == 0 {
 		return nil
+	}
+	if err := usagedelivery.RequireVisible(ctx, q, b.merchant, customerIDs); err != nil {
+		return err
 	}
 	rows, err := b.settled.store.LimitUsage(ctx, customers, now.Add(-retention.UsageIngestWindow))
 	if err != nil {

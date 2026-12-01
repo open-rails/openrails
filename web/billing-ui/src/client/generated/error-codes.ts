@@ -28,9 +28,7 @@ export type OpenRailsErrorCode =
   | "catalog_revision_conflict"
   | "credential_expired"
   | "credential_revoked"
-  | "credit_grant_held"
   | "credit_grant_not_found"
-  | "credit_grant_unavailable"
   | "csrf_origin_denied"
   | "currency_unsupported"
   | "custodian_capture_unavailable"
@@ -236,9 +234,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
-  credit_grant_held: { status: 409, type: "invalid_request_error", meaning: "A refund of the grant's payment is in flight: retry once it settles." },
   credit_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The credit grant does not exist." },
-  credit_grant_unavailable: { status: 409, type: "invalid_request_error", meaning: "The credit grant expired, ended or has no remaining credit." },
   csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
   custodian_capture_unavailable: { status: 503, type: "api_error", meaning: "The card custodian cannot capture cards right now." },

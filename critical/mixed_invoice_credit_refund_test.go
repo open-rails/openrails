@@ -137,8 +137,6 @@ func mixedPendingRefund(t *testing.T) {
 		return ""
 	}
 	require.Equal(t, billing.BalanceTransactionRefundPending, refundType())
-	_, err = a.alpha.RevokeCreditGrant(t.Context(), "", paymentLot(t, a.alpha, m.customer, payment), billing.RevokeCreditGrantParams{Reason: "abuse"})
-	requireCode(t, err, billing.CodeCreditGrantHeld)
 
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
@@ -194,9 +192,6 @@ func mixedRefusedRefund(t *testing.T) {
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-refused-refund")
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	updated, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "balance_watches"}.Sanitize()+" SET funded_at = NULL WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), m.customer.UUID())
-	require.NoError(t, err)
-	require.EqualValues(t, 1, updated.RowsAffected())
 	p.mu.Lock()
 	p.refuseRefund = true
 	p.mu.Unlock()
@@ -212,9 +207,6 @@ func mixedRefusedRefund(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"failed"}, statuses, "the provider refused the refund")
-	var funded bool
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT funded_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "balance_watches"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), m.customer.UUID()).Scan(&funded))
-	require.True(t, funded, "the restore re-armed the balance notices")
 	read, err := a.alpha.GetPayment(t.Context(), payment)
 	require.NoError(t, err)
 	require.Zero(t, read.AmountRefunded)
@@ -242,8 +234,14 @@ func mixedRefusedRefund(t *testing.T) {
 	}
 	require.Equal(t, []int64{-25_000_000}, amounts[billing.BalanceTransactionRefundFailed])
 	require.Equal(t, []int64{25_000_000}, amounts[billing.BalanceTransactionRefundReversed])
-	require.Empty(t, amounts[billing.BalanceTransactionRevoke])
-	require.Empty(t, amounts[billing.BalanceTransactionReinstate])
+
+	// The refund temporarily depleted the balance. The restore recovered it,
+	// so a later deduction can send another depletion event.
+	require.Len(t, balanceOutbox(t, a.world, m.customer, "balance.depleted"), 1)
+	meterForCapture(t, a.world)
+	a.clock.Advance(time.Second)
+	spend(t, a.alpha, m.customer, "refused-refund-later-spend", 25_000_000)
+	require.Len(t, balanceOutbox(t, a.world, m.customer, "balance.depleted"), 2)
 }
 
 func mixedRefundRefusedAcrossLapse(t *testing.T) {
@@ -339,10 +337,10 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	var watches int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_watches")+" WHERE merchant_id=$1 AND customer_id=$2",
-		a.alpha.MerchantID().UUID(), m.customer.UUID()).Scan(&watches))
-	require.Zero(t, watches)
+	stillReserved, err := a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.Zero(t, stillReserved.RemainingAmount)
+	require.Zero(t, stillReserved.ExpiredAmount)
 	gate.unblock()
 	select {
 	case <-done:
@@ -493,10 +491,10 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	var watches int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_watches")+" WHERE merchant_id=$1 AND customer_id=$2",
-		a.alpha.MerchantID().UUID(), m.customer.UUID()).Scan(&watches))
-	require.Zero(t, watches)
+	stillReserved, err := a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.Zero(t, stillReserved.RemainingAmount)
+	require.Zero(t, stillReserved.ExpiredAmount)
 	gate.unblock()
 	select {
 	case <-done:

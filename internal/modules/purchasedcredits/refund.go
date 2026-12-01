@@ -125,11 +125,6 @@ func (s *Service) ReleaseRefund(ctx context.Context, paymentID, reversal uuid.UU
 			if err := postUnits(ctx, ledger.New(q, mid.UUID()), lot, reversal, ledger.UnitsRefunded, to, state.Withdrawn, ledger.CreditRefundRestore, "credit_release"); err != nil {
 				return err
 			}
-			if !retired && lot.ExpiresAt != nil {
-				if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: lot.CustomerID, Currency: lot.Unit, Now: s.now()}); err != nil {
-					return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-				}
-			}
 		}
 		lots := credits.New(q, mid.UUID(), s.now)
 		if err := lots.SyncRefunding(ctx, paymentID); err != nil {
@@ -174,8 +169,7 @@ func (s *Service) supersedePending(ctx context.Context, q *gen.Queries, lot gen.
 // refundUnits is what a refund of cash withdraws from the lot, under the
 // customer's lock: its share of the lot's face, cumulative with the refunds
 // before it (pending, the pending refunds' cash ahead of it), rounded down.
-// A revoked or lapsed lot is not refundable, and the units must be on the lot
-// and not owed to pending usage.
+// A live lot must still hold the units, without pending usage claiming them.
 func (s *Service) refundUnits(ctx context.Context, q *gen.Queries, mid uuid.UUID, grant gen.BillingCreditGrant, pending, cash int64) (int64, error) {
 	balance, unposted, err := s.lockBalance(ctx, q, mid, grant.CustomerID, grant.Unit)
 	if err != nil {
@@ -203,7 +197,7 @@ func (s *Service) refundUnits(ctx context.Context, q *gen.Queries, mid uuid.UUID
 	if err != nil {
 		return 0, err
 	}
-	if lot.RevokedAt != nil || (lot.ExpiresAt != nil && !lot.ExpiresAt.After(s.now())) {
+	if lot.ExpiresAt != nil && !lot.ExpiresAt.After(s.now()) {
 		return 0, apperr.Conflictf("credit grant is no longer refundable")
 	}
 	units := proportional(lot.Units, net.Cash+before+requested, paid, false) - proportional(lot.Units, net.Cash+before, paid, false)
@@ -301,11 +295,10 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 			}
 			remaining := credits.Remaining(g)
 			face := g.Units
-			var faceDelta, withdrawn, retired, expired, revoked, repaid int64
+			var faceDelta, withdrawn, retired, expired, repaid int64
 			// more is what this call withdraws beyond what the request did,
 			// excess what the request withdrew beyond the reversal's share.
 			var more, excess, retiredExcess int64
-			retiredAccount := ledger.UnitsRevoked
 			source := "credit"
 			lossSource := "consumed_credit"
 			if !restoring {
@@ -326,18 +319,17 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				}
 				more = min(max(remaining, 0), faceDelta-kept)
 				withdrawn = kept + more
-				retiredBalance, err := q.GetPurchasedCreditRetiredBalance(ctx, gen.GetPurchasedCreditRetiredBalanceParams{MerchantID: mid.UUID(), CreditGrantID: g.ID})
+				expiredBalance, err := q.GetPurchasedCreditExpiredBalance(ctx, gen.GetPurchasedCreditExpiredBalanceParams{MerchantID: mid.UUID(), CreditGrantID: g.ID})
 				if err != nil {
 					return 0, err
 				}
-				expired = min(max(retiredBalance.Expired, 0), faceDelta-withdrawn)
-				revoked = min(max(retiredBalance.Revoked, 0), faceDelta-withdrawn-expired)
+				expired = min(max(expiredBalance, 0), faceDelta-withdrawn)
 				// Value that repaid owed is owed again when its payment is reversed.
 				standing, err := q.GetPurchasedCreditRepaidOwed(ctx, gen.GetPurchasedCreditRepaidOwedParams{MerchantID: mid.UUID(), CreditGrantID: g.ID})
 				if err != nil {
 					return 0, err
 				}
-				repaid = min(max(standing, 0), faceDelta-withdrawn-expired-revoked)
+				repaid = min(max(standing, 0), faceDelta-withdrawn-expired)
 			} else {
 				before := proportional(share.Units, recovered, share.Cash, false)
 				after := proportional(share.Units, recovered+cashDelta, share.Cash, false)
@@ -347,8 +339,7 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				// rounding each source independently could create negative final legs.
 				withdrawn = recoveredPart(origin.Withdrawn, 0, after) - recoveredPart(origin.Withdrawn, 0, before)
 				expired = recoveredPart(origin.Expired, origin.Withdrawn, after) - recoveredPart(origin.Expired, origin.Withdrawn, before)
-				revoked = recoveredPart(origin.Revoked, origin.Withdrawn+origin.Expired, after) - recoveredPart(origin.Revoked, origin.Withdrawn+origin.Expired, before)
-				prior := origin.Withdrawn + origin.Expired + origin.Revoked
+				prior := origin.Withdrawn + origin.Expired
 				repaid = recoveredPart(origin.Repaid, prior, after) - recoveredPart(origin.Repaid, prior, before)
 				// Owed is repaid again only while it is outstanding: what was
 				// repaid since returns to the balance, as units withdrawn.
@@ -361,19 +352,16 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 					repaid = outstanding
 				}
 				pastExpiry := g.ExpiresAt != nil && !g.ExpiresAt.After(s.now())
-				if g.RevokedAt != nil || pastExpiry {
+				if pastExpiry {
 					retired, withdrawn = withdrawn, 0
-					if pastExpiry {
-						retiredAccount = ledger.UnitsExpired
-					}
 				}
 				more = withdrawn
 				source = "credit_restore:" + reversesID.String()
 				lossSource = "consumed_credit_restore:" + reversesID.String()
 			}
 			l := ledger.New(q, mid.UUID())
-			units := unitsMoved{withdrawn: more, retired: retired, expired: expired, revoked: revoked, repaid: repaid,
-				consumed: faceDelta - withdrawn - retired - expired - revoked - repaid, retiredAccount: retiredAccount}
+			units := unitsMoved{withdrawn: more, retired: retired, expired: expired, repaid: repaid,
+				consumed: faceDelta - withdrawn - retired - expired - repaid}
 			if committed.Withdrawn > 0 {
 				// Its request posted at "credit"; what it settles beyond or short
 				// of that posts apart.
@@ -385,11 +373,6 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				}
 				if err := postUnits(ctx, l, g, reversalID, ledger.UnitsRefunded, to, excess, ledger.CreditRefundRestore, "credit_excess"); err != nil {
 					return 0, err
-				}
-				if excess > 0 && to == ledger.CustomerUnits && g.ExpiresAt != nil {
-					if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
-						return 0, fmt.Errorf("credits: watch the lapsing lot: %w", err)
-					}
 				}
 			}
 			// The reversal is settled: its units are no longer refunding.
@@ -422,7 +405,7 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 					account ledger.AccountType
 					amount  int64
 					label   string
-				}{{ledger.UnitsExpired, units.expired, "expired_credit"}, {ledger.UnitsRevoked, units.revoked, "revoked_credit"},
+				}{{ledger.UnitsExpired, units.expired, "expired_credit"},
 					{ledger.CustomerOwed, units.repaid, "repaid_owed"}, {ledger.UnitsRedeemed, units.consumed, lossSource}} {
 					if err := leg(from.account, ledger.UnitsRefunded, from.amount, ledger.CreditRefundFunding, from.label); err != nil {
 						return 0, err
@@ -443,7 +426,7 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				lot.Refunding += retiredExcess
 				if err := gl.ReverseCredit(ctx, lot, books.CreditReversal{
 					Reversal: reversalID, Chargeback: reversal.ReversalKind != nil && *reversal.ReversalKind == reversalChargeback,
-					Cash: cashDelta, CashAccount: account, Repaid: units.repaid, Consumed: units.consumed, Lapsed: units.expired + units.revoked,
+					Cash: cashDelta, CashAccount: account, Repaid: units.repaid, Consumed: units.consumed, Lapsed: units.expired,
 					At: at, Now: s.now(), Zone: zone,
 				}); err != nil {
 					return 0, err
@@ -465,8 +448,8 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				account ledger.AccountType
 				amount  int64
 				label   string
-			}{{units.retiredAccount, units.retired, "retired_" + source}, {ledger.UnitsExpired, units.expired, "expired_credit_restore" + restore},
-				{ledger.UnitsRevoked, units.revoked, "revoked_credit_restore" + restore}, {ledger.CustomerOwed, units.repaid, "repaid_owed_restore" + restore},
+			}{{ledger.UnitsExpired, units.retired, "retired_" + source}, {ledger.UnitsExpired, units.expired, "expired_credit_restore" + restore},
+				{ledger.CustomerOwed, units.repaid, "repaid_owed_restore" + restore},
 				{ledger.UnitsRedeemed, units.consumed, lossSource}} {
 				if err := leg(ledger.UnitsRefunded, to.account, to.amount, ledger.CreditRefundFunding, to.label); err != nil {
 					return 0, err
@@ -496,16 +479,12 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 			if units.retired == 0 {
 				return faceDelta, nil
 			}
-			// Units restored to a revoked or lapsed lot are retired at once, their
+			// Units restored to a lapsed lot expire at once, their
 			// money with them.
 			if g, err = lots.Get(ctx, g.ID); err != nil {
 				return 0, err
 			}
-			kind := books.CreditRevoked
-			if units.retiredAccount == ledger.UnitsExpired {
-				kind = books.CreditExpired
-			}
-			return faceDelta, gl.MoveCredit(ctx, books.CreditLotOf(g), books.CreditMove{Kind: kind, At: at,
+			return faceDelta, gl.MoveCredit(ctx, books.CreditLotOf(g), books.CreditMove{Kind: books.CreditExpired, At: at,
 				Coord: books.Coord{Operation: books.OpCreditRefund, Source: "money_retired_restore" + restore, SourceID: reversalID.String()}})
 		}
 		if !restoring {
@@ -534,11 +513,6 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				}
 				if err := postUnits(ctx, ledger.New(q, mid.UUID()), g, reversalID, ledger.UnitsRefunded, to, committed.Withdrawn, ledger.CreditRefundRestore, "credit_excess"); err != nil {
 					return err
-				}
-				if !retired && g.ExpiresAt != nil {
-					if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
-						return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-					}
 				}
 				lots := credits.New(q, mid.UUID(), s.now)
 				if err := lots.SyncRefunding(ctx, paymentID); err != nil {
@@ -667,8 +641,7 @@ const reversalChargeback = "chargeback"
 // unitsMoved is how a reversal's face splits across where the lot's units
 // were.
 type unitsMoved struct {
-	withdrawn, retired, expired, revoked, repaid, consumed int64
-	retiredAccount                                         ledger.AccountType
+	withdrawn, retired, expired, repaid, consumed int64
 }
 
 // postUnits posts one units-book leg of a reversal, naming the lot and, on a

@@ -224,8 +224,6 @@ const (
 // Credit and customer codes.
 const (
 	CodeCreditGrantNotFound            ErrorCode = "credit_grant_not_found"
-	CodeCreditGrantHeld                ErrorCode = "credit_grant_held"
-	CodeCreditGrantUnavailable         ErrorCode = "credit_grant_unavailable"
 	CodeCurrencyUnsupported            ErrorCode = "currency_unsupported"
 	CodeMerchantUnitUnsupported        ErrorCode = "merchant_unit_unsupported"
 	CodeRunningChargeNotFound          ErrorCode = "running_charge_not_found"
@@ -456,8 +454,6 @@ var errorCodes = []ErrorCodeInfo{
 
 	// Credits and admission.
 	{CodeCreditGrantNotFound, 404, invalid, "The credit grant does not exist."},
-	{CodeCreditGrantHeld, 409, invalid, "A refund of the grant's payment is in flight: retry once it settles."},
-	{CodeCreditGrantUnavailable, 409, invalid, "The credit grant expired, ended or has no remaining credit."},
 	{CodeCurrencyUnsupported, 400, invalid, "The currency is not in OpenRails' registry."},
 	{CodeMerchantUnitUnsupported, 400, invalid, "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry."},
 	{CodeRunningChargeNotFound, 404, invalid, "No running charge was started under this reference."},
