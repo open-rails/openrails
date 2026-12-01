@@ -393,24 +393,13 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	return s.cancelForCustomer(ctx, customer, sub, reason)
 }
 
-// cancelForCustomer records the cancel at once. A provider-billed schedule is
-// stopped by a durable provider intent committed with it, scheduled before
-// expiry when the rail supports a cancellation undo window.
+// cancelForCustomer records the cancel at once, admitted against the
+// destructive-action breaker. A provider-billed schedule is stopped by a
+// durable provider intent committed with it, scheduled before expiry when the
+// rail supports a cancellation undo window.
 func (s *Service) cancelForCustomer(ctx context.Context, customer billing.CustomerID, sub *models.Subscription, reason string) error {
-	if sub.CollectionPolicy != models.CollectionPolicyEngine {
-		if s.rt.CustomerSubscriptionService == nil {
-			return fmt.Errorf("user subscription service unavailable")
-		}
-		return s.rt.CustomerSubscriptionService.CancelCustomerSubscription(ctx, customer.String(), sub.ID, reason)
+	if s.rt.CustomerSubscriptionService == nil {
+		return fmt.Errorf("user subscription service unavailable")
 	}
-	if s.rt.SubscriptionLifecycleService == nil {
-		return fmt.Errorf("subscription lifecycle service unavailable")
-	}
-	return s.rt.SubscriptionLifecycleService.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
-		SubscriptionID:     &sub.ID,
-		CancelType:         models.CancelTypeUser,
-		CancelFeedback:     &reason,
-		RefuseOwnedRenewal: true,
-		Requested:          true,
-	})
+	return s.rt.CustomerSubscriptionService.CancelCustomerSubscription(ctx, customer.String(), sub.ID, reason)
 }

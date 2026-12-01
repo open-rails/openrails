@@ -62,7 +62,7 @@ type RailPaymentMethodService struct {
 // VaultDiscarder queues the removal of the vault a declined card left, as a
 // decline cleanup the destructive-action breaker counts on its own allowance.
 type VaultDiscarder interface {
-	DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string) error
+	DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error
 }
 
 type subscriptionReader interface {
@@ -757,7 +757,7 @@ func (s *RailPaymentMethodService) DiscardDeclinedCard(ctx context.Context, pm *
 	if shared {
 		billingID = pm.RailMethodRef
 	}
-	return s.Discards.DiscardVault(ctx, mid.UUID(), psp, pm.RailCustomerRef, billingID)
+	return s.Discards.DiscardVault(ctx, mid.UUID(), psp, pm.RailCustomerRef, billingID, s.now())
 }
 
 // deletePaymentMethodGuards runs the pre-discard checks: no live subscription

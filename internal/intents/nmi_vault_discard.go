@@ -26,7 +26,7 @@ type NMIVaultDiscardPayload struct {
 // DiscardVault queues the removal of the vault a declined card left: a
 // decline cleanup, on the breaker's allowance of its own. Nothing refers to
 // the vault, so the operation is never superseded; a held one waits.
-func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, vaultID, billingID string) error {
+func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error {
 	vaultID, billingID = strings.TrimSpace(vaultID), strings.TrimSpace(billingID)
 	if merchantID == uuid.Nil || pspID == uuid.Nil || vaultID == "" {
 		return errors.New("a vault discard names its merchant, account and vault")
@@ -36,7 +36,7 @@ func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, va
 		key += ":" + billingID
 	}
 	_, err := NewStore(d).Enqueue(ctx, EnqueueParams{MerchantID: merchantID, Provider: "nmi", IntentType: TypeNMIVaultDiscard, PspID: pspID,
-		Payload: NMIVaultDiscardPayload{VaultID: vaultID, BillingID: billingID}, IdempotencyKey: key, NextAttemptAt: time.Now().UTC(),
+		Payload: NMIVaultDiscardPayload{VaultID: vaultID, BillingID: billingID}, IdempotencyKey: key, NextAttemptAt: now.UTC(),
 		Origin: OriginSystem, OriginReason: "a declined card's vault"})
 	return err
 }
@@ -45,8 +45,8 @@ func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, va
 // cannot import this package.
 type VaultDiscardThrough struct{ DB *db.DB }
 
-func (t VaultDiscardThrough) DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string) error {
-	return DiscardVault(ctx, t.DB, merchantID, pspID, vaultID, billingID)
+func (t VaultDiscardThrough) DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error {
+	return DiscardVault(ctx, t.DB, merchantID, pspID, vaultID, billingID, now)
 }
 
 // NMIVaultDiscardHandler removes a declined card's vault, or its one billing

@@ -149,7 +149,7 @@ never refundable through OpenRails.
   `dispute_ratio_limit`. Events: none of its own; `payment.settled` fires only for charges.
 - Docs: [merchant operations](../client.md#payments-and-refunds),
   [provider uncertainty](../standalone.md#provider-intents),
-  [destructive actions](../standalone.md#destructive-holds).
+  [destructive actions](../standalone.md#destructive-action-breaker).
 
 ## Guarantees
 

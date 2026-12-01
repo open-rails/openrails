@@ -40,8 +40,8 @@ route's documentation; this page is about the tasks.
   stops its background work.
 - `Client.MerchantID()` is the merchant the handle acts on.
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
-  person: their destructive-action limits and holds apply exactly as on their
-  own HTTP call. In process, a call that names no one is the host's own work.
+  person: the destructive-action breaker names them exactly as on their own
+  HTTP call. In process, a call that names no one is the host's own work.
   On a remote handle it is an error: there the credential names the caller.
 - `Client.Uncached()` returns a handle that skips the read caches
   ([caching](#caching)).
@@ -1160,12 +1160,12 @@ return err
 
 ## Destructive holds
 
-Refunds, cancellations, card removals, access and credit revocations, write-offs and substantive catalog or configuration changes share one admission policy per staff member or application: by default 5 an hour and 15 a day per actor, with merchant and deployment ceilings that grow with active customers. A breach is a **hold**: denied `429` with `Retry-After`, and held until a person reviews and clears it; waiting, restarting or rotating a key does not release it. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold, apart from all of these ([contacts](#customers)). The in-process host's own calls spend nothing; a call made for a person through `ActingFor` is theirs.
+Every destructive action, whoever asks, counts once against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, until the windows roll back under quota or a person resets it. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
 
 | Method | Use it to |
 |---|---|
-| `ListDestructiveHolds` | the merchant's incidents |
-| `ClearDestructiveHold` | clear one after review, with a reason |
+| `ListDestructiveHolds` | the merchant's trips and erasure holds |
+| `ClearDestructiveHold` | reset a trip after review, with a reason: a merchant trip with `merchant:config:manage`, a deployment trip with `root:admin-rate-limits:unlock` |
 | `ClearErasureHold` | clear the merchant's contact-erasure hold, with `merchant:provisioning:manage` alone |
 
 ```go guide:destructive-holds
