@@ -11,25 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
-const notifyMerchantConfig = `-- name: NotifyMerchantConfig :exec
-
-SELECT pg_notify($1::text, $2::text)
-`
-
-type NotifyMerchantConfigParams struct {
-	Channel string
-	Payload string
-}
-
-// Merchant configuration lives in a file or Vault; these are the Postgres
-// side effects of serving it.
-// Tells every replica to reload one merchant's configuration.
-func (q *Queries) NotifyMerchantConfig(ctx context.Context, arg NotifyMerchantConfigParams) error {
-	_, err := q.db.Exec(ctx, notifyMerchantConfig, arg.Channel, arg.Payload)
-	return err
-}
-
 const resolveConfigFinding = `-- name: ResolveConfigFinding :many
+
 UPDATE billing.reconciliation_findings
 SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
@@ -43,6 +26,8 @@ type ResolveConfigFindingParams struct {
 	SubjectKey  string
 }
 
+// Merchant configuration lives in a file or Vault; these are the Postgres
+// side effects of serving it.
 // Closes the open configuration finding of a merchant once its cause is gone
 // (a configuration finding's subject is its cause).
 func (q *Queries) ResolveConfigFinding(ctx context.Context, arg ResolveConfigFindingParams) ([]uuid.UUID, error) {

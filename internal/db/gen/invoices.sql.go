@@ -331,42 +331,6 @@ func (q *Queries) DeleteClosedUnpaidInvoices(ctx context.Context, arg DeleteClos
 	return result.RowsAffected(), nil
 }
 
-const enqueueInvoiceHostEvent = `-- name: EnqueueInvoiceHostEvent :execrows
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-VALUES ($1::uuid, $2::text, 'invoice', $3::uuid,
-        $4::bigint, $5::text, $6::timestamptz,
-        $7::jsonb, $8::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueueInvoiceHostEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	InvoiceID  uuid.UUID
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueueInvoiceHostEvent(ctx context.Context, arg EnqueueInvoiceHostEventParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueInvoiceHostEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.InvoiceID,
-		arg.Amount,
-		arg.Currency,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const eraseCustomerInvoiceAttribution = `-- name: EraseCustomerInvoiceAttribution :exec
 UPDATE billing.invoices
 SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL, attribution_term = NULL,

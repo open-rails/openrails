@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
@@ -86,5 +87,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	if err != nil {
 		return err
 	}
-	return q.EnqueueDestructiveHoldEvent(ctx, gen.EnqueueDestructiveHoldEventParams{MerchantID: hold.MerchantID, EventType: string(eventType), HoldID: hold.ID, OccurredAt: at, Data: data, DedupeKey: string(eventType) + ":" + hold.ID.String()})
+	_, err = hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: hold.MerchantID, EventType: string(eventType), SubjectType: "destructive_hold",
+		SubjectID: hold.ID, OccurredAt: at, Data: data, DedupeKey: string(eventType) + ":" + hold.ID.String()})
+	return err
 }

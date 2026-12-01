@@ -498,33 +498,6 @@ func (q *Queries) DestructiveScopeClearEpoch(ctx context.Context, scopeKey strin
 	return clear_through_sequence, err
 }
 
-const enqueueDestructiveHoldEvent = `-- name: EnqueueDestructiveHoldEvent :exec
-INSERT INTO billing.host_outbox(merchant_id,event_type,subject_type,subject_id,occurred_at,data,dedupe_key)
-VALUES($1::uuid,$2::text,'destructive_hold',$3::uuid,$4::timestamptz,$5::jsonb,$6::text)
-ON CONFLICT(merchant_id,dedupe_key) DO NOTHING
-`
-
-type EnqueueDestructiveHoldEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	HoldID     uuid.UUID
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueueDestructiveHoldEvent(ctx context.Context, arg EnqueueDestructiveHoldEventParams) error {
-	_, err := q.db.Exec(ctx, enqueueDestructiveHoldEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.HoldID,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	return err
-}
-
 const erasureQueuedBefore = `-- name: ErasureQueuedBefore :one
 SELECT EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=$1::uuid AND kind='erase_contact'
  AND state='reserved' AND admission_sequence<$2::bigint)::boolean AS queued

@@ -188,7 +188,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 
 // announceMerchantConfig tells every replica to reload a merchant.
 func (r *Runtime) announceMerchantConfig(ctx context.Context, id billing.MerchantID) error {
-	return gen.New(r.DB.Pool()).NotifyMerchantConfig(ctx, gen.NotifyMerchantConfigParams{
+	return gen.New(r.DB.Pool()).Notify(ctx, gen.NotifyParams{
 		Channel: merchantdocs.Channel(r.DB.DataPool().Schema()), Payload: id.UUID().String(),
 	})
 }

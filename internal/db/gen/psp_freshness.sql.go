@@ -44,33 +44,6 @@ func (q *Queries) CompletePSPCatchUp(ctx context.Context, arg CompletePSPCatchUp
 	return result.RowsAffected(), nil
 }
 
-const enqueuePSPHostEvent = `-- name: EnqueuePSPHostEvent :exec
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, occurred_at, data, dedupe_key)
-VALUES ($1::uuid, $2::text, 'psp', $3::uuid, $4::timestamptz, $5::jsonb, $6::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueuePSPHostEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	PspID      uuid.UUID
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueuePSPHostEvent(ctx context.Context, arg EnqueuePSPHostEventParams) error {
-	_, err := q.db.Exec(ctx, enqueuePSPHostEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.PspID,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	return err
-}
-
 const getPSPKnownThrough = `-- name: GetPSPKnownThrough :one
 SELECT (f.stale_since IS NULL)::boolean AS current,
        (GREATEST(f.imported_through, f.read_at, w.last_accepted_at, w.last_pull_at) IS NOT NULL)::boolean AS has_evidence,

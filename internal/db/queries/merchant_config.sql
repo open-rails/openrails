@@ -1,10 +1,6 @@
 -- Merchant configuration lives in a file or Vault; these are the Postgres
 -- side effects of serving it.
 
--- name: NotifyMerchantConfig :exec
--- Tells every replica to reload one merchant's configuration.
-SELECT pg_notify(sqlc.arg(channel)::text, sqlc.arg(payload)::text);
-
 -- name: ResolveConfigFinding :many
 -- Closes the open configuration finding of a merchant once its cause is gone
 -- (a configuration finding's subject is its cause).

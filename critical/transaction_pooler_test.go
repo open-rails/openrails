@@ -41,7 +41,6 @@ var openrailsSettings = []string{
 	"openrails.subscription_decision", "openrails.subscription_history",
 	"openrails.retention_table", "openrails.billing_restore_id",
 	"openrails.catalog_batch_merchant_id", "openrails.catalog_revision_merchant_ids",
-	"openrails.event_log_flushed",
 }
 
 func poolerDSN(t *testing.T) string {

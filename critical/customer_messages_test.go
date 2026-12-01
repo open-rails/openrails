@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,48 +65,30 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
 		require.Nil(t, log[0].LastError)
 	})
-	t.Run("OR-J39-S02/a-fact-a-billing-restore-writes-queues-no-message", func(t *testing.T) {
+	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
-		target, _ := archiveTarget(t, source)
 		merchantID := source.alpha.MerchantID()
-		// A readonly merchant's messages end readonly with no job: this one writes.
-		setWritePosture(t, target, "limited", merchantID)
-		database := embedded.Graph(target.engine).Runtime.DB
-		jobs := pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()
-		// written records a fact about a new customer in one transaction,
-		// inside a billing restore as an import begins one when restoring,
-		// and counts the messages and send jobs it queued.
-		written := func(restoring bool) (messages, sends int) {
-			rolledBack := errors.New("rolled back")
-			err := database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
-				if restoring {
-					if _, err := tx.Exec(ctx, "SELECT billing.begin_billing_restore($1)", merchantID.UUID()); err != nil {
-						return err
-					}
-				}
-				customer := uuid.New()
-				if err := subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &models.NotificationEvent{
-					ID: uuid.New(), CustomerID: customer, EventType: receiptEvent,
-				}); err != nil {
-					return err
-				}
-				if err := tx.QueryRow(ctx, "SELECT count(*) FROM billing.customer_messages WHERE merchant_id = $1", merchantID.UUID()).Scan(&messages); err != nil {
-					return err
-				}
-				if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+jobs+" WHERE kind = 'openrails.customer_message'").Scan(&sends); err != nil {
-					return err
-				}
-				return rolledBack
+		database := embedded.Graph(source.engine).Runtime.DB
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &models.NotificationEvent{
+				ID: uuid.New(), CustomerID: uuid.New(), EventType: receiptEvent,
 			})
-			require.ErrorIs(t, err, rolledBack)
-			return messages, sends
+		}))
+		count := func(w *world, query string) int {
+			var n int
+			require.NoError(t, w.pool.QueryRow(t.Context(), query, merchantID.UUID()).Scan(&n))
+			return n
 		}
-		messages, sends := written(true)
-		require.Zero(t, messages, "a fact a restore writes queues no message")
-		require.Zero(t, sends, "and no send job")
-		messages, sends = written(false)
-		require.Equal(t, 1, messages, "the same fact outside a restore queues one")
-		require.Equal(t, 1, sends, "with its send job")
+		messages := "SELECT count(*) FROM " + pgx.Identifier{source.schema, "customer_messages"}.Sanitize() + " WHERE merchant_id = $1"
+		require.Equal(t, 1, count(source, messages), "the source logged the fact's message")
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customer_messages"}.Sanitize()+" WHERE merchant_id = $1"),
+			"the restore logs no message")
+		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()+
+			" WHERE kind = 'openrails.customer_message' AND args->>'merchant_id' = $1::text"), "and queues no send job")
 	})
 	t.Run("OR-J39-S03/a-customer-without-an-address-is-no-contact-and-the-fact-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}

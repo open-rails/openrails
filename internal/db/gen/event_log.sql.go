@@ -28,6 +28,98 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 	return err
 }
 
+const appendEventLogEvent = `-- name: AppendEventLogEvent :one
+WITH prior AS (
+    SELECT e.event_source, e.event_type, e.version, e.occurred_at, e.subject_type, e.subject_id, e.data
+    FROM billing.eventlog_events e
+    WHERE e.source = 'openrails' AND e.scope = $8::uuid::text AND e.id = $9::text
+), bump AS (
+    UPDATE billing.eventlog_streams
+       SET position = position + 1, head_id = $9::text, recorded_at = greatest(recorded_at, clock_timestamp())
+     WHERE source = 'openrails' AND scope = $8::uuid::text AND NOT EXISTS (SELECT 1 FROM prior)
+    RETURNING position, recorded_at
+), appended AS (
+    INSERT INTO billing.eventlog_events (source, scope, position, id, boundary, event_source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
+    SELECT 'openrails', $8::uuid::text, bump.position, $9::text, $9::text, $1::text,
+           $2::text, $3::int, $4::timestamptz, bump.recorded_at,
+           $5::text, $6::text, $7::jsonb
+    FROM bump
+    RETURNING position
+)
+SELECT EXISTS (SELECT 1 FROM appended)::boolean AS appended,
+       EXISTS (SELECT 1 FROM prior p WHERE p.event_source = $1::text AND p.event_type = $2::text
+               AND p.version = $3::int AND p.occurred_at = $4::timestamptz
+               AND p.subject_type = $5::text AND p.subject_id = $6::text
+               AND p.data = $7::jsonb)::boolean AS identical
+`
+
+type AppendEventLogEventParams struct {
+	EventSource string
+	EventType   string
+	Version     int32
+	OccurredAt  time.Time
+	SubjectType string
+	SubjectID   string
+	Data        []byte
+	MerchantID  uuid.UUID
+	ID          string
+}
+
+type AppendEventLogEventRow struct {
+	Appended  bool
+	Identical bool
+}
+
+// Numbers one fact into its merchant's stream, whose row the caller holds
+// locked: the next position, recorded no earlier than the stream's last fact.
+// A fact already retained under its id appends nothing; identical says
+// whether it records the same fact.
+func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) (AppendEventLogEventRow, error) {
+	row := q.db.QueryRow(ctx, appendEventLogEvent,
+		arg.EventSource,
+		arg.EventType,
+		arg.Version,
+		arg.OccurredAt,
+		arg.SubjectType,
+		arg.SubjectID,
+		arg.Data,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i AppendEventLogEventRow
+	err := row.Scan(&i.Appended, &i.Identical)
+	return i, err
+}
+
+const ensureEventLogStream = `-- name: EnsureEventLogStream :exec
+INSERT INTO billing.eventlog_streams (source, scope) VALUES ('openrails', $1::uuid::text)
+ON CONFLICT DO NOTHING
+`
+
+// A merchant's stream exists from its registration on (internal/eventlog).
+func (q *Queries) EnsureEventLogStream(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureEventLogStream, merchantID)
+	return err
+}
+
+const getEventCustomerIssuer = `-- name: GetEventCustomerIssuer :one
+SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetEventCustomerIssuerParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The issuer an event's account snapshot names, ” when it has none.
+func (q *Queries) GetEventCustomerIssuer(ctx context.Context, arg GetEventCustomerIssuerParams) (string, error) {
+	row := q.db.QueryRow(ctx, getEventCustomerIssuer, arg.MerchantID, arg.CustomerID)
+	var issuer string
+	err := row.Scan(&issuer)
+	return issuer, err
+}
+
 const getEventLogBoundary = `-- name: GetEventLogBoundary :one
 SELECT id FROM billing.eventlog_events
 WHERE source='openrails' AND merchant_id=$1::uuid AND position=$2::bigint
@@ -68,6 +160,30 @@ func (q *Queries) GetEventLogStream(ctx context.Context, merchantID uuid.UUID) (
 		&i.PrunedThrough,
 		&i.PrunedID,
 	)
+	return i, err
+}
+
+const getEventPaymentRefs = `-- name: GetEventPaymentRefs :one
+SELECT customer_id, subscription_id, invoice_id FROM billing.payments
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetEventPaymentRefsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+type GetEventPaymentRefsRow struct {
+	CustomerID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	InvoiceID      *uuid.UUID
+}
+
+// What a payment's host fact names besides the payment.
+func (q *Queries) GetEventPaymentRefs(ctx context.Context, arg GetEventPaymentRefsParams) (GetEventPaymentRefsRow, error) {
+	row := q.db.QueryRow(ctx, getEventPaymentRefs, arg.MerchantID, arg.PaymentID)
+	var i GetEventPaymentRefsRow
+	err := row.Scan(&i.CustomerID, &i.SubscriptionID, &i.InvoiceID)
 	return i, err
 }
 

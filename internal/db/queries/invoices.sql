@@ -405,13 +405,6 @@ SET status = sqlc.arg(status)::text,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL
   AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 
--- name: EnqueueInvoiceHostEvent :execrows
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(event_type)::text, 'invoice', sqlc.arg(invoice_id)::uuid,
-        sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(occurred_at)::timestamptz,
-        sqlc.arg(data)::jsonb, sqlc.arg(dedupe_key)::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;
-
 -- name: VoidPassedOverRenewals :execrows
 -- A subscription's open renewal bills of cycles before due, which collection
 -- passed over unbilled when it resumed after a pause: none is owed.

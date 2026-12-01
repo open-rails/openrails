@@ -59,7 +59,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an
-  edit (`NotifyMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
+  edit (`announceMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
   Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`).
 - **Reconciliation.** Each load runs `merchants.Service.SyncConfig` in one merchant
   transaction: validate each document, refuse another merchant's account

@@ -557,23 +557,6 @@ type BillingEventlogMigration struct {
 	Version int32
 }
 
-// Shared transaction scratch; empty after commit.
-type BillingEventlogPending struct {
-	Ordinal       int64
-	TransactionID pgtype.Uint64
-	Source        string
-	Scope         string
-	ID            string
-	Boundary      *string
-	EventSource   string
-	EventType     string
-	Version       int32
-	OccurredAt    time.Time
-	SubjectType   string
-	SubjectID     string
-	Data          []byte
-}
-
 // Shared committed event positions and retention boundaries; merchant-owned state.
 type BillingEventlogStream struct {
 	Source        string
@@ -2015,7 +1998,7 @@ type BillingPspFreshness struct {
 	ImportedFrom *string
 }
 
-// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds; requested is one a person asked to read now. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID

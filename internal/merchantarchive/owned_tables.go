@@ -7,7 +7,6 @@ var ownedTables = []string{
 	"bank_accounts",
 	"eventlog_events",
 	"eventlog_streams",
-	"eventlog_pending",
 	"eventlog_migrations",
 	"customer_destructive_reservations",
 	"balance_watches",

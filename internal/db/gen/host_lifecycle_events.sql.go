@@ -12,56 +12,14 @@ import (
 	"github.com/google/uuid"
 )
 
-const enqueueHostLifecycleEvent = `-- name: EnqueueHostLifecycleEvent :execrows
-
-INSERT INTO billing.host_outbox
-    (merchant_id, event_type, subject_type, subject_id, currency, occurred_at, data, dedupe_key)
-VALUES (
-    $1, $2::text, $3::text,
-    $4, $5::text, $6::timestamptz,
-    $7::jsonb, $8::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueueHostLifecycleEventParams struct {
-	MerchantID  uuid.UUID
-	EventType   string
-	SubjectType string
-	SubjectID   uuid.UUID
-	Currency    string
-	OccurredAt  time.Time
-	Data        []byte
-	DedupeKey   string
-}
-
-// Private typed producer journal for idempotent financial transitions.
-// Public readers use event_log; this table has no delivery state.
-// Idempotent on the transition's dedupe key: re-announcing a transition is a
-// no-op, never a second instruction to the host.
-func (q *Queries) EnqueueHostLifecycleEvent(ctx context.Context, arg EnqueueHostLifecycleEventParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueHostLifecycleEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.SubjectType,
-		arg.SubjectID,
-		arg.Currency,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const enqueueProductEntitlementsChanged = `-- name: EnqueueProductEntitlementsChanged :exec
+const enqueueProductEntitlementsChanged = `-- name: EnqueueProductEntitlementsChanged :many
 INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, occurred_at, data, dedupe_key)
 SELECT p.merchant_id, 'product.entitlements_changed', 'product', p.id, $1::timestamptz, $2::jsonb,
        'product.entitlements_changed:' || p.id::text || ':' || p.revision::text
 FROM billing.products p
 WHERE p.merchant_id = $3::uuid AND p.id = $4::uuid
 ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
+RETURNING id, merchant_id, event_type, subject_type, payment_id, amount, subject_id, currency, occurred_at, data, dedupe_key, recorded_at
 `
 
 type EnqueueProductEntitlementsChangedParams struct {
@@ -73,12 +31,111 @@ type EnqueueProductEntitlementsChangedParams struct {
 
 // One key edit of a product, keyed by the revision it produced: announcing it
 // again collapses.
-func (q *Queries) EnqueueProductEntitlementsChanged(ctx context.Context, arg EnqueueProductEntitlementsChangedParams) error {
-	_, err := q.db.Exec(ctx, enqueueProductEntitlementsChanged,
+func (q *Queries) EnqueueProductEntitlementsChanged(ctx context.Context, arg EnqueueProductEntitlementsChangedParams) ([]BillingHostOutbox, error) {
+	rows, err := q.db.Query(ctx, enqueueProductEntitlementsChanged,
 		arg.OccurredAt,
 		arg.Data,
 		arg.MerchantID,
 		arg.ProductID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingHostOutbox
+	for rows.Next() {
+		var i BillingHostOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.EventType,
+			&i.SubjectType,
+			&i.PaymentID,
+			&i.Amount,
+			&i.SubjectID,
+			&i.Currency,
+			&i.OccurredAt,
+			&i.Data,
+			&i.DedupeKey,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordHostOutbox = `-- name: RecordHostOutbox :many
+
+INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, payment_id, amount, currency, occurred_at, data, dedupe_key)
+VALUES ($1::uuid, $2::text, $3::text, $4::uuid,
+        $5::uuid, $6::bigint, $7::text, $8::timestamptz,
+        COALESCE($9::jsonb, '{}'::jsonb), $10::text)
+ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
+RETURNING id, merchant_id, event_type, subject_type, payment_id, amount, subject_id, currency, occurred_at, data, dedupe_key, recorded_at
+`
+
+type RecordHostOutboxParams struct {
+	MerchantID  uuid.UUID
+	EventType   string
+	SubjectType string
+	SubjectID   uuid.UUID
+	PaymentID   *uuid.UUID
+	Amount      *int64
+	Currency    *string
+	OccurredAt  time.Time
+	Data        []byte
+	DedupeKey   string
+}
+
+// Private typed producer journal for idempotent financial transitions.
+// Public readers use event_log; this table has no delivery state. Every
+// insert returns its new rows to hostevents, which appends them to the log.
+// One host fact, idempotent on its dedupe key (hostevents.Record).
+func (q *Queries) RecordHostOutbox(ctx context.Context, arg RecordHostOutboxParams) ([]BillingHostOutbox, error) {
+	rows, err := q.db.Query(ctx, recordHostOutbox,
+		arg.MerchantID,
+		arg.EventType,
+		arg.SubjectType,
+		arg.SubjectID,
+		arg.PaymentID,
+		arg.Amount,
+		arg.Currency,
+		arg.OccurredAt,
+		arg.Data,
+		arg.DedupeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingHostOutbox
+	for rows.Next() {
+		var i BillingHostOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.EventType,
+			&i.SubjectType,
+			&i.PaymentID,
+			&i.Amount,
+			&i.SubjectID,
+			&i.Currency,
+			&i.OccurredAt,
+			&i.Data,
+			&i.DedupeKey,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
