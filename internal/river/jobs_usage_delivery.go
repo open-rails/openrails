@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
@@ -20,7 +21,8 @@ const KindUsageDeliverySweep = "openrails.usage_delivery_pending"
 // acknowledgment. The billing pass can recover any delivery a job leaves.
 type UsageDeliveryWorker struct {
 	WorkerDefaults[usagedelivery.Args]
-	DB *db.DB
+	DB    *db.DB
+	Clock clockwork.Clock
 }
 
 func (UsageDeliveryWorker) Kind() string { return usagedelivery.Kind }
@@ -44,7 +46,7 @@ func (w UsageDeliveryWorker) DueBy(ctx context.Context, before time.Time) (bool,
 func (w UsageDeliveryWorker) Pass(ctx context.Context) error {
 	const batch = 100
 	q := w.DB.GenDirectory()
-	args := gen.ListDueUsageDeliveriesParams{Before: time.Now().Add(-time.Minute), RowLimit: batch}
+	args := gen.ListDueUsageDeliveriesParams{Before: workerNow(w.Clock).Add(-time.Minute), RowLimit: batch}
 	failed := failures.New("usage deliveries")
 	for {
 		rows, err := q.ListDueUsageDeliveries(ctx, args)

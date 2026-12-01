@@ -110,14 +110,14 @@ export function ProductLimits({ writesAllowed }: { writesAllowed: boolean }) {
             {text("Product")}
             <select className={selectClass} required value={draft.product} onChange={(e) => setDraft({ ...draft, product: e.target.value })}>
               <option value="">{text("Choose a product")}</option>
-              {products.data?.filter((p) => p.key).map((p) => <option key={p.id} value={p.key ?? ""}>{p.display_name ?? p.key}</option>)}
+              {products.data?.data.filter((p) => p.key).map((p) => <option key={p.id} value={p.key ?? ""}>{p.display_name ?? p.key}</option>)}
             </select>
           </label>
           <label className="grid gap-1 text-sm">
             {text("Meter")}
             <select className={selectClass} value={draft.meter} onChange={(e) => setDraft({ ...draft, meter: e.target.value, unit: "" })}>
               <option value="">{text("Rated currency amount")}</option>
-              {meters.data?.filter((m) => m.aggregation === "sum" || m.aggregation === "count").map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
+              {meters.data?.data.filter((m) => m.aggregation === "sum" || m.aggregation === "count").map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
             </select>
           </label>
           <label className="grid gap-1 text-sm">

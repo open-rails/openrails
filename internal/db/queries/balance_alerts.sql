@@ -34,7 +34,7 @@ WHERE a.merchant_id=sqlc.arg(merchant_id)::uuid AND a.customer_id=ANY(sqlc.arg(c
 -- name: NextBalanceCreditExpiry :one
 SELECT expires_at FROM billing.credit_grants
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND unit=sqlc.arg(currency)::text AND expires_at IS NOT NULL AND revoked_at IS NULL AND units_credited > units_debited
+  AND unit=sqlc.arg(currency)::text AND expires_at IS NOT NULL AND units_credited > units_debited
 ORDER BY expires_at LIMIT 1;
 
 -- name: ListBalanceDeadlineAccounts :many
@@ -42,5 +42,5 @@ SELECT customer_id, currency FROM billing.running_charges
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND stopped_at IS NULL
 UNION
 SELECT customer_id, unit AS currency FROM billing.credit_grants
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND expires_at IS NOT NULL AND revoked_at IS NULL AND units_credited > units_debited
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND expires_at IS NOT NULL AND units_credited > units_debited
 ORDER BY customer_id, currency;

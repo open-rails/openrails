@@ -98,9 +98,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
 		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
-	// A balance's look, queued by the change that crossed one of its lines
-	// and for the instant its last look named.
-	usageDelivery := &riverjobs.UsageDeliveryWorker{DB: r.DB}
+	usageDelivery := &riverjobs.UsageDeliveryWorker{DB: r.DB, Clock: clock}
 	if err := addWorker(workers, usageDelivery); err != nil {
 		return fmt.Errorf("add usage delivery worker: %w", err)
 	}
