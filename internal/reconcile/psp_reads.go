@@ -391,7 +391,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 
 // settleHistory records the terms each settled row's provider states and
 // writes the rows' MRR history from what their reads recorded
-// (mrrhistory.Settle), in one transaction.
+// (mrrhistory.Restate), in one transaction.
 func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, now time.Time) error {
 	var ids []uuid.UUID
 	currency := map[uuid.UUID]string{}
@@ -431,7 +431,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 				}
 			}
 		}
-		return mrrhistory.Settle(ctx, q, merchantID, ids, now)
+		return mrrhistory.Restate(ctx, q, merchantID, ids, now)
 	})
 }
 

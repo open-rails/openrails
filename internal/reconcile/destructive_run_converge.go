@@ -258,10 +258,6 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		res.IntentsSuperseded = len(superseded)
 
 		// --- step 3: restore ---------------------------------------------------
-		// What the restore moves in MRR is a correction, not business.
-		if e = db.SetMRRCause(ctx, tq, db.MRRCauseUndo); e != nil {
-			return fmt.Errorf("name the restore's MRR cause: %w", e)
-		}
 		ids, e := tq.ListRestorableSubscriptionIDs(ctx, gen.ListRestorableSubscriptionIDsParams{MerchantID: mid, RunID: runID})
 		if e != nil {
 			return fmt.Errorf("list subscriptions to restore from before-images: %w", e)

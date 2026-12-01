@@ -1,8 +1,10 @@
 // Package subscriptionlog writes what a subscription write changed, in the
 // writer's transaction: its status transitions, billing changes and
 // cancellations, its verification, the ownership claims it releases, the
-// stored-card check it needs and the park it closes. Every writer of
-// billing.subscriptions goes through Write (or Changed with both images).
+// stored-card check it needs, the park it closes, its MRR (mrrhistory), its
+// revenue schedules' end (books) and its ended renewals (renewals). Every
+// writer of billing.subscriptions goes through Write; a merchant archive
+// restore writes rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -18,6 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
+	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 // Attribution is who changed a subscription and the decision that did.
@@ -111,6 +116,22 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	}
 	if old == nil {
 		if err := closeLandedPark(ctx, q, s); err != nil {
+			return err
+		}
+	}
+	if err := mrrhistory.Track(ctx, q, old, s, by.Undo); err != nil {
+		return err
+	}
+	if old == nil {
+		return nil
+	}
+	if !sameTime(old.EndedAt, s.EndedAt) || !sameText(old.CancelType, s.CancelType) {
+		if err := books.SyncSubscriptionEnds(ctx, q, *s); err != nil {
+			return err
+		}
+	}
+	if old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
+		if err := renewals.VoidEnded(ctx, q, *s); err != nil {
 			return err
 		}
 	}
@@ -273,6 +294,13 @@ func sameTime(a, b *time.Time) bool {
 		return a == nil && b == nil
 	}
 	return a.Equal(*b)
+}
+
+func sameText(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func sameID(a, b *uuid.UUID) bool {

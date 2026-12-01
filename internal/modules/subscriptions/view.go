@@ -1,12 +1,12 @@
 package subscriptions
 
 import (
-	"math/big"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -64,7 +64,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 
 // TermsOf is what sub bills each cycle: its provider's stated terms, else
 // price's for its seats; nil when neither states them (no price, or one
-// without a cycle). MonthlyAmount counts as billing.terms_mrr does.
+// without a cycle). MonthlyAmount counts as mrrhistory.TermsMRR does.
 func TermsOf(sub *models.Subscription, price *models.Price) *billing.SubscriptionTerms {
 	seats := 1
 	if sub.Quantity != nil && *sub.Quantity > 1 {
@@ -75,7 +75,7 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	switch t := sub.ProviderTerms; {
 	case t != nil:
 		out = billing.SubscriptionTerms{Amount: t.Amount, Currency: catalog.Currency(t.Currency), IntervalMonths: positive(t.IntervalMonths), IntervalHours: positive(t.IntervalHours), Source: billing.SubscriptionTermsProvider}
-		perSeat = rounded(big.NewRat(t.Amount, int64(seats)))
+		perSeat = mrrhistory.PerSeat(t.Amount, int64(seats))
 	case price != nil:
 		out = billing.SubscriptionTerms{Amount: price.Amount * int64(seats), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}
 		perSeat = price.Amount
@@ -92,39 +92,17 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	return &out
 }
 
-// monthly is amount per cycle over a month, as billing.price_mrr counts it:
-// per calendar month (720, 2160, 4320 and 8760 hours are 1, 3, 6 and 12),
-// a week 52/12 to a month, other hours 730.485 to a month.
+// monthly is amount per cycle over a month (mrrhistory.Monthly).
 func monthly(amount int64, months, hours *int) int64 {
-	var m int
-	if months != nil {
-		m = *months
-	} else {
-		m = map[int]int{720: 1, 2160: 3, 4320: 6, 8760: 12}[*hours]
-	}
-	switch {
-	case m > 0:
-		return rounded(big.NewRat(amount, int64(m)))
-	case *hours == 168:
-		return rounded(new(big.Rat).Mul(big.NewRat(amount, 1), big.NewRat(52, 12)))
-	default:
-		return rounded(new(big.Rat).Mul(big.NewRat(amount, 1), big.NewRat(730485, int64(*hours)*1000)))
-	}
+	return mrrhistory.Monthly(amount, int32Ptr(months), int32Ptr(hours))
 }
 
-// rounded is r to the nearest integer, a half away from zero (numeric round).
-func rounded(r *big.Rat) int64 {
-	num, den := new(big.Int).Set(r.Num()), r.Denom()
-	neg := num.Sign() < 0
-	num.Abs(num)
-	q, rem := new(big.Int).QuoRem(num, den, new(big.Int))
-	if rem.Lsh(rem, 1).Cmp(den) >= 0 {
-		q.Add(q, big.NewInt(1))
+func int32Ptr(v *int) *int32 {
+	if v == nil {
+		return nil
 	}
-	if neg {
-		q.Neg(q)
-	}
-	return q.Int64()
+	n := int32(*v) // #nosec G115 -- cycles are bounded by their CHECKs
+	return &n
 }
 
 // positive is v when it is above zero.

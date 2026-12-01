@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -557,7 +558,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	// Churn an unknown end wrote takes the reason now recorded.
 	for _, id := range ids {
 		if cause := mrrCancelCause(types[id]); cause != "unknown" {
-			if err := l.q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: cause, MerchantID: l.merchant, SubscriptionID: id}); err != nil {
+			if err := mrrhistory.RecoverCause(ctx, l.q, l.merchant, id, cause); err != nil {
 				return err
 			}
 		}
@@ -565,7 +566,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	return nil
 }
 
-// mrrCancelCause is the MRR cause of a cancel type (billing.mrr_cancel_cause).
+// mrrCancelCause is the MRR cause an import recovers from a cancel type.
 func mrrCancelCause(cancelType string) string {
 	switch models.CancelType(cancelType) {
 	case models.CancelTypeUser:

@@ -786,8 +786,12 @@ func (s *PriceMigrationService) reach(ctx context.Context, d *db.DB, run *migrat
 			return errChangeNotScheduled
 		}
 		if c.outcome.Disposition == billing.MigrationBlocked {
-			_, err := d.Gen(ctx).CreateBlockedScheduledChange(ctx, gen.CreateBlockedScheduledChangeParams{
-				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: target.ID,
+			unit, err := PriceUnitMRR(ctx, d.Gen(ctx), sub.MerchantID, target.ID)
+			if err != nil {
+				return err
+			}
+			_, err = d.Gen(ctx).CreateBlockedScheduledChange(ctx, gen.CreateBlockedScheduledChangeParams{
+				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: target.ID, UnitMrr: unit,
 				EffectiveAt: effectiveAt, PriceMigrationID: run.migration, BlockedReason: *c.outcome.Reason,
 			})
 			return err

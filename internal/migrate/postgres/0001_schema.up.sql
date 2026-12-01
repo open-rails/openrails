@@ -59,49 +59,6 @@ CREATE FUNCTION billing.rail_subscription_key(rail text, ref text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE WHEN rail = 'ccbill' THEN ltrim(ref, '0') ELSE ref END $$;
 COMMENT ON FUNCTION billing.rail_subscription_key(rail text, ref text) IS 'The identity of a provider subscription id on its rail: a CCBill id without its leading zeros, any other rail''s id as spelled.';
 
-
--- A cycle as one comparable value: calendar months, the named hour cadences
--- as their months (as billing.price_mrr counts them), else hours.
-CREATE FUNCTION billing.cadence(p_months integer, p_hours integer) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE WHEN p_months > 0 THEN p_months || 'M'
-            WHEN p_hours IN (720, 2160, 4320, 8760) THEN (CASE p_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 ELSE 12 END) || 'M'
-            WHEN p_hours > 0 THEN p_hours || 'H' END
-$$;
-
-
--- Everything a transaction keeps at commit after every statement-time lock
--- and after Go's commit stages (db.CommitWork: the ledger rollups, the event
--- streams): each merchant's MRR, merchants in id order, until no queue holds
--- work.
-CREATE FUNCTION billing.settle_commit(p_schema text) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_merchant uuid;
-BEGIN
-    LOOP
-        FOR v_merchant IN SELECT DISTINCT merchant_id FROM billing.subscription_mrr WHERE dirty ORDER BY merchant_id LOOP
-            PERFORM billing.settle_mrr(v_merchant);
-        END LOOP;
-        EXIT WHEN NOT EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty);
-    END LOOP;
-END;
-$$;
-
--- Every commit-time queue fires this one settler: the first event whose row
--- is still unsettled runs the whole sequence; every later one finds its row
--- settled and returns.
-CREATE FUNCTION billing.settle_at_commit() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-BEGIN
-    PERFORM 1 FROM billing.subscription_mrr WHERE merchant_id = NEW.merchant_id AND customer_id = NEW.customer_id AND subscription_id = NEW.subscription_id AND dirty;
-    IF FOUND THEN
-        PERFORM billing.settle_commit(TG_TABLE_SCHEMA);
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
 -- ---------------------------------------------------------------------------
 -- Merchants
 -- ---------------------------------------------------------------------------
@@ -2463,6 +2420,7 @@ CREATE TABLE billing.scheduled_changes (
     from_price_id uuid NOT NULL,
     price_id uuid NOT NULL,
     quantity integer CHECK (quantity IS NULL OR quantity >= 1),
+    unit_mrr bigint NOT NULL CHECK (unit_mrr >= 0),
     effective_at timestamptz NOT NULL,
     source text NOT NULL,
     price_migration_id uuid,
@@ -2492,6 +2450,7 @@ CREATE TABLE billing.scheduled_changes (
     CONSTRAINT scheduled_changes_quantity_max_check CHECK (quantity <= 10000)
 );
 COMMENT ON TABLE billing.scheduled_changes IS 'A subscription''s change waiting for its renewal: the price (price_id) and, for a per-seat price, the seats (quantity; NULL keeps the subscription''s) it bills from its first renewal on or after effective_at. At most one is scheduled per subscription. source is change (a tier or seat change) or migration (price_migration_id). A migration''s move its provider cannot take is blocked, one that no longer applies is skipped; both are terminal and blocked_reason says why. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.scheduled_changes.unit_mrr IS 'What one seat of price_id adds to MRR (mrrhistory.UnitMRR): times the seats it bills, the MRR the change moves to.';
 COMMENT ON COLUMN billing.scheduled_changes.from_price_id IS 'The price the subscription billed when the change was scheduled; the change applies only while it still does.';
 COMMENT ON COLUMN billing.scheduled_changes.blocked_reason IS 'Why a blocked or skipped move did not happen; NULL otherwise.';
 COMMENT ON COLUMN billing.scheduled_changes.acknowledged_short_notice IS 'A price increase scheduled inside the merchant''s notice window under the request''s acknowledge_short_notice.';
@@ -5350,110 +5309,6 @@ CREATE INDEX finding_subjects_open_idx ON billing.finding_subjects (merchant_id,
 -- ---------------------------------------------------------------------------
 -- MRR
 -- ---------------------------------------------------------------------------
--- MRR per seat: a calendar-month cadence, or a named one (monthly 720,
--- quarterly 2160, half-yearly 4320, yearly 8760 hours), divides by its
--- months; weekly (168 hours) counts 52 weeks over 12 months; any other window
--- scales by 730.485 hours, the average Gregorian month. Rounded once. A
--- provider price's cadence is the one its provider bills. A level beyond 10^15
--- native units (a billion dollars a month) is held there with a warning, so
--- no product overflows and sums stay in bigint below nine thousand such
--- levels.
-CREATE FUNCTION billing.price_mrr(p billing.prices, p_seats integer) RETURNS bigint
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-    v_months integer := CASE WHEN p.provider_snapshot ? 'provider_billing_interval_months'
-        THEN substring(p.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
-        ELSE p.billing_interval_months END;
-    v_hours integer := CASE WHEN p.provider_snapshot ? 'provider_billing_interval_hours'
-        THEN substring(p.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
-        ELSE p.billing_interval_hours END;
-    v_level numeric;
-BEGIN
-    IF COALESCE(v_months, 0) <= 0 THEN
-        v_months := CASE v_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END;
-    END IF;
-    v_level := COALESCE(CASE
-        WHEN v_months > 0 THEN round(p.amount::numeric / v_months)
-        WHEN v_hours = 168 THEN round(p.amount::numeric * 52 / 12)
-        WHEN v_hours > 0 THEN round(p.amount::numeric * 730.485 / v_hours)
-    END, 0) * greatest(p_seats, 1);
-    IF v_level > 1000000000000000 THEN
-        RAISE WARNING 'MRR % of price % for % seats is held at 10^15', v_level, p.id, greatest(p_seats, 1);
-        RETURN 1000000000000000;
-    END IF;
-    RETURN v_level;
-END;
-$$;
-COMMENT ON FUNCTION billing.price_mrr(p billing.prices, p_seats integer) IS 'MRR of p_seats seats of a price: per seat its list amount divided by its calendar or named months (720, 2160, 4320, 8760 hours), times 52/12 weekly, or times 730.485 over other hours, rounded, then times the seats, held at 10^15 with a warning; 0 for a one-time price.';
-
--- A bill's MRR is what it paid over its cycle.
-CREATE FUNCTION billing.line_mrr(p_amount bigint, p_seats integer, p_months integer, p_hours integer, p billing.prices) RETURNS bigint
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
-DECLARE
-    v billing.prices := p;
-BEGIN
-    v.amount := round(p_amount::numeric / greatest(p_seats, 1));
-    IF COALESCE(p_months, 0) > 0 OR COALESCE(p_hours, 0) > 0 THEN
-        v.billing_interval_months := NULLIF(p_months, 0);
-        v.billing_interval_hours := NULLIF(p_hours, 0);
-        v.provider_snapshot := v.provider_snapshot - 'provider_billing_interval_months' - 'provider_billing_interval_hours';
-    END IF;
-    RETURN billing.price_mrr(v, p_seats);
-END;
-$$;
-COMMENT ON FUNCTION billing.line_mrr(p_amount bigint, p_seats integer, p_months integer, p_hours integer, p billing.prices) IS 'MRR of a bill line that paid p_amount for p_seats seats of price p: billing.price_mrr of p at that amount per seat, over the cycle the line states (p_months or p_hours), else p''s.';
-
--- A price's cycle as billing.cadence states it (its provider's stated
--- interval when it mirrors one).
-CREATE FUNCTION billing.price_cadence(p billing.prices) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT billing.cadence(
-    CASE WHEN p.provider_snapshot ? 'provider_billing_interval_months'
-         THEN substring(p.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer ELSE p.billing_interval_months END,
-    CASE WHEN p.provider_snapshot ? 'provider_billing_interval_hours'
-         THEN substring(p.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer ELSE p.billing_interval_hours END)
-$$;
-
--- What a subscription adds to MRR at full level: its provider's terms when a
--- read stated them, else its price's for its seats.
-CREATE FUNCTION billing.terms_mrr(s billing.subscriptions, p billing.prices) RETURNS bigint
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE WHEN s.provider_amount IS NULL THEN billing.price_mrr(p, s.quantity)
-            ELSE billing.line_mrr(s.provider_amount, COALESCE(s.quantity, 1), s.provider_interval_months, s.provider_interval_hours, p) END
-$$;
-COMMENT ON FUNCTION billing.terms_mrr(billing.subscriptions, billing.prices) IS 'A subscription''s full MRR: its provider''s stated terms (billing.line_mrr) when known, else its price''s (billing.price_mrr), in billing.terms_currency.';
-
-CREATE FUNCTION billing.terms_currency(s billing.subscriptions, p billing.prices) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT COALESCE(s.provider_currency, p.currency)
-$$;
-
--- Whether the provider charges the subscription other than its mapped price
--- says: another amount for its seats, currency or cycle.
-CREATE FUNCTION billing.terms_differ(s billing.subscriptions, p billing.prices) RETURNS boolean
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT s.provider_amount IS NOT NULL AND (
-       s.provider_currency <> p.currency
-    OR s.provider_amount <> p.amount * greatest(COALESCE(s.quantity, 1), 1)
-    OR billing.cadence(s.provider_interval_months, s.provider_interval_hours) IS DISTINCT FROM billing.price_cadence(p))
-$$;
-COMMENT ON FUNCTION billing.terms_differ(billing.subscriptions, billing.prices) IS 'Whether a read''s stated provider terms differ from the mapped price''s amount for the seats, currency or cycle: a possible misconfiguration for an operator (catalog.price.mismatch).';
-
--- Involuntary churn needs failure evidence: an end the provider gave no
--- reason for, or the source did not, is unknown.
-CREATE FUNCTION billing.mrr_cancel_cause(p_cancel_type text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE p_cancel_type
-    WHEN 'user' THEN 'canceled'
-    WHEN 'merchant' THEN 'merchant_canceled'
-    WHEN 'chargeback' THEN 'chargeback'
-    WHEN 'upgrade' THEN 'upgrade'
-    WHEN 'expired' THEN 'expired'
-    WHEN 'abandoned' THEN 'expired'
-    ELSE 'unknown'
-END
-$$;
-COMMENT ON FUNCTION billing.mrr_cancel_cause(p_cancel_type text) IS 'The MRR cause of a cancellation by its cancel_type: expired is a failed payment (dunning, a non-recoverable decline, a lapse, an abandoned first payment); unknown is an end no one recorded a reason for (a provider''s bare end, an import''s unknown).';
 
 CREATE TABLE billing.subscription_mrr (
     merchant_id uuid NOT NULL,
@@ -5463,7 +5318,6 @@ CREATE TABLE billing.subscription_mrr (
     product_id uuid NOT NULL,
     price_id uuid NOT NULL,
     mrr bigint NOT NULL CHECK (mrr >= 0),
-    contributes boolean NOT NULL,
     ends_at timestamptz,
     changed_at timestamptz NOT NULL,
     cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
@@ -5475,34 +5329,24 @@ CREATE TABLE billing.subscription_mrr (
     recorded_risk text[] NOT NULL,
     risk_changed_at timestamptz,
     recorded_ends_at timestamptz,
-    dirty boolean NOT NULL GENERATED ALWAYS AS (mrr <> recorded_mrr OR currency <> recorded_currency
-        OR product_id <> recorded_product_id OR price_id <> recorded_price_id OR ends_at IS DISTINCT FROM recorded_ends_at
-        OR risk <> recorded_risk) STORED,
     PRIMARY KEY (merchant_id, subscription_id),
     CONSTRAINT subscription_mrr_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT subscription_mrr_contributes_check CHECK (contributes OR (mrr = 0 AND ends_at IS NULL)),
     CONSTRAINT subscription_mrr_risk_check CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (risk = '{}' OR mrr > 0)),
     CONSTRAINT subscription_mrr_recorded_risk_check CHECK (recorded_risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (recorded_risk = '{}' OR recorded_mrr > 0)),
     CONSTRAINT subscription_mrr_risk_changed_at_check CHECK ((risk = '{}' AND recorded_risk = '{}') OR risk_changed_at IS NOT NULL)
 );
-COMMENT ON TABLE billing.subscription_mrr IS 'What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its provider''s stated terms (billing.terms_mrr), else its price''s MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.';
-COMMENT ON COLUMN billing.subscription_mrr.contributes IS 'The subscription counts toward MRR: its start known, live or canceled with its end ahead, and past any trial.';
+COMMENT ON TABLE billing.subscription_mrr IS 'What each subscription adds to MRR, written by its writer''s transaction (mrrhistory.Track): its provider''s stated terms, else its price''s MRR for its seats, while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements and risk episodes last counted; a row that differs is settled before its transaction commits.';
 COMMENT ON COLUMN billing.subscription_mrr.ends_at IS 'When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.';
 COMMENT ON COLUMN billing.subscription_mrr.changed_at IS 'The business instant of the change not yet recorded, or of the last one recorded: the writer''s updated_at.';
 COMMENT ON COLUMN billing.subscription_mrr.cause IS 'Why the row last changed; the movement it settles into takes the cause of its largest change.';
-COMMENT ON COLUMN billing.subscription_mrr.risk IS 'Why the subscription''s MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state (billing.mrr_risk_now).';
+COMMENT ON COLUMN billing.subscription_mrr.risk IS 'Why the subscription''s MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state when MRR at risk is read.';
 COMMENT ON COLUMN billing.subscription_mrr.recorded_risk IS 'The reasons its open risk episodes record.';
 COMMENT ON COLUMN billing.subscription_mrr.risk_changed_at IS 'The business instant of the latest change of its reasons.';
 COMMENT ON COLUMN billing.subscription_mrr.recorded_ends_at IS 'The end the movements last counted.';
 
 CREATE INDEX subscription_mrr_customer_id_idx ON billing.subscription_mrr (merchant_id, customer_id);
-CREATE INDEX subscription_mrr_dirty_idx ON billing.subscription_mrr (merchant_id, customer_id)
-    WHERE dirty;
 CREATE INDEX subscription_mrr_ends_at_idx ON billing.subscription_mrr (merchant_id, ends_at)
     WHERE ends_at IS NOT NULL;
-
-CREATE CONSTRAINT TRIGGER subscription_mrr_settle AFTER INSERT OR UPDATE ON billing.subscription_mrr DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION billing.settle_at_commit();
 
 CREATE TABLE billing.mrr_movements (
     merchant_id uuid NOT NULL,
@@ -5528,13 +5372,13 @@ CREATE TABLE billing.mrr_movements (
     CONSTRAINT mrr_movements_voluntary_check CHECK ((voluntary IS NOT NULL) = (kind = 'churn')),
     CONSTRAINT mrr_movements_scheduled_check CHECK (NOT scheduled OR kind IN ('churn', 'contraction'))
 );
-COMMENT ON TABLE billing.mrr_movements IS 'One change of a customer''s MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer''s or merchant''s cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written at the commit of the transaction that made it, or at the instants of its subscriptions'' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_movements IS 'One change of a customer''s MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer''s or merchant''s cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written before the commit of the transaction that made it, or at the instants of its subscriptions'' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_movements.logo_delta IS '1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.';
 COMMENT ON COLUMN billing.mrr_movements.cohort_at IS 'When the customer first had MRR in the currency in the record: its cohort.';
 COMMENT ON COLUMN billing.mrr_movements.occurred_at IS 'The business instant of the change: its writer''s, or the end a cancellation at period end runs to.';
 COMMENT ON COLUMN billing.mrr_movements.scheduled IS 'Dated at a period end decided earlier: a later settlement of the customer deletes and writes it again while its date is ahead.';
 COMMENT ON COLUMN billing.mrr_movements.customer_logo_delta IS '1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.';
-COMMENT ON COLUMN billing.mrr_movements.imported IS 'Written by an import from its subscriptions'' history: the next import of the customer writes its imported movements again with its own.';
+COMMENT ON COLUMN billing.mrr_movements.imported IS 'Written from its subscriptions'' history by a read of their provider: the next history of the customer writes its imported movements again with its own.';
 
 CREATE INDEX mrr_movements_customer_id_idx ON billing.mrr_movements (merchant_id, customer_id, currency, occurred_at);
 -- Reads by instant: index-only range scans of a merchant's facts.
@@ -5543,16 +5387,14 @@ CREATE INDEX mrr_movements_occurred_at_idx ON billing.mrr_movements (merchant_id
 CREATE INDEX mrr_movements_cohort_at_idx ON billing.mrr_movements (merchant_id, cohort_at)
     INCLUDE (currency, occurred_at, delta, logo_delta, customer_id);
 
--- A movement is never rewritten. A scheduled one is deleted when a later
--- settlement writes the customer's ends again; an imported one when an import
--- writes the merchant's history again (openrails.mrr_history_merchant). An
+-- A movement is never rewritten. A scheduled or imported one is provisional:
+-- deleted when its writer writes the customer's ends or history again. An
 -- unknown cause is no fact: a provider read may fill it in, once, and change
 -- nothing else.
 CREATE FUNCTION billing.guard_mrr_movement() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    IF TG_OP = 'DELETE' AND (OLD.scheduled
-        OR OLD.imported AND OLD.merchant_id::text = current_setting('openrails.mrr_history_merchant', true)) THEN
+    IF TG_OP = 'DELETE' AND (OLD.scheduled OR OLD.imported) THEN
         RETURN OLD;
     END IF;
     IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown'
@@ -5591,17 +5433,18 @@ CREATE TABLE billing.mrr_movement_lines (
     CONSTRAINT mrr_movement_lines_amount_check CHECK (mrr_after = mrr_before + delta)
 );
 COMMENT ON TABLE billing.mrr_movement_lines IS 'Each subscription''s part of a movement, at its instant and in its currency: its product and price, its change of MRR and whether it began or stopped adding to it. A move to another product or currency leaves one and enters the other; at an equal MRR the lines stand alone (movement_id NULL). Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mrr_movement_lines.imported IS 'A subscription''s change an import wrote: kept as written when a later import of the customer writes its history again.';
+COMMENT ON COLUMN billing.mrr_movement_lines.imported IS 'A subscription''s change its history wrote: the next history of the customer writes it again.';
 
 CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines (merchant_id, movement_id);
 CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines (merchant_id, subscription_id);
 CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines (merchant_id, occurred_at)
     INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id, mrr_before, price_id);
 
+-- A line is as immutable as its movement.
 CREATE FUNCTION billing.guard_mrr_movement_line() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    IF TG_OP = 'DELETE' AND OLD.imported AND OLD.merchant_id::text = current_setting('openrails.mrr_history_merchant', true) THEN
+    IF TG_OP = 'DELETE' AND OLD.imported THEN
         RETURN OLD;
     END IF;
     IF TG_OP = 'DELETE' AND EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = OLD.merchant_id AND v.id = OLD.movement_id AND v.scheduled) THEN
@@ -5649,7 +5492,7 @@ CREATE TABLE billing.mrr_risk_cases (
     subscription_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    entry_reason text NOT NULL CHECK (entry_reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent')),
+    entry_reason text NOT NULL CHECK (entry_reason IN ('past_due', 'needs_payment_method', 'unverified')),
     opened_at timestamptz NOT NULL,
     mrr_at_entry bigint NOT NULL CHECK (mrr_at_entry > 0),
     closed_at timestamptz,
@@ -5661,7 +5504,7 @@ CREATE TABLE billing.mrr_risk_cases (
     CONSTRAINT mrr_risk_cases_closed_check CHECK ((closed_at IS NULL) = (outcome IS NULL) AND (closed_at IS NULL) = (mrr_at_exit IS NULL) AND (closed_at IS NULL OR closed_at >= opened_at)),
     CONSTRAINT mrr_risk_cases_voluntary_check CHECK ((voluntary IS NOT NULL) = COALESCE(outcome = 'churned', false))
 );
-COMMENT ON TABLE billing.mrr_risk_cases IS 'One stretch of a subscription''s MRR at risk for its status, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer''s or merchant''s cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end closes it churned at the end, written at the cancel; a resume before then reopens it. card_expiring and delinquent cases end at their migration to state reads. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_risk_cases IS 'One stretch of a subscription''s MRR at risk for its status, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer''s or merchant''s cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end closes it churned at the end, written at the cancel; a resume before then reopens it. card_expiring and delinquent keep no history: they are read from state. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_risk_cases.mrr_at_exit IS 'The MRR recovered, or the MRR at risk when it churned.';
 
 CREATE UNIQUE INDEX mrr_risk_cases_subscription_id_key ON billing.mrr_risk_cases (merchant_id, subscription_id)
@@ -5678,16 +5521,14 @@ CREATE TABLE billing.mrr_risk_episodes (
     case_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'any')),
+    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'any')),
     entered_at timestamptz NOT NULL,
     mrr_at_entry bigint NOT NULL CHECK (mrr_at_entry > 0),
-    overdue_amount bigint CHECK (overdue_amount >= 0),
     left_at timestamptz,
     mrr_at_exit bigint CHECK (mrr_at_exit >= 0),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT mrr_risk_episodes_case_id_fkey FOREIGN KEY (merchant_id, case_id) REFERENCES billing.mrr_risk_cases (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_risk_episodes_left_check CHECK ((left_at IS NULL) = (mrr_at_exit IS NULL) AND (left_at IS NULL OR left_at >= entered_at)),
-    CONSTRAINT mrr_risk_episodes_overdue_check CHECK (overdue_amount IS NULL OR reason = 'delinquent')
+    CONSTRAINT mrr_risk_episodes_left_check CHECK ((left_at IS NULL) = (mrr_at_exit IS NULL) AND (left_at IS NULL OR left_at >= entered_at))
 );
 COMMENT ON TABLE billing.mrr_risk_episodes IS 'One reason a subscription''s MRR was at risk, from when it entered to when it left, at one amount: a change of the subscription''s MRR while at risk ends its episodes and begins them again at the new amount. Every case has an episode of reason any, its MRR at risk whatever its reasons. Retention: permanent, never pruned.';
 
@@ -5702,858 +5543,5 @@ CREATE INDEX mrr_risk_episodes_left_at_idx ON billing.mrr_risk_episodes (merchan
 CREATE TRIGGER immutable_mrr_risk_episodes_delete BEFORE DELETE ON billing.mrr_risk_episodes
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- Why a subscription adding p_level is at risk, in the order the reasons are
--- listed; p_prev is its reasons until now. The caller holds the subscription
--- row.
-CREATE FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) RETURNS text[]
-LANGUAGE sql IMMUTABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-SELECT CASE
-    WHEN p_level = 0 OR s.deleted_at IS NOT NULL THEN '{}'::text[]
-    WHEN s.status = 'canceled' THEN p_prev
-    ELSE array_remove(ARRAY[
-        CASE WHEN s.status = 'past_due' THEN 'past_due' END,
-        CASE WHEN s.status = 'awaiting_method' THEN 'needs_payment_method' END,
-        CASE WHEN s.status = 'unverified' AND s.unverified_reason = 'unconfirmed' THEN 'unverified' END]::text[], NULL)
-END
-$$;
-COMMENT ON FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) IS 'The reasons a subscription adding MRR is at risk, from its status: past_due, needs_payment_method (awaiting_method; a provider''s past due is past_due) and unverified when a read left it unconfirmed (awaiting its provider is not at risk). Canceled at its period end, it keeps p_prev.';
-
--- The MRR writers read by key: a subscription's row, a customer's rows, the
--- dirty rows. A session caches their plans, and one made while
--- subscription_mrr was small scans it whole, or reads every entry of the
--- merchant from an index, so each row of a bulk import read every
--- row written before it. These functions plan each read for the table as it
--- is, without sequential scans, and a subscription's row is looked up by its
--- customer too, so whichever index a plan takes is keyed: a write's work
--- grows with what it changed.
-CREATE FUNCTION billing.refresh_subscription_mrr(s billing.subscriptions, p_at timestamptz, p_cause text) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-DECLARE
-    v_price billing.prices;
-    v_prev billing.subscription_mrr;
-    v_level bigint := 0;
-    v_live boolean := false;
-    v_ends timestamptz;
-    v_risk text[];
-    v_currency text;
-    v_product uuid;
-    v_price_id uuid;
-    v_contributes boolean;
-BEGIN
-    SELECT * INTO v_price FROM billing.prices WHERE merchant_id = s.merchant_id AND id = s.price_id;
-    IF NOT FOUND THEN
-        RETURN;
-    END IF;
-    SELECT * INTO v_prev FROM billing.subscription_mrr WHERE merchant_id = s.merchant_id AND customer_id = s.customer_id AND subscription_id = s.id;
-    -- One whose start no source recorded adds nothing until a read of its
-    -- provider states it.
-    IF s.deleted_at IS NULL AND s.started_at IS NOT NULL THEN
-        IF s.status = 'canceled' THEN
-            -- A cancellation at period end contributes until it ends (an older
-            -- one recorded no end); an end no source dated adds nothing until
-            -- it is dated; a subscription replaced by its upgrade leaves at
-            -- once.
-            v_ends := COALESCE(s.ended_at, s.current_period_ends_at);
-            v_live := s.cancel_type IS DISTINCT FROM 'upgrade' AND s.last_seen_at IS NULL AND COALESCE(v_ends > p_at, false);
-        ELSE
-            v_live := s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
-        END IF;
-        -- A trial contributes from its conversion: the first renewal of a
-        -- price with a trial phase. Only a subscription known to be in its
-        -- first period (or before any) is in its trial: one whose period
-        -- start no source recorded was paid for.
-        IF v_live AND v_price.trial_duration_hours IS NOT NULL
-           AND (s.current_period_starts_at IS NULL AND s.current_period_ends_at IS NULL OR s.current_period_starts_at <= s.started_at) THEN
-            v_live := false;
-        END IF;
-    END IF;
-    IF v_live THEN
-        v_level := billing.terms_mrr(s, v_price);
-    ELSE
-        v_ends := NULL;
-    END IF;
-    v_risk := billing.subscription_risk(s, v_level, COALESCE(v_prev.risk, '{}'));
-    v_currency := billing.terms_currency(s, v_price);
-    v_product := s.product_id;
-    v_price_id := s.price_id;
-    v_contributes := v_live;
-    -- An end that has come is history: until the subscription adds MRR again
-    -- its row keeps what it added and when that ended, which a settlement
-    -- dated before the end writes again.
-    IF NOT v_live AND v_prev.ends_at <= p_at AND s.last_seen_at IS NULL THEN
-        v_currency := v_prev.currency;
-        v_product := v_prev.product_id;
-        v_price_id := v_prev.price_id;
-        v_level := v_prev.mrr;
-        v_ends := v_prev.ends_at;
-        v_contributes := v_prev.contributes;
-    END IF;
-    IF v_prev.subscription_id IS NULL THEN
-        INSERT INTO billing.subscription_mrr (merchant_id, subscription_id, customer_id, currency, product_id, price_id, mrr, contributes,
-            ends_at, changed_at, cause, recorded_currency, recorded_product_id, recorded_price_id, recorded_mrr, recorded_ends_at,
-            risk, recorded_risk, risk_changed_at)
-        VALUES (s.merchant_id, s.id, s.customer_id, v_currency, v_product, v_price_id, v_level, v_contributes,
-            v_ends, p_at, p_cause, v_currency, v_product, v_price_id, 0, NULL,
-            v_risk, '{}', CASE WHEN v_risk <> '{}' THEN p_at END);
-    ELSIF ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.contributes, v_prev.ends_at, v_prev.risk)
-          IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_contributes, v_ends, v_risk) THEN
-        UPDATE billing.subscription_mrr
-           SET currency = v_currency, product_id = v_product, price_id = v_price_id, mrr = v_level, contributes = v_contributes,
-               ends_at = v_ends, risk = v_risk,
-               risk_changed_at = CASE WHEN v_prev.risk <> v_risk THEN greatest(p_at, v_prev.risk_changed_at) ELSE v_prev.risk_changed_at END,
-               -- A change of what MRR counts, or of when it ends, is dated and
-               -- explained by this one.
-               changed_at = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.ends_at)
-                   IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_ends) THEN p_at ELSE v_prev.changed_at END,
-               cause = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.ends_at)
-                   IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_ends) THEN p_cause ELSE v_prev.cause END
-         WHERE merchant_id = s.merchant_id AND customer_id = s.customer_id AND subscription_id = s.id;
-    END IF;
-END;
-$$;
-COMMENT ON FUNCTION billing.refresh_subscription_mrr(s billing.subscriptions, p_at timestamptz, p_cause text) IS 'Recomputes one subscription''s subscription_mrr at p_at: its level, its end and its status reasons; one whose start no source recorded, and a canceled one whose end no source dated, add nothing; once a dated end has come, its level and end stay until it adds MRR again. A change makes the row dirty; billing.settle_mrr records it at commit.';
-
--- The lines a customer's changes in one currency make at p_at: each changed
--- subscription's MRR there before (as recorded) and after. A subscription
--- that moves to another product or currency leaves one and enters the other.
-CREATE FUNCTION billing.pending_mrr_lines(p_merchant uuid, p_customer uuid, p_currency text, p_at timestamptz)
-RETURNS TABLE(subscription_id uuid, product_id uuid, price_id uuid, mrr_before bigint, mrr_after bigint, cause text)
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-SELECT m.subscription_id, x.product_id, x.price_id, x.mrr_before, x.mrr_after, m.cause
-  FROM billing.subscription_mrr m
- CROSS JOIN LATERAL (SELECT
-        CASE WHEN m.recorded_currency = p_currency AND (m.recorded_ends_at IS NULL OR m.recorded_ends_at > p_at) THEN m.recorded_mrr ELSE 0 END AS was,
-        CASE WHEN m.currency = p_currency AND (m.ends_at IS NULL OR m.ends_at > p_at) THEN m.mrr ELSE 0 END AS now,
-        (m.recorded_currency, m.recorded_product_id) = (m.currency, m.product_id) AS stays) e
- CROSS JOIN LATERAL (SELECT m.product_id, m.price_id, e.was, e.now WHERE e.stays
-                     UNION ALL SELECT m.recorded_product_id, m.recorded_price_id, e.was, 0 WHERE NOT e.stays
-                     UNION ALL SELECT m.product_id, m.price_id, 0, e.now WHERE NOT e.stays) x(product_id, price_id, mrr_before, mrr_after)
- WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
-   AND p_currency IN (m.currency, m.recorded_currency) AND x.mrr_before <> x.mrr_after
-$$;
-
--- A customer paid before when a payment, a paid bill or an approved charge
--- says so.
-CREATE FUNCTION billing.paid_before(p_merchant uuid, p_customer uuid, p_at timestamptz, p_moving uuid[]) RETURNS boolean
-LANGUAGE sql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-SELECT EXISTS (
-    SELECT 1 FROM billing.subscriptions s
-     WHERE s.merchant_id = p_merchant AND s.customer_id = p_customer AND s.deleted_at IS NULL
-       AND COALESCE(s.started_at, s.first_seen_at) < p_at AND s.id <> ALL (p_moving)
-       AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.subscription_id = s.id AND b.origin = 'subscription'
-                       AND b.status = 'complete' AND b.total > 0)
-            OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.id = s.checkout_invoice_id
-                       AND b.status = 'complete' AND b.total > 0)
-            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p_merchant AND y.subscription_id = s.id
-                       AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
-            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = p_merchant AND a.subscription_id = s.id AND a.outcome = 'approved'))
-)
-$$;
-COMMENT ON FUNCTION billing.paid_before(uuid, uuid, timestamptz, uuid[]) IS 'Whether the customer paid for a subscription begun before p_at other than p_moving (a receipt or an approved charge): a movement from none is then a reactivation, not new.';
--- One customer's dirty rows: a movement per currency whose MRR changed, dated
--- at the latest change (never before a movement already recorded), with its
--- lines; then every end still ahead written again as a scheduled movement,
--- classified along the customer's timeline. Settlements of one customer take
--- turns on an advisory lock, which no other writer takes.
--- Settlements classify live changes alone: an import writes its history.
-CREATE FUNCTION billing.settle_customer_mrr(p_merchant uuid, p_customer uuid) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-DECLARE
-    v_at timestamptz;
-    v_currency text;
-    v_end record;
-    v_total bigint;
-    v_before bigint;
-    v_after bigint;
-    v_logo integer;
-    v_active integer;
-    v_first timestamptz;
-    v_cause text;
-    v_kind text;
-    v_movement uuid;
-BEGIN
-    SELECT max(m.changed_at) INTO v_at FROM billing.subscription_mrr m
-     WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
-       AND ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at)
-           IS DISTINCT FROM ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at);
-    IF v_at IS NULL THEN
-        RETURN;
-    END IF;
-    -- Shared with the merchant's other settlements; an import's history
-    -- write holds it alone (billing.record_mrr_history).
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text || ':' || p_customer::text, 0));
-    SELECT greatest(v_at, max(v.occurred_at)) INTO v_at FROM billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND NOT v.scheduled;
-    DELETE FROM billing.mrr_movement_lines l
-     USING billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.scheduled AND v.occurred_at > v_at
-       AND l.merchant_id = p_merchant AND l.movement_id = v.id;
-    DELETE FROM billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.scheduled AND v.occurred_at > v_at;
-    -- The customer's MRR at an instant is the sum of its movements dated by
-    -- then, whatever order they were written in: its currencies with MRR at
-    -- the change.
-    SELECT count(*) FILTER (WHERE x.mrr > 0) INTO v_active
-      FROM (SELECT sum(v.delta) AS mrr FROM billing.mrr_movements v
-             WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.occurred_at <= v_at
-             GROUP BY v.currency) x;
-    FOR v_currency IN
-        SELECT DISTINCT c.currency FROM billing.subscription_mrr m
-         CROSS JOIN LATERAL (VALUES (m.currency), (m.recorded_currency)) c(currency)
-         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
-         ORDER BY 1
-    LOOP
-        SELECT COALESCE(sum(l.mrr_after - l.mrr_before), 0) INTO v_total
-          FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l;
-        v_movement := NULL;
-        IF v_total <> 0 THEN
-            SELECT COALESCE(sum(v.delta), 0), min(v.cohort_at) INTO v_before, v_first FROM billing.mrr_movements v
-             WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.currency = v_currency AND v.occurred_at <= v_at;
-            v_after := v_before + v_total;
-            v_logo := (v_after > 0)::integer - (v_before > 0)::integer;
-            -- An upgrade explains the whole movement; otherwise its largest
-            -- change does.
-            SELECT p.cause INTO v_cause
-              FROM (SELECT l.subscription_id, l.cause, sum(l.mrr_after - l.mrr_before) AS net
-                      FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l
-                     GROUP BY l.subscription_id, l.cause) p
-             WHERE p.net <> 0 ORDER BY (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id LIMIT 1;
-            v_kind := CASE
-                WHEN v_cause IN ('prune', 'undo') THEN 'correction'
-                WHEN v_before = 0 THEN CASE
-                    WHEN v_first IS NOT NULL THEN 'reactivation'
-                    WHEN v_active > 0 THEN 'new'
-                    WHEN billing.paid_before(p_merchant, p_customer, v_at,
-                        ARRAY(SELECT l.subscription_id FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l)) THEN 'reactivation'
-                    ELSE 'new' END
-                WHEN v_after = 0 THEN 'churn'
-                WHEN v_total > 0 THEN 'expansion'
-                ELSE 'contraction'
-            END;
-            v_first := COALESCE(v_first, v_at);
-            v_active := v_active + v_logo;
-            INSERT INTO billing.mrr_movements (merchant_id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
-                customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
-            VALUES (p_merchant, p_customer, v_currency, v_kind, v_total, v_before, v_after, v_logo,
-                (v_active > 0)::integer - (v_active - v_logo > 0)::integer, v_first, v_cause,
-                CASE WHEN v_kind = 'churn' THEN v_cause IN ('canceled', 'merchant_canceled') END, v_at, false, false)
-            RETURNING id INTO v_movement;
-        END IF;
-        -- A move between products at an equal MRR is lines alone.
-        INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
-            subscriber_delta, cause, occurred_at, currency, imported)
-        SELECT p_merchant, v_movement, l.subscription_id, l.product_id, l.price_id, l.mrr_after - l.mrr_before, l.mrr_before, l.mrr_after,
-               (l.mrr_after > 0)::integer - (l.mrr_before > 0)::integer, l.cause, v_at, v_currency, false
-          FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l;
-    END LOOP;
-    -- Each end still ahead, by when it comes: churn, or contraction when
-    -- other MRR stays.
-    FOR v_end IN
-        SELECT m.currency, m.ends_at AS at, sum(m.mrr)::bigint AS level,
-               (array_agg(billing.mrr_cancel_cause(s.cancel_type) ORDER BY m.mrr DESC, m.subscription_id))[1] AS cause
-          FROM billing.subscription_mrr m
-          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.mrr > 0 AND m.ends_at > v_at
-         GROUP BY m.currency, m.ends_at
-         ORDER BY m.ends_at, m.currency
-    LOOP
-        SELECT COALESCE(sum(v.delta), 0), min(v.cohort_at) INTO v_before, v_first FROM billing.mrr_movements v
-         WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.currency = v_end.currency AND v.occurred_at < v_end.at;
-        v_after := v_before - v_end.level;
-        v_logo := -(v_after = 0)::integer;
-        v_kind := CASE WHEN v_after = 0 THEN 'churn' ELSE 'contraction' END;
-        v_active := v_active + v_logo;
-        INSERT INTO billing.mrr_movements (merchant_id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
-            customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
-        VALUES (p_merchant, p_customer, v_end.currency, v_kind, -v_end.level, v_before, v_after, v_logo,
-            (v_active > 0)::integer - (v_active - v_logo > 0)::integer, v_first, v_end.cause,
-            CASE WHEN v_kind = 'churn' THEN v_end.cause IN ('canceled', 'merchant_canceled') END, v_end.at, true, false)
-        RETURNING id INTO v_movement;
-        INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
-            subscriber_delta, cause, occurred_at, currency, imported)
-        SELECT p_merchant, v_movement, m.subscription_id, m.product_id, m.price_id, -m.mrr, m.mrr, 0, -1,
-               billing.mrr_cancel_cause(s.cancel_type), v_end.at, v_end.currency, false
-          FROM billing.subscription_mrr m
-          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.currency = v_end.currency
-           AND m.ends_at = v_end.at AND m.mrr > 0;
-    END LOOP;
-END;
-$$;
-COMMENT ON FUNCTION billing.settle_customer_mrr(p_merchant uuid, p_customer uuid) IS 'Records one customer''s dirty subscription_mrr rows: per currency one mrr_movements row at the latest change, classified by the customer''s MRR there, with its lines (lines alone when products moved at an equal MRR); then deletes its scheduled movements after the change and writes one per currency and end still ahead.';
-
-CREATE FUNCTION billing.settle_mrr(p_merchant uuid) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-DECLARE
-    v_customer uuid;
-    v_row record;
-    v_case billing.mrr_risk_cases;
-    v_at timestamptz;
-    v_moved boolean;
-    v_outcome text;
-BEGIN
-    FOR v_customer IN
-        SELECT DISTINCT m.customer_id FROM billing.subscription_mrr m
-         WHERE m.merchant_id = p_merchant AND m.dirty ORDER BY m.customer_id
-    LOOP
-        PERFORM billing.settle_customer_mrr(p_merchant, v_customer);
-    END LOOP;
-    -- At-risk MRR: a subscription whose reasons changed, or whose MRR, end or
-    -- currency changed while at risk, opens, chains, splits or closes its
-    -- case and episodes. Each case has an episode of reason any.
-    FOR v_row IN
-        SELECT m.*, s.status, s.cancel_type, s.deleted_at
-          FROM billing.subscription_mrr m
-          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-         WHERE m.merchant_id = p_merchant AND m.dirty
-           AND (m.risk <> m.recorded_risk OR m.recorded_risk <> '{}'
-                AND ROW(m.currency, m.mrr, m.ends_at) IS DISTINCT FROM ROW(m.recorded_currency, m.recorded_mrr, m.recorded_ends_at))
-         ORDER BY m.subscription_id
-    LOOP
-        v_moved := v_row.recorded_risk <> '{}' AND v_row.currency <> v_row.recorded_currency;
-        -- Dated at the change of its reasons, else of its MRR.
-        v_at := CASE WHEN v_row.risk <> v_row.recorded_risk THEN v_row.risk_changed_at ELSE v_row.changed_at END;
-        -- Its case: open, or closed at an end still ahead, which a change
-        -- before that end reopens.
-        SELECT * INTO v_case FROM billing.mrr_risk_cases
-         WHERE merchant_id = p_merchant AND subscription_id = v_row.subscription_id AND (closed_at IS NULL OR closed_at > v_at)
-         ORDER BY opened_at DESC LIMIT 1;
-        IF v_case.closed_at IS NOT NULL THEN
-            UPDATE billing.mrr_risk_episodes SET left_at = NULL, mrr_at_exit = NULL
-             WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at = v_case.closed_at;
-            UPDATE billing.mrr_risk_cases SET closed_at = NULL, outcome = NULL, mrr_at_exit = NULL, voluntary = NULL
-             WHERE merchant_id = p_merchant AND id = v_case.id;
-        END IF;
-        IF v_case.id IS NOT NULL THEN
-            UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
-             WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL AND reason <> 'any'
-               AND (v_moved OR reason <> ALL(v_row.risk));
-            IF v_moved OR v_row.risk = '{}' THEN
-                -- Healthy again while adding MRR is recovered; MRR that ended
-                -- churned; a prune, an upgrade or a new currency supersedes.
-                v_outcome := CASE
-                    WHEN v_moved OR v_row.deleted_at IS NOT NULL OR v_row.cancel_type = 'upgrade' THEN 'superseded'
-                    WHEN v_row.mrr > 0 THEN 'recovered'
-                    ELSE 'churned' END;
-                UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
-                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
-                UPDATE billing.mrr_risk_cases
-                   SET closed_at = greatest(v_at, opened_at), outcome = v_outcome,
-                       mrr_at_exit = CASE WHEN v_outcome = 'recovered' THEN v_row.mrr ELSE v_row.recorded_mrr END,
-                       voluntary = CASE WHEN v_outcome = 'churned' THEN COALESCE(v_row.cancel_type IN ('user', 'merchant'), false) END
-                 WHERE merchant_id = p_merchant AND id = v_case.id;
-                v_case := NULL;
-            ELSIF v_row.mrr <> v_row.recorded_mrr THEN
-                -- Its MRR changed while at risk: what stays at risk stays at
-                -- the new amount.
-                UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
-                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
-            END IF;
-        END IF;
-        IF v_row.risk <> '{}' THEN
-            -- A case opens with the subscription's first reason.
-            IF v_case.id IS NULL THEN
-                INSERT INTO billing.mrr_risk_cases (merchant_id, subscription_id, customer_id, currency, entry_reason, opened_at, mrr_at_entry)
-                VALUES (p_merchant, v_row.subscription_id, v_row.customer_id, v_row.currency, v_row.risk[1], v_at, v_row.mrr)
-                RETURNING * INTO v_case;
-            END IF;
-            INSERT INTO billing.mrr_risk_episodes (merchant_id, case_id, subscription_id, currency, reason, entered_at, mrr_at_entry)
-            SELECT p_merchant, v_case.id, v_row.subscription_id, v_row.currency, r.reason, v_at, v_row.mrr
-              FROM unnest(v_row.risk || '{any}'::text[]) AS r(reason)
-             WHERE NOT EXISTS (SELECT 1 FROM billing.mrr_risk_episodes e
-                                WHERE e.merchant_id = p_merchant AND e.subscription_id = v_row.subscription_id AND e.reason = r.reason AND e.left_at IS NULL);
-            -- Canceled at its period end, its MRR ends there at risk: the
-            -- case closes churned at the end, and a change before it reopens.
-            IF v_row.ends_at > v_at THEN
-                UPDATE billing.mrr_risk_episodes SET left_at = v_row.ends_at, mrr_at_exit = v_row.mrr
-                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
-                UPDATE billing.mrr_risk_cases
-                   SET closed_at = v_row.ends_at, outcome = 'churned', mrr_at_exit = v_row.mrr,
-                       voluntary = COALESCE(v_row.cancel_type IN ('user', 'merchant'), false)
-                 WHERE merchant_id = p_merchant AND id = v_case.id;
-            END IF;
-        END IF;
-    END LOOP;
-    UPDATE billing.subscription_mrr
-       SET recorded_currency = currency, recorded_product_id = product_id, recorded_price_id = price_id, recorded_mrr = mrr,
-           recorded_ends_at = ends_at, recorded_risk = risk
-     WHERE merchant_id = p_merchant AND dirty;
-END;
-$$;
-COMMENT ON FUNCTION billing.settle_mrr(p_merchant uuid) IS 'Records the merchant''s dirty subscription_mrr rows: each customer''s movements (billing.settle_customer_mrr), then each subscription''s risk case and episodes.';
-
-CREATE FUNCTION billing.subscriptions_track_mrr() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.price_id IS NULL OR NEW.last_seen_at IS NOT NULL AND (TG_OP = 'INSERT' OR OLD.last_seen_at IS NOT NULL) OR TG_OP = 'UPDATE' AND ROW(OLD.status, OLD.price_id, OLD.product_id, OLD.quantity, OLD.ended_at,
-            OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type, OLD.started_at, OLD.last_seen_at,
-            OLD.provider_amount, OLD.provider_currency, OLD.provider_interval_months, OLD.provider_interval_hours)
-        IS NOT DISTINCT FROM ROW(NEW.status, NEW.price_id, NEW.product_id, NEW.quantity, NEW.ended_at,
-            NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type, NEW.started_at, NEW.last_seen_at,
-            NEW.provider_amount, NEW.provider_currency, NEW.provider_interval_months, NEW.provider_interval_hours) THEN
-        RETURN NULL;
-    END IF;
-    IF billing.billing_restore_active(NEW.merchant_id) THEN
-        RETURN NULL;
-    END IF;
-    PERFORM billing.refresh_subscription_mrr(NEW, NEW.updated_at, CASE
-        WHEN current_setting('openrails.mrr_cause', true) = 'undo' THEN 'undo'
-        WHEN TG_OP = 'UPDATE' AND OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN CASE WHEN NEW.deleted_at IS NULL THEN 'undo' ELSE 'prune' END
-        WHEN NEW.status = 'canceled' THEN billing.mrr_cancel_cause(NEW.cancel_type)
-        WHEN TG_OP = 'INSERT' OR OLD.started_at IS NULL THEN 'subscribed'
-        WHEN OLD.price_id IS DISTINCT FROM NEW.price_id OR ROW(OLD.provider_amount, OLD.provider_currency, OLD.provider_interval_months, OLD.provider_interval_hours)
-            IS DISTINCT FROM ROW(NEW.provider_amount, NEW.provider_currency, NEW.provider_interval_months, NEW.provider_interval_hours) THEN 'price_change'
-        WHEN OLD.quantity IS DISTINCT FROM NEW.quantity THEN 'seat_change'
-        WHEN OLD.status = 'canceled' THEN 'resumed'
-        WHEN OLD.status = 'pending' THEN 'subscribed'
-        ELSE 'renewed'
-    END);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, started_at, ended_at, current_period_starts_at,
-    current_period_ends_at, deleted_at, cancel_type, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours
-    ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr();
 
 
-
--- A read that makes an unverified subscription unconfirmed changes its risk.
-CREATE FUNCTION billing.subscriptions_track_mrr_risk() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.price_id IS NULL OR billing.billing_restore_active(NEW.merchant_id) THEN
-        RETURN NULL;
-    END IF;
-    PERFORM billing.refresh_subscription_mrr(NEW, NEW.updated_at, 'renewed');
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER subscriptions_track_mrr_risk AFTER UPDATE OF unverified_reason ON billing.subscriptions
-    FOR EACH ROW WHEN (OLD.status = NEW.status AND OLD.unverified_reason IS DISTINCT FROM NEW.unverified_reason)
-    EXECUTE FUNCTION billing.subscriptions_track_mrr_risk();
-
--- What is at risk now, from state: each subscription adding MRR at p_at,
--- with its status reasons, card_expiring (the card it charges expires by its
--- period end: an engine subscription's own card or its customer's default, an
--- NMI schedule's only when the subscription names it) and delinquent (its
--- customer, in its currency); since is when they began as far as state tells:
--- the delinquency's or the current period's start, else when its status
--- reasons last changed. Inlined into its callers: no SET clause.
-CREATE FUNCTION billing.mrr_risk_now(p_merchant uuid, p_at timestamptz)
-RETURNS TABLE(merchant_id uuid, subscription_id uuid, customer_id uuid, currency text, mrr bigint, reasons text[], since timestamptz)
-LANGUAGE sql STABLE AS $$
-SELECT m.merchant_id, m.subscription_id, m.customer_id, m.currency, m.mrr, r.reasons,
-       COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.entered_at), m.risk_changed_at, s.started_at, s.first_seen_at)
-  FROM billing.subscription_mrr m
-  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-  LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-   AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
-  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-   AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
-  LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
-   AND d.state = 'delinquent'
- CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
-                            AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) AS expiring) c
- CROSS JOIN LATERAL (SELECT m.risk || CASE WHEN c.expiring THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
-                            || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
- WHERE m.merchant_id = p_merchant AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > p_at) AND s.deleted_at IS NULL
-   AND r.reasons <> '{}'
-$$;
-COMMENT ON FUNCTION billing.mrr_risk_now(p_merchant uuid, p_at timestamptz) IS 'The merchant''s subscriptions whose MRR is at risk at p_at, from state: status reasons (subscription_mrr.risk), card_expiring (the card expires by the renewal its period end dates; an unverified provider-run subscription''s period end is its source''s claim and dates none) and delinquent; since is when the state reasons began (the delinquency''s entered_at, the current period''s start for the card), else when the status reasons last changed.';
-
--- The scheduled changes a renewal will bill, priced now: the target's MRR
--- less the subscription's, from the renewal on or after the change's date.
--- Inlined into its callers: no SET clause.
-CREATE FUNCTION billing.mrr_scheduled_changes(p_merchant uuid)
-RETURNS TABLE(subscription_id uuid, customer_id uuid, currency text, effective_at timestamptz, amount bigint)
-LANGUAGE sql STABLE AS $$
-SELECT m.subscription_id, m.customer_id, m.currency, greatest(s.current_period_ends_at, c.effective_at), x.amount
-  FROM billing.scheduled_changes c
-  JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
-  JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
- CROSS JOIN LATERAL (SELECT billing.price_mrr(p, COALESCE(c.quantity, s.quantity)) - m.mrr AS amount) x
- WHERE c.merchant_id = p_merchant AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL
-   AND p.currency = m.currency AND x.amount <> 0
-$$;
-COMMENT ON FUNCTION billing.mrr_scheduled_changes(p_merchant uuid) IS 'The merchant''s scheduled changes that move MRR, priced at the read: amount is the target price''s MRR for its seats less the subscription''s, effective at the renewal on or after the change''s date.';
-
--- The session's working tables of an MRR history write, dropped at commit.
-CREATE FUNCTION billing.mrr_history_tables() RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF to_regclass('pg_temp.mrr_history_input') IS NULL THEN
-        CREATE TEMP TABLE mrr_history_input (
-            merchant_id uuid NOT NULL, customer_id uuid NOT NULL, subscription_id uuid NOT NULL, cutoff timestamptz NOT NULL,
-            currency text NOT NULL, product_id uuid NOT NULL, price_id uuid NOT NULL, mrr bigint NOT NULL, ends timestamptz) ON COMMIT DROP;
-        CREATE TEMP TABLE mrr_history_lines (
-            customer_id uuid NOT NULL, at timestamptz NOT NULL, subscription_id uuid NOT NULL, currency text NOT NULL, product_id uuid NOT NULL,
-            price_id uuid NOT NULL, mrr_before bigint NOT NULL, mrr_after bigint NOT NULL, cause text NOT NULL) ON COMMIT DROP;
-        CREATE TEMP TABLE mrr_history_movements (
-            id uuid NOT NULL, customer_id uuid NOT NULL, currency text NOT NULL, at timestamptz NOT NULL, kind text NOT NULL, delta bigint NOT NULL,
-            mrr_before bigint NOT NULL, mrr_after bigint NOT NULL, logo_delta integer NOT NULL, customer_logo_delta integer NOT NULL,
-            cohort_at timestamptz NOT NULL, cause text NOT NULL, voluntary boolean) ON COMMIT DROP;
-    END IF;
-END;
-$$;
-COMMENT ON FUNCTION billing.mrr_history_tables() IS 'Creates the session''s working tables of billing.write_mrr_history (pg_temp.mrr_history_input, mrr_history_lines and mrr_history_movements), dropped at commit.';
-
--- The MRR history of the merchant's customers pg_temp.mrr_history_input
--- names, set-based. Each subscription it names adds from its start, priced
--- by the bills it paid (a change of price or seats dated at the bill's
--- period), to its end when that came by its cutoff (the instant its import
--- read) at ends, when its paid service ended; its last price is what it
--- added then (mrr, 0 when it had ended).
--- Lines earlier imports wrote of the customers' other subscriptions stay as
--- written. Each customer's imported movements are written again from all of
--- them, each classified by the customer's MRR then (the sum of its movements
--- dated by then, live ones included) as a settlement classifies; then every
--- end ahead of p_as_of again as a scheduled movement. Live movements stand.
--- It takes no lock: its caller holds the merchant's MRR or its tables.
-CREATE FUNCTION billing.write_mrr_history(p_merchant uuid, p_as_of timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-BEGIN
-    ANALYZE mrr_history_input;
-    DELETE FROM mrr_history_lines;
-    DELETE FROM mrr_history_movements;
-
-    -- The subscriptions named: their segments, each from the bill that began
-    -- it, at what it paid.
-    INSERT INTO mrr_history_lines (customer_id, at, subscription_id, currency, product_id, price_id, mrr_before, mrr_after, cause)
-    WITH span AS (
-        SELECT i.customer_id, i.subscription_id, i.cutoff, i.currency AS cut_currency, i.product_id AS cut_product, i.price_id AS cut_price, i.mrr AS cut_mrr,
-               s.price_id AS sub_price, COALESCE(s.quantity, 1) AS sub_quantity, s.cancel_type,
-               s.provider_amount AS terms_amount, s.provider_currency AS terms_currency, s.provider_interval_months AS terms_months,
-               s.provider_interval_hours AS terms_hours,
-               CASE WHEN p.trial_duration_hours IS NOT NULL THEN s.started_at + make_interval(hours => p.trial_duration_hours) ELSE s.started_at END AS starts,
-               CASE WHEN i.mrr = 0 AND i.ends <= i.cutoff THEN i.ends END AS ends
-          FROM mrr_history_input i
-          JOIN billing.subscriptions s ON s.merchant_id = p_merchant AND s.id = i.subscription_id
-          JOIN billing.prices p ON p.merchant_id = p_merchant AND p.id = s.price_id
-         -- One whose start no source recorded is in no movement until a
-         -- read of its provider states it.
-         WHERE i.merchant_id = p_merchant AND s.started_at IS NOT NULL
-    ),
-    paid AS (
-        -- Added MRR at its cutoff, or ended by then after it began.
-        SELECT sp.*, CASE WHEN sp.cut_mrr > 0 THEN least(sp.starts, sp.cutoff) ELSE sp.starts END AS since
-          FROM span sp
-         WHERE sp.cut_mrr > 0 OR sp.ends > sp.starts
-    ),
-    bills AS (
-        -- Each bill's MRR is its own: what it paid over the cycle its line
-        -- states (else its price's), never its price's amount today.
-        SELECT pd.subscription_id, inv.period_starts_at AS at, l.price_id, COALESCE(l.quantity, 1) AS quantity,
-               billing.line_mrr(l.amount, COALESCE(l.quantity, 1), l.billing_interval_months, l.billing_interval_hours, pr) AS mrr,
-               row_number() OVER (PARTITION BY pd.subscription_id ORDER BY inv.period_starts_at, inv.id) AS n
-          FROM paid pd
-          JOIN billing.invoices inv ON inv.merchant_id = p_merchant AND inv.subscription_id = pd.subscription_id AND inv.origin = 'subscription'
-           AND inv.status = 'complete' AND inv.period_starts_at <= pd.cutoff AND (pd.ends IS NULL OR inv.period_starts_at < pd.ends)
-         CROSS JOIN LATERAL (SELECT l.price_id, l.quantity, l.amount, l.billing_interval_months, l.billing_interval_hours FROM billing.invoice_lines l
-                              WHERE l.merchant_id = p_merchant AND l.invoice_id = inv.id AND l.price_id IS NOT NULL
-                              ORDER BY l.position LIMIT 1) l
-          JOIN billing.prices pr ON pr.merchant_id = p_merchant AND pr.id = l.price_id
-    ),
-    terms AS (
-        SELECT b.*, lag(b.price_id) OVER w AS prev_price, lag(b.quantity) OVER w AS prev_quantity, lag(b.mrr) OVER w AS prev_mrr
-          FROM bills b WINDOW w AS (PARTITION BY b.subscription_id ORDER BY b.n)
-    ),
-    segment AS (
-        -- From its start on its first bill's terms (its own without one),
-        -- then at each bill that changed them; and, of one with bills that
-        -- adds MRR at its cutoff, what it adds then from the cutoff, the
-        -- earliest evidence of it where its bills paid otherwise.
-        SELECT pd.subscription_id, pd.since AS at, 0 AS ord, COALESCE(t.price_id, pd.sub_price) AS price_id, COALESCE(t.quantity, pd.sub_quantity) AS quantity,
-               t.mrr AS billed
-          FROM paid pd LEFT JOIN terms t ON t.subscription_id = pd.subscription_id AND t.n = 1
-        UNION ALL
-        SELECT t.subscription_id, greatest(t.at, pd.since), t.n, t.price_id, t.quantity, t.mrr
-          FROM terms t JOIN paid pd ON pd.subscription_id = t.subscription_id
-         WHERE t.n > 1 AND (t.price_id, t.quantity, t.mrr) IS DISTINCT FROM (t.prev_price, t.prev_quantity, t.prev_mrr)
-        UNION ALL
-        SELECT pd.subscription_id, pd.cutoff, 2147483647, pd.cut_price, pd.sub_quantity, NULL::bigint
-          FROM paid pd
-         WHERE pd.cut_mrr > 0 AND EXISTS (SELECT 1 FROM bills b WHERE b.subscription_id = pd.subscription_id)
-    ),
-    valued AS (
-        -- What each segment added: a bill what it paid, else its provider's
-        -- stated terms on its own price, else its price's; the last, of one
-        -- that added MRR at its cutoff, what it added then.
-        SELECT pd.customer_id, g.subscription_id, g.at, g.ord,
-               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_currency WHEN g.termed THEN pd.terms_currency ELSE pr.currency END AS currency,
-               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_product ELSE pr.product_id END AS product_id,
-               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_price ELSE g.price_id END AS price_id,
-               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_mrr
-                    WHEN g.termed THEN billing.line_mrr(pd.terms_amount, g.quantity, pd.terms_months, pd.terms_hours, pr)
-                    ELSE COALESCE(g.billed, billing.price_mrr(pr, g.quantity)) END AS mrr,
-               g.price_id AS billed_price, g.quantity
-          FROM (SELECT g.*, row_number() OVER (PARTITION BY g.subscription_id ORDER BY g.at DESC, g.ord DESC) = 1 AS last,
-                       g.billed IS NULL AND p.terms_amount IS NOT NULL AND g.price_id = p.sub_price AS termed
-                  FROM segment g JOIN paid p ON p.subscription_id = g.subscription_id) g
-          JOIN paid pd ON pd.subscription_id = g.subscription_id
-          JOIN billing.prices pr ON pr.merchant_id = p_merchant AND pr.id = g.price_id
-    ),
-    step AS (
-        SELECT v.*, lag(v.currency) OVER w AS prev_currency, lag(v.product_id) OVER w AS prev_product, lag(v.price_id) OVER w AS prev_price,
-               lag(v.billed_price) OVER w AS prev_billed, lag(v.quantity) OVER w AS prev_quantity, lag(v.mrr) OVER w AS prev_mrr, row_number() OVER w AS n,
-               count(*) OVER (PARTITION BY v.subscription_id) AS steps
-          FROM valued v WINDOW w AS (PARTITION BY v.subscription_id ORDER BY v.at, v.ord)
-    ),
-    lines AS (
-        -- Entering, changing, or leaving one product and entering another.
-        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, 0::bigint AS mrr_before, s.mrr AS mrr_after, 'subscribed' AS cause
-          FROM step s WHERE s.n = 1
-        UNION ALL
-        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, s.prev_mrr, s.mrr,
-               CASE WHEN s.billed_price IS NOT DISTINCT FROM s.prev_billed AND s.quantity IS DISTINCT FROM s.prev_quantity THEN 'seat_change' ELSE 'price_change' END
-          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) = (s.prev_currency, s.prev_product)
-        UNION ALL
-        SELECT s.customer_id, s.at, s.subscription_id, s.prev_currency, s.prev_product, s.prev_price, s.prev_mrr, 0, 'price_change'
-          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) IS DISTINCT FROM (s.prev_currency, s.prev_product)
-        UNION ALL
-        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, 0, s.mrr, 'price_change'
-          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) IS DISTINCT FROM (s.prev_currency, s.prev_product)
-        UNION ALL
-        -- Its end, from what its last segment added.
-        SELECT s.customer_id, pd.ends, s.subscription_id, s.currency, s.product_id, s.price_id, s.mrr, 0, billing.mrr_cancel_cause(pd.cancel_type)
-          FROM step s JOIN paid pd ON pd.subscription_id = s.subscription_id
-         WHERE pd.ends IS NOT NULL AND s.n = s.steps
-    )
-    SELECT l.customer_id, l.at, l.subscription_id, l.currency, l.product_id, l.price_id, l.mrr_before, l.mrr_after, l.cause
-      FROM lines l WHERE l.mrr_before <> l.mrr_after;
-
-    -- What earlier imports wrote of the customers' other subscriptions.
-    INSERT INTO mrr_history_lines (customer_id, at, subscription_id, currency, product_id, price_id, mrr_before, mrr_after, cause)
-    SELECT s.customer_id, l.occurred_at, l.subscription_id, l.currency, l.product_id, l.price_id, l.mrr_before, l.mrr_after, l.cause
-      FROM billing.subscriptions s
-      JOIN billing.mrr_movement_lines l ON l.merchant_id = p_merchant AND l.subscription_id = s.id AND l.imported
-     WHERE s.merchant_id = p_merchant AND s.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-       AND NOT EXISTS (SELECT 1 FROM mrr_history_input i WHERE i.merchant_id = p_merchant AND i.subscription_id = s.id);
-    ANALYZE mrr_history_lines;
-
-    -- The customers' imported movements, and their ends ahead, go.
-    PERFORM set_config('openrails.mrr_history_merchant', p_merchant::text, true);
-    DELETE FROM billing.mrr_movement_lines l
-     USING billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-       AND (v.imported AND NOT v.scheduled OR v.scheduled AND v.occurred_at > p_as_of)
-       AND l.merchant_id = p_merchant AND l.movement_id = v.id;
-    DELETE FROM billing.mrr_movement_lines l
-     USING billing.subscriptions s
-     WHERE s.merchant_id = p_merchant AND s.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-       AND l.merchant_id = p_merchant AND l.subscription_id = s.id AND l.movement_id IS NULL AND l.imported;
-    DELETE FROM billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-       AND (v.imported AND NOT v.scheduled OR v.scheduled AND v.occurred_at > p_as_of);
-    PERFORM set_config('openrails.mrr_history_merchant', '', true);
-
-    -- Per customer, instant and currency whose MRR changed, a movement
-    -- classified by the customer's MRR then: its movements that stand dated
-    -- by then and its history before. Counted across its currencies, the
-    -- ones with MRR give its logo.
-    INSERT INTO mrr_history_movements (id, customer_id, currency, at, kind, delta, mrr_before, mrr_after, logo_delta, customer_logo_delta, cohort_at, cause, voluntary)
-    WITH history AS (
-        SELECT h.customer_id, h.currency, h.at, sum(h.mrr_after - h.mrr_before)::bigint AS delta
-          FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at
-    ),
-    stand AS (
-        SELECT v.customer_id, v.currency, v.occurred_at AS at, sum(v.delta)::bigint AS delta, min(v.cohort_at) AS first
-          FROM billing.mrr_movements v
-         WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-         GROUP BY v.customer_id, v.currency, v.occurred_at
-    ),
-    events AS (
-        SELECT s.customer_id, s.currency, s.at, 0 AS ord, s.delta, s.first FROM stand s
-        UNION ALL
-        SELECT h.customer_id, h.currency, h.at, 1, h.delta, h.at FROM history h WHERE h.delta <> 0
-    ),
-    level AS (
-        SELECT e.*, COALESCE(sum(e.delta) OVER earlier, 0)::bigint AS before, min(e.first) OVER earlier AS prior_first
-          FROM events e
-        WINDOW earlier AS (PARTITION BY e.customer_id, e.currency ORDER BY e.at, e.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-    ),
-    logo AS (
-        SELECT l.*, l.before + l.delta AS after, (l.before + l.delta > 0)::integer - (l.before > 0)::integer AS logo
-          FROM level l
-    ),
-    active AS (
-        SELECT g.*, sum(g.logo) OVER (PARTITION BY g.customer_id ORDER BY g.at, g.ord, g.currency ROWS UNBOUNDED PRECEDING) AS active,
-               CASE WHEN g.before = 0 THEN CASE WHEN g.prior_first IS NULL THEN 'new' ELSE 'reactivation' END
-                    WHEN g.after = 0 THEN 'churn'
-                    WHEN g.delta > 0 THEN 'expansion'
-                    ELSE 'contraction' END AS kind
-          FROM logo g
-    ),
-    cause AS (
-        -- An upgrade explains the whole movement; otherwise its largest
-        -- change does.
-        SELECT DISTINCT ON (p.customer_id, p.currency, p.at) p.customer_id, p.currency, p.at, p.cause
-          FROM (SELECT h.customer_id, h.currency, h.at, h.subscription_id, h.cause, sum(h.mrr_after - h.mrr_before) AS net
-                  FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at, h.subscription_id, h.cause) p
-         WHERE p.net <> 0
-         ORDER BY p.customer_id, p.currency, p.at, (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id
-    ),
-    moving AS (
-        SELECT h.customer_id, h.currency, h.at, array_agg(h.subscription_id) AS subscriptions
-          FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at
-    )
-    SELECT uuidv7(), a.customer_id, a.currency, a.at,
-           CASE WHEN a.kind <> 'new' OR a.active - a.logo > 0 THEN a.kind
-                WHEN billing.paid_before(p_merchant, a.customer_id, a.at, mv.subscriptions) THEN 'reactivation'
-                ELSE 'new' END,
-           a.delta, a.before, a.after, a.logo,
-           (a.active > 0)::integer - (a.active - a.logo > 0)::integer, COALESCE(a.prior_first, a.at), c.cause,
-           CASE WHEN a.kind = 'churn' THEN c.cause IN ('canceled', 'merchant_canceled') END
-      FROM active a
-      JOIN cause c ON c.customer_id = a.customer_id AND c.currency = a.currency AND c.at = a.at
-      JOIN moving mv ON mv.customer_id = a.customer_id AND mv.currency = a.currency AND mv.at = a.at
-     WHERE a.ord = 1
-     ORDER BY a.at, a.customer_id, a.currency;
-    INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
-        customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
-    SELECT p_merchant, m.id, m.customer_id, m.currency, m.kind, m.delta, m.mrr_before, m.mrr_after, m.logo_delta,
-           m.customer_logo_delta, m.cohort_at, m.cause, m.voluntary, m.at, false, true
-      FROM mrr_history_movements m ORDER BY m.id;
-    -- A move between products at an equal MRR is lines alone.
-    INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
-        subscriber_delta, cause, occurred_at, currency, imported)
-    SELECT p_merchant, m.id, h.subscription_id, h.product_id, h.price_id, h.mrr_after - h.mrr_before, h.mrr_before, h.mrr_after,
-           (h.mrr_after > 0)::integer - (h.mrr_before > 0)::integer, h.cause, h.at, h.currency, true
-      FROM mrr_history_lines h
-      LEFT JOIN mrr_history_movements m ON m.customer_id = h.customer_id AND m.currency = h.currency AND m.at = h.at
-     ORDER BY h.at, h.customer_id, h.currency, h.subscription_id;
-
-    -- Each end ahead of p_as_of, by when it comes: churn, or contraction when
-    -- other MRR stays.
-    DELETE FROM mrr_history_movements;
-    INSERT INTO mrr_history_movements (id, customer_id, currency, at, kind, delta, mrr_before, mrr_after, logo_delta, customer_logo_delta, cohort_at, cause, voluntary)
-    WITH ends AS (
-        SELECT m.customer_id, m.currency, m.ends_at AS at, sum(m.mrr)::bigint AS level,
-               (array_agg(billing.mrr_cancel_cause(s.cancel_type) ORDER BY m.mrr DESC, m.subscription_id))[1] AS cause
-          FROM billing.subscription_mrr m
-          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-         WHERE m.merchant_id = p_merchant AND m.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
-           AND m.mrr > 0 AND m.ends_at > p_as_of
-         GROUP BY m.customer_id, m.currency, m.ends_at
-    ),
-    placed AS (
-        -- The MRR before: its movements dated before the end, less the ends
-        -- ahead of it.
-        SELECT e.*, (x.mrr - COALESCE(sum(e.level) OVER earlier, 0))::bigint AS before, x.first
-          FROM ends e
-         CROSS JOIN LATERAL (SELECT COALESCE(sum(v.delta), 0) AS mrr, min(v.cohort_at) AS first FROM billing.mrr_movements v
-                              WHERE v.merchant_id = p_merchant AND v.customer_id = e.customer_id AND v.currency = e.currency AND v.occurred_at < e.at) x
-        WINDOW earlier AS (PARTITION BY e.customer_id, e.currency ORDER BY e.at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-    ),
-    logo AS (
-        SELECT p.*, p.before - p.level AS after, -(p.before - p.level = 0)::integer AS logo
-          FROM placed p
-    ),
-    active AS (
-        SELECT g.*, n.active + sum(g.logo) OVER (PARTITION BY g.customer_id ORDER BY g.at, g.currency ROWS UNBOUNDED PRECEDING) AS active
-          FROM logo g
-         CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE x.mrr > 0) AS active
-                               FROM (SELECT sum(v.delta) AS mrr FROM billing.mrr_movements v
-                                      WHERE v.merchant_id = p_merchant AND v.customer_id = g.customer_id AND v.occurred_at <= p_as_of
-                                      GROUP BY v.currency) x) n
-    )
-    SELECT uuidv7(), a.customer_id, a.currency, a.at, CASE WHEN a.after = 0 THEN 'churn' ELSE 'contraction' END, -a.level, a.before, a.after, a.logo,
-           (a.active > 0)::integer - (a.active - a.logo > 0)::integer, a.first, a.cause,
-           CASE WHEN a.after = 0 THEN a.cause IN ('canceled', 'merchant_canceled') END
-      FROM active a
-     ORDER BY a.at, a.customer_id, a.currency;
-    INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
-        customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
-    SELECT p_merchant, m.id, m.customer_id, m.currency, m.kind, m.delta, m.mrr_before, m.mrr_after, m.logo_delta,
-           m.customer_logo_delta, m.cohort_at, m.cause, m.voluntary, m.at, true, false
-      FROM mrr_history_movements m ORDER BY m.id;
-    INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
-        subscriber_delta, cause, occurred_at, currency, imported)
-    SELECT p_merchant, m.id, r.subscription_id, r.product_id, r.price_id, -r.mrr, r.mrr, 0, -1,
-           billing.mrr_cancel_cause(s.cancel_type), m.at, m.currency, false
-      FROM mrr_history_movements m
-      JOIN billing.subscription_mrr r ON r.merchant_id = p_merchant AND r.customer_id = m.customer_id AND r.currency = m.currency
-       AND r.ends_at = m.at AND r.mrr > 0
-      JOIN billing.subscriptions s ON s.merchant_id = p_merchant AND s.id = r.subscription_id
-     ORDER BY m.id, r.subscription_id;
-    DELETE FROM mrr_history_movements;
-    DELETE FROM mrr_history_lines;
-END;
-$$;
-COMMENT ON FUNCTION billing.write_mrr_history(p_merchant uuid, p_as_of timestamptz) IS 'Writes the imported MRR history of the merchant''s customers pg_temp.mrr_history_input names, set-based: their subscriptions from their start (one whose start no source recorded is in none), each bill at what it paid over its cycle (billing.line_mrr), to their end or what they added at their import (a level their bills did not pay dated at the cutoff), beside the lines earlier imports wrote; each movement classified by the customer''s MRR then, live movements included; then their ends ahead of p_as_of as scheduled movements. Takes no lock.';
-
--- The import's entry: the subscriptions it landed, at its evidence instant,
--- the ended ones (p_ended) to when their paid service ended (p_ends). Each
--- adds what its subscription_mrr row holds then; one an earlier import
--- already wrote keeps its history. Their rows are then recorded: the commit
--- settles nothing of them. One lock for the merchant, whatever the book's
--- size: an import writes its MRR alone, and settlements wait for it.
-CREATE FUNCTION billing.record_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_ended uuid[], p_ends timestamptz[], p_as_of timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
-    PERFORM billing.mrr_history_tables();
-    DELETE FROM mrr_history_input;
-    INSERT INTO mrr_history_input (merchant_id, customer_id, subscription_id, cutoff, currency, product_id, price_id, mrr, ends)
-    SELECT m.merchant_id, m.customer_id, m.subscription_id, p_as_of, m.currency, m.product_id, m.price_id,
-           CASE WHEN m.ends_at IS NULL OR m.ends_at > p_as_of THEN m.mrr ELSE 0 END, e.ends
-      FROM billing.subscription_mrr m
-      LEFT JOIN unnest(p_ended, p_ends) AS e(subscription_id, ends) ON e.subscription_id = m.subscription_id
-     WHERE m.merchant_id = p_merchant AND m.subscription_id = ANY(p_subscriptions)
-       AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines l WHERE l.merchant_id = p_merchant AND l.subscription_id = m.subscription_id AND l.imported);
-    PERFORM billing.write_mrr_history(p_merchant, p_as_of);
-    UPDATE billing.subscription_mrr m
-       SET recorded_currency = m.currency, recorded_product_id = m.product_id, recorded_price_id = m.price_id,
-           recorded_mrr = m.mrr, recorded_ends_at = m.ends_at
-      FROM mrr_history_input i
-     WHERE m.merchant_id = p_merchant AND m.customer_id = i.customer_id AND m.subscription_id = i.subscription_id
-       AND ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at)
-           IS DISTINCT FROM ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at);
-    DELETE FROM mrr_history_input;
-END;
-$$;
-COMMENT ON FUNCTION billing.record_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_ended uuid[], p_ends timestamptz[], p_as_of timestamptz) IS 'Records the MRR history of the subscriptions an import landed, as of its evidence instant p_as_of, the ended ones (p_ended) to when their paid service ended (p_ends), under one lock for the merchant: their customers'' history written again (billing.write_mrr_history), then the subscriptions'' rows recorded so the commit settles nothing of them. A subscription an earlier import wrote keeps its history.';
-
--- A subscription whose start or price became known writes its MRR history
--- again from its start.
-CREATE FUNCTION billing.restate_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_as_of timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
-    PERFORM billing.mrr_history_tables();
-    DELETE FROM mrr_history_input;
-    -- Its history runs to its first live change, at what it added then (a
-    -- scheduled end whose instant has passed is one: it stands, and the
-    -- history must not end it again); without one, to p_as_of, at what it
-    -- adds now.
-    INSERT INTO mrr_history_input (merchant_id, customer_id, subscription_id, cutoff, currency, product_id, price_id, mrr, ends)
-    SELECT m.merchant_id, m.customer_id, m.subscription_id, COALESCE(l.occurred_at, p_as_of),
-           COALESCE(l.currency, m.currency), COALESCE(l.product_id, m.product_id), COALESCE(l.price_id, m.price_id),
-           CASE WHEN l.subscription_id IS NOT NULL THEN l.mrr_before WHEN m.ends_at IS NULL OR m.ends_at > p_as_of THEN m.mrr ELSE 0 END,
-           CASE WHEN s.status = 'canceled' THEN s.ended_at END
-      FROM billing.subscription_mrr m
-      JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-      LEFT JOIN LATERAL (
-          SELECT x.subscription_id, x.occurred_at, x.currency, x.product_id, x.price_id, x.mrr_before
-            FROM billing.mrr_movement_lines x
-           WHERE x.merchant_id = p_merchant AND x.subscription_id = m.subscription_id AND NOT x.imported
-             AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = p_merchant AND v.id = x.movement_id AND v.scheduled
-                              AND v.occurred_at > p_as_of)
-           ORDER BY x.occurred_at, (x.mrr_before > 0) DESC, x.id
-           LIMIT 1) l ON true
-     WHERE m.merchant_id = p_merchant AND m.subscription_id = ANY(p_subscriptions);
-    PERFORM billing.write_mrr_history(p_merchant, p_as_of);
-    UPDATE billing.subscription_mrr m
-       SET recorded_currency = m.currency, recorded_product_id = m.product_id, recorded_price_id = m.price_id,
-           recorded_mrr = m.mrr, recorded_ends_at = m.ends_at
-      FROM mrr_history_input i
-     WHERE m.merchant_id = p_merchant AND m.customer_id = i.customer_id AND m.subscription_id = i.subscription_id
-       AND ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at)
-           IS DISTINCT FROM ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at);
-    DELETE FROM mrr_history_input;
-END;
-$$;
-COMMENT ON FUNCTION billing.restate_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_as_of timestamptz) IS 'Writes the MRR history of subscriptions whose start or price became known again from their start, under the merchant''s MRR lock: each to its first live change at what it added then, else to p_as_of at what it adds now (billing.write_mrr_history); their rows are then recorded, so the commit settles nothing of them. Live movements stand.';

@@ -3013,6 +3013,11 @@
       "name": "At-risk MRR follows a change of the subscription's MRR during its case: past reads give the new amount after the change, the case's episodes end at the old amount and begin at the new, and the recovery rate counts the amount recovered"
     },
     {
+      "id": "OR-J42-S57",
+      "journey": "J42",
+      "name": "A subscription history a read of its provider writes from its stated start is the history its live changes wrote: the same movements, kinds, causes, levels, logos and instants, a cancel's end ahead scheduled"
+    },
+    {
       "id": "OR-J42-S44",
       "journey": "J42",
       "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"

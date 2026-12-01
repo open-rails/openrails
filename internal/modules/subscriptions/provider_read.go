@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -101,5 +102,5 @@ func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subs
 	default:
 		return nil
 	}
-	return q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: cause, MerchantID: merchantID, SubscriptionID: subscriptionID})
+	return mrrhistory.RecoverCause(ctx, q, merchantID, subscriptionID, cause)
 }

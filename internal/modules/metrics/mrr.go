@@ -431,7 +431,7 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.mrr_movements m
   WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + asOf + ` AND m.scheduled`
 	changes := `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
-  FROM billing.mrr_scheduled_changes(` + m + `) c
+  FROM ` + scheduledChangesSQL(m) + ` c
   WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to
 	if byProducts(plan) {
 		sc := bindProducts(plan, b)
@@ -439,7 +439,7 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + sc.in("l")
 		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("sm") + `
-  FROM billing.mrr_scheduled_changes(` + m + `) c
+  FROM ` + scheduledChangesSQL(m) + ` c
   JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + m + ` AND sm.subscription_id = c.subscription_id
   WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("sm")
 	}
@@ -501,7 +501,7 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   GROUP BY 1, 2
 ), ch AS (
   SELECT x.id, x.subscription_id, x.created_at, COALESCE(x.applied_at, x.canceled_at) AS closed_at, p.currency,
-         billing.price_mrr(p, COALESCE(x.quantity, s.quantity)) AS target
+         least(x.unit_mrr::numeric * greatest(COALESCE(x.quantity, s.quantity), 1), 1000000000000000)::bigint AS target
   FROM billing.scheduled_changes x
   JOIN billing.subscriptions s ON s.merchant_id = x.merchant_id AND s.id = x.subscription_id
   JOIN billing.prices p ON p.merchant_id = x.merchant_id AND p.id = x.price_id
@@ -671,10 +671,10 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 			cols += ", 'prod_' || sm.product_id::text AS product_id, " + productGroupKey("sm") + " AS product_group"
 			product = "\n    JOIN billing.subscription_mrr sm ON sm.merchant_id = r.merchant_id AND sm.subscription_id = r.subscription_id"
 		}
-		rows := `SELECT ` + cols + `, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + ` WHERE r.merchant_id = ` + m
+		rows := `SELECT ` + cols + `, r.mrr AS amount FROM ` + riskNowSQL(m, at) + ` r` + product + ` WHERE r.merchant_id = ` + m
 		switch {
 		case grouped:
-			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + `
+			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM ` + riskNowSQL(m, at) + ` r` + product + `
     CROSS JOIN LATERAL unnest(r.reasons) AS x(reason) WHERE r.merchant_id = ` + m
 		case byReason:
 			rows += ` AND r.reasons && ` + b.arg(plan.Filters["risk_reason"]) + `::text[]`
@@ -705,4 +705,45 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 	}
 	sql := "(" + strings.Join(parts, ")\nUNION ALL\n(") + ")"
 	return stmt{family: FamRisk, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// scheduledChangesSQL is the merchant's scheduled changes that move MRR,
+// priced now: the target's MRR for its seats less the subscription's, from
+// the renewal on or after the change's date (subscription_id, customer_id,
+// currency, effective_at, amount).
+func scheduledChangesSQL(m string) string {
+	return `(SELECT x.subscription_id, x.customer_id, x.currency, x.effective_at, x.target - x.mrr AS amount
+    FROM (SELECT sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, greatest(s.current_period_ends_at, c.effective_at) AS effective_at,
+                 least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000)::bigint AS target
+          FROM billing.scheduled_changes c
+          JOIN billing.subscription_mrr sm ON sm.merchant_id = c.merchant_id AND sm.subscription_id = c.subscription_id
+          JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
+          JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
+          WHERE c.merchant_id = ` + m + ` AND c.status = 'scheduled' AND sm.mrr > 0 AND sm.ends_at IS NULL AND p.currency = sm.currency) x
+    WHERE x.target <> x.mrr)`
+}
+
+// riskNowSQL is what is at risk at at, from state: each subscription adding
+// MRR then with its status reasons, card_expiring (the card OpenRails
+// charges expires by its period's end: an engine subscription's own card or
+// its customer's default, an NMI schedule's only when it names one, never an
+// unverified provider-run one's, whose period end is its source's claim) or
+// delinquent (its customer, in its currency) (merchant_id, subscription_id,
+// customer_id, currency, mrr, reasons).
+func riskNowSQL(m, at string) string {
+	return `(SELECT sm.merchant_id, sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, rr.reasons
+    FROM billing.subscription_mrr sm
+    JOIN billing.subscriptions s ON s.merchant_id = sm.merchant_id AND s.id = sm.subscription_id
+    LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = sm.currency
+     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+    LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+    LEFT JOIN billing.customer_delinquency d ON d.merchant_id = sm.merchant_id AND d.customer_id = sm.customer_id AND d.currency = sm.currency
+     AND d.state = 'delinquent'
+    CROSS JOIN LATERAL (SELECT sm.risk
+        || CASE WHEN (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
+                AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
+        || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) rr
+    WHERE sm.merchant_id = ` + m + ` AND sm.mrr > 0 AND (sm.ends_at IS NULL OR sm.ends_at > ` + at + `) AND s.deleted_at IS NULL
+      AND rr.reasons <> '{}')`
 }

@@ -1,6 +1,6 @@
 // Package cadence holds the cadence definitions shared by price keys, notices,
-// receipts and the analytics buckets (billing.price_mrr's named cadences are
-// their SQL twin).
+// receipts and the analytics buckets; mrrhistory.Monthly names the cadences
+// that are calendar months.
 package cadence
 
 import (
