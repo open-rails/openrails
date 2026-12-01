@@ -281,7 +281,7 @@ WITH restorable AS (
       -- A row prune has since tombstoned is prune's to reverse.
       AND s.deleted_at IS NULL
       AND s.id = ANY($4::uuid[])
-    FOR UPDATE OF s
+    FOR NO KEY UPDATE OF s
 ), marked AS (
     UPDATE billing.destructive_run_before_images i
     SET restored_at = $1::timestamptz

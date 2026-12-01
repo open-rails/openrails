@@ -101,7 +101,7 @@ WHERE s.deleted_at IS NULL AND s.merchant_id=$1::uuid AND EXISTS (
  WHERE p.deleted_at IS NULL AND p.merchant_id=s.merchant_id AND p.id=$2::uuid
    AND p.customer_id=s.customer_id AND s.id IN (p.subscription_id,o.subscription_id,l.subscription_id)
 )
-ORDER BY s.id FOR UPDATE
+ORDER BY s.id FOR NO KEY UPDATE
 `
 
 type LockPaymentSubscriptionsParams struct {

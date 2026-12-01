@@ -593,7 +593,7 @@ const lockImportSubscriptions = `-- name: LockImportSubscriptions :many
 SELECT id, status, provider_read_at, ended_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type LockImportSubscriptionsParams struct {
