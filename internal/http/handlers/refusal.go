@@ -9,6 +9,8 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -17,6 +19,10 @@ import (
 // against the request id, never raw driver text.
 func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 	setRetryAfter(r, err)
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, "merchant configuration unavailable").WithCause(err))
+		return
+	}
 
 	if out := refusalOf(err); out != nil {
 		r.APIError(out)
@@ -25,9 +31,16 @@ func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 	r.InternalError(internalMessage, err)
 }
 
-// setRetryAfter names when a destructive action the breaker refused may be
-// tried again.
+// setRetryAfter names when a refused write may be tried again.
 func setRetryAfter(r *httprequest.Request, err error) {
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		r.SetHeader("Retry-After", "5")
+	}
+	var limited *merchants.ConfigEditLimitedError
+	if errors.As(err, &limited) {
+		seconds := int64((limited.RetryAfter + time.Second - 1) / time.Second)
+		r.SetHeader("Retry-After", strconv.FormatInt(seconds, 10))
+	}
 	if errors.Is(err, destructive.ErrHeld) {
 		r.SetHeader("Retry-After", strconv.FormatInt(int64(destructive.HeldRetryAfter/time.Second), 10))
 	}
@@ -36,6 +49,10 @@ func setRetryAfter(r *httprequest.Request, err error) {
 // refusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func refusalOf(err error) *api.APIError {
+	var limited *merchants.ConfigEditLimitedError
+	if errors.As(err, &limited) {
+		return api.Coded(billing.CodeRateLimitExceeded, limited.Error())
+	}
 	if errors.Is(err, destructive.ErrHeld) {
 		return api.Coded(billing.CodeRateLimitExceeded, destructive.ErrHeld.Error()).WithMetadata(map[string]any{"retry_after_seconds": int64(destructive.HeldRetryAfter / time.Second)})
 	}

@@ -107,8 +107,8 @@ func (c *commandControlPlane) loadMerchants(ctx context.Context) error {
 
 // openCLIMerchants is every command's merchant configuration: Vault's, else a
 // file source, which a merchant's manifest entry fills when one is named. Its
-// writes are armed as a server's are: the admission owner, the River producer
-// its incident alerts need and Vault's fingerprint key.
+// catalog writes are armed as a server's are: the admission owner and the
+// River producer its incident alerts need.
 func openCLIMerchants(ctx context.Context, database *db.DB, merchant billing.MerchantID) (*app.Runtime, func(), error) {
 	cfg := hostconfig.Engine(ctx)
 	vault, err := cliVault(ctx)

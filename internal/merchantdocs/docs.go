@@ -139,6 +139,8 @@ type Set struct {
 	Custodians  map[string]Doc[Custodian]
 	// Rejected names each document that loaded but is not served, with why.
 	Rejected map[string]string
+	// RefusedRevisions are the source revisions of the rejected documents.
+	RefusedRevisions map[string]int64
 	// Undeclared names each account of the merchant no document declares
 	// that still holds what only it can serve (cards in its vault,
 	// subscriptions it bills), with what (UndeclaredAccount).
@@ -163,6 +165,7 @@ func (s Set) Clone() Set {
 	out.PSPs = maps.Clone(s.PSPs)
 	out.Custodians = maps.Clone(s.Custodians)
 	out.Rejected = maps.Clone(s.Rejected)
+	out.RefusedRevisions = maps.Clone(s.RefusedRevisions)
 	out.Undeclared = maps.Clone(s.Undeclared)
 	if out.PSPs == nil {
 		out.PSPs = map[string]Doc[PSP]{}

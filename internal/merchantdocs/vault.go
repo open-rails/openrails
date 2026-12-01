@@ -59,6 +59,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	}
 	set := Set{}.Clone()
 	set.Rejected = map[string]string{}
+	set.RefusedRevisions = map[string]int64{}
 	base := v.MerchantPath(id) + "/"
 	doc, err := v.kv.ReadDocument(ctx, base+merchantDoc)
 	if err != nil {
@@ -68,6 +69,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var m Merchant
 		if err := decodeStrict(doc.Data, &m); err != nil {
 			set.Rejected[merchantDoc] = err.Error()
+			set.RefusedRevisions[merchantDoc] = doc.Version
 		} else {
 			set.Merchant, set.HasMerchant = Doc[Merchant]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
 		}
@@ -80,6 +82,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var m billing.MessageSettings
 		if err := decodeStrict(doc.Data, &m); err != nil {
 			set.Rejected[messagesDoc] = err.Error()
+			set.RefusedRevisions[messagesDoc] = doc.Version
 		} else {
 			set.Messages, set.HasMessages = Doc[billing.MessageSettings]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
 		}
@@ -99,6 +102,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var p PSP
 		if err := decodeStrict(doc.Data, &p); err != nil {
 			set.Rejected[pspDir+key] = err.Error()
+			set.RefusedRevisions[pspDir+key] = doc.Version
 			continue
 		}
 		p.Environment = DefaultEnvironment(p.Rail, p.Environment)
@@ -119,6 +123,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var c Custodian
 		if err := decodeStrict(doc.Data, &c); err != nil {
 			set.Rejected[custodianDir+key] = err.Error()
+			set.RefusedRevisions[custodianDir+key] = doc.Version
 			continue
 		}
 		set.Custodians[key] = Doc[Custodian]{Value: c, Revision: doc.Version, UpdatedAt: doc.Updated}
@@ -127,6 +132,48 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		set.Rejected = nil
 	}
 	return set, nil
+}
+
+// LoadVersion loads one document's recorded version into set.
+func (v *VaultSource) LoadVersion(ctx context.Context, id billing.MerchantID, name string, revision int64, set *Set) error {
+	doc, err := v.kv.ReadDocumentVersion(ctx, v.MerchantPath(id)+"/"+name, revision)
+	if err != nil {
+		return unavailable(err)
+	}
+	if !doc.Found {
+		return fmt.Errorf("merchantdocs: %s version %d is gone", name, revision)
+	}
+	psp, custodian := ParseDoc(name)
+	switch {
+	case name == MerchantDoc:
+		var m Merchant
+		if err := decodeStrict(doc.Data, &m); err != nil {
+			return err
+		}
+		set.Merchant, set.HasMerchant = Doc[Merchant]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
+	case name == MessagesDoc:
+		var m billing.MessageSettings
+		if err := decodeStrict(doc.Data, &m); err != nil {
+			return err
+		}
+		set.Messages, set.HasMessages = Doc[billing.MessageSettings]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
+	case psp != "":
+		var p PSP
+		if err := decodeStrict(doc.Data, &p); err != nil {
+			return err
+		}
+		p.Environment = DefaultEnvironment(p.Rail, p.Environment)
+		set.PSPs[psp] = Doc[PSP]{Value: p, Revision: doc.Version, UpdatedAt: doc.Updated}
+	case custodian != "":
+		var c Custodian
+		if err := decodeStrict(doc.Data, &c); err != nil {
+			return err
+		}
+		set.Custodians[custodian] = Doc[Custodian]{Value: c, Revision: doc.Version, UpdatedAt: doc.Updated}
+	default:
+		return fmt.Errorf("merchantdocs: %s is not a document", name)
+	}
+	return nil
 }
 
 // badKeyNoted holds the Vault entries already logged as not keys.
