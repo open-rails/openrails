@@ -867,13 +867,6 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
 		return Decision{}, false
 	}
-	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
-	if !cycle.known() {
-		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
-	}
-	if !cycle.known() {
-		return Decision{}, false
-	}
 	var txns []RemoteTransaction
 	var approved, declined *RemoteTransaction
 	for i := range snap.Transactions {
@@ -895,10 +888,6 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	}
 	base := Decision{Backfill: txns, RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt}
 	next := remote.NextBillingAt.UTC()
-	start := cycle.add(next, -1)
-	if approved != nil && approved.OccurredAt.After(start) {
-		start = approved.OccurredAt.UTC()
-	}
 	switch {
 	case approved == nil && declined == nil:
 		base.Reason = "first_read_no_attempt"
@@ -909,7 +898,19 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 		return base, true
 	}
 	// Unpaid: collected on the period NMI's schedule is in, unless its last
-	// paid one began more than ResumeCutoff months ago.
+	// paid one began more than ResumeCutoff months ago. That period needs a
+	// cycle: NMI's, else its price's.
+	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+	if !cycle.known() {
+		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
+	}
+	if !cycle.known() {
+		return Decision{}, false
+	}
+	start := cycle.add(next, -1)
+	if approved != nil && approved.OccurredAt.After(start) {
+		start = approved.OccurredAt.UTC()
+	}
 	due := start
 	if due.After(now) {
 		due = now
