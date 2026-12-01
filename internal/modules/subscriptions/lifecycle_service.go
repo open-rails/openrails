@@ -1829,6 +1829,9 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
 			return err
 		}
+		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
+			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
+		}
 		resumed = true
 		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now)
 	})
