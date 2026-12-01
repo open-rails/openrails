@@ -850,7 +850,7 @@ CREATE TABLE billing.customer_contacts (
 COMMENT ON TABLE billing.customer_contacts IS 'A customer''s email, name and username as the merchant''s directory last reported them (SCIM, its import or the customer''s sign-in), used to address and show it.';
 COMMENT ON COLUMN billing.customer_contacts.active IS 'SCIM active, shown but never enforced.';
 COMMENT ON COLUMN billing.customer_contacts.provisioned_at IS 'The User''s SCIM meta.created; NULL when no SCIM client holds it.';
-COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values, as it reported (SCIM meta.lastModified, a token''s updated_at); older reports are ignored.';
+COMMENT ON COLUMN billing.customer_contacts.directory_updated_at IS 'When the directory last changed these values: a SCIM write or erasure by OpenRails'' clock, an import by its as_of; NULL from a sign-in''s undated claims. An older write is ignored.';
 COMMENT ON COLUMN billing.customer_contacts.updated_at IS 'Last write here, served as SCIM meta.lastModified.';
 
 CREATE INDEX customer_contacts_email_idx ON billing.customer_contacts (merchant_id, lower(email))

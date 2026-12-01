@@ -205,7 +205,7 @@ type BillingCustomerContact struct {
 	Active *bool
 	// The User's SCIM meta.created; NULL when no SCIM client holds it.
 	ProvisionedAt *time.Time
-	// When the directory last changed these values, as it reported (SCIM meta.lastModified, a token's updated_at); older reports are ignored.
+	// When the directory last changed these values: a SCIM write or erasure by OpenRails' clock, an import by its as_of; NULL from a sign-in's undated claims. An older write is ignored.
 	DirectoryUpdatedAt *time.Time
 	CreatedAt          time.Time
 	// Last write here, served as SCIM meta.lastModified.
