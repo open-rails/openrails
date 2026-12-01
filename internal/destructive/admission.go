@@ -57,8 +57,8 @@ func (a *Admissions) transaction(ctx context.Context, merchantID uuid.UUID, f fu
 	})
 }
 
-// DisputeSource is the autonomous source of dispute responses.
-const DisputeSource = "dispute_response"
+// PaymentProtectionSource identifies autonomous payment protection actions.
+const PaymentProtectionSource = "dispute_response"
 
 // Admit reserves the entire validated command. A trip is committed before
 // HeldError escapes. A proven no-effect retry creates a fresh immutable attempt.
@@ -80,7 +80,7 @@ func (a *Admissions) AdmitAutonomous(ctx context.Context, c Command, source stri
 		return Action{}, errors.New("verified command cannot become autonomous")
 	}
 	switch source {
-	case "startup_configuration", "operator_catalog", "reconciliation", DisputeSource:
+	case "startup_configuration", "operator_catalog", "reconciliation", PaymentProtectionSource:
 	default:
 		return Action{}, errors.New("unknown autonomous destructive source")
 	}

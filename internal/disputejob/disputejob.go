@@ -21,9 +21,8 @@ const (
 	// MonitorKind evaluates one PSP's monitoring programs: after a chargeback
 	// or a fraud report, and after a sale while one of its findings is open.
 	MonitorKind = "openrails.dispute_monitor"
-	// ResponseKind carries out what a chargeback or a fraud report calls for
-	// once the destructive gates admit it.
-	ResponseKind = "openrails.dispute_response"
+	// ProtectionKind is the River kind for chargeback and fraud-warning protection.
+	ProtectionKind = "openrails.dispute_response"
 	// FindingThreshold is a PSP's ratio at a program's warning or excessive
 	// level in a month.
 	FindingThreshold = "life.disputes.threshold"
@@ -50,7 +49,7 @@ func (MonitorArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", Priority: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: waiting}}
 }
 
-// Subject is what a response answers.
+// Subject identifies the case or fraud report that triggered protection.
 type Subject string
 
 const (
@@ -68,9 +67,9 @@ type ResponseArgs struct {
 	After      int64     `json:"after,omitempty" river:"unique"`
 }
 
-func (ResponseArgs) Kind() string { return ResponseKind }
+func (ResponseArgs) Kind() string { return ProtectionKind }
 
-// InsertOpts keep one response per subject waiting; a finished one is done.
+// InsertOpts keep one protection job per subject waiting.
 func (ResponseArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", Priority: 2, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: waiting}}
 }
@@ -114,11 +113,11 @@ func QueueMonitorIfFlagged(ctx context.Context, d *db.DB, merchant, psp uuid.UUI
 	return QueueMonitor(ctx, d, merchant, psp)
 }
 
-// QueueResponse commits the subject's response with d's transaction.
-func QueueResponse(ctx context.Context, d *db.DB, merchant uuid.UUID, subject Subject, id uuid.UUID) error {
+// QueueProtection commits the protection job with d's transaction.
+func QueueProtection(ctx context.Context, d *db.DB, merchant uuid.UUID, subject Subject, id uuid.UUID) error {
 	tx := d.Tx()
 	if tx == nil {
-		return errors.New("a dispute response is queued with the record that calls for it")
+		return errors.New("payment protection is queued with the record that triggers it")
 	}
 	args := ResponseArgs{MerchantID: merchant, Subject: subject, ID: id}
 	opts := args.InsertOpts()
@@ -128,23 +127,21 @@ func QueueResponse(ctx context.Context, d *db.DB, merchant uuid.UUID, subject Su
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("queue dispute response: %w", err)
+			return fmt.Errorf("queue payment protection: %w", err)
 		}
 		if res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil || res.Job.State != rivertype.JobStateRunning {
 			return nil
 		}
 		args.After = res.Job.ID
 	}
-	return fmt.Errorf("queue dispute response: jobs already running for %s %s", subject, id)
+	return fmt.Errorf("queue payment protection: jobs already running for %s %s", subject, id)
 }
 
-// WakeChannel is notified, with the schema, when what a waiting response
-// waits for changes: the merchant's writes or destructive arming, a hold
-// cleared, the book armed.
+// WakeChannel receives the schema when a condition holding payment
+// protection changes.
 const WakeChannel = "openrails_dispute_responses"
 
-// Wake tells the dispute-response service, at q's commit, to queue the
-// responses still waiting.
+// Wake tells the payment protection worker to queue held steps after q commits.
 func Wake(ctx context.Context, q *gen.Queries) error {
 	return q.Notify(ctx, gen.NotifyParams{Channel: WakeChannel, Payload: db.SchemaOf(q)})
 }

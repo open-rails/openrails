@@ -37,8 +37,8 @@ type Service struct {
 	// Limits are each PSP's declared dispute_ratio_limit, in basis points;
 	// nil declares none.
 	Limits func(ctx context.Context, psp uuid.UUID) (int64, bool)
-	// Admissions, Postures and Lifecycle carry out the responses; without
-	// them a response waits.
+	// Admissions, Postures and Lifecycle let protection steps run.
+	// Without them, protection waits.
 	Admissions *destructive.Admissions
 	Postures   interface {
 		Read(context.Context, uuid.UUID) (controls.Posture, error)
@@ -98,7 +98,7 @@ func (c Case) ID() billing.DisputeID { return billing.DisputeID(c.BillingDispute
 
 // Record writes what r reports, in d's transaction (one of its own when d
 // holds none). A decided case stays decided; a chargeback stays one. A case
-// that becomes a chargeback queues its PSP's monitor, its response and its
+// that becomes a chargeback queues its PSP's monitor, its protection job and its
 // customer's review.
 func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) {
 	mid, err := merchant.Require(ctx)
@@ -171,7 +171,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if !out.BecameChargeback {
 			// A notice of a pulled chargeback no longer waits for arming.
 			if out.Noticed && out.Kind == string(billing.DisputeChargeback) && out.RespondedAt == nil {
-				return disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID)
+				return disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID)
 			}
 			return nil
 		}
@@ -182,7 +182,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if err := raiseCustomerReview(ctx, txDB, out.BillingDispute, note); err != nil {
 			return err
 		}
-		if err := disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID); err != nil {
+		if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID); err != nil {
 			return err
 		}
 		return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID)
