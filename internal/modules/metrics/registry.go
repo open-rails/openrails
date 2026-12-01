@@ -70,7 +70,7 @@ const (
 	FamBalances       Family = "balances"        // an account's ledger_type_totals less its ledger_daily flows from t
 	FamRunoff         Family = "runoff"          // live revenue_schedules' recognitions still to post, computed in Go
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
-	FamWebhookHealth  Family = "webhook_health"  // snapshot over webhook_health watermarks
+	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
 	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
@@ -846,7 +846,7 @@ var families = map[Family]familySpec{
 	},
 	FamWebhookHealth: {
 		Kind: "snapshot",
-		From: `billing.webhook_health wh
+		From: `billing.psp_sync_state wh
 		LEFT JOIN billing.psps whp ON whp.merchant_id = wh.merchant_id AND whp.id = wh.psp_id
 		LEFT JOIN billing.custodians whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.custodian_id`,
 		DimExprs: map[string]string{
@@ -1695,7 +1695,7 @@ var declared = []Measure{
 	{Name: "webhook_silence_age_seconds", Class: ClassSnapshot, Family: FamWebhookHealth, Unit: "seconds", Group: GroupOps, Direction: DownIsGood,
 		Description: "seconds since the last signature-VERIFIED inbound webhook per PSP at t (since tracking began when none was ever accepted); rejects never advance it",
 		Formula:     "t - the last accepted webhook (or the PSP's creation), per PSP",
-		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_accepted_at, wh.created_at))), 0))::float8`,
+		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_webhook_at, wh.created_at))), 0))::float8`,
 		Dims:        webhookDims},
 	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), UTC-day buckets — a spike means webhooks arrive but the signing secret is wrong",

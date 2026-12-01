@@ -1195,7 +1195,7 @@
     {
       "id": "OR-J31-S16",
       "journey": "J31",
-      "name": "A restored archive keeps what an import brought of each PSP and when: the destination reads the PSP stale from the import's as_of, known through it, never undated, and none of the source's reads move"
+      "name": "A restored archive's PSPs are stale from the restore until the destination reads them: known through nothing, and none of the source's reads move"
     },
     {
       "id": "OR-J32-S01",

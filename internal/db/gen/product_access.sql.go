@@ -730,13 +730,13 @@ WHERE pa.merchant_id = $2::uuid AND pa.payment_id = $3::uuid
     RETURNING pa.grant_id
 )
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
 )
-SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id,
+SELECT g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id,
        'revoke', g.id, $1::timestamptz, 'access window retracted'
 FROM billing.grants g
-WHERE g.merchant_id = $2::uuid AND g.kind = 'access' AND g.event = 'grant'
+WHERE g.merchant_id = $2::uuid AND g.event = 'grant'
   AND g.id IN (SELECT grant_id FROM retracted)
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
@@ -777,13 +777,13 @@ WHERE pa.merchant_id = $3::uuid AND pa.payment_id = $5::uuid
     RETURNING pa.grant_id
 )
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
 )
-SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id,
+SELECT g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id,
        'revoke', g.id, $1::timestamptz, $2::text
 FROM billing.grants g
-WHERE g.merchant_id = $3::uuid AND g.kind = 'access' AND g.event = 'grant'
+WHERE g.merchant_id = $3::uuid AND g.event = 'grant'
   AND g.id IN (SELECT grant_id FROM revoked)
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
@@ -923,13 +923,13 @@ WHERE pa.merchant_id = $2::uuid AND pa.source_type = 'subscription'
 RETURNING pa.grant_id
 )
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
 )
-SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id,
+SELECT g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id,
        'revoke', g.id, $1::timestamptz, 'subscription access bound'
 FROM billing.grants g
-WHERE g.merchant_id = $2::uuid AND g.kind = 'access' AND g.event = 'grant'
+WHERE g.merchant_id = $2::uuid AND g.event = 'grant'
   AND g.source_type = 'subscription' AND g.source_id = $3::text
   AND (g.id IN (SELECT grant_id FROM retracted) OR COALESCE(g.starts_at, g.first_seen_at) >= $1::timestamptz)
 ORDER BY g.id
@@ -971,13 +971,13 @@ WHERE pa.merchant_id = $2::uuid AND pa.customer_id = $3::uuid
     RETURNING pa.grant_id
 )
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
 )
-SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id,
+SELECT g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id,
        'revoke', g.id, $1::timestamptz, 'access window retracted'
 FROM billing.grants g
-WHERE g.merchant_id = $2::uuid AND g.kind = 'access' AND g.event = 'grant'
+WHERE g.merchant_id = $2::uuid AND g.event = 'grant'
   AND g.id IN (SELECT grant_id FROM retracted)
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
@@ -1018,13 +1018,13 @@ WHERE pa.merchant_id = $2::uuid AND pa.id = $3::uuid
     RETURNING pa.grant_id
 )
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
 )
-SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id,
+SELECT g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id,
        'revoke', g.id, $1::timestamptz, 'access window retracted'
 FROM billing.grants g
-WHERE g.merchant_id = $2::uuid AND g.kind = 'access' AND g.event = 'grant'
+WHERE g.merchant_id = $2::uuid AND g.event = 'grant'
   AND g.id IN (SELECT grant_id FROM retracted)
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')

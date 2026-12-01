@@ -2,30 +2,6 @@
 -- enforce appliers' idempotent local writes. Statements that read
 -- billing.current_merchant_id() need a merchant-pinned connection.
 
--- name: InsertNewSubscriptionFindings :exec
--- Raises PSP-less findings about subscriptions this transaction created: one
--- finding per type, each subscription a record of it.
-WITH seen AS (
-    SELECT * FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
-), causes AS (
-    INSERT INTO billing.reconciliation_findings AS f (merchant_id, finding_type, cause_key, last_subject_key, severity, status, recommended_action, alert_pending_at)
-    SELECT DISTINCT ON (seen.finding_type) sqlc.arg(merchant_id)::uuid, seen.finding_type, '', seen.subject_key, seen.severity, 'requires_review', seen.recommended_action, now()
-    FROM seen ORDER BY seen.finding_type, seen.ord
-    ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
-        episode = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.episode ELSE f.episode + 1 END,
-        opened_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.opened_at ELSE now() END,
-        previous_resolved_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.previous_resolved_at ELSE f.resolved_at END,
-        alert_pending_at = CASE WHEN f.status = 'requires_review' THEN f.alert_pending_at ELSE now() END,
-        status = 'requires_review', resolved_at = NULL, resolution = NULL, resolved_by = NULL,
-        last_subject_key = EXCLUDED.last_subject_key, last_seen_at = now(), updated_at = now()
-    RETURNING f.id, f.finding_type
-)
-INSERT INTO billing.finding_subjects AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, evidence)
-SELECT sqlc.arg(merchant_id)::uuid, causes.id, seen.finding_type, seen.subject_key, now(), seen.evidence
-FROM seen JOIN causes ON causes.finding_type = seen.finding_type
-ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
-    last_seen_at = now(), cleared_at = NULL, evidence = EXCLUDED.evidence, updated_at = now();
-
 -- By-id admin read. The resolve acts on whatever the finding names, so the
 -- merchant predicate (the pinned connection's merchant) is its only scope.
 -- name: GetReconciliationFinding :one
@@ -398,7 +374,7 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
@@ -407,8 +383,7 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        sqlc.narg(started_at)::timestamptz,
        -- A start no source states is unknown, bounded by its earliest evidence.
        CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN sqlc.narg(first_seen_at)::timestamptz END,
-       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
-       COALESCE(NULLIF(sqlc.arg(facts_authority)::text,''),'provider')
+       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider')
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
 WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.id = sqlc.arg(price_id)
@@ -450,7 +425,7 @@ WHERE s.status = 'active'
   AND s.collection_policy <> 'engine'
   AND s.deleted_at IS NULL
   AND s.merchant_id > sqlc.arg(after_merchant_id)::uuid
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1 FROM billing.payments p
@@ -474,7 +449,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.status = 'active'
   AND s.collection_policy <> 'engine'
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
   AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
        OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
@@ -580,7 +555,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   ) OR EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
-        AND g.kind = 'access' AND g.event = 'grant' AND g.source_type = 'subscription'
+        AND g.event = 'grant' AND g.source_type = 'subscription'
         AND g.source_id = s.id::text AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
         AND NOT EXISTS (
             SELECT 1 FROM billing.grants t
@@ -630,7 +605,7 @@ WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = e.merchant_id
         AND g.customer_id = e.customer_id
-        AND g.event = 'grant' AND g.kind = 'access'
+        AND g.event = 'grant'
         AND (g.id = e.grant_id OR (g.source_id = e.source_id AND g.source_type = e.source_type))
         AND COALESCE(g.starts_at, g.first_seen_at) <= sqlc.arg(now)::timestamptz
         AND (g.ends_at IS NULL OR g.ends_at > sqlc.arg(now)::timestamptz)
@@ -906,19 +881,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.a
 
 -- Resumes an interrupted bulk read, or starts one.
 -- name: StartNMIBulkCheckpoint :one
-INSERT INTO billing.nmi_bulk_checkpoints (merchant_id, psp_id, window_starts_at, window_ends_at, next_page, started_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(window_starts_at)::timestamptz,
-        sqlc.arg(window_ends_at)::timestamptz, 1, sqlc.arg(window_ends_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id) DO UPDATE SET merchant_id = EXCLUDED.merchant_id
-RETURNING window_starts_at, window_ends_at, next_page;
+-- Resumes an interrupted bulk verification read, or starts one at since.
+INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, page)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'bulk_verify', sqlc.arg(window_starts_at)::timestamptz, 1)
+ON CONFLICT (merchant_id, psp_id, event_domain) DO UPDATE SET merchant_id = EXCLUDED.merchant_id
+RETURNING watermark_at AS window_starts_at, page::int AS next_page;
 
 -- name: SetNMIBulkCheckpointPage :exec
-UPDATE billing.nmi_bulk_checkpoints SET next_page = sqlc.arg(next_page)::bigint
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+UPDATE billing.psp_refresh_watermarks SET page = sqlc.arg(next_page)::int, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'bulk_verify';
 
 -- name: DeleteNMIBulkCheckpoint :exec
-DELETE FROM billing.nmi_bulk_checkpoints
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+DELETE FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'bulk_verify';
 
 -- The PSP's live provider schedules with no accepted terms: each landed
 -- without them (an import, an adoption) or whose terms a read did not prove

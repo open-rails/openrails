@@ -277,49 +277,6 @@ func (q *Queries) GetPSPImportSuccessor(ctx context.Context, arg GetPSPImportSuc
 	return items, nil
 }
 
-const listCustomerVaultMethods = `-- name: ListCustomerVaultMethods :many
-SELECT rail_method_ref FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
-  AND rail_customer_ref = $3::text AND customer_id = $4::uuid
-  AND status = 'active' AND rail_method_ref IS NOT NULL
-ORDER BY created_at DESC, id DESC
-LIMIT 10
-`
-
-type ListCustomerVaultMethodsParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	Vault      string
-	CustomerID uuid.UUID
-}
-
-// A customer's live cards in one NMI vault, newest first: what adopting a
-// subscription billing that vault bills.
-func (q *Queries) ListCustomerVaultMethods(ctx context.Context, arg ListCustomerVaultMethodsParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listCustomerVaultMethods,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Vault,
-		arg.CustomerID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*string
-	for rows.Next() {
-		var rail_method_ref *string
-		if err := rows.Scan(&rail_method_ref); err != nil {
-			return nil, err
-		}
-		items = append(items, rail_method_ref)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listImportRecordsBySource = `-- name: ListImportRecordsBySource :many
 SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND kind = $2::text AND source_id = ANY($3::text[])
@@ -368,38 +325,6 @@ func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportR
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPSPImportCurrencies = `-- name: ListPSPImportCurrencies :many
-SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND data->>'currency' IS NOT NULL
-`
-
-type ListPSPImportCurrenciesParams struct {
-	MerchantID uuid.UUID
-	ImportID   uuid.UUID
-}
-
-// The currencies a roster import's records name.
-func (q *Queries) ListPSPImportCurrencies(ctx context.Context, arg ListPSPImportCurrenciesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportCurrencies, arg.MerchantID, arg.ImportID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var currency string
-		if err := rows.Scan(&currency); err != nil {
-			return nil, err
-		}
-		items = append(items, currency)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

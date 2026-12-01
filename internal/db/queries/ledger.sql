@@ -177,20 +177,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY created_at DESC
 LIMIT 1;
 
--- GetLedgerSpendByCoords: the first posted spend movement for one money
--- operation at its idempotency coordinate.
--- name: GetLedgerSpendByCoords :one
-SELECT * FROM billing.ledger_transfers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)::text
-  AND transfer_type IN ('credit_spend', 'owed_accrual')
-  AND operation = sqlc.arg(operation)::text
-  AND source = sqlc.arg(source)::text
-  AND source_id = sqlc.arg(source_id)::text
-ORDER BY created_at ASC
-LIMIT 1;
-
 -- ListLedgerConservationBreaches sums every balance per book and currency:
 -- an account's counters, or the type total of a merchant-wide general-ledger
 -- account, which keeps none.

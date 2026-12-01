@@ -42,7 +42,7 @@ WITH live_ownership AS (
            pay.purchased_at
     FROM billing.grants g
     LEFT JOIN billing.payments pay ON pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.id = g.payment_id AND pay.deleted_at IS NULL
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant' AND g.kind = 'access'
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
       AND g.source_type = 'purchase'
       AND (g.source_id IS NULL OR g.source_id NOT LIKE 'include:%')
       AND g.starts_at <= sqlc.arg(now)::timestamptz

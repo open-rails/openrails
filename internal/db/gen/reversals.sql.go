@@ -366,7 +366,8 @@ type ResolveVanishedBooksFindingsParams struct {
 	Reported    []string
 }
 
-// A posting finding whose subject the audit no longer reports closes.
+// A posting finding's record the audit no longer reports clears; the finding
+// closes with its last.
 func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveVanishedBooksFindingsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
 	if err != nil {

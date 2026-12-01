@@ -307,7 +307,7 @@ type GetLimitWindowForUpdateRow struct {
 	UpdatedAt      time.Time
 }
 
-// A window a hold writes, locked; holds lock their windows in key order.
+// A limit window's row; holds lock their windows in key order.
 func (q *Queries) GetLimitWindowForUpdate(ctx context.Context, arg GetLimitWindowForUpdateParams) (GetLimitWindowForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getLimitWindowForUpdate,
 		arg.MerchantID,

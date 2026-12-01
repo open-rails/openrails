@@ -10,7 +10,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
+    created_at, updated_at, psp_id, collection_policy, quantity, first_seen_at, last_seen_at
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
     sqlc.narg(access_duration_hours_snapshot)::int, sqlc.arg(provider_access_default_snapshot)::boolean,
@@ -27,7 +27,6 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'),
     sqlc.narg(quantity)::int,
-    COALESCE(NULLIF(sqlc.arg(facts_authority)::text, ''), 'provider'),
     sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(last_seen_at)::timestamptz
 FROM history;
 
@@ -695,7 +694,7 @@ FROM (
                 AND i.intent_type = 'manual_rebill'
                 AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
        AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND NOT c.rebills_held)
-       AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
     UNION ALL
     SELECT s.merchant_id
       FROM billing.subscriptions s
@@ -713,7 +712,7 @@ FROM (
        AND s.grace_ends_at <= sqlc.arg(now)::timestamptz
        AND s.status = 'past_due' AND s.next_retry_at IS NULL
        AND ((s.collection_policy <> 'engine'
-             AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
+             AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
             OR (sqlc.arg(include_engine)::boolean AND (s.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND c.destructive_armed))))
        AND s.deleted_at IS NULL
     UNION ALL
@@ -759,7 +758,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid
            AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='subscription_collection' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable'))))
   AND sub.deleted_at IS NULL
   AND NOT (sub.collection_policy <> 'engine' AND sub.status = 'past_due'
-           AND EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL))
+           AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL))
   -- A merchant's held rebills (no controls row is held) wait: neither its
   -- retries nor its engine renewals are due.
   AND NOT (((sub.status='past_due' AND sub.next_retry_at IS NOT NULL) OR (sub.collection_policy='engine' AND sub.status='active'))
@@ -849,14 +848,6 @@ ORDER BY s.id;
 UPDATE billing.subscriptions SET payment_method_id = sqlc.arg(payment_method_id)::uuid
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id IS NULL
   AND deleted_at IS NULL;
-
--- Declared import: seed-time forensics land on the new row only.
--- name: LinkImportedSubscriptionsPaymentMethods :exec
--- LinkImportedSubscriptionPaymentMethod for many.
-UPDATE billing.subscriptions s SET payment_method_id = r.payment_method_id
-FROM unnest(sqlc.arg(ids)::uuid[], sqlc.arg(payment_method_ids)::uuid[]) AS r(id, payment_method_id)
-WHERE s.id = r.id AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.payment_method_id IS NULL
-  AND s.deleted_at IS NULL;
 
 -- A cancel about to end the subscription at its provider is made final first,
 -- under the row lock, so no resume is answered for an ended subscription. No

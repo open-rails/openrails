@@ -48,14 +48,6 @@ SELECT EXISTS (
       AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
 )::boolean;
 
--- name: PaymentPreventionRefunded :one
--- Whether a prevented dispute already returned the charge's money.
-SELECT EXISTS (
-    SELECT 1 FROM billing.disputes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-      AND kind = 'prevented' AND reversal_payment_id IS NOT NULL
-)::boolean;
-
 -- name: PSPHasOpenThresholdFinding :one
 -- Whether a dispute threshold finding of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.

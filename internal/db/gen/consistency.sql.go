@@ -106,7 +106,7 @@ WITH live_ownership AS (
            pay.purchased_at
     FROM billing.grants g
     LEFT JOIN billing.payments pay ON pay.merchant_id = $1::uuid AND pay.id = g.payment_id AND pay.deleted_at IS NULL
-    WHERE g.merchant_id = $1::uuid AND g.event = 'grant' AND g.kind = 'access'
+    WHERE g.merchant_id = $1::uuid AND g.event = 'grant'
       AND g.source_type = 'purchase'
       AND (g.source_id IS NULL OR g.source_id NOT LIKE 'include:%')
       AND g.starts_at <= $3::timestamptz
@@ -151,7 +151,7 @@ type ConDuplicateOwnershipGrantsParams struct {
 
 type ConDuplicateOwnershipGrantsRow struct {
 	CustomerID uuid.UUID
-	ProductID  *uuid.UUID
+	ProductID  uuid.UUID
 	ProductKey string
 	Count      int32
 	Purchases  []byte

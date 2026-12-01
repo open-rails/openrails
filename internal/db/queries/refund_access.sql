@@ -43,7 +43,7 @@ WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.i
 SELECT g.* FROM billing.grants g
 JOIN billing.payments p ON p.merchant_id=g.merchant_id AND p.customer_id=g.customer_id
 WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(payment_id)::uuid
-  AND g.kind='access' AND g.event='grant'
+  AND g.event='grant'
   AND (g.payment_id=p.id OR EXISTS (
     SELECT 1 FROM periods w WHERE g.source_id=w.subscription_id::text AND g.product_id=w.product_id
       AND ((g.source_type='subscription' AND (g.starts_at=w.starts_at OR g.starts_at IS NULL) AND g.ends_at IS NOT DISTINCT FROM w.ends_at)
@@ -116,7 +116,7 @@ SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
  OR EXISTS (
  SELECT 1 FROM periods w JOIN billing.grants g ON g.merchant_id=w.merchant_id
    AND g.customer_id=w.customer_id AND g.source_id=w.subscription_id::text AND g.product_id=w.product_id
- WHERE g.source_type='subscription' AND g.kind='access' AND g.event='grant'
+ WHERE g.source_type='subscription' AND g.event='grant'
    AND NOT EXISTS (SELECT 1 FROM billing.grants t WHERE t.merchant_id=g.merchant_id AND t.supersedes_id=g.id)
    AND (((g.starts_at=w.starts_at OR g.starts_at IS NULL AND g.ends_at IS NOT DISTINCT FROM w.ends_at) AND (g.ends_at IS DISTINCT FROM w.ends_at OR coalesce(g.quantity, 1) <> coalesce(w.quantity, 1)))
      OR (g.starts_at>w.starts_at AND g.ends_at IS NOT DISTINCT FROM w.ends_at))

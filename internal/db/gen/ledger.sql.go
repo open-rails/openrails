@@ -113,67 +113,6 @@ func (q *Queries) GetLedgerAccount(ctx context.Context, arg GetLedgerAccountPara
 	return i, err
 }
 
-const getLedgerSpendByCoords = `-- name: GetLedgerSpendByCoords :one
-SELECT id, merchant_id, debit_account_id, credit_account_id, amount, currency, transfer_type, allow_debit_negative_up_to, source, source_id, credit_grant_id, customer_id, invoker_id, resource, invoice_id, created_at, operation, book, effective_at, invoice_line_id, product_id, revenue_schedule_id FROM billing.ledger_transfers
-WHERE merchant_id = $1::uuid
-  AND customer_id = $2::uuid
-  AND currency = $3::text
-  AND transfer_type IN ('credit_spend', 'owed_accrual')
-  AND operation = $4::text
-  AND source = $5::text
-  AND source_id = $6::text
-ORDER BY created_at ASC
-LIMIT 1
-`
-
-type GetLedgerSpendByCoordsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Operation  string
-	Source     string
-	SourceID   string
-}
-
-// GetLedgerSpendByCoords: the first posted spend movement for one money
-// operation at its idempotency coordinate.
-func (q *Queries) GetLedgerSpendByCoords(ctx context.Context, arg GetLedgerSpendByCoordsParams) (BillingLedgerTransfer, error) {
-	row := q.db.QueryRow(ctx, getLedgerSpendByCoords,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Operation,
-		arg.Source,
-		arg.SourceID,
-	)
-	var i BillingLedgerTransfer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.DebitAccountID,
-		&i.CreditAccountID,
-		&i.Amount,
-		&i.Currency,
-		&i.TransferType,
-		&i.AllowDebitNegativeUpTo,
-		&i.Source,
-		&i.SourceID,
-		&i.CreditGrantID,
-		&i.CustomerID,
-		&i.InvokerID,
-		&i.Resource,
-		&i.InvoiceID,
-		&i.CreatedAt,
-		&i.Operation,
-		&i.Book,
-		&i.EffectiveAt,
-		&i.InvoiceLineID,
-		&i.ProductID,
-		&i.RevenueScheduleID,
-	)
-	return i, err
-}
-
 const getLedgerTransferAtCoordinate = `-- name: GetLedgerTransferAtCoordinate :one
 SELECT id, merchant_id, debit_account_id, credit_account_id, amount, currency, transfer_type, allow_debit_negative_up_to, source, source_id, credit_grant_id, customer_id, invoker_id, resource, invoice_id, created_at, operation, book, effective_at, invoice_line_id, product_id, revenue_schedule_id FROM billing.ledger_transfers
 WHERE merchant_id = $1::uuid

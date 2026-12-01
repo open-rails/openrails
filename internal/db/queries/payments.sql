@@ -83,19 +83,6 @@ WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid
   AND purch.transaction_id = sqlc.arg(transaction_id)::text
   AND purch.deleted_at IS NULL;
 
--- name: ListPaymentCustomersByPSPTransactionIDs :many
--- The customers of the PSP's payments among these provider transactions
--- (GetPaymentByPSPTransactionID for many).
-SELECT purch.transaction_id, purch.customer_id FROM billing.payments purch
-WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.psp_id = sqlc.arg(psp_id)::uuid
-  AND purch.channel = sqlc.arg(channel)::text AND purch.rail = sqlc.arg(rail)::text
-  AND purch.transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
-  AND purch.deleted_at IS NULL;
-
--- name: DeletePayment :execrows
-DELETE FROM billing.payments WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
-  AND deleted_at IS NULL;
-
 -- name: ListRefundRowsForTotal :many
 SELECT amount, status FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = $1

@@ -74,7 +74,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant_effect:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String()},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String()},
 			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
 		})
 	}
@@ -109,7 +109,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant_effect:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String(), "cause": "terminated_grant"},
 			Repair:     func(ctx context.Context) error { return p.lockedMaterialize(ctx, scope, g) },
 		})
 	}
@@ -232,7 +232,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "high",
 			SubjectKey: "grant:" + g.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"grant_id": g.ID.String(), "kind": g.Kind, "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
+			Evidence:   map[string]any{"grant_id": g.ID.String(), "customer_id": g.CustomerID.String(), "payment_id": pid, "cause": "refunded_payment"},
 			// surface-only: revoking access on a refund is an operator decision.
 		})
 	}
@@ -424,7 +424,7 @@ func (p *derivePass) lockedMaterialize(ctx context.Context, scope Scope, g gen.B
 		if err := gl.LockCustomer(ctx, g.CustomerID); err != nil {
 			return err
 		}
-		if g.Kind == string(grants.Access) && g.SourceType == string(grants.Subscription) {
+		if g.SourceType == string(grants.Subscription) {
 			closed, err := q.AccessGrantPastChargebackBoundary(ctx, gen.AccessGrantPastChargebackBoundaryParams{
 				MerchantID: scope.Merchant.UUID(), GrantID: g.ID,
 			})
@@ -997,10 +997,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 			refundPay = id
 		}
 	}
-	productID, subjectProduct := "", ""
-	if d.ProductID != nil {
-		productID, subjectProduct = billing.ProductID(*d.ProductID).String(), d.ProductID.String()
-	}
+	productID, subjectProduct := billing.ProductID(d.ProductID).String(), d.ProductID.String()
 	purchasesJSON, err := json.Marshal(purchases)
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: encode duplicate ownership purchases: %w", err)

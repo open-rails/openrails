@@ -77,7 +77,7 @@ func ccbillProbe(t *testing.T, a *authorityWorld, token string) (int, string) {
 // webhookAccepted are the PSPs a verified webhook reached.
 func webhookAccepted(t *testing.T, w *world) []uuid.UUID {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{w.schema, "webhook_health"}.Sanitize()+" WHERE last_accepted_at IS NOT NULL AND psp_id IS NOT NULL ORDER BY psp_id")
+	rows, err := w.pool.Query(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{w.schema, "psp_sync_state"}.Sanitize()+" WHERE last_webhook_at IS NOT NULL AND psp_id IS NOT NULL ORDER BY psp_id")
 	require.NoError(t, err)
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)

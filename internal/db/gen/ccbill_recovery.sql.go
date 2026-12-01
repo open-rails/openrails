@@ -57,22 +57,6 @@ func (q *Queries) CCBillHistoryWaitsForStart(ctx context.Context, arg CCBillHist
 	return waits, err
 }
 
-const deletePSPHistoryWatermark = `-- name: DeletePSPHistoryWatermark :exec
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain IN ('history', 'history_rows')
-`
-
-type DeletePSPHistoryWatermarkParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-// The PSP's history is read back again from now.
-func (q *Queries) DeletePSPHistoryWatermark(ctx context.Context, arg DeletePSPHistoryWatermarkParams) error {
-	_, err := q.db.Exec(ctx, deletePSPHistoryWatermark, arg.MerchantID, arg.PspID)
-	return err
-}
-
 const getPSPHistoryMark = `-- name: GetPSPHistoryMark :one
 SELECT watermark_at FROM billing.psp_refresh_watermarks
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = $3::text
@@ -154,70 +138,6 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 			&i.BillingPrice.SellVia,
 			&i.RecurringBillingOptionID,
 			&i.FlexID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCCBillUnknowns = `-- name: ListCCBillUnknowns :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
-FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
-  AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown')
-ORDER BY id
-`
-
-type ListCCBillUnknownsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-type ListCCBillUnknownsRow struct {
-	ID                 uuid.UUID
-	CustomerID         uuid.UUID
-	ProductID          uuid.UUID
-	PriceID            *uuid.UUID
-	PspID              uuid.UUID
-	RailSubscriptionID *string
-	Status             string
-	CancelType         *string
-	StartedAt          *time.Time
-	FirstSeenAt        *time.Time
-	EndedAt            *time.Time
-	LastSeenAt         *time.Time
-}
-
-// The named CCBill subscriptions with a fact their source did not record:
-// their price, start or end, or why they ended.
-func (q *Queries) ListCCBillUnknowns(ctx context.Context, arg ListCCBillUnknownsParams) ([]ListCCBillUnknownsRow, error) {
-	rows, err := q.db.Query(ctx, listCCBillUnknowns, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCCBillUnknownsRow
-	for rows.Next() {
-		var i ListCCBillUnknownsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.PriceID,
-			&i.PspID,
-			&i.RailSubscriptionID,
-			&i.Status,
-			&i.CancelType,
-			&i.StartedAt,
-			&i.FirstSeenAt,
-			&i.EndedAt,
-			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}

@@ -587,7 +587,7 @@ type BillingEventlogStream struct {
 	MerchantID    *uuid.UUID
 }
 
-// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with its finding.
+// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.
 type BillingFindingSubject struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
@@ -638,17 +638,13 @@ type BillingGrant struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	ProductID  *uuid.UUID
-	// access: a product for a window, whose keys are read from the product at check time. entitlement and ownership are history from before product access.
-	Kind       string
+	ProductID  uuid.UUID
 	SourceType string
-	SourceID   *string
+	SourceID   string
 	PaymentID  *uuid.UUID
 	// Grant roots a grant; revoke/expire/supersede are new rows referencing it via supersedes_id. The grant row is never updated.
 	Event        string
 	SupersedesID *uuid.UUID
-	// The keys a historical entitlement grant carried; NULL on access grants.
-	SpecSnapshot []byte
 	// A grant's start, NULL when no source recorded it (first_seen_at then bounds it); a revoke, expire or supersede event's valid-time instant.
 	StartsAt  *time.Time
 	EndsAt    *time.Time
@@ -660,10 +656,6 @@ type BillingGrant struct {
 	GrantReason *string
 	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
-	// Evidence horizon of an imported admin grant declaration. NULL on grants recorded before import revisions were supported.
-	ImportAsOf *time.Time
-	// Original imported admin grant for a replacement window. Replacements take effect no earlier than import_as_of; the root retains the permanent source key.
-	ImportRootID *uuid.UUID
 	// Set exactly when a grant's start is unknown: the earliest evidence it was held (an imported comp's first as_of, a period's import as_of). Its window is known held from there; nothing reads it as the start.
 	FirstSeenAt *time.Time
 }
@@ -1325,16 +1317,6 @@ type BillingNetworkActivityDaily struct {
 	FraudReportAmount     int64
 }
 
-// The in-progress bulk verification read per NMI account: its transaction window and the next page to read. Deleted when the pass completes.
-type BillingNmiBulkCheckpoint struct {
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	WindowStartsAt time.Time
-	WindowEndsAt   time.Time
-	NextPage       int32
-	StartedAt      time.Time
-}
-
 // Whether a financial archive restore still blocks the merchant's inbox publication: the restore sets restore_required, and only restoring the source's notification ordering clears it. No revision is reset implicitly.
 type BillingNotificationChannelState struct {
 	MerchantID      uuid.UUID
@@ -1988,34 +1970,7 @@ type BillingPspCustomer struct {
 	UpdatedAt         time.Time
 }
 
-// What OpenRails has read of each PSP, the evidence its known-through is derived from: the last provider read that succeeded, the failure of the reads since, the latest import's evidence instant, and the stale episode (stale_since) during which nothing infers from the PSP's silence. A PSP with no row has never been read, imported or found unreadable.
-type BillingPspFreshness struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// The last provider read of the PSP that succeeded.
-	ReadAt *time.Time
-	// The first failed read since read_at; NULL while reads succeed.
-	FailingSince *time.Time
-	// The last failed read; a stale PSP is tried again an hour after it.
-	FailedAt *time.Time
-	// Why its reads fail: not_configured (no credentials to read with), credentials_refused (the provider refused them) or unreachable (the provider did not answer).
-	Failure *string
-	// The evidence instant of the latest import naming the PSP; imported_from says how it was found.
-	ImportedThrough *time.Time
-	// When the PSP's record stopped being complete through now; NULL while it is. The overdue detector and the passes that infer from absence skip its subscriptions until a catch-up read clears it.
-	StaleSince *time.Time
-	// When the stale episode's psp.stale event and alert were queued, once it reached warning or critical; its end then queues psp.recovered.
-	NotifiedAt *time.Time
-	CaughtUpAt *time.Time
-	// What the last catch-up read found in the gap: from, through, and the renewals paid, failed, canceled and still unconfirmed.
-	CatchUp   []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	// How imported_through was found: as_of, an import's own evidence instant; latest_record, for an import that recorded none, the latest event the provider reported of what it brought (a subscription's start or a payment): complete through at least it.
-	ImportedFrom *string
-}
-
-// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds; requested is one a person asked to read now. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -2034,13 +1989,36 @@ type BillingPspRead struct {
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider's new transactions. None is provider finality or a cross-database clone fence.
+	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider's new transactions; bulk_verify is an interrupted bulk verification read: its window start and the next page.
 	EventDomain string
 	WatermarkAt time.Time
 	// transactions: how many transactions the latest daily read answered; null for every other domain and before a daily read has read any window.
 	RowsRead  *int32
+	Page      *int32
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// What OpenRails has heard from each event source (a PSP or a custodian): its last read and the failures since, the stale episode during which nothing infers from its silence, and its last webhook and pull.
+type BillingPspSyncState struct {
+	MerchantID   uuid.UUID
+	PspID        *uuid.UUID
+	CustodianID  *uuid.UUID
+	ReadAt       *time.Time
+	FailingSince *time.Time
+	FailedAt     *time.Time
+	Failure      *string
+	// When the PSP's record stopped being complete through now; NULL while current.
+	StaleSince *time.Time
+	NotifiedAt *time.Time
+	CaughtUpAt *time.Time
+	CatchUp    []byte
+	// The last verified webhook; silence is measured from it, else from created_at.
+	LastWebhookAt *time.Time
+	// The last completed refresh pass: the drift gate's previous pull.
+	LastPullAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
@@ -2064,13 +2042,13 @@ type BillingRebillCycle struct {
 	Quantity *int32
 }
 
-// Durable reconciliation findings ledger. Stable identity per (merchant, finding_type, psp_id, subject_key): pull.*, catalog.price.unmapped and life.subscription.unattributed findings name the PSP whose read raised them. Statuses: reconcile_required, requires_review, auto_fixed, fixed, ignored. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+// Findings: one incident per cause, keyed by (merchant, finding_type, psp_id, cause_key), with the records it affects in finding_subjects. internal/findings registers each type (severity, class issue/info/proposal, cause, resolver, alert). Statuses: reconcile_required and requires_review (open), auto_fixed, fixed, ignored (a dismissed or foreign proposal only). A finding closes when its last record clears, and clears its records when it closes. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingReconciliationFinding struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
 	FindingType string
 	Rail        *string
-	// pull.*, catalog.price.unmapped and life.subscription.unattributed findings: the PSP whose read raised the finding. Part of the identity; absence can be proven only by a complete read of this PSP.
+	// The PSP the cause is on, when it is on one; part of the identity. A pull.* finding names the PSP whose read raised it: absence can be proven only by a complete read of this PSP.
 	PspID *uuid.UUID
 	// What one finding stands for within (merchant, finding_type, psp_id): empty for one finding per type and PSP, else the named cause (a plan, a price, an import) or, for a finding of one record, the record.
 	CauseKey          string
@@ -2084,17 +2062,17 @@ type BillingReconciliationFinding struct {
 	LastSeenAt  time.Time
 	ResolvedAt  *time.Time
 	Resolution  *string
-	// Operator-entered notes attached when a finding is fixed or ignored manually.
+	// Operator-entered notes attached when a finding is resolved manually, and the failures of an approve.
 	OperatorNotes *string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	// Machine-readable finding evidence. Optional nested keys: provider, local, remote, intent, resolution.
 	Evidence []byte
-	// Authenticated admin identity stamped on manual resolution (approve/ignore via the findings queue); NULL for automatic resolutions.
+	// Authenticated admin identity stamped on manual resolution (approve or resolve via the findings queue, or a proposal's approve or dismiss); NULL for automatic resolutions.
 	ResolvedBy *string
-	// Last time this OPEN finding pushed an operator notification; NULL = not yet notified this open episode. Cleared to NULL on every resolution so a reopened finding notifies again.
+	// When the finding last alerted.
 	NotifiedAt *time.Time
-	// Severity at last notification; a further increase while still open re-fires, re-observation at the same/lower severity does not.
+	// The severity notified_episode alerted (or was claimed) at; a graver one alerts again.
 	NotifiedSeverity *string
 	// A pull.* proposal's change: its kind, subject, from and to, effects, the basis it was computed against, when its evidence was observed, the provider evidence and what approving it executes. NULL on findings only dismissing resolves.
 	Change []byte
@@ -2376,8 +2354,6 @@ type BillingSubscription struct {
 	Quantity *int32
 	// The accepted access choice for this phase: verified provider service-period end, otherwise the explicit access_duration_hours_snapshot. Existing accepted windows are never inferred to be defaults.
 	ProviderAccessDefaultSnapshot bool
-	// host: a host's legacy book landed the row and may still converge it; provider: provider evidence owns it, and a host book skips it. Moves only from host to provider.
-	FactsAuthority string
 	// rail_subscription_id as an identity (billing.rail_subscription_key): every lookup by provider id matches it. A provider contact matching it spelled otherwise rewrites rail_subscription_id to the provider's spelling.
 	RailSubscriptionKey *string
 	// The earliest retry the network's advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.
@@ -2580,18 +2556,6 @@ type BillingWebhookEvent struct {
 	EventID     string
 	CreatedAt   time.Time
 	CompletedAt time.Time
-}
-
-// inbound-webhook health per event source (a PSP, or a custodian): accepted and pull watermarks. last_accepted_at is stamped only by verified webhooks; last_pull_at is the PSP refresh watermark the drift gate uses.
-type BillingWebhookHealth struct {
-	MerchantID  uuid.UUID
-	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
-	// Last verified webhook from the source; silence age is measured from here (or created_at when nothing was ever accepted).
-	LastAcceptedAt *time.Time
-	LastPullAt     *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
 }
 
 // UTC-day webhook counter buckets per event source, backing the webhook_rejects and webhook_drift_events windowed metrics. Retention: rows are deleted 13 months (397 days) after day_at.

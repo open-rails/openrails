@@ -67,12 +67,6 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
         detail: `Reading what happened since ${formatDate(f.known_through)}.`,
         tone: "muted",
       }
-    case "imported":
-      return {
-        label: "Imported, never read",
-        detail: "Its credentials let OpenRails read the provider.",
-        tone: "held",
-      }
     case "webhooks_silent":
       return {
         label: "Webhooks silent",

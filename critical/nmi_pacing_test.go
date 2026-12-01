@@ -83,8 +83,6 @@ func TestNMIPacing(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		b := importNMIBookAttributing(t, a, p, "nmi", 150, 3*24*time.Hour, 10*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
-			"the import finds its PSP cannot be read")
 		reads := func(state rivertype.JobState) int {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(state))
 			require.NoError(t, err)

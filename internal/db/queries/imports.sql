@@ -221,12 +221,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_
   AND COALESCE(data->>'plan', '') <> ''
 ORDER BY 1;
 
--- name: ListPSPImportCurrencies :many
--- The currencies a roster import's records name.
-SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
-  AND data->>'currency' IS NOT NULL;
-
 -- name: ListPSPProviderPrices :many
 -- The live provider prices mirroring these provider objects of one PSP.
 SELECT COALESCE(b.plan_id, b.price_ref, b.recurring_billing_option_id)::text AS ref, price.public_id, price.amount, price.currency,
@@ -244,16 +238,6 @@ FROM billing.price_psp_bindings b
 JOIN billing.prices price ON price.merchant_id = b.merchant_id AND price.id = b.price_id
 WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.psp_id = sqlc.arg(psp_id)::uuid AND price.provider_owned AND price.deleted_at IS NULL
 ORDER BY price.public_id;
-
--- name: ListCustomerVaultMethods :many
--- A customer's live cards in one NMI vault, newest first: what adopting a
--- subscription billing that vault bills.
-SELECT rail_method_ref FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL
-  AND rail_customer_ref = sqlc.arg(vault)::text AND customer_id = sqlc.arg(customer_id)::uuid
-  AND status = 'active' AND rail_method_ref IS NOT NULL
-ORDER BY created_at DESC, id DESC
-LIMIT 10;
 
 -- name: RespellPSPSubscriptions :execrows
 -- The provider's spelling of a provider id wins: a provider read naming the

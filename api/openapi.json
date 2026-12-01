@@ -24473,8 +24473,6 @@
           "source": {
             "type": "string",
             "enum": [
-              "import",
-              "import_records",
               "none",
               "now",
               "read",
@@ -24500,7 +24498,6 @@
             "enum": [
               "catching_up",
               "credentials_refused",
-              "imported",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -24978,8 +24975,6 @@
           "source": {
             "type": "string",
             "enum": [
-              "import",
-              "import_records",
               "none",
               "now",
               "read",
@@ -25005,7 +25000,6 @@
             "enum": [
               "catching_up",
               "credentials_refused",
-              "imported",
               "not_configured",
               "unreachable",
               "webhooks_silent"

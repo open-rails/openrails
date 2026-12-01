@@ -38,7 +38,7 @@ var excludedTables = map[string]string{
 	"book_identity":                     "the deployment's database identity",
 	"event_store":                       "the deployment's event store identity",
 	"merchant_controls":                 "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
-	"webhook_health":                    "telemetry", "webhook_health_daily": "telemetry",
+	"psp_sync_state":                    "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"leases":                        "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
 	"lease_in_flight":               "what live gates report in flight: a live lease refuses the archive, and gates report afresh at the destination",
 	"payment_attempts":              "decline analytics, kept 25 months; money is payments and provider_intents",
@@ -55,7 +55,6 @@ var excludedTables = map[string]string{
 	"destructive_run_before_images": "unsupported byte-exact undo history; any rows refused",
 	"subscription_verifications":    "derived: re-detected from unverified subscriptions",
 	"stored_card_checks":            "derived: re-planned from subscriptions",
-	"nmi_bulk_checkpoints":          "transient read progress",
 	"psp_reads":                     "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
@@ -92,7 +91,7 @@ var excludedColumns = map[string]string{
 	"solana_crankers":                   "name public_key pinned_at",
 	"merchants":                         "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at",
 	"merchant_slug_aliases":             "slug merchant_id expires_at created_at",
-	"webhook_health":                    "merchant_id psp_id custodian_id last_accepted_at last_pull_at created_at updated_at",
+	"psp_sync_state":                    "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":              "merchant_id psp_id custodian_id day_at rejected drift",
 	"leases":                            "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"lease_in_flight":                   "merchant_id lease_id customer_id limit_key unit amount updated_at",
@@ -110,7 +109,6 @@ var excludedColumns = map[string]string{
 	"operation_log":                     "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
 	"subscription_verifications":        "merchant_id subscription_id unverified_at reads last_read_at last_error",
 	"stored_card_checks":                "merchant_id payment_method_id due_at",
-	"nmi_bulk_checkpoints":              "merchant_id psp_id window_starts_at window_ends_at next_page started_at",
 	"psp_reads":                         "merchant_id subscription_id psp_id reason due_at attempts last_error created_at updated_at",
 	"imports":                           "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":                    "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end created_at updated_at",
@@ -161,9 +159,6 @@ var omittedColumns = map[string]string{
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
-	// The source's reads: the destination reads its PSPs afresh. What an
-	// import brought, and when, moves.
-	"psp_freshness": "read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up",
 	// When time alone next changes a customer's delinquency: restore schedules
 	// every customer again.
 	"customer_delinquency": "next_evaluation_at",

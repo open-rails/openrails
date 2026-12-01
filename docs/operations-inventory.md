@@ -157,7 +157,7 @@ and egress receipt. A separate rehearsal from a fresh snapshot gets its own ID.
 <details>
 <summary>Named SQL writes and owned billing tables</summary>
 
-The source scan found 515 named SQL statements in 94 files with an explicit qualified write target. It matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `billing.*` targets, including writes inside common table expressions. This index covers the direct statements in the query directory. The source files are the lookup for the exact named queries and their predicates. [SQL query directory](../internal/db/queries)
+The source scan found 547 named SQL statements in 102 files with an explicit qualified write target. It matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `billing.*` targets, including writes inside common table expressions. This index covers the direct statements in the query directory. The source files are the lookup for the exact named queries and their predicates. [SQL query directory](../internal/db/queries)
 
 | Query source | Statements with explicit writes | Targets |
 | --- | ---: | --- |
@@ -165,8 +165,9 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [balance_watches.sql](../internal/db/queries/balance_watches.sql) | 9 | `balance_watches` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
-| [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 4 | `catalog_meters`, `catalog_rate_cards` |
+| [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 2 | `catalog_meters`, `catalog_rate_cards` |
 | [catalog_ownership.sql](../internal/db/queries/catalog_ownership.sql) | 4 | `catalog_field_owners`, `catalog_meters` |
+| [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [change_log.sql](../internal/db/queries/change_log.sql) | 1 | `change_log` |
 | [credit_grants.sql](../internal/db/queries/credit_grants.sql) | 3 | `credit_grant_events`, `credit_grants` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_method_versions`, `payment_methods` |
@@ -177,21 +178,25 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [customer_invoice_profiles.sql](../internal/db/queries/customer_invoice_profiles.sql) | 2 | `customer_invoice_profiles` |
 | [customer_low_balance_lines.sql](../internal/db/queries/customer_low_balance_lines.sql) | 2 | `customer_low_balance_lines` |
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 3 | `customer_messages` |
-| [customers.sql](../internal/db/queries/customers.sql) | 3 | `customers` |
+| [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
 | [delinquency.sql](../internal/db/queries/delinquency.sql) | 4 | `customer_delinquency` |
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 7 | `destructive_actions`, `destructive_holds`, `host_outbox`, `reconciliation_findings` |
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
-| [disputes.sql](../internal/db/queries/disputes.sql) | 11 | `disputes`, `fraud_reports`, `payment_methods` |
+| [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 2 | `eventlog_events`, `eventlog_streams` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 10 | `catalog_field_owners`, `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `customer_limit_overrides`, `event_store`, `limit_adjustments`, `limit_windows` |
-| [grants.sql](../internal/db/queries/grants.sql) | 3 | `grants` |
+| [findings.sql](../internal/db/queries/findings.sql) | 10 | `finding_subjects`, `reconciliation_findings` |
+| [grants.sql](../internal/db/queries/grants.sql) | 2 | `grants` |
 | [host_lifecycle_events.sql](../internal/db/queries/host_lifecycle_events.sql) | 2 | `host_outbox` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
-| [import_landing.sql](../internal/db/queries/import_landing.sql) | 6 | `import_records`, `subscription_cancellations`, `subscriptions` |
+| [import_landing.sql](../internal/db/queries/import_landing.sql) | 10 | `customer_contacts`, `customers`, `import_records`, `subscription_cancellations`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
+| [invoice_attempts.sql](../internal/db/queries/invoice_attempts.sql) | 4 | `invoice_attempts` |
+| [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
+| [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `host_outbox`, `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
-| [ledger.sql](../internal/db/queries/ledger.sql) | 4 | `ledger_accounts`, `ledger_transfers`, `ledger_units` |
+| [ledger.sql](../internal/db/queries/ledger.sql) | 5 | `balance_watches`, `ledger_accounts`, `ledger_transfers`, `ledger_units` |
 | [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_limits`, `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 8 | `host_outbox`, `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 1 | `merchants` |
@@ -199,51 +204,51 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `reconciliation_findings` |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 2 | `merchant_controls` |
 | [merchant_leases.sql](../internal/db/queries/merchant_leases.sql) | 2 | `merchant_leases` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 22 | `customer_contacts`, `disputes`, `fraud_reports`, `mandates`, `money_settings`, `network_activity_daily`, `operation_log`, `invoice_attempts`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `stripe_payout_reads`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 23 | `customer_contacts`, `customer_paid_totals`, `disputes`, `fraud_reports`, `invoice_attempts`, `mandates`, `money_settings`, `network_activity_daily`, `operation_log`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `stripe_payout_reads`, `subscriptions` |
 | [merchant_retirement.sql](../internal/db/queries/merchant_retirement.sql) | 2 | `merchants` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 5 | `maintenance_runs`, `merchant_slug_aliases`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
-| [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 4 | `catalog_meters`, `catalog_rate_cards` |
+| [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `catalog_rate_cards` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
-| [mrr.sql](../internal/db/queries/mrr.sql) | 2 | `mrr_risk_due` |
 | [notification_events.sql](../internal/db/queries/notification_events.sql) | 3 | `notification_events` |
 | [notifications.sql](../internal/db/queries/notifications.sql) | 1 | `customer_messages`, `notification_events` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
-| [invoice_attempts.sql](../internal/db/queries/invoice_attempts.sql) | 4 | `invoice_attempts` |
-| [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
-| [invoices.sql](../internal/db/queries/invoices.sql) | 25 | `host_outbox`, `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `reconciliation_findings` |
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
 | [payment_method_versions.sql](../internal/db/queries/payment_method_versions.sql) | 3 | `payment_method_versions`, `payment_methods` |
-| [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 9 | `payment_method_versions`, `payment_methods` |
-| [payments.sql](../internal/db/queries/payments.sql) | 11 | `payments` |
+| [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 10 | `payment_method_versions`, `payment_methods` |
+| [payments.sql](../internal/db/queries/payments.sql) | 10 | `payments` |
+| [pending_actions.sql](../internal/db/queries/pending_actions.sql) | 1 | `provider_intents` |
 | [periodic_leases.sql](../internal/db/queries/periodic_leases.sql) | 2 | `periodic_leases` |
 | [price_migrations.sql](../internal/db/queries/price_migrations.sql) | 3 | `price_migrations` |
 | [price_psp_bindings.sql](../internal/db/queries/price_psp_bindings.sql) | 2 | `price_psp_bindings` |
 | [prices.sql](../internal/db/queries/prices.sql) | 6 | `prices` |
-| [product_access.sql](../internal/db/queries/product_access.sql) | 11 | `grants`, `product_access` |
+| [product_access.sql](../internal/db/queries/product_access.sql) | 12 | `grants`, `product_access` |
 | [product_entitlements.sql](../internal/db/queries/product_entitlements.sql) | 4 | `product_entitlements`, `products` |
 | [products.sql](../internal/db/queries/products.sql) | 4 | `products` |
 | [profiles.sql](../internal/db/queries/profiles.sql) | 1 | `merchants` |
 | [provider_bills.sql](../internal/db/queries/provider_bills.sql) | 6 | `invoice_lines`, `invoices`, `payments`, `provider_bills` |
 | [provider_catalog_objects.sql](../internal/db/queries/provider_catalog_objects.sql) | 3 | `provider_catalog_objects` |
 | [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 5 | `import_records`, `mrr_movement_lines`, `mrr_movements`, `subscription_cancellations`, `subscription_mrr`, `subscriptions` |
-| [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 35 | `provider_intents` |
+| [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 36 | `provider_intents` |
+| [provider_reads.sql](../internal/db/queries/provider_reads.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_recovery.sql](../internal/db/queries/provider_recovery.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_schedules.sql](../internal/db/queries/provider_schedules.sql) | 2 | `provider_cycle_receipts`, `provider_schedules` |
+| [provider_terms.sql](../internal/db/queries/provider_terms.sql) | 1 | `subscriptions` |
 | [provisioning_tokens.sql](../internal/db/queries/provisioning_tokens.sql) | 5 | `provisioning_tokens` |
 | [psp_customers.sql](../internal/db/queries/psp_customers.sql) | 2 | `psp_customers` |
 | [psp_reads.sql](../internal/db/queries/psp_reads.sql) | 3 | `psp_reads` |
+| [psp_sync_state.sql](../internal/db/queries/psp_sync_state.sql) | 7 | `host_outbox`, `psp_sync_state`, `subscriptions` |
 | [psps.sql](../internal/db/queries/psps.sql) | 9 | `psps` |
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 1 | `credit_reversal_shares` |
-| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 11 | `maintenance_runs`, `invoice_attempts`, `payments`, `product_access`, `subscriptions` |
-| [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 4 | `rebill_cycles` |
-| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 25 | `nmi_bulk_checkpoints`, `payment_methods`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
+| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 11 | `invoice_attempts`, `maintenance_runs`, `payments`, `product_access`, `subscriptions` |
+| [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
+| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `finding_subjects`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 15 | `customer_messages`, `host_outbox`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `invoice_attempts`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `reconciliation_findings`, `subscription_billing_changes`, `subscription_status_transitions`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 16 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `subscription_billing_changes`, `subscription_status_transitions`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 3 | `reconciliation_findings`, `revenue_schedules` |
-| [reversals.sql](../internal/db/queries/reversals.sql) | 3 | `books_starts`, `reconciliation_findings`, `revenue_schedules` |
+| [reversals.sql](../internal/db/queries/reversals.sql) | 3 | `books_starts`, `finding_subjects`, `revenue_schedules` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [scheduled_changes.sql](../internal/db/queries/scheduled_changes.sql) | 8 | `destructive_actions`, `provider_intents`, `scheduled_changes` |
 | [solana_crankers.sql](../internal/db/queries/solana_crankers.sql) | 1 | `solana_crankers` |
@@ -257,27 +262,27 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
 | [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 7 | `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
-| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `webhook_health`, `webhook_health_daily` |
+| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
 
-The migrations declare these 123 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
+The migrations declare these 122 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `balance_watches`, `bank_accounts`, `book_identity`, `books_starts`, `carts`, `catalog_applications`, `catalog_field_owners`
 - `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grant_events`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_invoice_profiles`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `event_store`, `eventlog_events`, `eventlog_migrations`, `eventlog_pending`, `eventlog_streams`
-- `fraud_reports`, `grants`, `host_outbox`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
-- `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_rollup_pending`
-- `ledger_transfers`, `ledger_type_totals`, `ledger_units`, `limit_adjustments`, `limit_windows`, `maintenance_runs`, `mandates`
-- `merchant_controls`, `merchant_leases`, `merchant_slug_aliases`, `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`
-- `mrr_risk_cases`, `mrr_risk_episodes`, `network_activity_daily`, `nmi_bulk_checkpoints`, `notification_channel_state`, `notification_events`, `notification_issue_revisions`
+- `finding_subjects`, `fraud_reports`, `grants`, `host_outbox`, `idempotency_keys`, `import_records`, `imports`
+- `invoice_attempts`, `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`
+- `ledger_rollup_pending`, `ledger_transfers`, `ledger_type_totals`, `ledger_units`, `limit_adjustments`, `limit_windows`, `maintenance_runs`
+- `mandates`, `merchant_controls`, `merchant_leases`, `merchant_slug_aliases`, `merchants`, `money_settings`, `mrr_movement_lines`
+- `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `network_activity_daily`, `notification_channel_state`, `notification_events`, `notification_issue_revisions`
 - `operation_log`, `owed_items`, `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`
 - `payments`, `periodic_leases`, `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`
 - `product_entitlements`, `products`, `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`
-- `provider_schedules`, `provisioning_tokens`, `psp_customers`, `psp_freshness`, `psp_reads`, `psp_refresh_watermarks`, `psps`
+- `provider_schedules`, `provisioning_tokens`, `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
 - `rebill_cycles`, `reconciliation_findings`, `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`
 - `solana_pay_references`, `solana_subscriptions`, `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_billing_changes`, `subscription_cancellations`
 - `subscription_mrr`, `subscription_status_transitions`, `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`
-- `usage_totals`, `webhook_events`, `webhook_health`, `webhook_health_daily`
+- `usage_totals`, `webhook_events`, `webhook_health_daily`
 
 </details>

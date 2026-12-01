@@ -139,14 +139,6 @@ VALUES (
 ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO UPDATE SET
     adjusted = w.adjusted + EXCLUDED.adjusted, capacity = EXCLUDED.capacity, updated_at = now();
 
--- A window a hold writes, locked; holds lock their windows in key order.
--- name: GetLimitWindowForUpdate :one
-SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
-FROM billing.limit_windows
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
-FOR UPDATE;
-
 -- name: EnsureLimitWindow :exec
 INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, capacity, adjusted, created_at, updated_at)
 VALUES (
@@ -180,3 +172,11 @@ VALUES (
 )
 ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, amount = EXCLUDED.amount,
     window_starts_at = EXCLUDED.window_starts_at, created_at = EXCLUDED.created_at;
+
+-- A limit window's row; holds lock their windows in key order.
+-- name: GetLimitWindowForUpdate :one
+SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
+FROM billing.limit_windows
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
+FOR UPDATE;

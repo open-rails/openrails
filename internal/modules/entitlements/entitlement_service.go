@@ -345,7 +345,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		}
 		product := p.ProductID
 		input := grants.GrantInput{
-			Customer: p.CustomerID, Product: &product, Kind: grants.Access,
+			Customer: p.CustomerID, Product: product,
 			Source: grants.SourceType(p.SourceType), SourceID: p.SourceID, Payment: p.PaymentID,
 			StartsAt: start, EndsAt: endAt, Reason: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
 			Quantity: p.Quantity,
@@ -485,7 +485,7 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 				}
 			}
 		}
-		return s.ledger(q, mid.UUID()).RevokeBySourceAsOf(ctx, customer, grants.Access, sources, sid, "subscription source revoked", at)
+		return s.ledger(q, mid.UUID()).RevokeBySourceAsOf(ctx, customer, sources, sid, "subscription source revoked", at)
 	})
 }
 

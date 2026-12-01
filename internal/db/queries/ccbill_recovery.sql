@@ -19,16 +19,6 @@ SET cancel_type = sqlc.arg(cancel_type)::text,
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown';
 
--- name: ListCCBillUnknowns :many
--- The named CCBill subscriptions with a fact their source did not record:
--- their price, start or end, or why they ended.
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
-FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
-  AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown')
-ORDER BY id;
-
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
 -- with a fact their source did not record.
@@ -70,8 +60,3 @@ SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(event_domai
 WHERE sqlc.arg(event_domain)::text IN ('history', 'history_rows')
 ON CONFLICT (merchant_id, psp_id, event_domain)
 DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();
-
--- name: DeletePSPHistoryWatermark :exec
--- The PSP's history is read back again from now.
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain IN ('history', 'history_rows');

@@ -298,9 +298,8 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// A PSP an import brought is stale from it until the destination
-		// reads the gap.
-		if err := q.OpenRestoredPSPEpisodes(ctx, id.UUID()); err != nil {
+		// Its PSPs are stale from the restore until the destination reads them.
+		if err := q.OpenRestoredPSPEpisodes(ctx, gen.OpenRestoredPSPEpisodesParams{MerchantID: id.UUID(), RestoredAt: restoreNow}); err != nil {
 			return err
 		}
 		// The source's wakes stay in its River schema.
@@ -418,7 +417,7 @@ func exportQuery(p contract.Profile) string {
 		parent, childParent = "refunded_payment_id", "c.refunded_payment_id"
 	}
 	if p.Name == "grants" {
-		parent, childParent = "COALESCE(import_root_id,supersedes_id)", "COALESCE(c.import_root_id,c.supersedes_id)"
+		parent, childParent = "supersedes_id", "c.supersedes_id"
 	}
 	if parent != "" {
 		prefix = "WITH RECURSIVE lineage AS (SELECT id,0 depth FROM billing." + p.Name + " WHERE merchant_id=$1 AND " + parent + " IS NULL UNION ALL SELECT c.id,l.depth+1 FROM billing." + p.Name + " c JOIN lineage l ON " + childParent + "=l.id WHERE c.merchant_id=$1) "
@@ -437,10 +436,6 @@ func exportWhere(table string) string {
 	// limits, carry their usage and staff adjustments to the destination.
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
-	}
-	// Only what an import brought: reads are the source's.
-	if table == "psp_freshness" {
-		where += " AND t.imported_through IS NOT NULL"
 	}
 	return where
 }

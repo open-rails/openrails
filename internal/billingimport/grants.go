@@ -62,7 +62,7 @@ func (l *landing) grants(ctx context.Context) error {
 			l.res.Skipped = append(l.res.Skipped, g.SourceID)
 			continue
 		case endOnly:
-			g.Customer, g.Product = billing.CustomerID(held.CustomerID), billing.ProductID(derefUUID(held.ProductID))
+			g.Customer, g.Product = billing.CustomerID(held.CustomerID), billing.ProductID(held.ProductID)
 			if held.StartsAt != nil {
 				g.StartsAt = *held.StartsAt
 			}
@@ -72,7 +72,7 @@ func (l *landing) grants(ctx context.Context) error {
 		case !reads.product(g.Product.UUID()):
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonUnknownProduct, "product not found")
 			continue
-		case held != nil && (held.CustomerID != g.Customer.UUID() || held.ProductID == nil || *held.ProductID != g.Product.UUID()):
+		case held != nil && (held.CustomerID != g.Customer.UUID() || held.ProductID != g.Product.UUID()):
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonSourceMoved, "a comp's source_id cannot change its customer or product")
 			continue
 		}
@@ -100,7 +100,7 @@ func (l *landing) grants(ctx context.Context) error {
 			o.object = granted.ID
 			l.imported(o)
 			continue
-		case held.SourceID != nil && *held.SourceID == compKey(g.SourceID, start, end):
+		case held.SourceID == compKey(g.SourceID, start, end):
 			o.object = held.ID
 			l.skipped(o)
 			continue

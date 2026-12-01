@@ -634,55 +634,51 @@ CREATE TABLE billing.psp_refresh_watermarks (
     event_domain text NOT NULL,
     watermark_at timestamptz NOT NULL,
     rows_read integer CHECK (rows_read IS NULL OR rows_read >= 0),
+    page integer CHECK (page >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, psp_id, event_domain),
     CONSTRAINT psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions'))
+    CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions', 'bulk_verify')),
+    CONSTRAINT psp_refresh_watermarks_cursor_check CHECK ((page IS NOT NULL) = (event_domain = 'bulk_verify'))
 );
 COMMENT ON TABLE billing.psp_refresh_watermarks IS 'PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.';
-COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider''s history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider''s new transactions. None is provider finality or a cross-database clone fence.';
+COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider''s history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider''s new transactions; bulk_verify is an interrupted bulk verification read: its window start and the next page.';
 COMMENT ON COLUMN billing.psp_refresh_watermarks.rows_read IS 'transactions: how many transactions the latest daily read answered; null for every other domain and before a daily read has read any window.';
 
--- Known-through per PSP: what OpenRails has read of each PSP, so a PSP it
--- cannot read is reported stale and nothing infers from its silence.
-CREATE TABLE billing.psp_freshness (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
+CREATE TABLE billing.psp_sync_state (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    psp_id uuid,
+    custodian_id uuid,
     read_at timestamptz,
     failing_since timestamptz,
     failed_at timestamptz,
-    failure text,
-    imported_through timestamptz,
+    failure text CHECK (failure IN ('not_configured', 'credentials_refused', 'unreachable')),
     stale_since timestamptz,
     notified_at timestamptz,
     caught_up_at timestamptz,
-    catch_up jsonb,
+    catch_up jsonb CHECK (jsonb_typeof(catch_up) = 'object'),
+    last_webhook_at timestamptz,
+    last_pull_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    imported_from text CHECK (imported_from IN ('as_of', 'latest_record')),
-    PRIMARY KEY (merchant_id, psp_id),
-    CONSTRAINT psp_freshness_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT psp_freshness_failure_check CHECK ((failing_since IS NULL) = (failure IS NULL) AND (failed_at IS NULL) = (failure IS NULL)
-        AND (failing_since IS NULL OR failed_at >= failing_since)
-        AND (failure IS NULL OR failure IN ('not_configured', 'credentials_refused', 'unreachable'))),
-    CONSTRAINT psp_freshness_notified_check CHECK (notified_at IS NULL OR stale_since IS NOT NULL),
-    CONSTRAINT psp_freshness_catch_up_check CHECK ((caught_up_at IS NULL) = (catch_up IS NULL)
-        AND (catch_up IS NULL OR jsonb_typeof(catch_up) = 'object')),
-    CONSTRAINT psp_freshness_imported_check CHECK ((imported_through IS NULL) = (imported_from IS NULL))
+    CONSTRAINT psp_sync_state_source_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id),
+    CONSTRAINT psp_sync_state_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT psp_sync_state_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT psp_sync_state_source_check CHECK ((psp_id IS NULL) <> (custodian_id IS NULL)),
+    CONSTRAINT psp_sync_state_custodian_check CHECK (custodian_id IS NULL
+        OR (read_at IS NULL AND failed_at IS NULL AND stale_since IS NULL AND caught_up_at IS NULL AND last_pull_at IS NULL)),
+    CONSTRAINT psp_sync_state_failing_check CHECK ((failing_since IS NULL) = (failure IS NULL) AND (failed_at IS NULL) = (failure IS NULL)
+        AND failed_at >= failing_since),
+    CONSTRAINT psp_sync_state_notified_check CHECK (notified_at IS NULL OR stale_since IS NOT NULL),
+    CONSTRAINT psp_sync_state_caught_up_check CHECK ((caught_up_at IS NULL) = (catch_up IS NULL))
 );
-COMMENT ON TABLE billing.psp_freshness IS 'What OpenRails has read of each PSP, the evidence its known-through is derived from: the last provider read that succeeded, the failure of the reads since, the latest import''s evidence instant, and the stale episode (stale_since) during which nothing infers from the PSP''s silence. A PSP with no row has never been read, imported or found unreadable.';
-COMMENT ON COLUMN billing.psp_freshness.read_at IS 'The last provider read of the PSP that succeeded.';
-COMMENT ON COLUMN billing.psp_freshness.failing_since IS 'The first failed read since read_at; NULL while reads succeed.';
-COMMENT ON COLUMN billing.psp_freshness.failed_at IS 'The last failed read; a stale PSP is tried again an hour after it.';
-COMMENT ON COLUMN billing.psp_freshness.failure IS 'Why its reads fail: not_configured (no credentials to read with), credentials_refused (the provider refused them) or unreachable (the provider did not answer).';
-COMMENT ON COLUMN billing.psp_freshness.imported_through IS 'The evidence instant of the latest import naming the PSP; imported_from says how it was found.';
-COMMENT ON COLUMN billing.psp_freshness.stale_since IS 'When the PSP''s record stopped being complete through now; NULL while it is. The overdue detector and the passes that infer from absence skip its subscriptions until a catch-up read clears it.';
-COMMENT ON COLUMN billing.psp_freshness.notified_at IS 'When the stale episode''s psp.stale event and alert were queued, once it reached warning or critical; its end then queues psp.recovered.';
-COMMENT ON COLUMN billing.psp_freshness.imported_from IS 'How imported_through was found: as_of, an import''s own evidence instant; latest_record, for an import that recorded none, the latest event the provider reported of what it brought (a subscription''s start or a payment): complete through at least it.';
-COMMENT ON COLUMN billing.psp_freshness.catch_up IS 'What the last catch-up read found in the gap: from, through, and the renewals paid, failed, canceled and still unconfirmed.';
+COMMENT ON TABLE billing.psp_sync_state IS 'What OpenRails has heard from each event source (a PSP or a custodian): its last read and the failures since, the stale episode during which nothing infers from its silence, and its last webhook and pull.';
+COMMENT ON COLUMN billing.psp_sync_state.stale_since IS 'When the PSP''s record stopped being complete through now; NULL while current.';
+COMMENT ON COLUMN billing.psp_sync_state.last_webhook_at IS 'The last verified webhook; silence is measured from it, else from created_at.';
+COMMENT ON COLUMN billing.psp_sync_state.last_pull_at IS 'The last completed refresh pass: the drift gate''s previous pull.';
 
-CREATE INDEX psp_freshness_stale_idx ON billing.psp_freshness (merchant_id, psp_id)
+CREATE INDEX psp_sync_state_stale_idx ON billing.psp_sync_state (merchant_id, psp_id)
     WHERE stale_since IS NOT NULL;
 
 CREATE TABLE billing.provider_catalog_objects (
@@ -2386,7 +2382,6 @@ CREATE TABLE billing.subscriptions (
     access_duration_hours_snapshot integer,
     quantity integer,
     provider_access_default_snapshot boolean NOT NULL DEFAULT false,
-    facts_authority text NOT NULL DEFAULT 'provider' CHECK (facts_authority IN ('host', 'provider')),
     rail_subscription_key text GENERATED ALWAYS AS (billing.rail_subscription_key(rail, rail_subscription_id)) STORED,
     retry_advised_at timestamptz,
     checkout_invoice_id uuid,
@@ -2454,7 +2449,6 @@ COMMENT ON COLUMN billing.subscriptions.deleted_at IS 'Soft delete: set, the row
 COMMENT ON COLUMN billing.subscriptions.access_duration_hours_snapshot IS 'Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.';
 COMMENT ON COLUMN billing.subscriptions.quantity IS 'Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.';
 COMMENT ON COLUMN billing.subscriptions.provider_access_default_snapshot IS 'The accepted access choice for this phase: verified provider service-period end, otherwise the explicit access_duration_hours_snapshot. Existing accepted windows are never inferred to be defaults.';
-COMMENT ON COLUMN billing.subscriptions.facts_authority IS 'host: a host''s legacy book landed the row and may still converge it; provider: provider evidence owns it, and a host book skips it. Moves only from host to provider.';
 COMMENT ON COLUMN billing.subscriptions.rail_subscription_key IS 'rail_subscription_id as an identity (billing.rail_subscription_key): every lookup by provider id matches it. A provider contact matching it spelled otherwise rewrites rail_subscription_id to the provider''s spelling.';
 COMMENT ON COLUMN billing.subscriptions.retry_advised_at IS 'The earliest retry the network''s advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.';
 COMMENT ON COLUMN billing.subscriptions.checkout_invoice_id IS 'The checkout whose payment created the subscription; NULL for one bought before checkouts were recorded, imported or started at its provider.';
@@ -2588,17 +2582,6 @@ END;
 $$;
 COMMENT ON FUNCTION billing.subscriptions_bounds_stated() IS 'A start or end a later write states replaces its bound: first_seen_at goes with a start, last_seen_at with an end or a resume.';
 
-CREATE FUNCTION billing.subscriptions_facts_authority_one_way() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF OLD.facts_authority = 'provider' AND NEW.facts_authority = 'host' THEN
-        RAISE EXCEPTION 'subscription % facts authority moves only from host to provider', OLD.id
-            USING ERRCODE = '23514', CONSTRAINT = 'subscriptions_facts_authority_one_way';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
 CREATE FUNCTION billing.subscriptions_lifecycle_single_writer() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -2671,7 +2654,6 @@ LANGUAGE plpgsql AS $$
 DECLARE
     unchanged billing.subscriptions := NEW;
 BEGIN
-    unchanged.facts_authority := OLD.facts_authority;
     unchanged.provider_read_at := OLD.provider_read_at;
     unchanged.row_version := OLD.row_version;
     unchanged.destructive_run_class := OLD.destructive_run_class;
@@ -2750,8 +2732,6 @@ CREATE TRIGGER subscriptions_close_landed_park AFTER INSERT ON billing.subscript
     FOR EACH ROW EXECUTE FUNCTION billing.close_landed_park();
 CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy();
-CREATE TRIGGER subscriptions_facts_authority_one_way BEFORE UPDATE OF facts_authority ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_facts_authority_one_way();
 CREATE TRIGGER subscriptions_lifecycle_single_writer BEFORE UPDATE ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_lifecycle_single_writer();
 CREATE TRIGGER subscriptions_mark_stored_card_check AFTER INSERT OR UPDATE ON billing.subscriptions
@@ -4021,14 +4001,12 @@ CREATE TABLE billing.grants (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
-    product_id uuid,
-    kind text NOT NULL CHECK (kind IN ('entitlement', 'ownership', 'access')),
+    product_id uuid NOT NULL,
     source_type text NOT NULL,
-    source_id text CHECK (octet_length(source_id) BETWEEN 1 AND 255),
+    source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
     payment_id uuid,
     event text NOT NULL CHECK (event IN ('grant', 'revoke', 'expire', 'supersede')),
     supersedes_id uuid,
-    spec_snapshot jsonb,
     starts_at timestamptz,
     ends_at timestamptz,
     reason text,
@@ -4036,28 +4014,20 @@ CREATE TABLE billing.grants (
     actor text CHECK (actor IS NULL OR octet_length(actor) BETWEEN 1 AND 255),
     grant_reason text,
     quantity integer CHECK (quantity IS NULL OR quantity >= 1),
-    import_as_of timestamptz,
-    import_root_id uuid,
     first_seen_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT grants_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT grants_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT grants_customer_id_supersedes_id_fkey FOREIGN KEY (merchant_id, customer_id, supersedes_id) REFERENCES billing.grants (merchant_id, customer_id, id),
-    CONSTRAINT grants_import_root_id_fkey FOREIGN KEY (merchant_id, customer_id, import_root_id) REFERENCES billing.grants (merchant_id, customer_id, id),
     CONSTRAINT grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CONSTRAINT grants_access_product_check CHECK (kind <> 'access' OR (product_id IS NOT NULL AND spec_snapshot IS NULL AND source_id IS NOT NULL)),
     CONSTRAINT grants_access_grant_reason_check CHECK (
-        NOT (kind = 'access' AND source_type = 'grant' AND event = 'grant')
+        NOT (source_type = 'grant' AND event = 'grant')
         OR (grant_reason IS NOT NULL AND actor IS NOT NULL)
     ),
     CONSTRAINT grants_grant_reason_check CHECK (
         grant_reason IS NULL
-        OR (grant_reason IN ('comp', 'staff', 'import', 'migration') AND kind = 'access' AND source_type = 'grant')
-    ),
-    CONSTRAINT grants_import_metadata_check CHECK (
-        (import_as_of IS NULL AND import_root_id IS NULL)
-        OR (import_as_of IS NOT NULL AND kind = 'access' AND event = 'grant' AND source_type = 'grant' AND grant_reason = 'import' AND actor = 'import')
+        OR (grant_reason IN ('comp', 'staff', 'import', 'migration') AND source_type = 'grant')
     ),
     CHECK (source_type IN ('purchase', 'subscription', 'admin', 'grace', 'grant')),
     CONSTRAINT grants_event_supersedes_check CHECK ((event = 'grant') = (supersedes_id IS NULL)),
@@ -4067,33 +4037,27 @@ CREATE TABLE billing.grants (
         ELSE starts_at IS NOT NULL AND first_seen_at IS NULL END)
 );
 COMMENT ON TABLE billing.grants IS 'Append-only grant ledger. Immutable events (grant/revoke/expire/supersede); the live product access windows and ownership are DERIVED projections folded from this log. Credit lots are credit_grants. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.grants.kind IS 'access: a product for a window, whose keys are read from the product at check time. entitlement and ownership are history from before product access.';
 COMMENT ON COLUMN billing.grants.event IS 'Grant roots a grant; revoke/expire/supersede are new rows referencing it via supersedes_id. The grant row is never updated.';
-COMMENT ON COLUMN billing.grants.spec_snapshot IS 'The keys a historical entitlement grant carried; NULL on access grants.';
 COMMENT ON COLUMN billing.grants.actor IS 'Who granted a free product: the operator or credential. Required on grant-sourced access grants.';
 COMMENT ON COLUMN billing.grants.grant_reason IS 'Why a free product was granted: comp, staff, import or migration. Required on grant-sourced access grants; reason stays a free-text note.';
 COMMENT ON COLUMN billing.grants.quantity IS 'Seats an access grant gives: its per-seat subscription''s quantity; NULL otherwise.';
-COMMENT ON COLUMN billing.grants.import_as_of IS 'Evidence horizon of an imported admin grant declaration. NULL on grants recorded before import revisions were supported.';
-COMMENT ON COLUMN billing.grants.import_root_id IS 'Original imported admin grant for a replacement window. Replacements take effect no earlier than import_as_of; the root retains the permanent source key.';
 COMMENT ON COLUMN billing.grants.first_seen_at IS 'Set exactly when a grant''s start is unknown: the earliest evidence it was held (an imported comp''s first as_of, a period''s import as_of). Its window is known held from there; nothing reads it as the start.';
 COMMENT ON COLUMN billing.grants.starts_at IS 'A grant''s start, NULL when no source recorded it (first_seen_at then bounds it); a revoke, expire or supersede event''s valid-time instant.';
 COMMENT ON CONSTRAINT grants_termination_no_window_check ON billing.grants IS 'Only grant events carry an access window; revoke/expire/supersede are window-less point events (valid-time instant on starts_at, transaction time on created_at).';
 
 CREATE UNIQUE INDEX grants_access_idempotency_key ON billing.grants (merchant_id, source_id)
-    WHERE kind = 'access' AND event = 'grant' AND source_type = 'grant' AND grant_reason <> 'migration' AND import_root_id IS NULL;
-COMMENT ON INDEX billing.grants_access_idempotency_key IS 'A free product grant root permanently owns its source id. Imported replacements reference that root.';
+    WHERE event = 'grant' AND source_type = 'grant' AND grant_reason <> 'migration';
+COMMENT ON INDEX billing.grants_access_idempotency_key IS 'A free product grant permanently owns its source id.';
 CREATE UNIQUE INDEX grants_access_once_key ON billing.grants (merchant_id, customer_id, product_id, source_type, source_id, starts_at) NULLS NOT DISTINCT
-    WHERE kind = 'access' AND event = 'grant' AND source_type <> 'grace' AND import_root_id IS NULL;
+    WHERE event = 'grant' AND source_type <> 'grace';
 CREATE UNIQUE INDEX grants_access_purchase_key ON billing.grants (merchant_id, payment_id, product_id)
-    WHERE kind = 'access' AND event = 'grant' AND source_type = 'purchase';
+    WHERE event = 'grant' AND source_type = 'purchase';
 
-CREATE INDEX grants_customer_id_kind_idx ON billing.grants (merchant_id, customer_id, kind)
+CREATE INDEX grants_customer_id_idx ON billing.grants (merchant_id, customer_id)
     WHERE event = 'grant';
 
-CREATE UNIQUE INDEX grants_import_revision_key ON billing.grants (merchant_id, source_id, import_as_of)
-    WHERE import_as_of IS NOT NULL;
 CREATE INDEX grants_payment_id_idx ON billing.grants (merchant_id, payment_id) WHERE payment_id IS NOT NULL;
-CREATE INDEX grants_product_id_idx ON billing.grants (merchant_id, product_id) WHERE product_id IS NOT NULL;
+CREATE INDEX grants_product_id_idx ON billing.grants (merchant_id, product_id);
 
 CREATE INDEX grants_source_type_source_id_idx ON billing.grants (merchant_id, source_type, source_id)
     WHERE source_id IS NOT NULL;
@@ -4994,22 +4958,6 @@ CREATE INDEX webhook_events_completed_at_idx ON billing.webhook_events (merchant
 CREATE TRIGGER immutable_webhook_event_content BEFORE UPDATE ON billing.webhook_events
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-CREATE TABLE billing.webhook_health (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    psp_id uuid,
-    custodian_id uuid,
-    last_accepted_at timestamptz,
-    last_pull_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT webhook_health_psp_id_custodian_id_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id),
-    CONSTRAINT webhook_health_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT webhook_health_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT webhook_health_source_check CHECK ((psp_id IS NULL) <> (custodian_id IS NULL))
-);
-COMMENT ON TABLE billing.webhook_health IS 'inbound-webhook health per event source (a PSP, or a custodian): accepted and pull watermarks. last_accepted_at is stamped only by verified webhooks; last_pull_at is the PSP refresh watermark the drift gate uses.';
-COMMENT ON COLUMN billing.webhook_health.last_accepted_at IS 'Last verified webhook from the source; silence age is measured from here (or created_at when nothing was ever accepted).';
-
 CREATE TABLE billing.webhook_health_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     psp_id uuid,
@@ -5709,20 +5657,6 @@ CREATE INDEX parked_provider_subscriptions_price_ref_idx ON billing.parked_provi
     WHERE released_at IS NULL;
 CREATE INDEX parked_provider_subscriptions_released_at_idx ON billing.parked_provider_subscriptions (merchant_id, released_at)
     WHERE released_at IS NOT NULL;
-
--- A bulk verification read (roster and transactions by date range) resumes from
--- its last completed transaction page after a crash.
-CREATE TABLE billing.nmi_bulk_checkpoints (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    window_starts_at timestamptz NOT NULL,
-    window_ends_at timestamptz NOT NULL,
-    next_page integer NOT NULL,
-    started_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id),
-    CONSTRAINT nmi_bulk_checkpoints_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.nmi_bulk_checkpoints IS 'The in-progress bulk verification read per NMI account: its transaction window and the next page to read. Deleted when the pass completes.';
 
 -- ---------------------------------------------------------------------------
 -- Usage, balances and admission

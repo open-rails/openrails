@@ -4,19 +4,19 @@
 
 -- name: RecordWebhookAccepted :exec
 -- Verified-accepted webhook: stamp the silence watermark.
-INSERT INTO billing.webhook_health (merchant_id, psp_id, custodian_id, last_accepted_at)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id, last_webhook_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.arg(at)::timestamptz)
 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
-    last_accepted_at = EXCLUDED.last_accepted_at,
+    last_webhook_at = EXCLUDED.last_webhook_at,
     updated_at = now();
 
 -- name: RecordWebhookRejected :exec
 -- Failed verification: bump the daily reject bucket. NEVER touches
--- last_accepted_at — rejects must not look like liveness. The snapshot row is
+-- last_webhook_at — rejects must not look like liveness. The snapshot row is
 -- still upserted so a source that has only ever rejected has a created_at for
 -- the silence age to measure from.
 WITH health AS (
-    INSERT INTO billing.webhook_health (merchant_id, psp_id, custodian_id)
+    INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
     VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid)
     ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
         updated_at = now()
@@ -33,12 +33,12 @@ ON CONFLICT (merchant_id, psp_id, custodian_id, day_at) DO UPDATE SET
 -- it. A first-ever pull records nothing: an initial import is not drift.
 -- Returns rows affected (0 = gate closed).
 WITH gate AS (
-    UPDATE billing.webhook_health
+    UPDATE billing.psp_sync_state
     SET updated_at = now()
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid
       AND psp_id = sqlc.arg(psp_id)::uuid
       AND last_pull_at IS NOT NULL
-      AND (last_accepted_at IS NULL OR last_accepted_at < last_pull_at)
+      AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
     RETURNING merchant_id, psp_id
 )
 INSERT INTO billing.webhook_health_daily (merchant_id, psp_id, day_at, drift)
@@ -50,7 +50,7 @@ ON CONFLICT (merchant_id, psp_id, custodian_id, day_at) DO UPDATE SET
 -- name: StampWebhookPull :exec
 -- Advance the PSP's pull watermark AFTER a refresh pass, so during the next
 -- pass last_pull_at is the PREVIOUS pull the drift gate compares against.
-INSERT INTO billing.webhook_health (merchant_id, psp_id, last_pull_at)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, last_pull_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(at)::timestamptz)
 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
     last_pull_at = EXCLUDED.last_pull_at,

@@ -1849,10 +1849,10 @@ export type PSPCredential = {
 
 export type PSPFreshness = {
   known_through: string | null
-  source: "import" | "import_records" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "imported" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -1927,10 +1927,10 @@ export type PSPKnownThrough = {
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   known_through: string | null
-  source: "import" | "import_records" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "imported" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
