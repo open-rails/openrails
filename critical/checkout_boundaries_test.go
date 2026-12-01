@@ -753,13 +753,16 @@ func testNMISaleBoundaries(t *testing.T) {
 		current, err = a.alpha.GetInvoice(t.Context(), expiring.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceExpired, current.Status)
+		// One finding of each cause, each sale's operation a record of it.
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleReleasedFinding})
 		require.NoError(t, err)
-		require.Len(t, findings.Items, 2)
+		require.Len(t, findings.Items, 1)
 		require.Equal(t, "high", findings.Items[0].Severity)
+		require.ElementsMatch(t, []string{nmiCheckoutOperation(t, a, first, false).ID.String(), nmiCheckoutOperation(t, a, expiring, false).ID.String()},
+			findingRecords(t, a.alpha, findings.Items[0].ID))
 		unresolved, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "fixed"})
 		require.NoError(t, err)
-		require.Len(t, unresolved.Items, 2)
+		require.Len(t, unresolved.Items, 1, "both releases cleared it")
 		require.NotEmpty(t, archiveBytes(t, a.alpha))
 		p.money(t, 0, 0)
 	})

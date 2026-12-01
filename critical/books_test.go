@@ -768,7 +768,7 @@ products:
 				return checkout(ctx, q, "GBP", fmt.Sprintf("unopened-%d", i))
 			}))
 		}
-		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "reconciliation_findings")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
+		rows, err := w.pool.Query(t.Context(), "SELECT subject_key FROM "+booksTable(w, "finding_subjects")+" WHERE merchant_id=$1 AND finding_type=$2", mid, books.OpenedLateFindingType)
 		require.NoError(t, err)
 		late, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
