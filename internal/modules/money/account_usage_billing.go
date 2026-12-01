@@ -261,7 +261,11 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	now := s.now()
 	accounts := make([]account, 0, len(inputs))
 	for _, in := range inputs {
-		policy, bound := settings.AccountPolicy(in.Currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now)
+		tier, err := merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+		if err != nil {
+			return err
+		}
+		policy, bound := settings.BoundAccountPolicy(in.BillingPolicy, tier)
 		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, bound, in.CreditLimitOverride, in.CreditLimitAmount, limits[in.Currency])
 		threshold := &limit
 		if t := merchantconfig.UsageCollectionThreshold(in.Currency, policy, bound, thresholds[in.Currency]); t != nil && *t < limit {
@@ -572,7 +576,7 @@ func (s *MoneyService) resolveUsageTerms(ctx context.Context, q *gen.Queries, ro
 	if err != nil {
 		return terms, err
 	}
-	tier, err := trustTier(ctx, q, settings, row.MerchantID, row.CustomerID, row.Currency, s.now())
+	tier, err := trustTier(ctx, q, row.MerchantID, row.CustomerID, row.Currency)
 	if err != nil {
 		return terms, err
 	}

@@ -129,6 +129,8 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireSet(t, viewSets(t, s, nil, alice(s))[0], freeTier, billing.TrustLevelDefault, 5_000_000)
 		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), "patient", billing.TrustLevelRule, 10_000_000)
 		sets := viewSets(t, s, nil, alice(s), bob(s))
 		requireSet(t, sets[0], "patient", billing.TrustLevelRule, 50_000_000)
@@ -144,6 +146,7 @@ func TestTrustTiers(t *testing.T) {
 		first := *requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 20_000_000).FirstPaidAt
 		requireGraduated(t, s, bob(s), "paid-not-long", false)
 		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTrust(t, s, bob(s), "veteran", billing.TrustLevelRule, 20_000_000)
 		sets := viewSets(t, s, nil, alice(s), bob(s))
