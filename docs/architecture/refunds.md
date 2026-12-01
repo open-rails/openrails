@@ -1,6 +1,6 @@
 # Refunds and disputes
 
-This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge, and posts to the [books](books.md): the general ledger and, for a payment that bought credit, its share to the units book. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
+This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge, and posts to the [books](books.md): the general ledger and, when a settled debit removes live credit, the units book. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
 
 ## Concepts
 
@@ -10,9 +10,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
   `payments_reversal_check` and `payments_sign_check`. The refunded-payment
   foreign key includes customer and currency.
 - **Reservation**: a pending negative refund row (`PaymentService.ReserveRefund`)
-  holding its amount until the provider answers; `MarkFailed` releases it. The
-  credit the payment bought leaves the balance at once and comes back on a
-  release ([credits](credits.md#refunds-and-chargebacks)).
+  holding its cash amount until the provider answers. `MarkFailed` releases
+  the reservation. The credit adjustment belongs to settlement ([credits](credits.md#refunds-and-chargebacks)).
 - **Refund intent**: a `provider_intents` row of type `nmi_refund` or
   `stripe_refund` carrying `intents.RefundPayload`, keyed by
   `intents.RefundIdempotencyKey`.
@@ -46,11 +45,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
    `refund_unsupported`), refundability and an exact minor amount;
    `destructive.AdmitCommand` admits a `destructive.Refund`.
 3. One transaction under `LockAdminRefund` (an advisory lock per payment):
-   `ReserveRefund` takes the customer and payment locks, runs
-   `purchasedcredits.Service.ValidateRefund`, inserts the pending row and takes
-   the credit it returns off the balance (`WithdrawRefund`), and the
-   intent is enqueued with `AmountCents` from `NativeToRailMinorExact`. Both commit
-   before any request leaves.
+   `ReserveRefund` takes the customer and payment locks, inserts the pending row and enqueues the intent with `AmountCents` from `NativeToRailMinorExact`. Both commit before any request leaves.
 4. `issuePreparedAdminRefund` runs the intent inline: `201` once the reservation
    completed, `202` while the intent is parked, ambiguous or retryable. A terminal
    refusal releases the reservation and answers `refund_failed`.
@@ -114,15 +109,13 @@ when the refund completes) and an invoice paid after it closed
 
 ### General ledger
 
-A settled reversal posts to the general ledger once, in the transaction that settles it (`books.PostReversal`): at the end of `recordRefund`, after the provider access policy; in `CompleteRefundReservation`, after the access a staff refund revokes; and where a won dispute's recovery is stored or linked. The credit lot the payment bought goes first, by its own poster; the rest leaves what the payment left unapplied, so a late or duplicate payment's refund comes from `unapplied_cash`; then each schedule the payment funded, pro rata: a price reduction with catch-up while its service runs, its unrecognised revenue first once the service has ended, the rest to `refunds` or `chargebacks`. A won dispute brings back, pro rata, what its chargeback took. The legs are dated when the reversal settled: a staff refund the rail confirms later, at its confirmation. A refund of an unposted receipt can leave `unapplied_cash` below zero and raise `books.sign_breach`. `ledger-audit` names any receipt or settled reversal stored without its posting and raises `books.entry.missing`. The legs are in [books](books.md#reversals).
+A settled reversal posts to the general ledger once, in the transaction that settles it (`books.PostReversal`): at the end of `recordRefund`, after the provider access policy; in `CompleteRefundReservation`, after the access a staff refund revokes; and where a won dispute's recovery is stored or linked. The writer returns the cash allocated to a credit line first, then what the payment left unapplied, so a late or duplicate payment's refund comes from `unapplied_cash`; then each schedule the payment funded, pro rata: a price reduction with catch-up while its service runs, its unrecognised revenue first once the service has ended, the rest to `refunds` or `chargebacks`. A won dispute brings back, pro rata, what its chargeback took. The legs are dated when the reversal settled: a staff refund the rail confirms later, at its confirmation. A refund of an unposted receipt can leave `unapplied_cash` below zero and raise `books.sign_breach`. `ledger-audit` names any receipt or settled reversal stored without its posting and raises `books.entry.missing`. The legs are in [books](books.md#reversals).
 
 ### Dispute monitoring
 
 Recording a chargeback or a fraud report queues `openrails.dispute_monitor` for its PSP in the same transaction (`disputejob.QueueMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold finding (`disputejob.QueueMonitorIfFlagged`). The job reads at most 62 days of `network_activity_daily` and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises `life.disputes.threshold` (high), at its excessive level (critical), subject `<psp>:<program>:<YYYY-MM>`; both alert through `alerting.Service.NotifyFinding`, and an evaluation below the warning level resolves it. A finding of a month that has ended is settled on the whole month at the PSP's next evaluation. The job also alerts on `life.disputes.customer_review` findings each chargeback raises. `GET /v1/metrics/dispute-programs` evaluates the same programs for any month.
 
-After any reversal of a charge that funded a lot, `syncPurchasedCreditRefund` runs
-`purchasedcredits.Service.ApplyReversal` per reversal, negatives oldest first and
-then recoveries, until none posts.
+A settled refund or chargeback of a credit purchase posts an ordinary unit adjustment before it books cash. The reversal row records the actual removed units, including zero. A dispute recovery restores cash and schedule funding. An operator can compensate with a new grant.
 
 ### External payments
 
@@ -242,7 +235,7 @@ finds it. Provider facts arrive by webhook or watermarked refresh.
 Checks:
 - Refund paths read reversals by `refunded_payment_id` or a provider transaction
   id (`ListRefundsForPayment`, `ListRefundRowsForTotal`, `GetByPSPTransactionID`).
-- `syncPurchasedCreditRefund` loops over one charge's reversals only.
+- The payment reads earlier applied credit adjustments by the original payment ID to cap partial reversals.
 - The dispute monitor runs per chargeback or fraud report, or per sale while a finding is open (`PSPHasOpenThresholdFinding`), and reads a PSP's `network_activity_daily` days, never its payments.
 
 ### 8. Abuse protection
@@ -274,8 +267,7 @@ Checks:
 - J21: OR-J21-S01 to S03 external payments (`TestExternalPayments`).
 - J15 (`TestProviderTime`): OR-J15-S73 keeps sales changed after the prune window; OR-J15-S75 keeps pending refund reservations and booked NMI chargebacks out of prune excess.
 - J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's findings, alerts and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the rollup across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 an NMI chargeback of a refunded charge books nothing with no unbooked finding and the review advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits; S20 a Stripe subscription a chargeback ended is not resumable; S22 one customer's NMI charges match the closest; S23 a CCBill chargeback naming no recorded charge uses the newest only when it fits; S24 an NMI chargeback matches its calendar day and a charge it can still reverse.
-- Credit-line reversals (`TestMixedInvoiceCreditRefunds`): OR-J22-S07 (a pending
-  refund holds the lot), S08 (refunds, chargeback, won dispute), S09 (dispute credit).
+- Credit-line reversals (`TestMixedInvoiceCreditRefunds`): OR-J22-S07 (the adjustment posts at settlement), S08 (refunds, chargeback and won dispute), and S09 (recovery brings back the cash).
 - OR-J20-S09: a full NMI dashboard refund ends an engine membership and prevents
   renewal; redelivery changes nothing, and a partial refund keeps access and renewal.
 - OR-J27-S04: a staff refund's `revoke_access`, and a full revoking refund ends
