@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
@@ -15,6 +16,8 @@ import (
 
 type renewalEffects struct {
 	PeriodStart, PeriodEnd       time.Time
+	Amount                       int64
+	Currency                     catalog.Currency
 	Downgrade, PreserveLifecycle bool
 	// Reinstate reactivates a decided cancellation on an explicit override.
 	Reinstate    bool
@@ -71,7 +74,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 			return nil, err
 		}
 	}
-	data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd}
+	data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd, Amount: &effects.Amount, Currency: effects.Currency}
 	if effects.Downgrade {
 		data.DowngradeApplied, data.NewProduct = true, effects.ProductName
 		data.FromProductID, data.FromProductName = billing.ProductID(effects.FromProductID), effects.FromProductName

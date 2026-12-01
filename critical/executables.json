@@ -3305,6 +3305,9 @@
     "OR-J39-S34": [
       "TestCustomerMessages/OR-J39-S34/a-message-past-the-cap-is-sent-once-the-window-passes"
     ],
+    "OR-J39-S35": [
+      "TestCustomerMessages/OR-J39-S35/an-enabled-renewal-email-shows-the-amount-charged"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],

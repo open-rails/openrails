@@ -5133,6 +5133,11 @@
       "name": "A message past the hourly cap stays queued even on the last attempt and is sent once the window passes"
     },
     {
+      "id": "OR-J39-S35",
+      "journey": "J39",
+      "name": "A merchant that enables renewal emails sends the amount and currency charged by an engine renewal"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

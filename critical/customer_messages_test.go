@@ -277,6 +277,22 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		require.Len(t, mail.to(a.alice.Email), 11)
 	})
+	t.Run("OR-J39-S35/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
+		mail := &alertMailbox{}
+		on := true
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
+			w.deps.Email = mail
+			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{
+				"premium_renewed": {Enabled: &on},
+			}})
+		})
+		executeEngineRenewal(t, a, sub)
+		renewalSettled(t, a, p, sub, *sub.CurrentPeriodEndsAt)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
+		require.Contains(t, receipt.Text, "Amount: 10.00 USD")
+	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
 		merchantID := source.alpha.MerchantID()
