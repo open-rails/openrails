@@ -13,3 +13,18 @@ func Subscriber(ip string) string {
 	}
 	return ip
 }
+
+// Network is the client network an address belongs to: an IPv6 address's /64,
+// an IPv4 address's /24; empty for anything else.
+func Network(ip string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap().WithZone("")
+	bits := 64
+	if addr.Is4() {
+		bits = 24
+	}
+	return netip.PrefixFrom(addr, bits).Masked().String()
+}

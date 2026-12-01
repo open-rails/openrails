@@ -1291,6 +1291,15 @@ export const billingAdminMessages = {
   "No subscription": "No subscription",
   "Access from a grant, a comp or a one-off purchase.":
     "Access from a grant, a comp or a one-off purchase.",
+  "Paid at first try": "Paid at first try",
+  "Their first attempt went through.": "Their first attempt went through.",
+  "Paid after a failure": "Paid after a failure",
+  "A card was refused, then one went through within 7 days.":
+    "A card was refused, then one went through within 7 days.",
+  "A card was refused and nothing went through within 7 days: they gave up.":
+    "A card was refused and nothing went through within 7 days: they gave up.",
+  "A card was refused under 7 days ago and nothing has gone through yet.":
+    "A card was refused under 7 days ago and nothing has gone through yet.",
   "Unknown cause": "Unknown cause",
   "Customers lost with no recorded reason.":
     "Customers lost with no recorded reason.",

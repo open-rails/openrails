@@ -120,6 +120,9 @@ type CreatePaymentMethodRequest struct {
 	// purchase (#1110): the price being bought, or attempts.CardSave.
 	AttemptTarget string
 	AttemptOwner  attempts.Owner
+	// ClientNetwork is the keyed hash of the network the customer entered
+	// the card from, which its verification records.
+	ClientNetwork string
 
 	// Card is the card itself, for a PSP whose card_entry is server (#1129);
 	// never beside PaymentToken. It is wiped before CreatePaymentMethod returns.
@@ -874,6 +877,7 @@ func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userI
 	}
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = merchantID.UUID(), identity.CustomerIDFromString(userID).UUID(), *pspID, string(models.RailNMI)
 	a.Kind, a.Owner, a.NewCard, a.At, a.Target = attempts.Verify, req.AttemptOwner, true, s.now(), req.AttemptTarget
+	a.ClientNetwork = req.ClientNetwork
 	if a.Target == "" {
 		a.Target = attempts.CardSave
 	}

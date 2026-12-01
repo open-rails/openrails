@@ -74,6 +74,9 @@ const (
 	FamWebhookDaily   Family = "webhook_daily"    // flow over webhook_health_daily counter buckets
 	FamAttempts       Family = "attempts"         // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"        // flow over purchases, one per purchase_id (first attempt)
+	FamFirstPayments  Family = "first_payments"   // first-purchase attempts, card testing left out (compileFirstPayments)
+	FamBuyers         Family = "buyers"           // customers' checkouts, dated at their first attempt (compileBuyers)
+	FamCardTesting    Family = "card_testing"     // customer-present card attempts, suspected card testers marked (compileCardTesting)
 	FamRebillCycles   Family = "rebill_cycles"    // cohort over rebill_cycles (due_at: the period that came due)
 	FamFindings       Family = "findings"         // snapshot over reconciliation_findings: open at t
 	FamCheckouts      Family = "checkouts"        // flow over checkouts: invoices started for a customer to pay (created_at)
@@ -274,6 +277,7 @@ var Dimensions = []Dimension{
 	{Name: "basis", Description: "what cohort_retention counts: subscribers (customers with MRR; default) | mrr", Values: []string{"subscribers", "mrr"}},
 	{Name: "customer", Description: "the customer id (usage and limit measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
+	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
 	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
@@ -940,6 +944,27 @@ var families = map[Family]familySpec{
 			"outcome":    purchaseOutcome,
 		},
 		DimValues: map[string][]string{"outcome": {"approved", "recovered", "failed", "open"}},
+	},
+	FamFirstPayments: {
+		Kind:     "first_payments",
+		TimeExpr: `x.at`,
+		DimExprs: map[string]string{
+			"decline_cause": `x.cause`,
+			"rail":          `x.rail`,
+			"psp":           `'psp_' || x.psp_id::text`,
+			"product_id":    `x.product`,
+			"product_group": `x.product`,
+		},
+	},
+	FamBuyers: {
+		Kind:      "buyers",
+		TimeExpr:  `x.at`,
+		DimExprs:  map[string]string{"checkout_outcome": `x.outcome`, "product_id": `x.product`, "product_group": `x.product`},
+		DimValues: map[string][]string{"checkout_outcome": checkoutOutcomes},
+	},
+	FamCardTesting: {
+		Kind:     "card_testing",
+		TimeExpr: `x.at`,
 	},
 	FamRebillCycles: {
 		Kind:     "flow",
@@ -1609,6 +1634,37 @@ var declared = []Measure{
 		Formula:     "COUNT(purchases)",
 		Agg:         count(""),
 		Dims:        with(purchaseDims, "outcome")},
+	{Name: "failed_first_payments", Class: ClassAdditive, Family: FamFirstPayments, Unit: "count", Direction: DownIsGood,
+		Description: "first purchases' card attempts (a customer's charge to start a subscription or buy, kind initial) that did not go through, by decline_cause; a suspected card tester's (card_testers) are left out. Product: the subscription's, its price's, else its invoice's first line's",
+		Formula:     "COUNT(first-purchase attempts not approved, card testing left out)",
+		Agg:         count("NOT x.ok"),
+		Dims:        []string{"decline_cause", "rail", "psp", "product_id", "product_group"}},
+	{Name: "buyers", Class: ClassAdditive, Family: FamBuyers, Unit: "count", Direction: Neutral, PerProduct: true,
+		Description: "customers who tried to buy, each counted at their first attempt: a first-purchase attempt with none of theirs in the 7 days before starts their checkout; by checkout_outcome, paid at the first try, paid after a failure (an approval within 7 days of the first failure), lost (none within 7 days: they gave up) or pending. A suspected card tester's attempts are left out (card_testers). By product, each product's checkouts apart",
+		Formula:     "COUNT(checkouts started in the bucket)",
+		Agg:         count(""),
+		Dims:        []string{"checkout_outcome", "product_id", "product_group"}},
+	{Name: "checkout_loss_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood, PerProduct: true,
+		Num: "buyers", NumSlice: Slice{"checkout_outcome": {"lost"}},
+		Den: "buyers", DenSlice: Slice{"checkout_outcome": {"paid_first_try", "paid_after_failure", "lost"}},
+		Description: "customers lost at checkout / customers whose checkout has ended (paid at the first try, after a failure, or lost): the share who tried to buy, failed and gave up; one still pending counts in neither",
+		Formula:     "buyers(lost) / buyers(paid_first_try, paid_after_failure, lost)"},
+	{Name: "card_testers", Class: ClassDistinct, Family: FamCardTesting, Unit: "count", Direction: DownIsGood,
+		Description: "accounts suspected of card testing with a card attempt (a first purchase or a card added) in the bucket: on a UTC day, 3 distinct cards declined in 15 minutes, 6 declines in 15 minutes or 10 in the day (the card-testing ledger's captcha and blocks), declines from 3 client networks, or declines from a client network 3 accounts declined from that day. Their attempts that day are card testing, in no customer figure",
+		Formula:     "COUNT(DISTINCT accounts) over suspected card-testing attempts",
+		Agg:         distinct(`x.customer_id`, "x.tester")},
+	{Name: "card_test_attempts", Class: ClassAdditive, Family: FamCardTesting, Unit: "count", Direction: DownIsGood,
+		Description: "card attempts (first purchases and cards added) by suspected card testers on the days they were (card_testers)",
+		Formula:     "COUNT(suspected card-testing attempts)",
+		Agg:         count("x.tester")},
+	{Name: "card_trying_customers", Class: ClassDistinct, Family: FamCardTesting, Unit: "count", Direction: Neutral,
+		Description: "customers trying cards in the bucket: accounts with a card attempt (a first purchase or a card added) that were no suspected card tester that day",
+		Formula:     "COUNT(DISTINCT accounts) over card attempts, card testing left out",
+		Agg:         distinct(`x.customer_id`, "NOT x.tester")},
+	{Name: "card_trying_attempts", Class: ClassAdditive, Family: FamCardTesting, Unit: "count", Direction: Neutral,
+		Description: "card attempts (first purchases and cards added) by customers that were no suspected card tester that day",
+		Formula:     "COUNT(card attempts, card testing left out)",
+		Agg:         count("NOT x.tester")},
 	{Name: "rebills", Class: ClassAdditive, Family: FamRebillCycles, Unit: "count", Direction: Neutral,
 		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning), unobserved (its provider collects it and no attempt or miss is recorded: no rate counts it)",
 		Formula:     "COUNT(rebill cycles)",
