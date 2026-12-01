@@ -385,10 +385,15 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 	if id == uuid.Nil {
 		return uuid.Nil, "it is already landed", nil
 	}
-	if _, err := WriteProviderTerms(ctx, d.Gen(ctx), merchantID, id, *terms, price.Currency, now); err != nil {
-		return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
-	}
 	if live {
+		// Its terms are NMI's, accepted as the read accepts them.
+		landed, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, id)
+		if err != nil {
+			return uuid.Nil, "", fmt.Errorf("load NMI schedule %s: %w", schedule, err)
+		}
+		if err := (&PGLocalWriter{DB: d, Now: func() time.Time { return now }}).AcceptReadSchedule(ctx, landed, terms); err != nil {
+			return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
+		}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), id, charges, now)
 		}); err != nil {

@@ -62,8 +62,8 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	return out
 }
 
-// TermsOf is what sub bills each cycle: its provider's stated terms, else
-// price's for its seats; nil when neither states them (no price, or one
+// TermsOf is what sub bills each cycle: its provider terms (LoadProviderTerms),
+// else price's for its seats; nil when neither states them (no price, or one
 // without a cycle). MonthlyAmount counts as mrrhistory.TermsMRR does.
 func TermsOf(sub *models.Subscription, price *models.Price) *billing.SubscriptionTerms {
 	seats := 1

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -54,9 +55,10 @@ func parseMismatch(subject string) (mismatch, bool) {
 	return mismatch{price: price, amount: amount, currency: parts[3], cycle: parts[4]}, true
 }
 
-// syncMismatches keeps true the causes the subscriptions touch: those they
-// are on now, and the open ones of their prices, which one may have left.
-func syncMismatches(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs []gen.BillingSubscription) error {
+// syncMismatches keeps true at at the causes the subscriptions touch: those
+// they are on then, and the open ones of their prices, which one may have
+// left.
+func syncMismatches(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs []gen.BillingSubscription, at time.Time) error {
 	var priceIDs []uuid.UUID
 	for i := range subs {
 		if subs[i].PriceID != nil && subs[i].DeletedAt == nil {
@@ -67,13 +69,21 @@ func syncMismatches(ctx context.Context, q *gen.Queries, merchant uuid.UUID, sub
 	if err != nil {
 		return err
 	}
+	ids := make([]uuid.UUID, 0, len(subs))
+	for i := range subs {
+		ids = append(ids, subs[i].ID)
+	}
+	versions, err := loadVersions(ctx, q, merchant, ids)
+	if err != nil {
+		return err
+	}
 	causes := map[mismatch]bool{}
 	for i := range subs {
 		s := &subs[i]
 		if s.PriceID == nil || s.DeletedAt != nil || prices[*s.PriceID] == nil {
 			continue
 		}
-		if m, ok := mismatchOf(s, prices[*s.PriceID]); ok {
+		if m, ok := mismatchOf(s.Quantity, prices[*s.PriceID], termsAt(versions[s.ID], *s.PriceID, at)); ok {
 			causes[m] = true
 		}
 	}
@@ -92,33 +102,35 @@ func syncMismatches(ctx context.Context, q *gen.Queries, merchant uuid.UUID, sub
 	}
 	slices.SortFunc(keys, func(a, b mismatch) int { return strings.Compare(a.subject(), b.subject()) })
 	for _, m := range keys {
-		if err := syncMismatch(ctx, q, merchant, m, prices[m.price]); err != nil {
+		if err := syncMismatch(ctx, q, merchant, m, prices[m.price], at); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// mismatchOf is the cause s is on: the terms its provider states, when they
-// differ from its price.
-func mismatchOf(s *gen.BillingSubscription, p *gen.BillingPrice) (mismatch, bool) {
-	if !TermsDiffer(s, p) || s.ProviderCurrency == nil {
+// mismatchOf is the cause a subscription of quantity seats on p is on: its
+// provider terms t, when they differ from its price.
+func mismatchOf(quantity *int32, p *gen.BillingPrice, t *Terms) (mismatch, bool) {
+	if !TermsDiffer(quantity, p, t) {
 		return mismatch{}, false
 	}
-	return mismatch{price: p.ID, amount: *s.ProviderAmount, currency: *s.ProviderCurrency, cycle: Cadence(s.ProviderIntervalMonths, s.ProviderIntervalHours)}, true
+	return mismatch{price: p.ID, amount: t.Amount, currency: t.Currency, cycle: Cadence(t.Months, t.Hours)}, true
 }
 
-// syncMismatch raises or recounts one cause from its live subscriptions,
-// and resolves it when none remain.
-func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mismatch, price *gen.BillingPrice) error {
-	subs, err := q.ListPriceTermsSubscriptions(ctx, gen.ListPriceTermsSubscriptionsParams{MerchantID: merchant, PriceID: m.price})
+// syncMismatch raises or recounts one cause from its live subscriptions'
+// terms at at, and resolves it when none remain.
+func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mismatch, price *gen.BillingPrice, at time.Time) error {
+	subs, err := q.ListPriceTermsSubscriptions(ctx, gen.ListPriceTermsSubscriptionsParams{MerchantID: merchant, PriceID: m.price, At: at})
 	if err != nil {
 		return err
 	}
 	var examples, psps []string
 	count, seen := 0, map[uuid.UUID]bool{}
 	for i := range subs {
-		if on, ok := mismatchOf(&subs[i], price); !ok || on != m {
+		s := &subs[i]
+		t := termsOf(s.Amount, s.Currency, s.CadenceMonths, s.CadenceHours)
+		if on, ok := mismatchOf(s.Quantity, price, &t); !ok || on != m {
 			continue
 		}
 		count++

@@ -5195,7 +5195,7 @@
     {
       "id": "OR-J60-S14",
       "journey": "J60",
-      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end, and the read records NMI's terms. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
+      "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end. A live subscription's read accepts NMI's terms as its provider schedule though its price says otherwise ($12.00 a week), so its charges are payments at that; an ended one takes none. Live subscriptions a price's provider bills on other terms raise one life.subscription.price_mismatch finding for the cause (the price and those terms) counting them, never one per subscription; ended history and agreeing terms raise none"
     },
     {
       "id": "OR-J60-S21",
@@ -5231,6 +5231,11 @@
       "id": "OR-J60-S40",
       "journey": "J60",
       "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"
+    },
+    {
+      "id": "OR-J60-S41",
+      "journey": "J60",
+      "name": "A provider-run subscription's terms are versions of its provider schedule: when NMI's record bills $12.00 a week instead of $10.00 from its next charge, a read accepts that as a new version from then and a read of the same terms adds none. Its MRR history values each stretch no bill paid by the version in force then: $10.00 a week from its start, $12.00 a week from the change and never before it; its MRR now is the version in force, and the price it disagrees with raises one life.subscription.price_mismatch finding"
     },
     {
       "id": "OR-J61-S01",

@@ -180,8 +180,9 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
-	// ProviderTerms are what its provider states it charges, as a read
-	// recorded them; nil when no read stated terms. Read only here.
+	// ProviderTerms are its provider terms now (the version of its provider
+	// schedule in force, on its price), set by subscriptions.LoadProviderTerms;
+	// nil without. Read only here.
 	ProviderTerms *ProviderTerms `json:"-"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle

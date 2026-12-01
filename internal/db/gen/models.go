@@ -1706,7 +1706,7 @@ type BillingProviderListedRebill struct {
 	ListedAt        time.Time
 }
 
-// Immutable accepted provider schedule versions: first due instant, cadence and the accepted bill a provider-run renewal must match. Retention: permanent, never pruned.
+// A provider-run subscription's recurring terms, one immutable version per change: from its first due, the cadence and the accepted bill (its total and currency for all seats) a renewal must match. Each version is in force from its first due until the next one's (before the first, the first): the subscription's terms then, while it bills the subscription's price. Retention: permanent, never pruned.
 type BillingProviderSchedule struct {
 	MerchantID        uuid.UUID
 	SubscriptionID    uuid.UUID
@@ -2153,14 +2153,6 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// What the provider charges each cycle for all its seats, in provider_currency's native units, as a read of the provider states it; NULL when no read stated terms (its price then values it). Set with provider_currency and one interval.
-	ProviderAmount *int64
-	// The currency of provider_amount.
-	ProviderCurrency *string
-	// The provider's cycle in calendar months; exactly one of the two intervals is set with provider_amount.
-	ProviderIntervalMonths *int32
-	// The provider's cycle in hours (a day count times 24).
-	ProviderIntervalHours *int32
 	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
 	ResumedAt *time.Time
 	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).

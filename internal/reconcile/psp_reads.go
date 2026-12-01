@@ -512,9 +512,8 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			failed.Add("decide", err)
 		}
 	}
-	// What each settled row's provider charges, and the MRR history the
-	// facts its read recorded give, written together: a row that fails is
-	// read again.
+	// The MRR history the facts each settled row's read recorded give: a row
+	// that fails is read again.
 	if err := settleHistory(ctx, v.DB, mid.UUID(), subs, reads, settled, now); err != nil {
 		for _, sub := range subs {
 			delete(settled, sub.ID)
@@ -575,48 +574,21 @@ func acceptReadTerms(ctx context.Context, w *PGLocalWriter, repo *subscriptions.
 	return current, nil
 }
 
-// settleHistory records the terms each settled row's provider states and
-// writes the rows' MRR history from what their reads recorded
-// (mrrhistory.Restate), in one transaction.
+// settleHistory writes the settled rows' MRR history from what their reads
+// recorded, the terms they accepted included (mrrhistory.Restate), in one
+// transaction.
 func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, now time.Time) error {
 	var ids []uuid.UUID
-	currency := map[uuid.UUID]string{}
-	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, sub := range subs {
-		r := reads[sub.ID]
-		if !settled[sub.ID] || r == nil || r.Unheld {
-			continue
+		if r := reads[sub.ID]; settled[sub.ID] && r != nil && !r.Unheld {
+			ids = append(ids, sub.ID)
 		}
-		ids = append(ids, sub.ID)
-		if r.Terms == nil {
-			continue
-		}
-		// A price the read filled in names the currency NMI's amount is in.
-		current, err := repo.GetByID(ctx, sub.ID)
-		if err != nil {
-			return err
-		}
-		if current.PriceID == uuid.Nil {
-			continue
-		}
-		price, err := d.Gen(ctx).GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchantID, ID: current.PriceID})
-		if err != nil {
-			return err
-		}
-		currency[sub.ID] = models.DerefStr(price.Currency)
 	}
 	if len(ids) == 0 {
 		return nil
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		for _, id := range ids {
-			if c, ok := currency[id]; ok {
-				if _, err := WriteProviderTerms(ctx, q, merchantID, id, *reads[id].Terms, c, now); err != nil {
-					return fmt.Errorf("provider terms: %w", err)
-				}
-			}
-		}
 		return mrrhistory.Restate(ctx, q, merchantID, ids, now)
 	})
 }
