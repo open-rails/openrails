@@ -1478,6 +1478,16 @@
       "name": "The console the openrails binary serves has one merchant switcher, top-left in its sidebar with New merchant for root, and no other merchant picker; the top bar's far right is the profile button, whose menu names the person and opens account settings and signs out, and the overview's period row sits at the right beneath it"
     },
     {
+      "id": "OR-J01-S60",
+      "journey": "J01",
+      "name": "A standalone merchant's roles are the owner's and the presets (admin, billing manager, support, analyst, developer); an API key holding each reaches the console areas its title says and no more"
+    },
+    {
+      "id": "OR-J01-S61",
+      "journey": "J01",
+      "name": "The standalone console's Team is the merchant's people and keys with no role editor, a person is invited with one preset role, and the server's own people are Server operators under a Server section with Add a merchant, said plainly"
+    },
+    {
       "id": "OR-J22-S05",
       "journey": "J22",
       "name": "Recurring $20 payments grant 25 service credits once per paid cycle with independent expiry and cash-limited refunds"

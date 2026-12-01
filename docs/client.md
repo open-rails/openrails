@@ -98,7 +98,7 @@ return remote.Merchant(s.Merchant)
 ```
 
 A merchant API key (`RemoteCredential.APIKey`) works the same way and carries
-its role's permissions. On a standalone server, a person signed in to the console with the server's own account mints it under **Access → API keys**, holding at most their own role there. Grant only what the backend needs:
+its role's permissions. On a standalone server, a person signed in to the console with the server's own account mints it under **Team → API keys**, holding at most their own role there. Grant only what the backend needs:
 
 | Purpose | Permissions |
 |---|---|
@@ -114,13 +114,14 @@ its role's permissions. On a standalone server, a person signed in to the consol
 
 Each permission also has a `root:` name, held in your auth's root scope for
 every merchant; `billing.Permissions()` lists them and roles should be built
-from the `billing.Permission` constants. The standalone server's declared roles
-are `viewer`, `support` and `owner`; custom roles hold any `merchant:`
-permissions ([standalone.md](standalone.md)).
+from the `billing.Permission` constants, or taken from the presets
+`billing.TeamRoles` (Admin, Billing manager, Support, Analyst, Developer). The
+standalone server declares `owner` and those presets; a restricted API key's
+custom role holds any `merchant:` permissions ([standalone.md](standalone.md)).
 
 **SaaS.** On the hosted platform, create the merchant, its PSPs and an API key in the console; the console documents its own pages and routes. Copy **API URL** from **Integration** and the key from **API keys** (shown once). `GetAdminAccess` (`GET /v1/admin/access`) returns the key's `ScopeID`: the merchant UUID `NewRemote` files the key under. The PSP webhook URLs to give each provider are shown under **Integration**. Keep the key on your server.
 
-**Customer tokens.** A backend whose signing key is registered as the merchant's application (standalone: the manifest's `remote_application` or the console's **Access → Signing keys**; SaaS: **Integration → Customer tokens**) sets `RemoteCredential.Assertion`. `CreateCustomerToken` redeems an RFC 7523 assertion for a short `openrails:self` token (about 15 minutes); `CreateCustomerAssertion` only signs one, for the browser to redeem with its own DPoP key. An API key alone cannot mint customer tokens.
+**Customer tokens.** A backend whose signing key is registered as the merchant's application (standalone: the manifest's `remote_application` or the console's **Team → Signing keys**; SaaS: **Integration → Customer tokens**) sets `RemoteCredential.Assertion`. `CreateCustomerToken` redeems an RFC 7523 assertion for a short `openrails:self` token (about 15 minutes); `CreateCustomerAssertion` only signs one, for the browser to redeem with its own DPoP key. An API key alone cannot mint customer tokens.
 
 The [hosted example](../examples/hosted) files its key as
 `AssertionKey{Issuer, KeyID, Signer, TokenURL}` beside the API key and mints a

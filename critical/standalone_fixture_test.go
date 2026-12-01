@@ -31,6 +31,8 @@ type standaloneMerchant struct {
 	CustomerToken                               string
 	OAuth                                       iam.OAuthClientCreated
 	DirectoryKey, DirectoryKeyID, ApplicationID string
+	// RoleKeys are an API key per role the server declares, by its name.
+	RoleKeys map[string]string
 }
 type standaloneWorld struct {
 	URL, ControlURL                      string

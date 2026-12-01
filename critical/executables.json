@@ -2291,6 +2291,12 @@
     "OR-J01-S43": [
       "TestConsoleFirstRun/OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu"
     ],
+    "OR-J01-S60": [
+      "TestTeamRoles/OR-J01-S60/a-merchants-preset-roles-reach-what-their-titles-say"
+    ],
+    "OR-J01-S61": [
+      "TestConsoleFirstRun/OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart"
+    ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
     ],

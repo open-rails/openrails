@@ -537,8 +537,9 @@ issuer, and another issuer's credential with the same `sub` is
 
 A merchant's scope is its AuthKit group, whose id is the merchant's
 (`Server.MerchantScope`). Team members and API keys hold a declared role
-(`server.MerchantRoles`: `viewer`, `support`, `owner`) or a custom one holding
-any `merchant:` permissions; managing custom roles takes
+(`server.MerchantRoles`: `owner` and the presets of `billing.TeamRoles`) or,
+for a restricted API key, a custom one holding any `merchant:` permissions,
+made over AuthKit's API; managing custom roles takes
 `server.MerchantRolesManage` and reading them `server.MerchantRolesRead`, and
 an editor grants only what they hold. Checks read roles live: deleting a role
 revokes the keys and invitations carrying it. A key's secret is shown once; its
@@ -568,7 +569,7 @@ The console exchanges the session's token for one bound to the chosen merchant (
 
 A root operator holding `billing.RootMerchantsCreate` (the owner and the `merchant-directory-admin` role) creates a merchant with **New merchant** (`/admin/merchants/new`) and owns its team. A merchant's overview asks to connect a payment provider while none of its PSPs is armed (`armed` in `GET /v1/merchant/psps`), and to turn on provider writes while it is read-only, as every new merchant is ([merchant controls](#merchant-controls)). Settings, PSPs shows the merchant's controls; root or the merchant's owner changes them there, with a reason.
 
-Operators invite operators on **Team** (`/admin/team`): root's people, an invitation by email with a root role. The invitee opens its link at `/admin/invite` and registers, or accepts it into the account they hold. With `email_smtp` the link is emailed, and registering the invited address with it proves the address. Without it nothing is sent and Team shows the link: it is the credential, so hand it over privately (whoever uses it first gets the role); the invitee registers at once and the address stays unverified. The console shows `/admin/setup`, `/admin/invite` and Team only where the server's AuthKit serves its people and groups (`GET /auth/v1/capabilities` `route_groups` names `groups`).
+Operators invite operators on **Server → Server operators** (`/admin/server/operators`): root's people, apart from every merchant's team, an invitation by email with a root role. The invitee opens its link at `/admin/invite` and registers, or accepts it into the account they hold. With `email_smtp` the link is emailed, and registering the invited address with it proves the address. Without it nothing is sent and the page shows the link: it is the credential, so hand it over privately (whoever uses it first gets the role); the invitee registers at once and the address stays unverified. The console shows `/admin/setup`, `/admin/invite` and Server operators only where the server's AuthKit serves its people and groups (`GET /auth/v1/capabilities` `route_groups` names `groups`).
 
 The flow is in [authentication](authentication.md#standalone-the-servers-own-accounts). `admin_console.disabled` omits the console.
 
