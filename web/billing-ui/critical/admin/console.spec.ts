@@ -768,10 +768,12 @@ async function idle(page: Page) {
       __commits: number
       __lastCommit: number
       __chartChanges: number
+      __chartLog: string[]
     }
     w.__commits = 0
     w.__lastCommit = performance.now()
     w.__chartChanges = 0
+    w.__chartLog = []
     Object.assign(window, {
       __REACT_DEVTOOLS_GLOBAL_HOOK__: {
         supportsFiber: true,
@@ -795,18 +797,42 @@ async function idle(page: Page) {
       node instanceof Element &&
       (node.matches('[data-slot="chart"]') ||
         !!node.querySelector('[data-slot="chart"]'))
+    // name is a node as a failure reports it: its tag, its widget, and
+    // its slot or first class.
+    const name = (node: Node) => {
+      const el = node instanceof Element ? node : node.parentElement
+      if (!el) return node.nodeName
+      const widget = el.closest("[data-widget]")?.getAttribute("data-widget")
+      const mark = el.getAttribute("data-slot") ?? el.classList[0] ?? ""
+      return `${el.tagName.toLowerCase()}${mark ? "." + mark : ""}${widget ? " in " + widget : ""}`
+    }
     new MutationObserver((records) => {
       for (const r of records)
         if (
           inChart(r.target) ||
           [...r.addedNodes, ...r.removedNodes].some(holdsChart)
-        )
+        ) {
           w.__chartChanges++
+          const now =
+            r.type === "attributes" && r.target instanceof Element
+              ? r.target.getAttribute(r.attributeName ?? "")
+              : r.type === "characterData"
+                ? r.target.textContent
+                : null
+          w.__chartLog.push(
+            `${r.type} ${name(r.target)} ${r.attributeName ?? ""} ${JSON.stringify(r.oldValue)} -> ${JSON.stringify(now)} +${r.addedNodes.length} -${r.removedNodes.length}`.slice(
+              0,
+              300
+            )
+          )
+        }
     }).observe(document, {
       subtree: true,
       childList: true,
       attributes: true,
+      attributeOldValue: true,
       characterData: true,
+      characterDataOldValue: true,
     })
   })
   const page_ = page
@@ -819,6 +845,15 @@ async function idle(page: Page) {
     chartChanges: () =>
       page_.evaluate(
         () => (window as unknown as { __chartChanges: number }).__chartChanges
+      ),
+    // chartLog is what each chart change from the from'th changed.
+    chartLog: (from: number) =>
+      page_.evaluate(
+        (from) =>
+          (window as unknown as { __chartLog: string[] }).__chartLog.slice(
+            from
+          ),
+        from
       ),
     // settled: nothing in flight and nothing committed for 3 s, so every
     // chart has drawn and animated.
@@ -858,9 +893,7 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   await page.waitForTimeout(65_000)
   soft(watch.seen.metrics - metrics, "metrics reads while idle").toBe(0)
   soft((await watch.commits()) - commits, "React commits while idle").toBe(0)
-  soft((await watch.chartChanges()) - changes, "chart changes while idle").toBe(
-    0
-  )
+  soft(await watch.chartLog(changes), "chart changes while idle").toEqual([])
 
   // Back on the page, every widget reads again: the same figures, so no chart
   // is drawn again, and the note still names nmi.
@@ -870,9 +903,9 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   await expect.poll(() => watch.seen.metrics - read).toBeGreaterThan(3)
   await watch.settled()
   soft(
-    (await watch.chartChanges()) - before,
+    await watch.chartLog(before),
     "chart changes after reading the same figures again"
-  ).toBe(0)
+  ).toEqual([])
   await expect(note).toContainText("Out of date: nmi")
 })
 
