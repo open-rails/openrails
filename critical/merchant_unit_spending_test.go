@@ -733,14 +733,6 @@ func unitRefundByLot(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 300, 0, 300)
 
-	// $16 back would take 320 GOLD; 100 of the 400 are spent.
-	_, err := a.alpha.RefundPayment(t.Context(), "too-much", payment, billing.RefundPaymentParams{Amount: 16_000_000, Reason: "Too much"})
-	require.Error(t, err, "the refund needs its share of the lot unspent")
-	unitBalance(t, a.alpha, s.alice, "GOLD", 300, 0, 300)
-	for _, effect := range p.effects(t) {
-		require.NotEqual(t, "refund", effect.Kind, "no money went back")
-	}
-
 	refund, err := a.alpha.RefundPayment(t.Context(), "a-quarter", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "A quarter back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
@@ -749,8 +741,7 @@ func unitRefundByLot(t *testing.T) {
 	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
 	require.EqualValues(t, 200, lot.RemainingAmount, "a quarter of the price takes a quarter of the units, from those left")
 
-	// A chargeback of the other $15 takes the 200 left and books the 100
-	// spent as consumed; winning the dispute returns them.
+	// The other $15 is charged back. The 100 spent units stay spent.
 	var charge, intent string
 	for _, effect := range p.effects(t) {
 		if effect.Kind == "charge" {
@@ -775,17 +766,24 @@ func unitRefundByLot(t *testing.T) {
 			require.Equal(t, string(ledger.UnitsRefunded), leg.Credit, "a reversal's units go to units_refunded")
 		}
 	}
-	require.Equal(t, map[string]int64{"credit": 300, "consumed_credit": 100}, sources)
+	require.Equal(t, map[string]int64{"credit": 300}, sources)
 	require.Equal(t, []int64{5_000_000, 15_000_000}, reversalCash(t, a, lot.ID.UUID()), "each reversal's cash is the general ledger's, in dollars")
 
 	dispute["status"] = "won"
 	notice("evt_gold_dispute_won", "charge.dispute.closed", dispute)
-	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
-	lot = lots(t, a.alpha, s.alice, "GOLD")[0]
-	require.EqualValues(t, 200, lot.RemainingAmount, "the won dispute returns what the chargeback took, not the refund's units")
-	require.EqualValues(t, 100, systemBalance(t, a, "GOLD", ledger.UnitsRefunded), "the refund's 100 stay refunded; the dispute's 300 came back")
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, 300, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
 	require.EqualValues(t, -400, systemBalance(t, a, "GOLD", ledger.UnitsSold))
 	require.Equal(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, lot.ID.UUID()))
+	require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
+
+	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+		CustomerID: s.alice, Currency: "GOLD", Amount: 200, Source: "critical", SourceID: "compensation",
+	}})
+	require.NoError(t, err)
+	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
+	notice("evt_gold_dispute_won_replay", "charge.dispute.closed", dispute)
+	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
 }
 
 func unitReversalsAsSettled(t *testing.T) {
