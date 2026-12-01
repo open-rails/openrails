@@ -903,7 +903,7 @@ Intents follow the PSP id, not its key: they never execute against another
 account. To move to another account, declare a new PSP and archive the old one
 (`{archived: true}`, no provider call); the old one's subscriptions keep renewing
 there until they lapse. Rotate credentials within one PSP with
-`PATCH /v1/merchant/psps/{id}` (the console's **Rotate**), which probes the new
+`PATCH /v1/merchant/psps/{id}` (the console's PSP **Edit**), which probes the new
 credential first, or by editing the manifest and restarting.
 
 ```sh
