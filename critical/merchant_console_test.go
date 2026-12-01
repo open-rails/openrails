@@ -580,7 +580,8 @@ products:
 		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
 		dismissed := "duplicate:" + thirdSub.UUID().String() + ":" + w.keptSub.UUID().String()
 
-		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a)},
+		// Approving cancels and refunds: it also needs customer support's manage.
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"finding": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
 			nil, "console-duplicate-records-cancel-and-refund-or-dismiss")
 		require.Equal(t, 2, counts["POST /v1/merchant/findings/"+found[0].ID.String()+"/resolve"], "the X and the approval, one each")
