@@ -129,7 +129,7 @@ Checks:
 - OR-J27-S05 and OR-J27-S08 cover closure, repair and uncertain state.
 
 ### 3. Exact money
-Access windows and keys carry no amounts; credit lots (`credit_grants`) belong to [Credits](credits.md). In-flight reports and limit windows are `int64` native units of one currency each. The one FX use converts a spend window's cap declared in another currency to the request's (`SpendgatePolicyLoader.convert`): a cap, never a ledger amount.
+Access windows and keys carry no amounts; credit lots (`credit_lots`) belong to [Credits](credits.md). In-flight reports and limit windows are `int64` native units of one currency each. The one FX use converts a spend window's cap declared in another currency to the request's (`SpendgatePolicyLoader.convert`): a cap, never a ledger amount.
 Checks:
 - No `fx` import in `internal/modules/leases` or `internal/modules/limits`.
 

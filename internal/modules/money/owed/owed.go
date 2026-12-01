@@ -22,7 +22,7 @@ import (
 // coordinate, so the funding's own once-only deposit makes the repayment
 // once-only too; the general ledger repays the receivable at face
 // (books.RepayFromCredit). It returns the amount repaid.
-func Repay(ctx context.Context, d *db.DB, merchantID uuid.UUID, lot gen.BillingCreditGrant, funded int64, now time.Time) (int64, error) {
+func Repay(ctx context.Context, d *db.DB, merchantID uuid.UUID, lot gen.BillingCreditLot, funded int64, now time.Time) (int64, error) {
 	q := d.Gen(ctx)
 	currency, customer := lot.Unit, lot.CustomerID
 	l := ledger.New(q, merchantID)

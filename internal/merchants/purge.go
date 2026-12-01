@@ -50,7 +50,7 @@ var merchantOwnedTables = []string{
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
 	// money ledger (#512 hard cut): the single-entry money_blocks/money_transactions
-	// tables are gone. The append-only ledger_transfers/credit_grants are immutable
+	// tables are gone. The append-only ledger_transfers/credit_lots are immutable
 	// (REVOKE DELETE) and intentionally NOT row-purged here — which is also why a
 	// merchant whose credit lots pin payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
@@ -183,7 +183,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, credit_grants, " +
+		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, credit_lots, " +
 			"subscription_changes and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",

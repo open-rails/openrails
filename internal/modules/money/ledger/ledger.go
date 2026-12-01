@@ -34,8 +34,8 @@ const (
 	CustomerOwed  = books.CustomerOwed
 	UnitsExpired  = books.UnitsExpired
 	UnitsGranted  = books.UnitsGranted
-	// UnitsRefunded is where a refunded lot's units go.
-	UnitsRefunded = books.UnitsRefunded
+	// UnitsRemoved holds the units withdrawn by credit adjustments.
+	UnitsRemoved = books.UnitsRemoved
 )
 
 // TransferType is ledger_transfers.transfer_type; these are the units book's,
@@ -45,17 +45,13 @@ const (
 type TransferType = books.TransferType
 
 const (
-	// CreditRefund takes a refunded lot's units left to units_refunded, and
-	// CreditRefundFunding its units already retired, owed or consumed;
-	// CreditRefundRestore and CreditRefundFunding return them.
-	CreditRefund        TransferType = "credit_refund"
-	CreditRefundRestore TransferType = "credit_refund_restore"
-	CreditRefundFunding TransferType = "credit_refund_funding"
-	Deposit             TransferType = "deposit"       // units_sold -> customer_units
-	CreditSpend         TransferType = "credit_spend"  // customer_units -> units_redeemed
-	CreditExpire        TransferType = "credit_expire" // unspent lot remainder, time-lapsed
-	OwedAccrual         TransferType = "owed_accrual"  // postpaid usage -> customer_owed
-	OwedPayment         TransferType = "owed_payment"  // arrears settled by an external charge
+	// CreditAdjustment withdraws live credit units.
+	CreditAdjustment TransferType = "credit_adjustment"
+	Deposit          TransferType = "deposit"       // units_sold -> customer_units
+	CreditSpend      TransferType = "credit_spend"  // customer_units -> units_redeemed
+	CreditExpire     TransferType = "credit_expire" // unspent lot remainder, time-lapsed
+	OwedAccrual      TransferType = "owed_accrual"  // postpaid usage -> customer_owed
+	OwedPayment      TransferType = "owed_payment"  // arrears settled by an external charge
 	// OwedWriteoff cancels accrued debt without money moving when a usage invoice
 	// is voided: the inverse of OwedAccrual. OwedPayment means a rail collected.
 	OwedWriteoff TransferType = "owed_writeoff"
@@ -74,11 +70,11 @@ const (
 
 // AllTransferTypes is the units book's whole vocabulary (OR-J40-S01 checks it
 // against ledger_transfers_type_check).
-var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditRefundRestore, CreditRefundFunding, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
+var AllTransferTypes = []TransferType{Deposit, CreditAdjustment, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
 
 // fundingTransfers re-arm a customer's balance notices: money added to its
 // balance, and debt it paid.
-var fundingTransfers = map[TransferType]bool{Deposit: true, CreditRefundRestore: true, OwedPayment: true}
+var fundingTransfers = map[TransferType]bool{Deposit: true, OwedPayment: true}
 
 // LotOnceTransferTypes are the at-most-once-per-lot movements enforced by
 // ledger_transfers_credit_grant_id_transfer_type_key.
@@ -100,7 +96,8 @@ const (
 	// under the name its earlier transfers carry.
 	OpInvoice Operation = "order"
 
-	OpCreditExpire Operation = "credit_expire"
+	OpCreditExpire     Operation = "credit_expire"
+	OpCreditAdjustment           = books.OpCreditAdjustment
 
 	OpArrearsAccrual Operation = "arrears_accrual" // MoneyService.AccrueOwed
 	OpUsagePosting   Operation = "usage_posting"   // one posting of a customer's usage in a period

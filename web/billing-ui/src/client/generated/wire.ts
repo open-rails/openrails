@@ -191,7 +191,7 @@ export type BalanceTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "refund_failed" | "refund_pending" | "refund_reversed" | "spend"
+  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "spend"
   amount: string
   credit_grant_id: string | null
   invoker: string | null
@@ -614,8 +614,7 @@ export type CreditGrant = {
   remaining_amount: string
   expired_amount: string
   refunded_amount: string
-  refunding_amount: string
-  state: "active" | "expired" | "pending" | "refund_pending" | "refunded" | "scheduled" | "spent"
+  state: "active" | "expired" | "pending" | "refunded" | "scheduled" | "spent"
   funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string | null
   paid_currency: string | null

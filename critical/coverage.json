@@ -2465,12 +2465,12 @@
     {
       "id": "OR-J22-S51",
       "journey": "J22",
-      "name": "A refund the provider refuses gives back the credit it took off the balance, its money never left deferral"
+      "name": "A refused refund leaves the paid units, their deferred value, and balance alerts alone."
     },
     {
       "id": "OR-J22-S52",
       "journey": "J22",
-      "name": "A refund refused after its lot lapsed expires the credit it gives back, and its money breaks"
+      "name": "An expiring lot expires normally while a refund is pending. A refusal leaves the expired units and the posted breakage intact."
     },
     {
       "id": "OR-J22-S54",
@@ -2480,17 +2480,17 @@
     {
       "id": "OR-J22-S55",
       "journey": "J22",
-      "name": "A refused whole-pack refund of an arrears customer still expires at its lapse"
+      "name": "An arrears customer keeps available credits during a pending refund. After refusal those credits still expire."
     },
     {
       "id": "OR-J22-S56",
       "journey": "J22",
-      "name": "A refund settling for less than it withdrew after the lapse retires the difference"
+      "name": "Two partial refunds settle after the source lot expires. Their cash posts and the lot keeps its expired units."
     },
     {
       "id": "OR-J22-S57",
       "journey": "J22",
-      "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
+      "name": "The settled fraction of a refund removes only its cumulative rounded units. An arrears customer’s remaining units still expire."
     },
     {
       "id": "OR-J26-S54",
@@ -2980,17 +2980,17 @@
     {
       "id": "OR-J22-S07",
       "journey": "J22",
-      "name": "A pending refund of a mixed invoice's credit line takes the line's whole credit lot off the balance when it is requested"
+      "name": "A pending refund leaves purchased credits available. Settlement posts usage first and removes the matching available credit."
     },
     {
       "id": "OR-J22-S08",
       "journey": "J22",
-      "name": "Refunds and chargebacks of a mixed invoice reverse the credit line first, then the rest, and a won dispute restores what it took"
+      "name": "A cash reversal returns a credit line’s paid amount before the rest of the invoice. A won dispute recovers the cash."
     },
     {
       "id": "OR-J22-S09",
       "journey": "J22",
-      "name": "Credit a won dispute restores stays with the customer: an earlier refund that found the mixed invoice's credit line already returned keeps the share it settled with"
+      "name": "A toolkit refund finds no units after the credit line is charged back. A won dispute recovers cash without reissuing units."
     },
     {
       "id": "OR-J22-S10",
@@ -3490,7 +3490,7 @@
     {
       "id": "OR-J48-S07",
       "journey": "J48",
-      "name": "Refunding a pack's payment takes that lot's unspent units first, refuses a refund whose share is spent, books a chargeback's spent share as consumed, and a won dispute returns what the chargeback took, with no cash leg in the unit"
+      "name": "A partial refund removes live units, a chargeback caps at the available balance, and a won dispute recovers cash. A fresh grant compensates the customer."
     },
     {
       "id": "OR-J48-S08",
@@ -3500,7 +3500,7 @@
     {
       "id": "OR-J48-S09",
       "journey": "J48",
-      "name": "Reversals of a multi-line invoice's pack apply in the order they settle: a chargeback settling before an earlier pending refund takes the line's share first, back from what the refund withdrew, the refund then keeps the rest, each share is recorded once, in the general ledger, and a won dispute restores what the chargeback took"
+      "name": "Two reversals of one purchased pack take its apportioned available units in settlement order. A recovery leaves those units removed."
     },
     {
       "id": "OR-J48-S10",
@@ -4120,7 +4120,7 @@
     {
       "id": "OR-J41-S31",
       "journey": "J41",
-      "name": "A reversal's share of a credit lot, card credits or a merchant's own unit, is decided when it settles: a refund that found the lot returned takes none of what a won dispute restores"
+      "name": "A reversal that drew zero units retains that decision through a recovery, a fresh grant or purchase, and replay."
     },
     {
       "id": "OR-J41-S32",
@@ -4190,12 +4190,12 @@
     {
       "id": "OR-J40-S15",
       "journey": "J40",
-      "name": "A won dispute repays again only owed still outstanding: the rest returns to the balance with its money, and the payment refunds after"
+      "name": "Credit paid toward usage stays paid after a chargeback and its recovery."
     },
     {
       "id": "OR-J40-S16",
       "journey": "J40",
-      "name": "Two partial recoveries of a chargeback, with and without reopened owed, follow the units they restore and end exact"
+      "name": "Partial recoveries restore the exact cash and reverse the original contra amounts. Credit and debt keep their balances."
     },
     {
       "id": "OR-J40-S17",
@@ -4220,7 +4220,7 @@
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "Staff partial and full refunds of spent purchased credit return 409 resource_conflict and move nothing"
+      "name": "A refund of fully spent credit records zero units. Replay leaves a later purchase intact and the cash booked once."
     },
     {
       "id": "OR-J04-S80",

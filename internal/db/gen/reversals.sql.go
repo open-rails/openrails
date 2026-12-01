@@ -54,43 +54,6 @@ func (q *Queries) AdjustRevenueSchedule(ctx context.Context, arg AdjustRevenueSc
 	return result.RowsAffected(), nil
 }
 
-const getLotReversalCash = `-- name: GetLotReversalCash :one
-SELECT COALESCE(sum(t.amount) FILTER (WHERE c.account_type IN ('cash_clearing', 'external_receipts')), 0)::bigint AS returned,
-       COALESCE(sum(t.amount) FILTER (WHERE d.account_type IN ('cash_clearing', 'external_receipts')), 0)::bigint AS restored
-FROM billing.ledger_transfers t
-JOIN billing.ledger_accounts d ON d.merchant_id = t.merchant_id AND d.id = t.debit_account_id
-JOIN billing.ledger_accounts c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id
-WHERE t.merchant_id = $1::uuid AND t.customer_id = $2::uuid AND t.currency = $3::text
-  AND t.book = 'general' AND t.operation = 'purchased_credit_refund' AND t.source_id = $4::text
-`
-
-type GetLotReversalCashParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	ReversalID string
-}
-
-type GetLotReversalCashRow struct {
-	Returned int64
-	Restored int64
-}
-
-// The cash a credit lot's poster moved for a reversal or a recovery, at
-// (purchased_credit_refund, …, its id): returned to, or restored from, the
-// payment's cash account.
-func (q *Queries) GetLotReversalCash(ctx context.Context, arg GetLotReversalCashParams) (GetLotReversalCashRow, error) {
-	row := q.db.QueryRow(ctx, getLotReversalCash,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.ReversalID,
-	)
-	var i GetLotReversalCashRow
-	err := row.Scan(&i.Returned, &i.Restored)
-	return i, err
-}
-
 const listMisbalancedReversals = `-- name: ListMisbalancedReversals :many
 SELECT p.id, p.currency, p.amount, p.reversal_kind, m.cash::bigint AS moved
 FROM billing.payments p
@@ -103,7 +66,7 @@ CROSS JOIN LATERAL (
     JOIN billing.ledger_accounts d ON d.merchant_id = t.merchant_id AND d.id = t.debit_account_id
     JOIN billing.ledger_accounts c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id
     WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency AND t.book = 'general'
-      AND t.source_id = p.id::text AND (t.source = 'payment' OR t.operation = 'purchased_credit_refund')
+      AND t.source_id = p.id::text AND t.source = 'payment'
 ) m
 WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND p.status = 'succeeded' AND p.amount <> 0
@@ -150,14 +113,16 @@ func (q *Queries) ListMisbalancedReversals(ctx context.Context, merchantID uuid.
 }
 
 const listPaymentBooksLegs = `-- name: ListPaymentBooksLegs :many
-SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, sum(t.amount)::bigint AS amount
+SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, t.credit_grant_id,
+    t.invoice_id, t.invoice_line_id, sum(t.amount)::bigint AS amount
 FROM billing.ledger_transfers t
-WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.source = 'payment'
+WHERE t.merchant_id = $1::uuid AND t.book = 'general'
+  AND t.source = 'payment'
   AND t.source_id = ANY (ARRAY(
       SELECT $2::uuid::text
       UNION ALL
       SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.refunded_payment_id = $2::uuid))
-GROUP BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
+GROUP BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, t.credit_grant_id, t.invoice_id, t.invoice_line_id
 ORDER BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 `
 
@@ -171,6 +136,9 @@ type ListPaymentBooksLegsRow struct {
 	Operation         string
 	TransferType      string
 	RevenueScheduleID *uuid.UUID
+	CreditGrantID     *uuid.UUID
+	InvoiceID         *uuid.UUID
+	InvoiceLineID     *uuid.UUID
 	Amount            int64
 }
 
@@ -192,6 +160,9 @@ func (q *Queries) ListPaymentBooksLegs(ctx context.Context, arg ListPaymentBooks
 			&i.Operation,
 			&i.TransferType,
 			&i.RevenueScheduleID,
+			&i.CreditGrantID,
+			&i.InvoiceID,
+			&i.InvoiceLineID,
 			&i.Amount,
 		); err != nil {
 			return nil, err
@@ -217,10 +188,6 @@ WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.ledger_transfers t
       WHERE t.merchant_id = p.merchant_id AND t.book = 'general' AND t.source = 'payment' AND t.source_id = p.id::text)
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.ledger_transfers t
-      WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency AND t.book = 'general'
-        AND t.operation = 'purchased_credit_refund' AND t.source_id = p.id::text)
 ORDER BY p.created_at, p.id
 `
 
@@ -233,7 +200,7 @@ type ListUnpostedPaymentsRow struct {
 }
 
 // A receipt, or a settled reversal of one, that the general ledger holds no
-// posting of at either the payment's coordinates or its credit lot's.
+// posting of at the payment's coordinates.
 func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID) ([]ListUnpostedPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, listUnpostedPayments, merchantID)
 	if err != nil {

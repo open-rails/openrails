@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -391,17 +390,20 @@ func TestRevenueReversals(t *testing.T) {
 		payment := m.buy(t, "mixed-books")
 		lot := paymentLot(t, a.alpha, m.customer, payment)
 
-		// 40.00 refunded: the lot's 10.00 first, by its poster, then 30.00 of
-		// the delivered toolkit, all contra.
+		// The shared ledger refunds the credit line's 10.00 and 30.00
+		// of the delivered toolkit.
 		refund, err := a.alpha.RefundPayment(t.Context(), "mixed-books-refund", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
 		r := refund.ID.UUID().String()
 		require.EqualValues(t, 40_000_000, cashMoved(t, a.world, r), "each dollar once")
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
 		legs := glFor(t, a.world, "payment", r)
-		require.Len(t, legs, 1)
-		require.Equal(t, "refund_recognized", legs[0].Type)
-		require.EqualValues(t, 30_000_000, legs[0].Amount)
+		require.Len(t, legs, 2)
+		amounts := make(map[string]int64)
+		for _, leg := range legs {
+			amounts[leg.Type] += leg.Amount
+		}
+		require.Equal(t, map[string]int64{"refund_deferred": 10_000_000, "refund_recognized": 30_000_000}, amounts)
 
 		// The other 60.00 is charged back and won: neither the lot nor the
 		// toolkit gives or gets back more than it took.
@@ -468,14 +470,13 @@ func TestRevenueReversals(t *testing.T) {
 		a, provider := m.a, m.p
 		payment := m.buy(t, "settled-later")
 
-		// The rail's answer is lost: the refund waits. The lot's units left the
-		// balance when it was asked for; neither the lot's money nor the
-		// payment's posts anything in the general ledger.
+		// The rail's answer is lost. Credit and cash remain in place until
+		// the refund settles.
 		provider.mu.Lock()
 		provider.lostRefundResponse = true
 		provider.mu.Unlock()
 		_, _ = a.alpha.RefundPayment(t.Context(), "later", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		read, err := a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1)
@@ -502,12 +503,11 @@ func TestRevenueReversals(t *testing.T) {
 			read, err := a.alpha.GetPayment(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 40_000_000
 		}, 20*time.Second, 20*time.Millisecond)
-		lot := glQuery(t, a.world, "t.source_id=$2 AND t.operation='purchased_credit_refund'", refund)
-		require.NotEmpty(t, lot)
-		own := glFor(t, a.world, "payment", refund)
-		require.Len(t, own, 1)
-		require.EqualValues(t, 30_000_000, own[0].Amount)
-		for _, leg := range append(lot, own...) {
+		balance(t, a.alpha, m.customer, 0, 0, 0)
+		legs := glFor(t, a.world, "payment", refund)
+		require.Len(t, legs, 2)
+		require.ElementsMatch(t, []int64{10_000_000, 30_000_000}, []int64{legs[0].Amount, legs[1].Amount})
+		for _, leg := range legs {
 			require.Equal(t, settled, leg.At, "%+v", leg)
 		}
 		require.EqualValues(t, 40_000_000, cashMoved(t, a.world, refund))
@@ -543,9 +543,8 @@ func TestRevenueReversals(t *testing.T) {
 	})
 
 	t.Run("OR-J41-S31/a-reversals-share-of-a-credit-lot-is-decided-when-it-settles", func(t *testing.T) {
-		// $10 charged back takes the whole credit line; $90 refunded then
-		// finds none and refunds the toolkit. The won dispute restores the
-		// credit to the customer, and no later pass hands it to the refund.
+		// The $10 chargeback takes the credit line. The $90 refund settles
+		// with zero units. Recovery and subsequent compensation cannot change it.
 		t.Run("card-credits", func(t *testing.T) {
 			m := newMixedSale(t)
 			a := m.a
@@ -556,14 +555,20 @@ func TestRevenueReversals(t *testing.T) {
 			refund, err := a.alpha.RefundPayment(t.Context(), "decided-share-refund", payment, billing.RefundPaymentParams{Amount: 90_000_000, Reason: "Return the toolkit"})
 			require.NoError(t, err)
 			r := refund.ID.UUID()
-			require.Equal(t, [2]int64{0, 0}, lotShare(t, a.world, r), "it took none of the lot")
+			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			require.EqualValues(t, 90_000_000, cashMoved(t, a.world, r.String()))
 
 			dispute["status"] = "won"
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
-			balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-			require.False(t, applyLotReversal(t, a.world, payment.UUID(), r), "the next pass moves nothing")
-			balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+			balance(t, a.alpha, m.customer, 0, 0, 0)
+			_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+				CustomerID: m.customer, Currency: "USD", Amount: 4_000_000, Source: "critical", SourceID: "compensation",
+			}})
+			require.NoError(t, err)
+			applyLotReversal(t, a.world, payment.UUID(), r)
+			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
+			balance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
+			require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
 			require.EqualValues(t, 90_000_000, cashMoved(t, a.world, r.String()), "90 moved for 90")
 			booksAudited(t, a.world)
 		})
@@ -596,23 +601,25 @@ func TestRevenueReversals(t *testing.T) {
 			read, err := a.alpha.GetPayment(t.Context(), payment)
 			require.NoError(t, err)
 			require.Len(t, read.Refunds, 1)
-			require.Equal(t, [2]int64{20_000_000, 400}, lotShare(t, a.world, read.Refunds[0].ID.UUID()))
+			require.EqualValues(t, 400, creditAdjustmentUnits(t, a.world, read.Refunds[0].ID.UUID()))
 
 			// R2, $30 refunded, finds the line returned: it takes none of the
 			// lot and is booked against the item.
 			refund, err := a.alpha.RefundPayment(t.Context(), "gold-item-refund", payment, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Return the item"})
 			require.NoError(t, err)
 			r := refund.ID.UUID()
-			require.Equal(t, [2]int64{0, 0}, lotShare(t, a.world, r))
+			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			require.EqualValues(t, 30_000_000, cashMoved(t, a.world, r.String()))
 
-			// R1 won: its 400 GOLD and $20 come back, and stay.
+			// R1 won: its $20 comes back. A new pack supplies fresh units.
 			dispute["status"] = "won"
 			m.notice(t, "evt_gold_share_won", "charge.dispute.closed", dispute)
+			unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+			s.buy(t, gold["usd"], 20_000_000, "later-gold")
+			applyLotReversal(t, a.world, payment.UUID(), r)
+			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-			require.False(t, applyLotReversal(t, a.world, payment.UUID(), r), "the next pass moves nothing")
-			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-			require.Zero(t, systemBalance(t, a, "GOLD", ledger.UnitsRefunded), "400 refunded, 400 restored, none to R2")
+			require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 			require.EqualValues(t, 30_000_000, cashMoved(t, a.world, r.String()), "30 moved for 30")
 			booksAudited(t, a.world)
 		})
@@ -733,8 +740,8 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		early, err := service.RecordObservedRefund(ctx, payment.UUID(), "cb-early", 5_000_000, payments.ReversalChargeback, now.Add(-time.Hour), nil)
 		require.NoError(t, err)
-		require.Equal(t, [2]int64{5_000_000, 12_500_000}, lotShare(t, a.world, late.ID))
-		require.Equal(t, [2]int64{5_000_000, 12_500_000}, lotShare(t, a.world, early.ID))
+		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, late.ID))
+		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, early.ID))
 		balance(t, a.alpha, m.customer, 0, 0, 0)
 
 		// A won dispute's recovery that names neither commits, and restores
@@ -748,16 +755,10 @@ func TestRevenueReversals(t *testing.T) {
 			TransactionID: "won-unnamed", Amount: 5_000_000, ListAmount: original.ListAmount, Currency: original.Currency, ReversalKind: &kind,
 			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
-		balance(t, a.alpha, m.customer, 12_500_000, 0, 12_500_000)
-		rows, err := a.pool.Query(t.Context(), "SELECT DISTINCT source FROM "+booksTable(a.world, "ledger_transfers")+" WHERE merchant_id=$1 AND operation='purchased_credit_refund' AND source_id=$2",
-			a.alpha.MerchantID().UUID(), recovery.String())
-		require.NoError(t, err)
-		sources, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.NotEmpty(t, sources)
-		for _, source := range sources {
-			require.Contains(t, source, early.ID.String())
-		}
+		balance(t, a.alpha, m.customer, 0, 0, 0)
+		posted := glFor(t, a.world, "payment", recovery.String())
+		require.Len(t, posted, 1)
+		require.Equal(t, "unapplied_cash", posted[0].Credit)
 		require.EqualValues(t, 5_000_000, cashMoved(t, a.world, recovery.String()))
 		booksAudited(t, a.world)
 	})
@@ -815,7 +816,7 @@ func TestRevenueReversals(t *testing.T) {
 		shop := &creditShop{a: a, p: p, customer: s.alice}
 		payment := shop.cardPayment(t, 20_000_000, models.MoneyMovementRail, "unbooked-gold")
 		lot := uuid.New()
-		table := booksTable(w, "credit_grants")
+		table := booksTable(w, "credit_lots")
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
@@ -837,8 +838,8 @@ func TestRevenueReversals(t *testing.T) {
 		refund, err := payments.NewPaymentService(configuredDB(t, w), w.clock).Refund(ctx, payment, "unbooked-gold-refund", 20_000_000, payments.ReversalRefund)
 		require.NoError(t, err)
 		unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-		require.Equal(t, [2]int64{20_000_000, 400}, lotShare(t, w, refund.ID))
-		require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
+		require.EqualValues(t, 400, creditAdjustmentUnits(t, w, refund.ID))
+		require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 		legs := glFor(t, w, "payment", refund.ID.String())
 		require.Len(t, legs, 1)
 		require.Equal(t, "cash_returned", legs[0].Type)
@@ -862,7 +863,7 @@ func TestRevenueReversals(t *testing.T) {
 		// never deferred: its units deposited, its cash not applied to it.
 		payment := shop.cardPayment(t, 20_000_000, models.MoneyMovementRail, "unbooked-usd")
 		lot := uuid.New()
-		table := booksTable(w, "credit_grants")
+		table := booksTable(w, "credit_lots")
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
@@ -878,14 +879,14 @@ func TestRevenueReversals(t *testing.T) {
 		}))
 		balance(t, a.alpha, shop.customer, 21_000_000, 0, 21_000_000)
 
-		// Refunded whole: its units leave for units_refunded, as a booked
+		// Refunded whole: its units leave for units_removed, as a booked
 		// lot's do, and its $20 leaves the payment's unapplied cash.
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		refund, err := payments.NewPaymentService(configuredDB(t, w), w.clock).Refund(ctx, payment, "unbooked-usd-refund", 20_000_000, payments.ReversalRefund)
 		require.NoError(t, err)
 		balance(t, a.alpha, shop.customer, 1_000_000, 0, 1_000_000)
-		require.Equal(t, [2]int64{20_000_000, 20_000_000}, lotShare(t, w, refund.ID))
-		require.EqualValues(t, 20_000_000, systemBalance(t, a, "USD", ledger.UnitsRefunded))
+		require.EqualValues(t, 20_000_000, creditAdjustmentUnits(t, w, refund.ID))
+		require.EqualValues(t, 20_000_000, systemBalance(t, a, "USD", ledger.UnitsRemoved))
 		legs := glFor(t, w, "payment", refund.ID.String())
 		require.Len(t, legs, 1)
 		require.Equal(t, "cash_returned", legs[0].Type)
@@ -899,25 +900,30 @@ func TestRevenueReversals(t *testing.T) {
 	})
 }
 
-// lotShare is the cash and units of a lot a reversal took or a recovery
-// restored, as decided when it settled.
-func lotShare(t *testing.T, w *world, reversal uuid.UUID) [2]int64 {
+// creditAdjustmentUnits reads the once-only decision on the reversal.
+func creditAdjustmentUnits(t *testing.T, w *world, reversal uuid.UUID) int64 {
 	t.Helper()
-	var cash, units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT cash, units FROM "+booksTable(w, "credit_reversal_shares")+" WHERE merchant_id=$1 AND reversal_id=$2",
-		w.alpha.MerchantID().UUID(), reversal).Scan(&cash, &units))
-	return [2]int64{cash, units}
+	var units *int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credit_adjustment_units FROM "+booksTable(w, "payments")+" WHERE merchant_id=$1 AND id=$2",
+		w.alpha.MerchantID().UUID(), reversal).Scan(&units))
+	require.NotNil(t, units, "even a zero adjustment is recorded")
+	return *units
 }
 
-// applyLotReversal passes a settled reversal to the lot's poster again, as
-// the next reversal of its payment does.
-func applyLotReversal(t *testing.T, w *world, payment, reversal uuid.UUID) bool {
+func applyLotReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
 	t.Helper()
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
-	posted, err := purchasedcredits.New(database, w.clock).ApplyReversal(merchant.WithID(t.Context(), w.alpha.MerchantID()), payment, reversal, nil)
+	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+	service := payments.NewPaymentService(database, w.clock)
+	row, err := service.GetByID(ctx, reversal)
 	require.NoError(t, err)
-	return posted
+	if row.PspID != nil {
+		ctx = db.WithPSPID(ctx, *row.PspID)
+	}
+	replayed, err := service.RecordObservedRefund(ctx, payment, row.TransactionID, -row.Amount, *row.ReversalKind, row.PurchasedAt, row.Metadata)
+	require.NoError(t, err)
+	require.Equal(t, reversal, replayed.ID)
 }
 
 // forfeited is what of a schedule's revenue an early end forfeited and no

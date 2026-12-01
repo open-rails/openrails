@@ -11,276 +11,53 @@ import (
 	"github.com/google/uuid"
 )
 
-const creditReversalDecided = `-- name: CreditReversalDecided :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.credit_reversal_shares
-    WHERE merchant_id = $1::uuid AND reversal_id = $2::uuid AND credit_grant_id = $3::uuid
-)::boolean AS decided
-`
-
-type CreditReversalDecidedParams struct {
-	MerchantID    uuid.UUID
-	ReversalID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-// Whether a reversal's, or a recovery's, share of the lot is decided.
-func (q *Queries) CreditReversalDecided(ctx context.Context, arg CreditReversalDecidedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, creditReversalDecided, arg.MerchantID, arg.ReversalID, arg.CreditGrantID)
-	var decided bool
-	err := row.Scan(&decided)
-	return decided, err
-}
-
-const getCreditRecoveredShare = `-- name: GetCreditRecoveredShare :one
-SELECT COALESCE(sum(cash),0)::bigint AS cash, COALESCE(sum(units),0)::bigint AS units
-FROM billing.credit_reversal_shares
-WHERE merchant_id=$1::uuid AND credit_grant_id=$2::uuid
- AND origin_id=$3::uuid AND reversal_id<>$3::uuid
-`
-
-type GetCreditRecoveredShareParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-	ReversalID    uuid.UUID
-}
-
-type GetCreditRecoveredShareRow struct {
-	Cash  int64
-	Units int64
-}
-
-// What recoveries restored of one reversal's share.
-func (q *Queries) GetCreditRecoveredShare(ctx context.Context, arg GetCreditRecoveredShareParams) (GetCreditRecoveredShareRow, error) {
-	row := q.db.QueryRow(ctx, getCreditRecoveredShare, arg.MerchantID, arg.CreditGrantID, arg.ReversalID)
-	var i GetCreditRecoveredShareRow
-	err := row.Scan(&i.Cash, &i.Units)
-	return i, err
-}
-
-const getCreditReversalShare = `-- name: GetCreditReversalShare :one
-SELECT COALESCE(sum(cash),0)::bigint AS cash, COALESCE(sum(units),0)::bigint AS units
-FROM billing.credit_reversal_shares
-WHERE merchant_id=$1::uuid AND credit_grant_id=$2::uuid
- AND reversal_id=$3::uuid AND origin_id=$3::uuid
-`
-
-type GetCreditReversalShareParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-	ReversalID    uuid.UUID
-}
-
-type GetCreditReversalShareRow struct {
-	Cash  int64
-	Units int64
-}
-
-// What one reversal took of the lot, as its share records it.
-func (q *Queries) GetCreditReversalShare(ctx context.Context, arg GetCreditReversalShareParams) (GetCreditReversalShareRow, error) {
-	row := q.db.QueryRow(ctx, getCreditReversalShare, arg.MerchantID, arg.CreditGrantID, arg.ReversalID)
-	var i GetCreditReversalShareRow
-	err := row.Scan(&i.Cash, &i.Units)
-	return i, err
-}
-
-const getPurchasedCreditExpiredBalance = `-- name: GetPurchasedCreditExpiredBalance :one
-SELECT
- COALESCE(sum(CASE WHEN cr.account_type='units_expired' THEN lt.amount WHEN dr.account_type='units_expired' THEN -lt.amount ELSE 0 END),0)::bigint AS expired
-FROM billing.ledger_transfers lt
-JOIN billing.ledger_accounts dr ON dr.merchant_id=lt.merchant_id AND dr.id=lt.debit_account_id
-JOIN billing.ledger_accounts cr ON cr.merchant_id=lt.merchant_id AND cr.id=lt.credit_account_id
-WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
-`
-
-type GetPurchasedCreditExpiredBalanceParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-func (q *Queries) GetPurchasedCreditExpiredBalance(ctx context.Context, arg GetPurchasedCreditExpiredBalanceParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditExpiredBalance, arg.MerchantID, arg.CreditGrantID)
-	var expired int64
-	err := row.Scan(&expired)
-	return expired, err
-}
-
-const getPurchasedCreditPendingRefunds = `-- name: GetPurchasedCreditPendingRefunds :one
-SELECT COALESCE(sum(-amount),0)::bigint AS amount
+const previousCreditReversalCash = `-- name: PreviousCreditReversalCash :one
+SELECT LEAST(COALESCE(sum(-amount::numeric), 0), $1::bigint)::bigint AS cash
 FROM billing.payments
-WHERE merchant_id=$1::uuid AND refunded_payment_id=$2::uuid
- AND status='pending' AND amount<0 AND deleted_at IS NULL
+WHERE merchant_id = $2::uuid
+  AND refunded_payment_id = $3::uuid
+  AND id <> $4::uuid AND status = 'succeeded'
+  AND deleted_at IS NULL AND amount < 0 AND credit_adjustment_units IS NOT NULL
 `
 
-type GetPurchasedCreditPendingRefundsParams struct {
+type PreviousCreditReversalCashParams struct {
+	PaidAmount int64
 	MerchantID uuid.UUID
 	PaymentID  uuid.UUID
-}
-
-func (q *Queries) GetPurchasedCreditPendingRefunds(ctx context.Context, arg GetPurchasedCreditPendingRefundsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditPendingRefunds, arg.MerchantID, arg.PaymentID)
-	var amount int64
-	err := row.Scan(&amount)
-	return amount, err
-}
-
-const getPurchasedCreditRefundState = `-- name: GetPurchasedCreditRefundState :one
-
-SELECT
- (SELECT COALESCE(sum(CASE WHEN s.origin_id = s.reversal_id THEN s.cash ELSE -s.cash END),0) FROM billing.credit_reversal_shares s
-   WHERE s.merchant_id=$1::uuid AND s.credit_grant_id=$2::uuid)::bigint AS cash,
- (SELECT COALESCE(sum(CASE WHEN lt.transfer_type='credit_refund' THEN lt.amount WHEN lt.transfer_type='credit_refund_restore' THEN -lt.amount ELSE 0 END),0)
-   FROM billing.ledger_transfers lt
-   WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
-     AND lt.book='units' AND lt.operation='purchased_credit_refund')::bigint AS withdrawn
-`
-
-type GetPurchasedCreditRefundStateParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-type GetPurchasedCreditRefundStateRow struct {
-	Cash      int64
-	Withdrawn int64
-}
-
-// What reversals of purchased credit lots took: their shares, and their legs.
-// cash is what reversals returned of the lot's price, net of recoveries, as
-// their shares record it; withdrawn, the units they took from the balance.
-func (q *Queries) GetPurchasedCreditRefundState(ctx context.Context, arg GetPurchasedCreditRefundStateParams) (GetPurchasedCreditRefundStateRow, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditRefundState, arg.MerchantID, arg.CreditGrantID)
-	var i GetPurchasedCreditRefundStateRow
-	err := row.Scan(&i.Cash, &i.Withdrawn)
-	return i, err
-}
-
-const getPurchasedCreditRepaidOwed = `-- name: GetPurchasedCreditRepaidOwed :one
-SELECT COALESCE(sum(CASE
-    WHEN transfer_type='owed_repayment' THEN amount
-    WHEN operation='purchased_credit_refund' AND source='repaid_owed' THEN -amount
-    WHEN operation='purchased_credit_refund' AND source LIKE 'repaid_owed_restore:%' THEN amount
-    ELSE 0 END),0)::bigint AS amount
-FROM billing.ledger_transfers
-WHERE merchant_id=$1::uuid AND credit_grant_id=$2::uuid AND book='units'
-`
-
-type GetPurchasedCreditRepaidOwedParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-// Owed the lot repaid and still stands repaid: repayments, less what reversals
-// revived, plus what recoveries repaid again.
-func (q *Queries) GetPurchasedCreditRepaidOwed(ctx context.Context, arg GetPurchasedCreditRepaidOwedParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditRepaidOwed, arg.MerchantID, arg.CreditGrantID)
-	var amount int64
-	err := row.Scan(&amount)
-	return amount, err
-}
-
-const getPurchasedCreditReversalState = `-- name: GetPurchasedCreditReversalState :one
-SELECT
- (COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.transfer_type='credit_refund'),0)
-  - COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.transfer_type='credit_refund_restore'),0))::bigint AS withdrawn,
- COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.source='expired_credit'),0)::bigint AS expired,
- COALESCE(sum(lt.amount) FILTER (WHERE lt.book='units' AND lt.source='repaid_owed'),0)::bigint AS repaid
-FROM billing.ledger_transfers lt
-WHERE lt.merchant_id=$1::uuid AND lt.credit_grant_id=$2::uuid
- AND lt.operation='purchased_credit_refund' AND lt.source_id=$3::text
-`
-
-type GetPurchasedCreditReversalStateParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-	ReversalID    string
-}
-
-type GetPurchasedCreditReversalStateRow struct {
-	Withdrawn int64
-	Expired   int64
-	Repaid    int64
-}
-
-// Where the units one reversal took of the lot were: withdrawn from the
-// balance (when it was requested, and as it settled, less what went back),
-// expired or repaid owed.
-func (q *Queries) GetPurchasedCreditReversalState(ctx context.Context, arg GetPurchasedCreditReversalStateParams) (GetPurchasedCreditReversalStateRow, error) {
-	row := q.db.QueryRow(ctx, getPurchasedCreditReversalState, arg.MerchantID, arg.CreditGrantID, arg.ReversalID)
-	var i GetPurchasedCreditReversalStateRow
-	err := row.Scan(&i.Withdrawn, &i.Expired, &i.Repaid)
-	return i, err
-}
-
-const listPendingCreditRefunds = `-- name: ListPendingCreditRefunds :many
-SELECT r.id AS reversal_id, COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)::bigint AS withdrawn
-FROM billing.credit_grants g
-JOIN billing.payments r ON r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
-    AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL
-LEFT JOIN billing.ledger_transfers lt ON lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
-    AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
-    AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
-WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
-GROUP BY r.id, r.created_at
-ORDER BY r.created_at DESC, r.id DESC
-`
-
-type ListPendingCreditRefundsParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-}
-
-type ListPendingCreditRefundsRow struct {
 	ReversalID uuid.UUID
-	Withdrawn  int64
 }
 
-// The pending refunds of a lot's payment and the units each withdrew from the
-// lot, newest first.
-func (q *Queries) ListPendingCreditRefunds(ctx context.Context, arg ListPendingCreditRefundsParams) ([]ListPendingCreditRefundsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingCreditRefunds, arg.MerchantID, arg.CreditGrantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPendingCreditRefundsRow
-	for rows.Next() {
-		var i ListPendingCreditRefundsRow
-		if err := rows.Scan(&i.ReversalID, &i.Withdrawn); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Only settled debit events already evaluated for this purchase count
+// toward its unit entitlement. A won dispute never reissues the units.
+func (q *Queries) PreviousCreditReversalCash(ctx context.Context, arg PreviousCreditReversalCashParams) (int64, error) {
+	row := q.db.QueryRow(ctx, previousCreditReversalCash,
+		arg.PaidAmount,
+		arg.MerchantID,
+		arg.PaymentID,
+		arg.ReversalID,
+	)
+	var cash int64
+	err := row.Scan(&cash)
+	return cash, err
 }
 
-const recordCreditReversalShare = `-- name: RecordCreditReversalShare :exec
-INSERT INTO billing.credit_reversal_shares (merchant_id, reversal_id, credit_grant_id, origin_id, cash, units)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::bigint, $6::bigint)
+const recordCreditAdjustment = `-- name: RecordCreditAdjustment :execrows
+UPDATE billing.payments
+SET credit_adjustment_units = $1::bigint
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND credit_adjustment_units IS NULL
 `
 
-type RecordCreditReversalShareParams struct {
-	MerchantID    uuid.UUID
-	ReversalID    uuid.UUID
-	CreditGrantID uuid.UUID
-	OriginID      uuid.UUID
-	Cash          int64
-	Units         int64
+type RecordCreditAdjustmentParams struct {
+	Units      int64
+	MerchantID uuid.UUID
+	ReversalID uuid.UUID
 }
 
-// Decides a reversal's share of the lot, or of origin's, once; a second
-// decision fails.
-func (q *Queries) RecordCreditReversalShare(ctx context.Context, arg RecordCreditReversalShareParams) error {
-	_, err := q.db.Exec(ctx, recordCreditReversalShare,
-		arg.MerchantID,
-		arg.ReversalID,
-		arg.CreditGrantID,
-		arg.OriginID,
-		arg.Cash,
-		arg.Units,
-	)
-	return err
+func (q *Queries) RecordCreditAdjustment(ctx context.Context, arg RecordCreditAdjustmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordCreditAdjustment, arg.Units, arg.MerchantID, arg.ReversalID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
