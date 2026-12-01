@@ -1331,3 +1331,54 @@ test("console-names-customers-by-username-then-email", async ({ page }) => {
   )
   await expect(page.getByText(fx.ids[1]).first()).toBeVisible()
 })
+
+test("console-customers-are-a-customer-book", async ({ page }) => {
+  const fx = await fixture<{
+    member: string
+    memberId: string
+    spent: string
+    carol: { id: string; username: string; email: string }
+  }>(page)
+  const rows = page.locator("tbody tr")
+  // Who, what they paid, since when: no balance, no id.
+  await open(page, "/customers?limit=25")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Username",
+    "Email",
+    "Total spent",
+    "Created",
+  ])
+  await expect(rows.filter({ hasText: fx.member })).toContainText(fx.spent)
+  // The page is kept in the URL: a customer's page and Back return to it.
+  await page.getByRole("button", { name: "Next page" }).click()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  await expect(page).toHaveURL(/cursor=/)
+  await rows.first().click()
+  await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/)
+  await page.goBack()
+  await expect(page.getByText(/^Showing 26–/)).toBeVisible()
+  // Members are the customers holding access now.
+  await page.getByRole("tab", { name: "Members" }).click()
+  await expect(page).toHaveURL(/members=true/)
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText(fx.member)
+  // A search finds a customer by its id's start or its email.
+  await page.getByRole("tab", { name: "All customers" }).click()
+  for (const term of [fx.carol.id.slice(0, 8), fx.carol.email]) {
+    await page.getByRole("textbox", { name: "Search customers" }).fill(term)
+    await page.keyboard.press("Enter")
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(fx.carol.username)
+  }
+  // A customer's page: what it paid, where its access comes from, in words.
+  await open(page, `/customers/${fx.memberId}`)
+  await expect(page.locator('[data-tile="total-spent"]')).toContainText(
+    fx.spent
+  )
+  await expect(page.getByText(/last seen/i)).toHaveCount(0)
+  const access = page.locator('[data-slot="card"]', {
+    has: page.getByText("Product access", { exact: true }),
+  })
+  await expect(access.getByText("Subscription", { exact: true })).toBeVisible()
+  await expect(access).not.toContainText("subscription")
+})

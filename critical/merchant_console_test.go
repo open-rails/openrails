@@ -597,6 +597,40 @@ func TestMerchantConsole(t *testing.T) {
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
+	t.Run("OR-J38-S54/console-customers-are-a-customer-book", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		require.NotNil(t, alice.Contact)
+		// Carol and thirty more customers hold credit, not access: no member.
+		tag := uuid.NewString()[:8]
+		carol := billing.CustomerID(uuid.New())
+		grants := []billing.CreateCreditGrantParams{{CustomerID: carol, Currency: "USD", Amount: 100, Source: "host", SourceID: "book-carol"}}
+		for i := range 30 {
+			grants = append(grants, billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
+		}
+		_, err = a.alpha.CreateCreditGrants(t.Context(), grants)
+		require.NoError(t, err)
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers?members=true", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var members billing.ListPage[billing.Customer]
+		require.NoError(t, json.Unmarshal(raw, &members))
+		require.Len(t, members.Items, 1, "only the customer holding access now")
+		require.Equal(t, sub.CustomerID, members.Items[0].ID)
+		byPrefix, err := a.alphaRemote.ListCustomers(t.Context(), billing.CustomerListParams{Search: carol.String()[:8]})
+		require.NoError(t, err)
+		require.NotEmpty(t, byPrefix.Items)
+		require.Equal(t, carol, byPrefix.Items[0].ID, "the customer whose id begins with it first")
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"member": deref(alice.Contact.Username), "memberId": sub.CustomerID.String(), "spent": "$10.00",
+			"carol": map[string]string{"id": carol.String(), "username": "carol-" + tag, "email": "carol-" + tag + "@declared.invalid"}}, nil,
+			"console-customers-are-a-customer-book")
+		require.NotZero(t, counts["GET /v1/admin/customers"])
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)

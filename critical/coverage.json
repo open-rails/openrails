@@ -4343,6 +4343,11 @@
       "name": "The console names each customer by username, else email, in every list, and shows its id only on its own page"
     },
     {
+      "id": "OR-J38-S54",
+      "journey": "J38",
+      "name": "The customers list names who, what they paid and since when, keeps its page in the URL, lists members apart and finds a customer by its id's start or email"
+    },
+    {
       "id": "OR-J07-S16",
       "journey": "J07",
       "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"
