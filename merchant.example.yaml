@@ -196,8 +196,6 @@ alert_email: ""
 reprice_notice_window_days: 0
 # ProviderRefundAccess decides what a refund made in the provider's own dashboard does to access, on every rail: ProviderRefundRevokeOnFull (default), ProviderRefundRevokeOnAny or ProviderRefundKeep.
 provider_refund_access: ""
-# FraudWarningRefund decides what an actionable early fraud warning does: FraudWarningRefundCharge (default) or FraudWarningRecord.
-fraud_warning_refund: ""
 # ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent.
 arrears_grace_days: 0
 # PSPRouting are ordered rules that pick one PSP before a purchase is attempted.

@@ -26,7 +26,7 @@ import (
 )
 
 // AttachNMIChargeback books an unmatched case against the charge the operator
-// identified and ends what it bought, as a matched provider notice does.
+// identified, as a matched provider notice does.
 func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID uuid.UUID, paymentID uuid.UUID, actor, reason string) error {
 	actor, reason = strings.TrimSpace(actor), strings.TrimSpace(reason)
 	if actor == "" || actor == "unknown" || reason == "" {
@@ -121,7 +121,7 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			if err := paymentlog.DisputeChanged(ctx, q, &old, &dispute); err != nil {
 				return err
 			}
-			if err := disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, disputeID); err != nil {
+			if err := service.disputes().RecordCustomerReview(ctx, txDB, dispute); err != nil {
 				return err
 			}
 			return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), dispute.PspID)
@@ -137,11 +137,11 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		entry.Reason = *dispute.ProviderReason
 	}
 	var effects nmiChargebackEffects
-	if err := service.applyNMIChargeback(ctx, string(models.RailNMI), entry, match, &disputes.Case{BillingDispute: dispute}, map[string]any{}, map[uuid.UUID]struct{}{}, &effects); err != nil {
+	if err := service.applyNMIChargeback(ctx, string(models.RailNMI), entry, match, &disputes.Case{BillingDispute: dispute}, map[string]any{}, &effects); err != nil {
 		return err
 	}
-	if err := errors.Join(effects.ledgerAlertErr, effects.terminationErr); err != nil {
-		return fmt.Errorf("apply attached NMI chargeback: %w", err)
+	if effects.ledgerAlertErr != nil {
+		return fmt.Errorf("apply attached NMI chargeback: %w", effects.ledgerAlertErr)
 	}
 	// The chargeback's record clears as the operator's; its finding closes
 	// with its last record.

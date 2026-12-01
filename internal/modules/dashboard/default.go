@@ -161,7 +161,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			chart("disputes-by-reason", "Disputes by reason", "bar", series([]string{"disputes"}, "dispute_reason")),
 			chart("dispute-win-rate", "Dispute win rate", "line", series([]string{"dispute_win_rate"})),
 			chart("disputes-by-charge", "Disputes on initial charges and renewals", "bar", series([]string{"disputes"}, "kind")),
-			chart("fraud-reports", "Fraud reports by what was done", "bar", series([]string{"fraud_reports"}, "outcome")),
+			chart("fraud-reports", "Fraud reports by card network", "bar", series([]string{"fraud_reports"}, "network")),
 		)
 	}
 	l.section("payment-health", "Payment health", tiles, charts...)
