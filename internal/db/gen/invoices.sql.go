@@ -331,42 +331,6 @@ func (q *Queries) DeleteClosedUnpaidInvoices(ctx context.Context, arg DeleteClos
 	return result.RowsAffected(), nil
 }
 
-const enqueueInvoiceHostEvent = `-- name: EnqueueInvoiceHostEvent :execrows
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-VALUES ($1::uuid, $2::text, 'invoice', $3::uuid,
-        $4::bigint, $5::text, $6::timestamptz,
-        $7::jsonb, $8::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type EnqueueInvoiceHostEventParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-	InvoiceID  uuid.UUID
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-	Data       []byte
-	DedupeKey  string
-}
-
-func (q *Queries) EnqueueInvoiceHostEvent(ctx context.Context, arg EnqueueInvoiceHostEventParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueInvoiceHostEvent,
-		arg.MerchantID,
-		arg.EventType,
-		arg.InvoiceID,
-		arg.Amount,
-		arg.Currency,
-		arg.OccurredAt,
-		arg.Data,
-		arg.DedupeKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const eraseCustomerInvoiceAttribution = `-- name: EraseCustomerInvoiceAttribution :exec
 UPDATE billing.invoices
 SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL, attribution_term = NULL,
@@ -1984,7 +1948,7 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 	return result.RowsAffected(), nil
 }
 
-const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :exec
+const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
 WITH voided AS (
     UPDATE billing.invoices o
     SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
@@ -1998,6 +1962,7 @@ SELECT $1::uuid, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
        'invoice.voided:' || v.id
 FROM voided v
 ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
+RETURNING id, merchant_id, event_type, subject_type, payment_id, amount, subject_id, currency, occurred_at, data, dedupe_key, recorded_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -2006,10 +1971,38 @@ type VoidEndedRenewalInvoicesParams struct {
 }
 
 // A canceled or deleted subscription's open engine renewal invoices are void,
-// each told to the host once (invoices.VoidEndedRenewals).
-func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) error {
-	_, err := q.db.Exec(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
-	return err
+// each told to the host once (renewals.VoidEnded): the facts recorded new.
+func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]BillingHostOutbox, error) {
+	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingHostOutbox
+	for rows.Next() {
+		var i BillingHostOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.EventType,
+			&i.SubjectType,
+			&i.PaymentID,
+			&i.Amount,
+			&i.SubjectID,
+			&i.Currency,
+			&i.OccurredAt,
+			&i.Data,
+			&i.DedupeKey,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const voidPassedOverRenewals = `-- name: VoidPassedOverRenewals :execrows

@@ -1,7 +1,8 @@
 // Package paymentlog keeps what a write of a payment, dispute or fraud report
 // changes beside it, in the write's transaction: the customer's paid totals
 // (customer_paid_totals, which trust tiers read), the card PSP's network
-// activity (network_activity_daily) and the host's payment.settled. Every
+// activity (network_activity_daily), the host's payment.settled and the
+// Stripe fee reads (stripefees). Every
 // insert, update and delete of those rows calls it with the row before and
 // after; a restore rebuilds both tables (Rebuild).
 package paymentlog
@@ -21,6 +22,8 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // Changed keeps what one payment's write changed: old is the row before it
@@ -43,11 +46,13 @@ func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayme
 	}
 	if p := updated; p != nil && p.Status == "succeeded" && p.Amount > 0 && p.RefundedPaymentID == nil && p.MoneyMovement == "rail" &&
 		(old == nil || old.Status != p.Status) {
-		if err := q.InsertPaymentSettled(ctx, gen.InsertPaymentSettledParams{MerchantID: p.MerchantID, PaymentID: p.ID, Amount: p.Amount, Currency: p.Currency, OccurredAt: p.PurchasedAt}); err != nil {
+		amount, currency := p.Amount, p.Currency
+		if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{MerchantID: p.MerchantID, EventType: "payment.settled", SubjectType: "payment",
+			SubjectID: p.ID, PaymentID: &p.ID, Amount: &amount, Currency: &currency, OccurredAt: p.PurchasedAt, DedupeKey: "payment:" + p.ID.String()}); err != nil {
 			return fmt.Errorf("paymentlog: payment.settled: %w", err)
 		}
 	}
-	return nil
+	return stripefees.PaymentChanged(ctx, q, old, updated)
 }
 
 // DisputeChanged keeps what one dispute's write changed.
@@ -66,7 +71,10 @@ func DisputeChanged(ctx context.Context, q *gen.Queries, old, updated *gen.Billi
 			return err
 		}
 	}
-	return a.write(ctx, q, merchant)
+	if err := a.write(ctx, q, merchant); err != nil {
+		return err
+	}
+	return stripefees.DisputeChanged(ctx, q, old, updated)
 }
 
 // FraudReportChanged keeps what one fraud report's write changed.

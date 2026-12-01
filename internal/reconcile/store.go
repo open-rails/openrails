@@ -259,13 +259,15 @@ func (s *PGStore) autoResolveVanished(ctx context.Context, pspID uuid.UUID, runI
 	}
 	var total int64
 	for {
-		n, err := s.DB.Gen(ctx).AutoResolveVanishedReconciliationFindings(ctx, gen.AutoResolveVanishedReconciliationFindingsParams{
-			MerchantID:    tid.UUID(),
-			PspID:         pspID,
-			RunID:         &runID,
-			FindingTypes:  names,
-			IncludePulled: pulled,
-			RowLimit:      autoResolveBatch,
+		n, err := findings.CloseWith(ctx, s.DB.Gen(ctx), tid.UUID(), func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.AutoResolveVanishedReconciliationFindings(ctx, gen.AutoResolveVanishedReconciliationFindingsParams{
+				MerchantID:    tid.UUID(),
+				PspID:         pspID,
+				RunID:         &runID,
+				FindingTypes:  names,
+				IncludePulled: pulled,
+				RowLimit:      autoResolveBatch,
+			})
 		})
 		total += n
 		if err != nil {
@@ -282,7 +284,9 @@ func (s *PGStore) MarkFindingVanished(ctx context.Context, id uuid.UUID) error {
 	if scopeErr != nil {
 		return scopeErr
 	}
-	_, err := s.DB.Gen(ctx).MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: scopeMerchantID.UUID(), ID: id})
+	_, err := findings.CloseWith(ctx, s.DB.Gen(ctx), scopeMerchantID.UUID(), func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: scopeMerchantID.UUID(), ID: id})
+	})
 	return err
 }
 
@@ -291,10 +295,12 @@ func (s *PGStore) MarkFindingAutoFixed(ctx context.Context, id uuid.UUID, resolu
 	if scopeErr != nil {
 		return scopeErr
 	}
-	_, err := s.DB.Gen(ctx).MarkReconciliationFindingAutoFixed(ctx, gen.MarkReconciliationFindingAutoFixedParams{
-		MerchantID:         scopeMerchantID.UUID(),
-		ID:                 id,
-		ResolutionEvidence: marshalEvidence(resolutionEvidence),
+	_, err := findings.CloseWith(ctx, s.DB.Gen(ctx), scopeMerchantID.UUID(), func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.MarkReconciliationFindingAutoFixed(ctx, gen.MarkReconciliationFindingAutoFixedParams{
+			MerchantID:         scopeMerchantID.UUID(),
+			ID:                 id,
+			ResolutionEvidence: marshalEvidence(resolutionEvidence),
+		})
 	})
 	return err
 }
@@ -605,11 +611,17 @@ func (s *PGStore) ResolveFindingFixed(ctx context.Context, id uuid.UUID, notes, 
 	if notes != "" {
 		notesPtr = &notes
 	}
-	n, err := s.DB.Gen(ctx).AdminResolveReconciliationFinding(ctx, gen.AdminResolveReconciliationFindingParams{
-		ID:                 id,
-		OperatorNotes:      notesPtr,
-		ResolvedBy:         &resolvedBy,
-		ResolutionEvidence: marshalEvidence(resolutionEvidence),
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := findings.CloseWith(ctx, s.DB.Gen(ctx), mid.UUID(), func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.AdminResolveReconciliationFinding(ctx, gen.AdminResolveReconciliationFindingParams{
+			ID:                 id,
+			OperatorNotes:      notesPtr,
+			ResolvedBy:         &resolvedBy,
+			ResolutionEvidence: marshalEvidence(resolutionEvidence),
+		})
 	})
 	return n > 0, err
 }

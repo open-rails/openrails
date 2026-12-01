@@ -59,21 +59,6 @@ CREATE FUNCTION billing.rail_subscription_key(rail text, ref text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE WHEN rail = 'ccbill' THEN ltrim(ref, '0') ELSE ref END $$;
 COMMENT ON FUNCTION billing.rail_subscription_key(rail text, ref text) IS 'The identity of a provider subscription id on its rail: a CCBill id without its leading zeros, any other rail''s id as spelled.';
 
--- Reporting helpers.
-CREATE FUNCTION billing.billing_cycle_label(p_hours integer) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE
-    WHEN p_hours IS NULL THEN 'one_time'
-    WHEN p_hours < 24 THEN 'hourly'
-    WHEN p_hours < 48 THEN 'daily'
-    WHEN p_hours < 336 THEN 'weekly'
-    WHEN p_hours < 1440 THEN 'monthly'
-    WHEN p_hours < 3600 THEN 'quarterly'
-    WHEN p_hours < 6480 THEN 'semiannual'
-    ELSE 'annual'
-END
-$$;
-COMMENT ON FUNCTION billing.billing_cycle_label(p_hours integer) IS 'Analytics cadence bucket for a price access window.';
 
 -- A cycle as one comparable value: calendar months, the named hour cadences
 -- as their months (as billing.price_mrr counts them), else hours.
@@ -113,66 +98,21 @@ BEGIN
 END;
 $$;
 
--- The event log's flush: numbers the transaction's staged events into their
--- streams, each stream locked in (source, scope) order and notified at commit.
-CREATE FUNCTION billing.flush_event_log(p_schema text) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'pg_temp' AS $$
-DECLARE
- s record; e record; next_position bigint; stamp timestamptz;
-BEGIN
- -- Every scope touched by this transaction is known before taking any locks.
- FOR s IN SELECT DISTINCT source,scope FROM "billing".eventlog_pending
-          WHERE transaction_id=pg_current_xact_id() ORDER BY source,scope
- LOOP
-  INSERT INTO "billing".eventlog_streams(source,scope) VALUES(s.source,s.scope) ON CONFLICT DO NOTHING;
-  PERFORM 1 FROM "billing".eventlog_streams WHERE source=s.source AND scope=s.scope FOR UPDATE;
-  -- Delivered at commit, so a LISTENing consumer reads when its stream has moved (version 2).
-  PERFORM pg_notify(p_schema || '.eventlog', s.source || ' ' || s.scope);
- END LOOP;
- FOR e IN SELECT * FROM "billing".eventlog_pending WHERE transaction_id=pg_current_xact_id() ORDER BY ordinal
- LOOP
-  IF EXISTS(SELECT 1 FROM "billing".eventlog_events WHERE source=e.source AND scope=e.scope AND id=e.id) THEN
-   IF EXISTS(SELECT 1 FROM "billing".eventlog_events WHERE source=e.source AND scope=e.scope AND id=e.id
-     AND event_source=e.event_source AND event_type=e.event_type AND version=e.version
-     AND occurred_at=e.occurred_at AND subject_type=e.subject_type AND subject_id=e.subject_id AND data=e.data) THEN
-    CONTINUE;
-   END IF;
-   RAISE EXCEPTION 'event ID already records a different fact' USING ERRCODE='23505';
-  END IF;
-  UPDATE "billing".eventlog_streams SET position=position+1,head_id=coalesce(e.boundary,e.id),
-   recorded_at=greatest(recorded_at,clock_timestamp())
-   WHERE source=e.source AND scope=e.scope RETURNING position,recorded_at INTO next_position,stamp;
-  INSERT INTO "billing".eventlog_events(source,scope,position,id,boundary,event_source,event_type,version,occurred_at,recorded_at,subject_type,subject_id,data)
-   VALUES(e.source,e.scope,next_position,e.id,coalesce(e.boundary,e.id),e.event_source,e.event_type,e.version,e.occurred_at,stamp,e.subject_type,e.subject_id,e.data);
- END LOOP;
- DELETE FROM "billing".eventlog_pending WHERE transaction_id=pg_current_xact_id();
-END $$;
-
--- Everything a transaction keeps at commit, after every statement-time lock
--- and after the ledger rollups Go writes before COMMIT (db.CommitWork), in
--- one order: each merchant's MRR, merchants in id order, until no queue holds
--- work, then the event streams. MRR work queued once the streams are flushing
--- would lock out of order: it is refused.
+-- Everything a transaction keeps at commit after every statement-time lock
+-- and after Go's commit stages (db.CommitWork: the ledger rollups, the event
+-- streams): each merchant's MRR, merchants in id order, until no queue holds
+-- work.
 CREATE FUNCTION billing.settle_commit(p_schema text) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 DECLARE
     v_merchant uuid;
 BEGIN
-    IF current_setting('openrails.event_log_flushed', true) = 'true'
-       AND EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty) THEN
-        RAISE EXCEPTION 'settle_commit: MRR work queued after the event log flushed' USING ERRCODE = '55000';
-    END IF;
     LOOP
         FOR v_merchant IN SELECT DISTINCT merchant_id FROM billing.subscription_mrr WHERE dirty ORDER BY merchant_id LOOP
             PERFORM billing.settle_mrr(v_merchant);
         END LOOP;
         EXIT WHEN NOT EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty);
     END LOOP;
-    PERFORM set_config('openrails.event_log_flushed', 'true', true);
-    PERFORM billing.flush_event_log(p_schema);
-    IF EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty) THEN
-        RAISE EXCEPTION 'settle_commit: MRR work queued after the event log flushed' USING ERRCODE = '55000';
-    END IF;
 END;
 $$;
 
@@ -182,11 +122,7 @@ $$;
 CREATE FUNCTION billing.settle_at_commit() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
 BEGIN
-    IF TG_TABLE_NAME = 'subscription_mrr' THEN
-        PERFORM 1 FROM billing.subscription_mrr WHERE merchant_id = NEW.merchant_id AND customer_id = NEW.customer_id AND subscription_id = NEW.subscription_id AND dirty;
-    ELSE
-        PERFORM 1 FROM billing.eventlog_pending WHERE ordinal = NEW.ordinal;
-    END IF;
+    PERFORM 1 FROM billing.subscription_mrr WHERE merchant_id = NEW.merchant_id AND customer_id = NEW.customer_id AND subscription_id = NEW.subscription_id AND dirty;
     IF FOUND THEN
         PERFORM billing.settle_commit(TG_TABLE_SCHEMA);
     END IF;
@@ -226,22 +162,6 @@ CREATE INDEX merchants_retired_at_id_idx ON billing.merchants (retired_at, id)
     WHERE retired_at IS NOT NULL AND group_release_completed_at IS NULL;
 CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants (slug) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX merchants_tenant_id_key ON billing.merchants (tenant_id) WHERE tenant_id IS NOT NULL;
-
-CREATE FUNCTION billing.create_event_log_stream() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
- INSERT INTO billing.eventlog_streams(source,scope) VALUES('openrails',NEW.id::text) ON CONFLICT DO NOTHING;
- RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.discard_deleted_merchant_eventlog() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
- DELETE FROM billing.eventlog_pending WHERE source='openrails' AND scope=OLD.id::text;
- RETURN OLD;
-END;
-$$;
 
 CREATE FUNCTION billing.guard_merchant_group_binding() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
@@ -322,16 +242,12 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER discard_deleted_merchant_eventlog BEFORE DELETE ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.discard_deleted_merchant_eventlog();
 CREATE TRIGGER guard_merchant_name BEFORE INSERT OR UPDATE OF slug, deleted_at ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_name();
 CREATE TRIGGER guard_merchant_restore BEFORE UPDATE ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_restore();
 CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding();
-CREATE TRIGGER merchant_event_log_stream AFTER INSERT ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.create_event_log_stream();
 CREATE TRIGGER merchants_tenant_binding_immutable BEFORE UPDATE OF tenant_id, permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_tenant_binding();
 
@@ -487,36 +403,14 @@ CREATE TABLE billing.book_identity (
     PRIMARY KEY (singleton)
 );
 COMMENT ON TABLE billing.book_identity IS 'Global by design, one row: the PostgreSQL cluster (system identifier), database and schema this billing book was armed in. Every provider write reads it; anywhere else the book is a copy and is readonly until `openrails book arm`. A promoted physical replica keeps all three; a physical clone does too, so rotate PSP credentials before running one.';
-COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s logical identity, written into every provider object OpenRails creates; kept by arm_book and by a dump and restore of the database.';
+COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s logical identity, written into every provider object OpenRails creates; kept by ArmBook and by a dump and restore of the database.';
 COMMENT ON COLUMN billing.book_identity.tagging_started_at IS 'When the book began tagging provider objects with book_id; an untagged object created before it predates the tag.';
 
-CREATE FUNCTION billing.arm_book(p_armed_by text, p_armed_at timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
-    SELECT true, s.system_identifier::text, d.oid, c.relnamespace, p_armed_by, p_armed_at
-    FROM pg_control_system() s, pg_database d, pg_class c
-    WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass
-    ON CONFLICT (singleton) DO UPDATE SET
-        system_identifier = EXCLUDED.system_identifier,
-        database_oid = EXCLUDED.database_oid,
-        schema_oid = EXCLUDED.schema_oid,
-        armed_by = EXCLUDED.armed_by,
-        armed_at = EXCLUDED.armed_at;
-END;
-$$;
-
-CREATE FUNCTION billing.book_armed() RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    RETURN EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
-        WHERE b.singleton AND b.system_identifier = s.system_identifier::text
-          AND d.datname = current_database() AND b.database_oid = d.oid
-          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass));
-END;
-$$;
-
-SELECT billing.arm_book('migration', now());
+-- The database it is created in holds the book.
+INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
+SELECT true, s.system_identifier::text, d.oid, c.relnamespace, 'migration', now()
+FROM pg_control_system() s, pg_database d, pg_class c
+WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass;
 
 CREATE TABLE billing.periodic_leases (
     kind text NOT NULL CHECK (kind <> ''),
@@ -4322,17 +4216,6 @@ CREATE INDEX solana_pay_references_next_poll_at_idx ON billing.solana_pay_refere
 CREATE INDEX solana_pay_references_watch_ends_at_idx ON billing.solana_pay_references (watch_ends_at)
     WHERE status <> 'pending';
 
-CREATE FUNCTION billing.solana_pay_references_wake() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    PERFORM pg_notify('openrails_solana_pay:' || TG_TABLE_SCHEMA, '');
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER solana_pay_references_wake AFTER INSERT OR UPDATE OF next_poll_at, status, watch_ends_at ON billing.solana_pay_references
-    FOR EACH ROW EXECUTE FUNCTION billing.solana_pay_references_wake();
-
 CREATE TABLE billing.solana_pay_receipts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     reference text NOT NULL,
@@ -4959,25 +4842,6 @@ COMMENT ON TABLE billing.network_activity_daily IS 'Per card PSP, network, curre
 
 CREATE INDEX network_activity_daily_day_at_idx ON billing.network_activity_daily (merchant_id, day_at);
 
--- What a dispute response waits for changing wakes the waiting responses:
--- the destructive switch, a merchant's policy or write posture, the book
--- armed, a hold cleared. The payload is the schema.
-CREATE FUNCTION billing.wake_dispute_responses() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM pg_notify('openrails_dispute_responses', TG_TABLE_SCHEMA);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER book_identity_wake_dispute_responses AFTER INSERT OR UPDATE ON billing.book_identity
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
-CREATE TRIGGER destructive_holds_wake_dispute_responses AFTER UPDATE OF cleared_at ON billing.destructive_holds
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
--- What a dispute response waits for changing wakes the waiting responses.
-CREATE TRIGGER merchant_controls_wake_dispute_responses AFTER INSERT OR UPDATE OF writes, destructive_armed ON billing.merchant_controls
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.wake_dispute_responses();
-
 -- Stripe charges, refunds and disputes whose processor fees the general ledger
 -- has yet to read. The payment or dispute that records one queues it in its
 -- own transaction; the billing pass reads its balance transactions from
@@ -5019,48 +4883,6 @@ COMMENT ON TABLE billing.stripe_payout_reads IS 'A Stripe payout the general led
 COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'When it is read next: a payout not yet paid at its arrival date and each hour after; a failed read waits longer each time, and after eight failures waits (infinity) until its books.payout.unread finding is fixed. A notice reads it at once.';
 
 CREATE INDEX stripe_payout_reads_due_at_idx ON billing.stripe_payout_reads (due_at, merchant_id, psp_id, payout_id);
-
--- A Stripe payment that moved money and a Stripe refund (a re_ or pyr_
--- object) queue their fee read. A chargeback's own payment rows, and a
--- dispute's prevention refund (booked under the dispute's id), read through
--- their dispute. Each notice of a Stripe dispute queues its read unless one
--- waits; one that changes its status reads it at once and afresh.
-CREATE FUNCTION billing.queue_stripe_fee_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE fresh boolean;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NULL; END IF;
-    IF TG_TABLE_NAME = 'payments' THEN
-        IF NEW.rail IS DISTINCT FROM 'stripe' OR NEW.psp_id IS NULL OR NEW.money_movement <> 'rail' OR NEW.status <> 'succeeded'
-           OR NEW.amount = 0 OR NEW.deleted_at IS NOT NULL OR NEW.transaction_id = ''
-           OR coalesce(NEW.reversal_kind IN ('chargeback', 'dispute_reversal'), false)
-           OR NEW.reversal_kind = 'refund' AND NEW.transaction_id !~ '^(re|pyr)_'
-           OR TG_OP = 'UPDATE' AND OLD.status = 'succeeded' AND OLD.money_movement = 'rail' THEN
-            RETURN NULL;
-        END IF;
-        INSERT INTO billing.stripe_fee_reads (merchant_id, psp_id, ref, kind, due_at)
-        VALUES (NEW.merchant_id, NEW.psp_id, NEW.transaction_id, CASE WHEN NEW.reversal_kind = 'refund' THEN 'refund' ELSE 'payment' END, now())
-        ON CONFLICT DO NOTHING;
-    ELSIF NEW.rail = 'stripe' AND NEW.provider_ref <> '' THEN
-        fresh := TG_OP = 'INSERT';
-        IF NOT fresh THEN
-            fresh := OLD.status IS DISTINCT FROM NEW.status;
-        END IF;
-        INSERT INTO billing.stripe_fee_reads AS r (merchant_id, psp_id, ref, kind, due_at)
-        VALUES (NEW.merchant_id, NEW.psp_id, NEW.provider_ref, 'dispute', now())
-        ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET kind = 'dispute',
-            due_at = CASE WHEN fresh THEN now() ELSE r.due_at END,
-            attempts = CASE WHEN fresh THEN 0 ELSE r.attempts END,
-            last_error = CASE WHEN fresh THEN NULL ELSE r.last_error END;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER payments_queue_stripe_fee_read AFTER INSERT OR UPDATE OF status, money_movement ON billing.payments
-    FOR EACH ROW EXECUTE FUNCTION billing.queue_stripe_fee_read();
-CREATE TRIGGER disputes_queue_stripe_fee_read AFTER INSERT OR UPDATE OF status ON billing.disputes
-    FOR EACH ROW EXECUTE FUNCTION billing.queue_stripe_fee_read();
 
 -- ---------------------------------------------------------------------------
 -- Imports and history
@@ -5504,40 +5326,6 @@ CREATE INDEX usage_receipts_forgiven_idx ON billing.usage_receipts (merchant_id,
 -- Notifications and events
 -- ---------------------------------------------------------------------------
 
-CREATE FUNCTION billing.event_log_data(value jsonb) RETURNS jsonb
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $_$
-DECLARE key text; prefix text;
-BEGIN
-    value := COALESCE(value,'{}'::jsonb);
-    -- Keep monetary integers lossless for JavaScript consumers, just like the
-    -- existing typed billing API. Do not reinterpret arbitrary payload fields.
-    FOREACH key IN ARRAY ARRAY['amount','total','overdue_amount','amount_floor',
-      'available_amount','owed_amount','accrual_rate_per_hour',
-      'low_balance_amount','old_amount','new_amount','amount_due'] LOOP
-        IF jsonb_typeof(value->key)='number' THEN
-            value:=jsonb_set(value,ARRAY[key],to_jsonb(value->>key));
-        END IF;
-    END LOOP;
-    FOR key,prefix IN SELECT * FROM (VALUES
-      ('payment_id','pay_'),('product_id','prod_'),('subscription_id','sub_'),
-      ('invoice_id','in_'),('mandate_id','mdt_'),('price_migration_id','pmig_'),
-      ('from_product_id','prod_'),('to_product_id','prod_')) AS ids(key,prefix) LOOP
-        IF value->>key ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-            value:=jsonb_set(value,ARRAY[key],to_jsonb(prefix||(value->>key)));
-        END IF;
-    END LOOP;
-    RETURN value;
-END;
-$_$;
-
-CREATE FUNCTION billing.event_subject_id(kind text, id uuid) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-    SELECT CASE WHEN id IS NULL THEN NULL ELSE
-      CASE kind WHEN 'payment' THEN 'pay_' WHEN 'product' THEN 'prod_'
-      WHEN 'subscription' THEN 'sub_' WHEN 'invoice' THEN 'in_'
-      WHEN 'mandate' THEN 'mdt_' WHEN 'destructive_hold' THEN 'dsh_' WHEN 'psp' THEN 'psp_' ELSE '' END || id::text END
-$$;
-
 CREATE TABLE billing.notification_events (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id),
     id uuid NOT NULL,
@@ -5556,15 +5344,6 @@ CREATE INDEX notification_events_delivery_idx ON billing.notification_events (in
 CREATE INDEX notification_events_ended_idx ON billing.notification_events (merchant_id, customer_id, created_at)
     WHERE event_type = 'premium_ended';
 
-CREATE FUNCTION billing.capture_notification_event_log() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    PERFORM billing.queue_event_log(billing.notification_event_record(NEW));
-    RETURN NEW;
-END;
-$$;
-
 CREATE FUNCTION billing.guard_notification_event() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -5577,21 +5356,6 @@ $$;
 
 CREATE TRIGGER notification_event_immutable BEFORE UPDATE ON billing.notification_events
     FOR EACH ROW EXECUTE FUNCTION billing.guard_notification_event();
-CREATE TRIGGER notification_event_log_capture AFTER INSERT ON billing.notification_events
-    FOR EACH ROW EXECUTE FUNCTION billing.capture_notification_event_log();
-
-CREATE FUNCTION billing.notification_event_record(n billing.notification_events) RETURNS jsonb
-LANGUAGE plpgsql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE source_merchant uuid:=n.merchant_id; account uuid:=n.customer_id; authority text;
-BEGIN
-    SELECT COALESCE(issuer,'') INTO authority FROM billing.customers
-      WHERE merchant_id=source_merchant AND id=account;
-    RETURN jsonb_build_object('merchant_id',n.merchant_id,'id','ntf_'||n.id,'source','notification',
-      'type',n.event_type,'occurred_at',n.created_at,'subject_type','customer',
-      'subject_id',n.customer_id::text,'data',billing.event_log_data(n.data||
-        jsonb_build_object('customer_id',account,'account_id',account,'account_issuer',authority)));
-END;
-$$;
 
 CREATE TABLE billing.customer_messages (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -5682,50 +5446,6 @@ CREATE UNIQUE INDEX host_outbox_payment_id_key ON billing.host_outbox (merchant_
     WHERE payment_id IS NOT NULL;
 CREATE INDEX host_outbox_retention_idx ON billing.host_outbox (merchant_id, recorded_at, id);
 
-CREATE FUNCTION billing.capture_host_event_log() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    PERFORM billing.queue_event_log(billing.host_event_record(NEW));
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER host_event_log_capture AFTER INSERT ON billing.host_outbox
-    FOR EACH ROW EXECUTE FUNCTION billing.capture_host_event_log();
-
-CREATE FUNCTION billing.host_event_record(h billing.host_outbox) RETURNS jsonb
-LANGUAGE plpgsql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE payload jsonb; payment record;
-    source_merchant uuid:=h.merchant_id; source_payment uuid:=h.payment_id;
-    account uuid; authority text;
-BEGIN
-    payload:=h.data || jsonb_strip_nulls(jsonb_build_object('currency',NULLIF(h.currency,''),'amount',h.amount::text));
-    IF h.subject_type='customer' THEN payload:=payload||jsonb_build_object('customer_id',h.subject_id::text); END IF;
-    IF h.subject_type='invoice' THEN payload:=payload||jsonb_build_object('invoice_id','in_'||h.subject_id); END IF;
-    IF h.subject_type='product' THEN payload:=payload||jsonb_build_object('product_id','prod_'||h.subject_id); END IF;
-    IF h.subject_type='mandate' THEN payload:=payload||jsonb_build_object('mandate_id','mdt_'||h.subject_id); END IF;
-    IF h.payment_id IS NOT NULL THEN
-        SELECT customer_id,subscription_id,invoice_id INTO payment
-        FROM billing.payments WHERE merchant_id=source_merchant AND id=source_payment;
-        payload:=payload||jsonb_strip_nulls(jsonb_build_object('payment_id','pay_'||h.payment_id,
-          'customer_id',payment.customer_id,'subscription_id',payment.subscription_id,'invoice_id',payment.invoice_id));
-    END IF;
-    -- A host fact may already name a different account (for example the
-    -- network account linked to this merchant's customer). Keep that domain
-    -- identity; only fill a missing generic customer-account snapshot.
-    IF payload ? 'customer_id' AND NOT payload ? 'account_id' THEN
-        account:=(payload->>'customer_id')::uuid;
-        SELECT COALESCE(issuer,'') INTO authority FROM billing.customers
-          WHERE merchant_id=source_merchant AND id=account;
-        payload:=payload||jsonb_build_object('account_id',account,'account_issuer',authority);
-    END IF;
-    RETURN jsonb_build_object('merchant_id',h.merchant_id,'id','hev_'||h.id,'source','host',
-      'type',h.event_type,'occurred_at',h.occurred_at,'subject_type',h.subject_type,
-      'subject_id',billing.event_subject_id(h.subject_type,h.subject_id),'data',billing.event_log_data(payload));
-END;
-$$;
-
 CREATE TABLE billing.eventlog_streams (
     source text NOT NULL,
     scope text NOT NULL,
@@ -5780,43 +5500,6 @@ END $$;
 
 CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
     FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable();
-
-CREATE TABLE billing.eventlog_pending (
-    ordinal bigint NOT NULL GENERATED ALWAYS AS IDENTITY,
-    transaction_id xid8 NOT NULL DEFAULT pg_current_xact_id(),
-    source text NOT NULL CHECK (source <> ''),
-    scope text NOT NULL CHECK (scope <> ''),
-    id text NOT NULL CHECK (id <> ''),
-    boundary text,
-    event_source text NOT NULL,
-    event_type text NOT NULL CHECK (event_type <> ''),
-    version integer NOT NULL CHECK (version > 0),
-    occurred_at timestamptz NOT NULL,
-    subject_type text NOT NULL DEFAULT '',
-    subject_id text NOT NULL DEFAULT '',
-    data jsonb NOT NULL,
-    PRIMARY KEY (ordinal)
-);
-COMMENT ON TABLE billing.eventlog_pending IS 'Shared transaction scratch; empty after commit.';
-
-CREATE INDEX eventlog_pending_transaction_id_idx ON billing.eventlog_pending (transaction_id);
-
-CREATE CONSTRAINT TRIGGER eventlog_flush_at_commit AFTER INSERT ON billing.eventlog_pending DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION billing.settle_at_commit();
-
-CREATE FUNCTION billing.queue_event_log(event jsonb) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE pinned text:=NULLIF(current_setting('openrails.merchant_id',true),'');
-BEGIN
- IF pinned IS NOT NULL AND pinned IS DISTINCT FROM event->>'merchant_id' THEN
-  RAISE EXCEPTION 'event source differs from the pinned merchant' USING ERRCODE='42501';
- END IF;
- INSERT INTO billing.eventlog_pending(source,scope,id,event_source,event_type,version,occurred_at,subject_type,subject_id,data)
- VALUES('openrails',event->>'merchant_id',event->>'id',event->>'source',event->>'type',
-  coalesce((event->>'version')::integer,1),(event->>'occurred_at')::timestamptz,
-  event->>'subject_type',event->>'subject_id',event->'data');
-END;
-$$;
 
 CREATE TABLE billing.eventlog_migrations (
     version integer NOT NULL,
@@ -5934,7 +5617,7 @@ COMMENT ON COLUMN billing.reconciliation_findings.dismissed_at IS 'When a person
 COMMENT ON COLUMN billing.reconciliation_findings.episode IS 'The finding''s episode: 1 when first opened, one more each time it opens again after closing.';
 COMMENT ON COLUMN billing.reconciliation_findings.opened_at IS 'When the current episode opened.';
 COMMENT ON COLUMN billing.reconciliation_findings.previous_resolved_at IS 'When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).';
-COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.';
+COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records the finding holds in finding_subjects, kept by internal/findings; the finding closes when the last clears.';
 COMMENT ON COLUMN billing.reconciliation_findings.alert_pending_at IS 'When this episode''s alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.';
 COMMENT ON COLUMN billing.reconciliation_findings.notified_episode IS 'The episode last alerted (or claimed silently); the episode is alerted while it equals episode.';
 COMMENT ON COLUMN billing.reconciliation_findings.acknowledged_episode IS 'The episode a person acknowledged; acknowledged while it equals episode.';
@@ -5980,100 +5663,6 @@ COMMENT ON COLUMN billing.finding_subjects.subject_key IS 'The affected record: 
 COMMENT ON COLUMN billing.finding_subjects.evidence IS 'The record''s own evidence as last seen.';
 CREATE INDEX finding_subjects_open_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
     WHERE cleared_at IS NULL;
-
--- A finding's open records keep its count; the last to clear closes it.
-CREATE FUNCTION billing.shift_finding_subject_counts(p_merchants uuid[], p_findings uuid[], p_deltas integer[]) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-    UPDATE billing.reconciliation_findings f
-       SET subject_count = f.subject_count + d.delta,
-           status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-           resolution = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-           resolved_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-           alert_pending_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
-           updated_at = now()
-      FROM unnest(p_merchants, p_findings, p_deltas) AS d (merchant_id, finding_id, delta)
-     WHERE f.merchant_id = d.merchant_id AND f.id = d.finding_id AND d.delta <> 0;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_deleted() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, -count(*)::integer AS delta FROM old_subjects WHERE cleared_at IS NULL GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_inserted() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, count(*)::integer AS delta FROM new_subjects WHERE cleared_at IS NULL GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.finding_subjects_updated() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM billing.shift_finding_subject_counts(array_agg(n.merchant_id), array_agg(n.finding_id), array_agg(n.delta))
-    FROM (SELECT merchant_id, finding_id, sum(delta)::integer AS delta FROM (
-              SELECT merchant_id, finding_id, 1 AS delta FROM new_subjects WHERE cleared_at IS NULL
-              UNION ALL
-              SELECT merchant_id, finding_id, -1 FROM old_subjects WHERE cleared_at IS NULL) x
-          GROUP BY 1, 2) n;
-    RETURN NULL;
-END;
-$$;
-
--- A parked read that kept failing waits behind its record on books.fee.unread
--- or books.payout.unread; the record clearing reads it again.
-CREATE FUNCTION billing.requeue_stripe_fee_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.stripe_fee_reads SET due_at = now(), attempts = 0, last_error = NULL
-     WHERE merchant_id = NEW.merchant_id AND psp_id::text = split_part(NEW.subject_key, '/', 1)
-       AND ref = substr(NEW.subject_key, length(split_part(NEW.subject_key, '/', 1)) + 2) AND due_at = 'infinity';
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.requeue_stripe_payout_read() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.stripe_payout_reads SET due_at = now(), attempts = 0, last_error = NULL
-     WHERE merchant_id = NEW.merchant_id AND psp_id::text = split_part(NEW.subject_key, '/', 1)
-       AND payout_id = split_part(NEW.subject_key, '/', 2) AND due_at = 'infinity';
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER finding_subjects_count_deleted AFTER DELETE ON billing.finding_subjects
-    REFERENCING OLD TABLE AS old_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_deleted();
-CREATE TRIGGER finding_subjects_count_inserted AFTER INSERT ON billing.finding_subjects
-    REFERENCING NEW TABLE AS new_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_inserted();
-CREATE TRIGGER finding_subjects_count_updated AFTER UPDATE ON billing.finding_subjects
-    REFERENCING OLD TABLE AS old_subjects NEW TABLE AS new_subjects FOR EACH STATEMENT EXECUTE FUNCTION billing.finding_subjects_updated();
-CREATE TRIGGER finding_subjects_requeue_stripe_fee_read AFTER UPDATE OF cleared_at ON billing.finding_subjects
-    FOR EACH ROW WHEN (NEW.finding_type = 'books.fee.unread' AND OLD.cleared_at IS NULL AND NEW.cleared_at IS NOT NULL)
-    EXECUTE FUNCTION billing.requeue_stripe_fee_read();
-CREATE TRIGGER finding_subjects_requeue_stripe_payout_read AFTER UPDATE OF cleared_at ON billing.finding_subjects
-    FOR EACH ROW WHEN (NEW.finding_type = 'books.payout.unread' AND OLD.cleared_at IS NULL AND NEW.cleared_at IS NOT NULL)
-    EXECUTE FUNCTION billing.requeue_stripe_payout_read();
-
--- A finding that closes, by any path, clears the records it holds.
-CREATE FUNCTION billing.clear_closed_finding_subjects() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
-     WHERE merchant_id = NEW.merchant_id AND finding_id = NEW.id AND cleared_at IS NULL;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER reconciliation_findings_clear_subjects AFTER UPDATE OF status ON billing.reconciliation_findings
-    FOR EACH ROW WHEN (OLD.status IN ('reconcile_required', 'requires_review') AND NEW.status NOT IN ('reconcile_required', 'requires_review'))
-    EXECUTE FUNCTION billing.clear_closed_finding_subjects();
 
 -- ---------------------------------------------------------------------------
 -- MRR

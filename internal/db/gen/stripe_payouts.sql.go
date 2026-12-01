@@ -147,6 +147,25 @@ func (q *Queries) QueueStripePayoutRead(ctx context.Context, arg QueueStripePayo
 	return err
 }
 
+const requeueParkedStripePayoutReads = `-- name: RequeueParkedStripePayoutReads :exec
+UPDATE billing.stripe_payout_reads r SET due_at = now(), attempts = 0, last_error = NULL
+FROM unnest($2::uuid[], $3::text[]) AS k (psp_id, payout_id)
+WHERE r.merchant_id = $1::uuid AND r.psp_id = k.psp_id AND r.payout_id = k.payout_id AND r.due_at = 'infinity'
+`
+
+type RequeueParkedStripePayoutReadsParams struct {
+	MerchantID uuid.UUID
+	PspIds     []uuid.UUID
+	PayoutIds  []string
+}
+
+// A parked read (due at infinity) whose unread finding a person cleared is
+// read again now, its failures forgotten.
+func (q *Queries) RequeueParkedStripePayoutReads(ctx context.Context, arg RequeueParkedStripePayoutReadsParams) error {
+	_, err := q.db.Exec(ctx, requeueParkedStripePayoutReads, arg.MerchantID, arg.PspIds, arg.PayoutIds)
+	return err
+}
+
 const upsertBankAccount = `-- name: UpsertBankAccount :one
 INSERT INTO billing.bank_accounts AS b (merchant_id, psp_id, ref, name, last4, currency)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 )
 
 // VoidEnded voids a canceled or deleted subscription's open renewal
@@ -17,7 +18,9 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 	if s.Status != "canceled" && s.DeletedAt == nil {
 		return nil
 	}
-	if err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {
+	if _, err := hostevents.With(ctx, q, func(q *gen.Queries) ([]gen.BillingHostOutbox, error) {
+		return q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	}); err != nil {
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
 	}
 	return nil

@@ -36,11 +36,16 @@ const SignBreachFindingType = "books.sign_breach"
 // general-ledger breach is recorded (SignBreachFindingType), never refused.
 // applied is false when the coordinate already holds a transfer: nothing
 // moved, and the caller reads that row. Write runs in the caller's
-// transaction.
+// transaction, or one of its own when there is none.
 func Write(ctx context.Context, q *gen.Queries, p gen.InsertLedgerTransferParams) (tr gen.BillingLedgerTransfer, applied bool, err error) {
-	if _, ok := q.DBTX().(pgx.Tx); !ok {
-		return tr, false, fmt.Errorf("books: a transfer is written in a transaction")
-	}
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		tr, applied, err = write(ctx, q, p)
+		return err
+	})
+	return tr, applied, err
+}
+
+func write(ctx context.Context, q *gen.Queries, p gen.InsertLedgerTransferParams) (tr gen.BillingLedgerTransfer, applied bool, err error) {
 	rows, err := q.LockLedgerTransferAccounts(ctx, gen.LockLedgerTransferAccountsParams{MerchantID: p.MerchantID, DebitAccountID: p.DebitAccountID, CreditAccountID: p.CreditAccountID})
 	if err != nil {
 		return tr, false, fmt.Errorf("books: lock the transfer's accounts: %w", err)

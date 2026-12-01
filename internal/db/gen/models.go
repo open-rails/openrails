@@ -58,7 +58,7 @@ type BillingBookIdentity struct {
 	SchemaOid        pgtype.Uint32
 	ArmedBy          string
 	ArmedAt          time.Time
-	// The book's logical identity, written into every provider object OpenRails creates; kept by arm_book and by a dump and restore of the database.
+	// The book's logical identity, written into every provider object OpenRails creates; kept by ArmBook and by a dump and restore of the database.
 	BookID uuid.UUID
 	// When the book began tagging provider objects with book_id; an untagged object created before it predates the tag.
 	TaggingStartedAt time.Time
@@ -555,23 +555,6 @@ type BillingEventlogEvent struct {
 // Installed shared event-log schema versions.
 type BillingEventlogMigration struct {
 	Version int32
-}
-
-// Shared transaction scratch; empty after commit.
-type BillingEventlogPending struct {
-	Ordinal       int64
-	TransactionID pgtype.Uint64
-	Source        string
-	Scope         string
-	ID            string
-	Boundary      *string
-	EventSource   string
-	EventType     string
-	Version       int32
-	OccurredAt    time.Time
-	SubjectType   string
-	SubjectID     string
-	Data          []byte
 }
 
 // Shared committed event positions and retention boundaries; merchant-owned state.
@@ -2106,7 +2089,7 @@ type BillingReconciliationFinding struct {
 	OpenedAt time.Time
 	// When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).
 	PreviousResolvedAt *time.Time
-	// Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.
+	// Open records the finding holds in finding_subjects, kept by internal/findings; the finding closes when the last clears.
 	SubjectCount int32
 	// When this episode's alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.
 	AlertPendingAt *time.Time

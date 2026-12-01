@@ -1,7 +1,7 @@
 -- Findings are incidents: one row per cause, keyed by (merchant, finding_type,
 -- psp_id, cause_key), the records it affects in finding_subjects, and an
--- episode per opening. internal/findings raises, clears and resolves them;
--- triggers keep subject_count and close a finding with its last record.
+-- episode per opening. internal/findings raises, clears and resolves them,
+-- keeps subject_count and closes a finding with its last record.
 
 -- name: UpsertReconciliationFinding :one
 -- Opens, or observes again, the finding of a cause. A closed finding opens a
@@ -109,7 +109,8 @@ RETURNING *;
 
 -- name: UpsertFindingSubject :exec
 -- Records one affected record of a finding, open or cleared as its finding
--- is. A record seen again is open again.
+-- is. A record seen again is open again. The caller holds the finding's row
+-- lock and recounts it (RecountFindingSubjects).
 INSERT INTO billing.finding_subjects AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(subject_key)::text, now(),
         CASE WHEN sqlc.arg(cleared)::boolean THEN now() END, sqlc.narg(evidence)::jsonb)
@@ -119,27 +120,72 @@ ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
     evidence = COALESCE(EXCLUDED.evidence, s.evidence),
     updated_at = now();
 
--- name: ClearFindingSubject :execrows
+-- name: ClearFindingSubject :many
 -- An affected record that recovered clears from every open finding of its
--- type; a finding whose last record cleared closes (a trigger).
+-- type (findings.SubjectsCleared settles the counts).
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL;
+  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
+RETURNING *;
 
--- name: ClearFindingSubjects :execrows
+-- name: ClearFindingSubjects :many
 -- ClearFindingSubject for many records of one type.
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = ANY(sqlc.arg(subject_keys)::text[]) AND cleared_at IS NULL;
+  AND subject_key = ANY(sqlc.arg(subject_keys)::text[]) AND cleared_at IS NULL
+RETURNING *;
 
--- name: ResolveFindingCause :execrows
--- A cause that no longer holds closes with every record it holds (a trigger
--- clears them); its next episode alerts again.
+-- name: ClearFindingSubjectOf :many
+-- One record of one finding clears.
+UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
+  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
+RETURNING *;
+
+-- name: ClearClosedFindingSubjects :many
+-- The open records of findings that closed clear with them.
+UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = ANY(sqlc.arg(finding_ids)::uuid[]) AND cleared_at IS NULL
+RETURNING *;
+
+-- name: ShiftFindingSubjectCounts :exec
+-- Moves each finding's open-record count by its delta; an open finding whose
+-- count reaches zero closes (auto_vanished). Ids come sorted, the lock order.
+UPDATE billing.reconciliation_findings f
+   SET subject_count = f.subject_count + d.delta,
+       status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
+       resolution = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
+       resolved_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
+       alert_pending_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
+       updated_at = now()
+  FROM unnest(sqlc.arg(finding_ids)::uuid[], sqlc.arg(deltas)::int[]) AS d (finding_id, delta)
+ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = d.finding_id AND d.delta <> 0;
+
+-- name: RecountFindingSubjects :exec
+-- Sets each finding's open-record count from its records. The caller holds
+-- the findings' row locks, so this statement's snapshot sees every committed
+-- record write; an open finding whose count falls to zero closes.
+UPDATE billing.reconciliation_findings f
+   SET subject_count = c.n,
+       status = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
+       resolution = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
+       resolved_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
+       alert_pending_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
+       updated_at = now()
+  FROM (SELECT i.id, (SELECT count(*) FROM billing.finding_subjects s
+                       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL)::int AS n
+          FROM unnest(sqlc.arg(finding_ids)::uuid[]) AS i (id)) c
+ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = c.id AND f.subject_count <> c.n;
+
+-- name: ResolveFindingCause :many
+-- A cause that no longer holds closes with every record it holds
+-- (findings.Closed clears them); its next episode alerts again.
 UPDATE billing.reconciliation_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), alert_pending_at = NULL, updated_at = now()
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
    AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
-   AND status IN ('reconcile_required', 'requires_review');
+   AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- name: ListFindingSubjects :many
 -- A finding's affected records, the open ones unless include_cleared, in key
@@ -278,12 +324,13 @@ SELECT EXISTS (SELECT 1 FROM billing.finding_subjects
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
       AND subject_key = sqlc.arg(subject_key)::text)::boolean AS recorded;
 
--- name: ClearFindingSubjectElsewhere :execrows
+-- name: ClearFindingSubjectElsewhere :many
 -- A record of a named cause has one cause: it clears from the type's other
 -- findings when raised on one.
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = sqlc.arg(subject_key)::text AND finding_id <> sqlc.arg(finding_id)::uuid AND cleared_at IS NULL;
+  AND subject_key = sqlc.arg(subject_key)::text AND finding_id <> sqlc.arg(finding_id)::uuid AND cleared_at IS NULL
+RETURNING *;
 
 -- name: ListOpenFindingSubjectsOnPSP :many
 -- The open records of a type's findings on one PSP.
@@ -293,7 +340,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type = sqlc.arg(
   AND f.psp_id = sqlc.arg(psp_id)::uuid AND s.cleared_at IS NULL
 ORDER BY s.subject_key;
 
--- name: ClearSettledImportRecords :execrows
+-- name: ClearSettledImportRecords :many
 -- The records of the merchant's import findings whose subscription's import
 -- record no longer holds the state the finding names (unresolved, conflict).
 UPDATE billing.finding_subjects fs SET cleared_at = now(), updated_at = now()
@@ -303,4 +350,5 @@ WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.import_records r
       WHERE r.merchant_id = fs.merchant_id AND r.kind = 'subscription' AND r.object_id IS NOT NULL
         AND 'subscription:' || r.object_id::text = fs.subject_key
-        AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END);
+        AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END)
+RETURNING fs.*;

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
@@ -214,12 +215,12 @@ func EvaluateTx(ctx context.Context, d *db.DB, customerID uuid.UUID, currency st
 	// transition_seq makes racing evaluators of one transition collapse
 	// into one instruction to the host.
 	dedupe := fmt.Sprintf("delinquency:%s:%s:%d", customerID, currency, row.TransitionSeq)
-	if _, err := q.EnqueueHostLifecycleEvent(ctx, gen.EnqueueHostLifecycleEventParams{
+	if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
 		MerchantID:  tid.UUID(),
 		EventType:   eventTypeFor(ParseState(row.State)),
 		SubjectType: subjectCustomer,
 		SubjectID:   customerID,
-		Currency:    currency,
+		Currency:    &currency,
 		OccurredAt:  now,
 		Data:        data,
 		DedupeKey:   dedupe,

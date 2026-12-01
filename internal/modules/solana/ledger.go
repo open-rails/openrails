@@ -163,7 +163,8 @@ func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID 
 	if row.Reference != reference {
 		return row, fmt.Errorf("invoice attempt %s already has Solana Pay reference %s", sessionID, row.Reference)
 	}
-	return row, nil
+	// The poller sleeps until its next due reference: a new one wakes it.
+	return row, db.Notify(ctx, l.db.Gen(ctx), wakeChannel, "")
 }
 
 func (l *PayLedger) Get(ctx context.Context, reference string) (gen.BillingSolanaPayReference, error) {

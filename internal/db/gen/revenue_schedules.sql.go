@@ -869,13 +869,14 @@ func (q *Queries) PaymentBookedCash(ctx context.Context, arg PaymentBookedCashPa
 	return booked, err
 }
 
-const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :execrows
+const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :many
 UPDATE billing.reconciliation_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = $1::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
    AND cause_key = $2::text
    AND status IN ('reconcile_required', 'requires_review')
+RETURNING id
 `
 
 type ResolvePrunedBooksFindingsParams struct {
@@ -884,12 +885,24 @@ type ResolvePrunedBooksFindingsParams struct {
 }
 
 // A prune undone: the books' findings it raised close.
-func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
+func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const revenueRecognitionDueBefore = `-- name: RevenueRecognitionDueBefore :one
@@ -1013,7 +1026,7 @@ type SyncSubscriptionScheduleEndsParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A subscription's schedules follow its end (books.SyncScheduleEnds): one
+// A subscription's schedules follow its end (books.SyncSubscriptionEnds): one
 // ended later or not at all is reopened, due at its old end; one it ends
 // before its service's end ends there, due then.
 func (q *Queries) SyncSubscriptionScheduleEnds(ctx context.Context, arg SyncSubscriptionScheduleEndsParams) error {

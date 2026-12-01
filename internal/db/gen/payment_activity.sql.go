@@ -29,8 +29,8 @@ type AddCustomerPaidTotalParams struct {
 }
 
 // What payments, disputes and fraud reports keep beside them, written by
-// paymentlog with each write of one: a customer's paid totals, a card PSP's
-// network activity, the host's payment.settled.
+// paymentlog with each write of one: a customer's paid totals and a card
+// PSP's network activity.
 func (q *Queries) AddCustomerPaidTotal(ctx context.Context, arg AddCustomerPaidTotalParams) error {
 	_, err := q.db.Exec(ctx, addCustomerPaidTotal,
 		arg.MerchantID,
@@ -194,33 +194,6 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 		return nil, err
 	}
 	return items, nil
-}
-
-const insertPaymentSettled = `-- name: InsertPaymentSettled :exec
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, payment_id, amount, currency, occurred_at, dedupe_key)
-VALUES ($1::uuid, 'payment.settled', 'payment', $2::uuid, $2::uuid,
-    $3::bigint, $4::text, $5::timestamptz, 'payment:' || $2::uuid::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-`
-
-type InsertPaymentSettledParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-}
-
-// The host's payment.settled, once per payment.
-func (q *Queries) InsertPaymentSettled(ctx context.Context, arg InsertPaymentSettledParams) error {
-	_, err := q.db.Exec(ctx, insertPaymentSettled,
-		arg.MerchantID,
-		arg.PaymentID,
-		arg.Amount,
-		arg.Currency,
-		arg.OccurredAt,
-	)
-	return err
 }
 
 const listDisputesAfter = `-- name: ListDisputesAfter :many

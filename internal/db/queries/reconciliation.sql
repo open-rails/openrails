@@ -2,31 +2,6 @@
 -- enforce appliers' idempotent local writes. Statements that read
 -- billing.current_merchant_id() need a merchant-pinned connection.
 
--- name: InsertNewSubscriptionFindings :exec
--- Raises PSP-less findings about subscriptions this transaction created: one
--- finding per type, each subscription a record of it.
-WITH seen AS (
-    SELECT r.ord, r.finding_type, r.subject_key, r.severity, r.status, r.recommended_action, r.evidence
-    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
-), causes AS (
-    INSERT INTO billing.reconciliation_findings AS f (merchant_id, finding_type, cause_key, last_subject_key, severity, status, recommended_action, alert_pending_at)
-    SELECT DISTINCT ON (seen.finding_type) sqlc.arg(merchant_id)::uuid, seen.finding_type, '', seen.subject_key, seen.severity, 'requires_review', seen.recommended_action, now()
-    FROM seen ORDER BY seen.finding_type, seen.ord
-    ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
-        episode = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.episode ELSE f.episode + 1 END,
-        opened_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.opened_at ELSE now() END,
-        previous_resolved_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.previous_resolved_at ELSE f.resolved_at END,
-        alert_pending_at = CASE WHEN f.status = 'requires_review' THEN f.alert_pending_at ELSE now() END,
-        status = 'requires_review', resolved_at = NULL, resolution = NULL, resolved_by = NULL,
-        last_subject_key = EXCLUDED.last_subject_key, last_seen_at = now(), updated_at = now()
-    RETURNING f.id, f.finding_type
-)
-INSERT INTO billing.finding_subjects AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, evidence)
-SELECT sqlc.arg(merchant_id)::uuid, causes.id, seen.finding_type, seen.subject_key, now(), seen.evidence
-FROM seen JOIN causes ON causes.finding_type = seen.finding_type
-ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
-    last_seen_at = now(), cleared_at = NULL, evidence = EXCLUDED.evidence, updated_at = now();
-
 -- By-id admin read. The resolve acts on whatever the finding names, so the
 -- merchant predicate (the pinned connection's merchant) is its only scope.
 -- name: GetReconciliationFinding :one
@@ -55,7 +30,7 @@ ORDER BY finding_type, cause_key;
 
 -- Findings of the given state-roster types absent from the just-completed run
 -- covering their PSP vanished on their own. Batched by row_limit.
--- name: AutoResolveVanishedReconciliationFindings :execrows
+-- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'auto_vanished',
@@ -71,13 +46,14 @@ WHERE ctid IN (
       -- A proposal a pull raised vanishes only on a later pull.
       AND (sqlc.arg(include_pulled)::boolean OR f.import_id IS NULL)
     LIMIT sqlc.arg(row_limit)::int
-);
+)
+RETURNING id;
 
 -- A life.provider_intent.stuck record whose intent no longer meets the stuck
 -- criteria (executed, superseded, or re-scheduled) clears on the next LIFE
 -- pass. Cutoffs mirror the detection (ListStuckProviderIntents) exactly: edit
 -- together.
--- name: AutoResolveRecoveredStuckIntentFindings :execrows
+-- name: AutoResolveRecoveredStuckIntentFindings :many
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -90,24 +66,27 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
-  );
+  )
+RETURNING s.*;
 
--- name: MarkReconciliationFindingVanished :execrows
+-- name: MarkReconciliationFindingVanished :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
-WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored');
+WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored')
+RETURNING id;
 
--- name: MarkReconciliationFindingAutoFixed :execrows
+-- name: MarkReconciliationFindingAutoFixed :many
 UPDATE billing.reconciliation_findings
 SET status = 'auto_fixed',
     resolution = 'enforced',
     evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true),
     resolved_at = now(),
     updated_at = now()
-WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review');
+WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- name: ListReconciliationFindingsByIDs :many
 -- Named findings, open or resolved, in the work list's order.
@@ -121,7 +100,7 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- notes + attribution, and record the execution evidence under
 -- evidence.resolution. Only OPEN findings resolve — approve on an already-
 -- resolved finding is a handler-level 409.
--- name: AdminResolveReconciliationFinding :execrows
+-- name: AdminResolveReconciliationFinding :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'admin_fixed',
@@ -135,7 +114,8 @@ SET status = 'fixed',
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review');
+  AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- Partial failure: append the execution error to operator_notes; the finding
 -- STAYS OPEN (never half-marked fixed).
@@ -202,7 +182,7 @@ SELECT p.live::boolean AS live,
 FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
--- name: ResolveProposal :execrows
+-- name: ResolveProposal :many
 -- approved and superseded close as fixed, dismissed and foreign as ignored (a
 -- dismissed proposal is raised again only on other evidence). The execution or
 -- the reason is recorded under evidence.resolution. from_dismissed also admits
@@ -223,7 +203,8 @@ SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') TH
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND finding_type LIKE 'pull.%'
   AND (status IN ('reconcile_required', 'requires_review')
-       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'));
+       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'))
+RETURNING id;
 
 -- name: ListProposals :many
 -- Open pull.* findings unless a status is named, most severe first, then
@@ -507,7 +488,7 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- A life.provider_intent.abandoned record clears once its operation is no
 -- longer abandoned (it ran after all, or is gone).
--- name: AutoResolveRecoveredAbandonedIntentFindings :execrows
+-- name: AutoResolveRecoveredAbandonedIntentFindings :many
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -520,7 +501,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
               AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
              OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
-  );
+  )
+RETURNING s.*;
 
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
 -- running period with a subscription grant but no subscription window (live or
@@ -705,7 +687,7 @@ ORDER BY e.customer_id,
 -- findings' last_seen_at.
 SELECT clock_timestamp()::timestamptz AS observed_from;
 
--- name: ResolveClearedFindings :execrows
+-- name: ResolveClearedFindings :many
 -- Open records of the given standing types that a merchant-wide converge no
 -- longer reports (keep = type || chr(31) || subject) have cleared, unless
 -- another pass saw them after this one began to look: an overlapping pass
@@ -717,9 +699,10 @@ UPDATE billing.finding_subjects
    AND finding_type = ANY(sqlc.arg(finding_types)::text[])
    AND cleared_at IS NULL
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
+RETURNING *;
 
--- name: ResolveClearedCustomerFindings :execrows
+-- name: ResolveClearedCustomerFindings :many
 -- Open records of the given standing types about one customer that its
 -- converge no longer reports (keep, as ResolveClearedFindings) have cleared,
 -- unless another pass saw them after this one began to look.
@@ -730,7 +713,8 @@ UPDATE billing.finding_subjects
    AND cleared_at IS NULL
    AND evidence->'local'->>'customer_id' = sqlc.arg(customer_id)::text
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
+RETURNING *;
 
 -- CROSS-MERCHANT: the merchants whose health findings may have changed since
 -- the last hourly pass: payment attempts in the spike window, health findings

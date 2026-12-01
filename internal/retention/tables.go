@@ -29,7 +29,6 @@ var Tables = map[string]Table{
 	"eventlog_migrations":          {Class: State},
 	"eventlog_events":              {Rows, "events expire after the configured event retention, independently of reader progress."},
 	"eventlog_streams":             {Class: State},
-	"eventlog_pending":             {Class: State},
 	"destructive_actions":          {Permanent, permanent},
 	"destructive_holds":            {Permanent, permanent},
 	"notification_events":          {Rows, "rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers."},

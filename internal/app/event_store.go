@@ -77,8 +77,7 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 	if r.EventStore != nil {
 		// A store attached: what was dormant serves again.
 		for _, row := range rows {
-			_, _ = r.DB.GenDirectory().ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: row.MerchantID,
-				FindingType: eventstore.DormantFindingType, SubjectKey: eventstore.DormantFindingSubject})
+			_, _ = findings.ResolveConfig(ctx, r.DB.GenDirectory(), row.MerchantID, eventstore.DormantFindingType, eventstore.DormantFindingSubject)
 		}
 		return
 	}
@@ -114,7 +113,7 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 		return err
 	}
 	if counts.Meters == 0 && counts.Limits == 0 {
-		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: mid.UUID(), FindingType: eventstore.DormantFindingType, SubjectKey: eventstore.DormantFindingSubject})
+		_, err := findings.ResolveConfig(ctx, q, mid.UUID(), eventstore.DormantFindingType, eventstore.DormantFindingSubject)
 		return err
 	}
 	action := fmt.Sprintf("The catalog declares %d meters and %d limits, which serve nothing: the deployment has no event store (Deps.ClickHouse). "+

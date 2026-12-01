@@ -188,7 +188,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 
 // announceMerchantConfig tells every replica to reload a merchant.
 func (r *Runtime) announceMerchantConfig(ctx context.Context, id billing.MerchantID) error {
-	return gen.New(r.DB.Pool()).NotifyMerchantConfig(ctx, gen.NotifyMerchantConfigParams{
+	return gen.New(r.DB.Pool()).Notify(ctx, gen.NotifyParams{
 		Channel: merchantdocs.Channel(r.DB.DataPool().Schema()), Payload: id.UUID().String(),
 	})
 }
@@ -288,7 +288,7 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 	}
 	if known {
 		configNoted.Clear(configNote{id, "accounting.timezone"})
-		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone"})
+		_, err := findings.ResolveConfig(ctx, q, id.UUID(), AccountingZoneFindingType, "accounting.timezone")
 		return true, err
 	}
 	action := fmt.Sprintf("accounting.timezone %q is not in PostgreSQL's time zone database, so the merchant's metrics group days and months in UTC. Update the database server's time zone data, or name a zone it has.", zone)
@@ -381,7 +381,7 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 				if _, open := kind.open[f.CauseKey]; open || f.ResolvedAt != nil {
 					continue
 				}
-				if _, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: kind.findingType, SubjectKey: f.CauseKey}); err != nil {
+				if _, err := findings.ResolveConfig(ctx, q, id.UUID(), kind.findingType, f.CauseKey); err != nil {
 					return err
 				}
 			}
@@ -420,7 +420,7 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 	missing, err := q.FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: id.UUID(), Names: names})
 	if errors.Is(err, pgx.ErrNoRows) {
 		configNoted.Clear(configNote{id, "billing_policies"})
-		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies"})
+		_, err := findings.ResolveConfig(ctx, q, id.UUID(), DanglingPolicyFindingType, "billing_policies")
 		return err
 	}
 	if err != nil {

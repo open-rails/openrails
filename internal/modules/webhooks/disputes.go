@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -142,7 +143,7 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		return fmt.Errorf("apply attached NMI chargeback: %w", err)
 	}
 	// The chargeback's record clears; its finding closes with its last record.
-	if _, err = q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: key}); err != nil {
+	if _, err = findings.Clear(ctx, q, mid.UUID(), string(alerting.FindingLedgerUnbooked), key); err != nil {
 		return fmt.Errorf("clear unmatched chargeback record: %w", err)
 	}
 	return nil

@@ -1,6 +1,6 @@
 -- What payments, disputes and fraud reports keep beside them, written by
--- paymentlog with each write of one: a customer's paid totals, a card PSP's
--- network activity, the host's payment.settled.
+-- paymentlog with each write of one: a customer's paid totals and a card
+-- PSP's network activity.
 
 -- name: AddCustomerPaidTotal :exec
 INSERT INTO billing.customer_paid_totals AS t (merchant_id, customer_id, currency, net_paid_amount, first_paid_at)
@@ -38,13 +38,6 @@ ON CONFLICT (merchant_id, psp_id, network, currency, day_at) DO UPDATE SET
     chargebacks = d.chargebacks + EXCLUDED.chargebacks, chargeback_amount = d.chargeback_amount + EXCLUDED.chargeback_amount,
     fraud_chargebacks = d.fraud_chargebacks + EXCLUDED.fraud_chargebacks, fraud_chargeback_amount = d.fraud_chargeback_amount + EXCLUDED.fraud_chargeback_amount,
     fraud_reports = d.fraud_reports + EXCLUDED.fraud_reports, fraud_report_amount = d.fraud_report_amount + EXCLUDED.fraud_report_amount;
-
--- name: InsertPaymentSettled :exec
--- The host's payment.settled, once per payment.
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, payment_id, amount, currency, occurred_at, dedupe_key)
-VALUES (sqlc.arg(merchant_id)::uuid, 'payment.settled', 'payment', sqlc.arg(payment_id)::uuid, sqlc.arg(payment_id)::uuid,
-    sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(occurred_at)::timestamptz, 'payment:' || sqlc.arg(payment_id)::uuid::text)
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;
 
 -- name: ListPaymentsAfter :many
 -- A merchant's payments in id order, a page after a cursor: a restore

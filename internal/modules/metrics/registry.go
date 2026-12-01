@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/cadence"
 )
 
 // The registry is the single source of truth for the metrics vocabulary:
@@ -237,8 +238,7 @@ const (
 	// A subscription's MRR is billing.price_mrr, the one MRR the subscription
 	// rows and movements count; the coarse cycle labels never set a billing
 	// boundary.
-	priceMRRExpr     = `billing.price_mrr(pr, s.quantity)`
-	billingCycleExpr = `billing.billing_cycle_label(COALESCE(pr.billing_interval_hours, pr.billing_interval_months * 730))`
+	priceMRRExpr = `billing.price_mrr(pr, s.quantity)`
 
 	// A sale row has no refunded_payment_id; a reversal (refund, chargeback,
 	// won dispute) names its sale and its reversal_kind. Settled rows count;
@@ -249,6 +249,9 @@ const (
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
 		ELSE 'dispute_won' END`
 )
+
+// billingCycleExpr is a price's analytics cadence bucket (cadence.CycleLabel).
+var billingCycleExpr = cadence.CycleLabelSQL("COALESCE(pr.billing_interval_hours, pr.billing_interval_months * 730)")
 
 // Dimensions is the dimension registry.
 var Dimensions = []Dimension{
