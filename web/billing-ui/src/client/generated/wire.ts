@@ -492,6 +492,22 @@ export type ConfirmPaymentMethodParams = {
   capture?: CustodianCaptureReference
 }
 
+export type Connection = {
+  psp: PSP
+  webhooks: ConnectionWebhooks
+  reads: ConnectionReads
+}
+
+export type ConnectionReads = {
+  queued: number
+}
+
+export type ConnectionWebhooks = {
+  last_received_at: string | null
+  errors: number
+  errors_since: string
+}
+
 export type CreateAlertWebhookParams = {
   name?: string
   url?: string
@@ -1956,6 +1972,8 @@ export type PSP = {
   archived: boolean
   open_obligations: number
   armed: boolean
+  status: "active" | "archived" | "credentials_rejected" | "draining" | "not_configured"
+  status_reason: string | null
   freshness: PSPFreshness
   gateway_id?: string
   account_id?: string
@@ -1991,6 +2009,7 @@ export type PSPCatchUp = {
 
 export type PSPCredential = {
   configured: boolean
+  required: boolean
   validated_at: string | null
 }
 

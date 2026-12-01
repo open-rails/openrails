@@ -194,7 +194,8 @@ live ([standalone.md](standalone.md#vault)). PostgreSQL never holds it.
 |---|---|
 | `GetMerchantConfiguration` | read name, settings and `revision`; never credentials |
 | `UpdateMerchantConfiguration` | merge settings (Vault only); `ExpectedRevision` refuses a concurrent edit (`409 revision_mismatch`) |
-| `ListPSPs`, `GetPSP` | the merchant's PSPs, with each credential's state, never its value, `Armed`: live with its full credential set resolving, so new payments can use it, and `Freshness`: how far OpenRails' record of it is complete, why not further, and the fix |
+| `ListPSPs`, `GetPSP` | the merchant's PSPs, with each credential's state (set, required, last accepted), never its value, `Armed`: live with its full credential set resolving, so new payments can use it, `Status`: what its configuration lets it do (`active`, `not_configured` naming the required credential not set, `credentials_rejected` with what the provider's check found, `draining`, `archived`), and `Freshness`: how far OpenRails' record of it is complete, why not further, and the fix |
+| `ListConnections` | each PSP still carrying work and its link to its provider: the PSP, its last accepted webhook and those refused or out of step since yesterday, and how many subscriptions wait for a read of it (the console's **Ops › Connections**) |
 | `CreatePSP` | add a PSP (Vault only); credentials are checked with the provider before anything is stored |
 | `UpdatePSP` | rotate credentials, change public keys or custodian, or archive (Vault only); the last active PSP of a rail archives only with `AllowLast` (else `409 psp_last_active`) |
 | `PreviewPSPRouting` | which PSP a purchase would use, without charging |

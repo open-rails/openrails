@@ -58,6 +58,11 @@ type PSP struct {
 	// credential set resolves, as purchase asks. Customers' payment pages
 	// offer armed PSPs alone.
 	Armed bool `json:"armed"`
+	// Status is what its configuration lets it do; StatusReason says why it
+	// is not active: the credential not set, or what the provider's check
+	// found.
+	Status       PSPStatus `json:"status"`
+	StatusReason *string   `json:"status_reason"`
 	// Freshness is how far OpenRails' record of the PSP is complete.
 	Freshness PSPFreshness `json:"freshness"`
 	PSPFields
@@ -68,6 +73,24 @@ type PSP struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// PSPStatus is what a PSP's configuration lets it do.
+type PSPStatus string
+
+const (
+	// PSPStatusActive: its credentials are set and its provider accepted them.
+	PSPStatusActive PSPStatus = "active"
+	// PSPStatusNotConfigured: a credential or setting it needs is missing, so
+	// nothing reads or charges through it.
+	PSPStatusNotConfigured PSPStatus = "not_configured"
+	// PSPStatusCredentialsRejected: its provider refused its credentials, or
+	// they belong to another account or environment.
+	PSPStatusCredentialsRejected PSPStatus = "credentials_rejected"
+	// PSPStatusDraining: archived, serving what it carries until it drains.
+	PSPStatusDraining PSPStatus = "draining"
+	// PSPStatusArchived: archived and drained.
+	PSPStatusArchived PSPStatus = "archived"
+)
 
 // PSPAccount is a PSP's account in its rail's own terms
 // (RailDefinition.AccountFields); a PSP sets only its rail's. It never
@@ -115,8 +138,10 @@ type PSPFields struct {
 }
 
 // PSPCredential is one credential slot of a PSP: its state, never its value.
+// Required: the PSP is not configured without it.
 type PSPCredential struct {
 	Configured bool `json:"configured"`
+	Required   bool `json:"required"`
 	// ValidatedAt is when the provider last accepted the credential; null
 	// when it was never checked.
 	ValidatedAt *time.Time `json:"validated_at"`

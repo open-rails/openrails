@@ -8,6 +8,7 @@ import type {
   AlertWebhook,
   Allowance,
   CatalogApplicationReceipt,
+  Connection,
   CreateAlertWebhookParams,
   CreatePSPParams,
   Custodian,
@@ -711,6 +712,10 @@ export function createEndpoints(client: AdminClient) {
   const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
     api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
 
+  // Each PSP still carrying work and its link to its provider.
+  const listConnections = (signal?: AbortSignal) =>
+    api<ListPage<Connection>>("/merchant/connections", { signal })
+
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
     api<ListPage<PSP>>("/merchant/psps?limit=500", { signal })
@@ -853,6 +858,7 @@ export function createEndpoints(client: AdminClient) {
     getMerchantControls,
     updateMerchantControls,
     listPSPs,
+    listConnections,
     listRails,
     createPSP,
     listCustodians,

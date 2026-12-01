@@ -107,6 +107,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listProposals,
     listPaymentAttempts,
     listPSPs,
+    listConnections,
     listRails,
     previewPSPRouting,
     listPayments,
@@ -585,6 +586,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.settings(), "controls"],
         queryFn: ({ signal }) => getMerchantControls(signal),
         meta: { errorAction: "Load the merchant's controls" },
+      }),
+    connections: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "connections"],
+        queryFn: ({ signal }) => listConnections(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load connections" },
       }),
     psps: () =>
       queryOptions({

@@ -872,6 +872,18 @@ func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*b
 	return &out, nil
 }
 
+// ListConnections is each PSP still carrying work and its link to the
+// provider: the PSP with its status and how far its record is complete, when
+// its last webhook arrived and how many were refused or out of step since the
+// start of yesterday (UTC), and how many subscriptions wait for a read of it.
+func (c *Client) ListConnections(ctx context.Context) (*billing.ListPage[billing.Connection], error) {
+	var out billing.ListPage[billing.Connection]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/connections"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreatePSP arms a PSP. Credentials are write-only and are checked with the
 // provider before anything is stored. It needs merchant configuration held
 // in Vault.

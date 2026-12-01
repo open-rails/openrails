@@ -208,6 +208,11 @@
       "name": "Valid PSP routing binds the intended account environment and currency"
     },
     {
+      "id": "OR-J06-S120",
+      "journey": "J06",
+      "name": "A PSP's status says what its configuration lets it do (active; not configured naming the missing credential, of the ones it requires) and ListConnections what reaches it: its last accepted webhook, the refused ones since yesterday, and the subscriptions waiting for a read; the console's Connections page, which replaces Signals, says it in the merchant's words"
+    },
+    {
       "id": "OR-J06-S02",
       "journey": "J06",
       "name": "Wrong environment or unarmed credentials prohibit provider writes"

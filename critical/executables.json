@@ -115,6 +115,9 @@
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
     ],
+    "OR-J06-S120": [
+      "TestConnections/OR-J06-S120/a-psp-says-what-its-configuration-lets-it-do-and-its-connection-what-reaches-it"
+    ],
     "OR-J06-S02": [
       "TestPSPControls/OR-J06-S02/invalid-or-unarmed-credentials-cannot-enable-purchases",
       "TestPSPControls/OR-J06-S02/invalid-or-unarmed-credentials-cannot-enable-purchases/environment",

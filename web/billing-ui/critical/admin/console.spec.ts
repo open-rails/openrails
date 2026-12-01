@@ -595,6 +595,32 @@ test("console-pending-actions-decides-every-proposal", async ({ page }) => {
   ).toBeVisible()
 })
 
+// Connections: each payment account's link to its provider in the
+// merchant's words; Signals is gone.
+test("console-connections-say-what-holds-each-account", async ({ page }) => {
+  await open(page, "/ops/connections")
+  const row = page.locator('tr[data-connection="nmi"]')
+  await expect(row).toContainText("NMI · Gateway ID critical-gateway")
+  await expect(row.getByTestId("connection-state")).toHaveText(
+    "Credentials missing: reads and payments are held"
+  )
+  await expect(row).toContainText("Security key not set")
+  await expect(row.getByTestId("connection-webhooks")).toContainText(
+    "None received yet"
+  )
+  await expect(row.getByTestId("connection-webhooks")).toContainText(
+    "1 refused or out of step since"
+  )
+  await expect(row.getByTestId("connection-reads")).toBeVisible()
+  await expect(
+    page.getByRole("link", { name: "Signals", exact: true })
+  ).toHaveCount(0)
+  await open(page, "/ops/signals")
+  await expect(
+    page.getByText("This billing page does not exist.")
+  ).toBeVisible()
+})
+
 test("console-dashboard-shows-merchant-units", async ({ page }) => {
   // Credit held in the merchant's own units reads at each unit's scale with
   // its name, never as an unregistered currency.
