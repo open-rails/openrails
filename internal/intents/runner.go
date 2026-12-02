@@ -113,7 +113,7 @@ type Stats struct {
 	Superseded int
 }
 
-func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderIntent, stats *Stats) {
+func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderIntent, stats *Stats) *destructive.HeldError {
 	logEntry := r.Log.With("intent_id", intent.ID, "intent_type", intent.IntentType, "provider", intent.Rail, "origin", intent.Origin, "attempts", intent.Attempts)
 	now := r.now()
 
@@ -125,29 +125,28 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	ctx = pinIntentAddress(ctx, intent)
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(intent, "execution"))
 
+	ctx = WithChargeAdmissions(ctx, r.Admissions)
 	ctx, handler, hold := r.gates(ctx, intent, r.Config, r.Destructive)
 	switch hold.Kind {
 	case HoldAdmission, HoldHandler, HoldRelevance, HoldDestructive:
 		r.park(withHistoryHold(ctx, string(hold.Kind)), logEntry, stats, intent, now, Parked(hold.Reason))
-		return
+		return nil
 	case HoldSuperseded:
 		r.supersede(ctx, logEntry, stats, intent.ID, hold.Reason)
-		return
+		return nil
 	case HoldDeferred:
 		r.park(ctx, logEntry, stats, intent, now, Deferred(hold.Reason, hold.Until))
-		return
+		return nil
 	case HoldWritePosture:
 		r.holdForWritePosture(ctx, logEntry, stats, intent, now, hold.Reason)
-		return
+		return nil
 	}
 
-	// The destructive-action breaker: an irreversible write is held while its
-	// scope is tripped, and one no admitted action spent for counts now.
-	// Fails closed: a breaker error parks rather than executing unexamined.
+	// Fence every irreversible dispatch and record its logical spend before send.
 	if IsIrreversibleIntentType(intent.IntentType) {
 		err := errors.New("destructive-action breaker not wired")
 		if r.Admissions != nil {
-			err = r.Admissions.AdmitWrite(ctx, writeSpend(intent), spentAtAdmission(intent), func(ctx context.Context, d *db.DB) error {
+			err = r.Admissions.AdmitExternalWrite(ctx, writeSpend(ctx, intent), "provider_intent:"+intent.ID.String(), func(ctx context.Context, d *db.DB) error {
 				return NewStore(d).MarkSent(ctx, intent.MerchantID, intent.ID, intent.Attempts)
 			})
 		}
@@ -155,22 +154,23 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		switch {
 		case errors.As(err, &held):
 			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until the window rolls back or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit)))
-			return
+			return held
 		case err != nil:
 			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
-			return
+			return nil
 		}
 	}
 
 	if err := r.logOperation(ctx, intent, OperationAttempting, "", nil); err != nil {
 		r.park(ctx, logEntry, stats, intent, now, Parked("operation log unavailable: "+err.Error()))
-		return
+		return nil
 	}
 	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, intent)
 	defer stopBeat() // A panic must not keep an abandoned claim alive.
 	outcome := handler.Execute(ctx, intent)
 	stopBeat()
 	r.record(ctx, logEntry, stats, handler, intent, outcome, outcome.Reason, false)
+	return nil
 }
 
 // HoldKind is what keeps an intent from its provider call at the runner's
@@ -378,8 +378,12 @@ func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(conte
 	}
 
 	var stats Stats
-	r.executeOne(ctx, claimed, &stats)
-	return r.Store.Get(ctx, row.ID)
+	held := r.executeOne(ctx, claimed, &stats)
+	stored, err := r.Store.Get(ctx, row.ID)
+	if err == nil && held != nil && ManualPaymentMethodDelete(claimed) {
+		return stored, held
+	}
+	return stored, err
 }
 
 // renewClaimWhile attaches the run's claim to ctx and beats its lease every
@@ -747,6 +751,7 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	h := r.Registry.Lookup(in.IntentType)
 	out := Ambiguous("no verifier registered")
 	logger := r.Log.With("intent_id", in.ID)
+	ctx = WithChargeAdmissions(ctx, r.Admissions)
 	verifyCtx, stop := r.renewClaimWhile(ctx, logger, in)
 	defer stop()
 	if h != nil {

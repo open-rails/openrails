@@ -385,44 +385,31 @@ func TestTransactionPooler(t *testing.T) {
 		require.Nil(t, other, "one pull of a merchant at a time")
 		lease.Release()
 
-		// Four revocations at once at a merchant allowed two an hour: their
-		// admissions take turns through the pooler, so at most two revoke and
-		// the rest are refused; a trip also stops an admitted one at its start.
-		statuses := make(chan int, len(r.grants))
+		// Concurrent dispatch admissions through the pooler share its two slots.
+		errs := make(chan error, len(r.grants))
 		var wg sync.WaitGroup
 		for _, grant := range r.grants {
 			wg.Go(func() {
-				status, _, _ := r.revoke(t, grant)
-				statuses <- status
+				errs <- providerDispatch(t.Context(), r.world, r.alpha, grant.ID.String())
 			})
 		}
 		wg.Wait()
-		close(statuses)
-		counts := map[int]int{}
-		for status := range statuses {
-			counts[status]++
+		close(errs)
+		admitted := 0
+		for err := range errs {
+			if err == nil {
+				admitted++
+			} else {
+				heldDispatch(t, err)
+			}
 		}
-		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
-		var active []billing.ProductAccessGrant
+		require.Equal(t, 2, admitted)
+		require.Nil(t, onlyTrip(t, r.alpha).ClearedAt)
 		for _, grant := range r.grants {
-			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
-				active = append(active, grant)
-			}
+			status, _, raw := r.revoke(t, grant)
+			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.NotNil(t, destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt)
 		}
-		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
-		// One by one, the rest are admitted only while the hour has room: an
-		// admitted one stopped at its start spent nothing, so its trip may
-		// already have ended.
-		var status int
-		var raw []byte
-		for _, grant := range active {
-			if status, _, raw = r.revoke(t, grant); status == http.StatusNoContent {
-				counts[status]++
-			}
-		}
-		require.Equal(t, http.StatusTooManyRequests, status, "a full hour trips the merchant: %s", raw)
-		require.Equal(t, 2, counts[http.StatusNoContent], "the hour admits exactly its two")
 		requireNoSettingSurvives(t)
 	})
 

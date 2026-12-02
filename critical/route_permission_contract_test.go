@@ -655,7 +655,7 @@ func TestDirectoryAuthority(t *testing.T) {
 			operator = c.Roles.Root.Role("hold-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
 		}, func(w *world) {
 			w.deps.UserInfo = nil
-			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, 2 }
 		})
 		fleet := quietFleet(t, a.world)
 		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
@@ -736,17 +736,12 @@ func TestDirectoryAuthority(t *testing.T) {
 		_, _, state = erasure(users[3])
 		require.Equal(t, "reserved", state)
 
-		// Two actors' access revocations fit the merchant's quota, which
-		// erasures do not spend. The third trips its breaker.
+		dispatches(t, a.world, a.alpha, 2, "provider-separate-from-erasure")
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "provider-over-limit"))
 		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
-			err := staff.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
-			if i < 2 {
-				require.NoError(t, err)
-				continue
-			}
-			requireCode(t, err, billing.CodeRateLimitExceeded)
+			require.NoError(t, staff.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
 		holds, err = a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)

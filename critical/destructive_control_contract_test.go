@@ -37,22 +37,15 @@ func destructiveAccess(t *testing.T, a *authorityWorld, id billing.ProductAccess
 	return page.Items[0]
 }
 
-// hostHeldAccess is the host's backend tripping alpha's breaker, five
-// revocations an hour: the sixth is refused and opens the trip.
+// hostHeldAccess opens an external hold in a world with local access to correct.
 func hostHeldAccess(t *testing.T) (*authorityWorld, []billing.ProductAccessGrant, billing.DestructiveHold) {
 	t.Helper()
 	a := newAuthorityWorld(t, merchantHourly(5))
 	grants := destructiveAccesses(t, a, 7, "hold-access")
-	for i := range 5 {
-		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
-		require.NotNil(t, destructiveAccess(t, a, grants[i].ID).RevokedAt)
-	}
-	err := a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
-	require.Error(t, err)
-	holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-	require.NoError(t, err)
-	require.Len(t, holds.Items, 1)
-	return a, grants, holds.Items[0]
+	require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[0]))
+	dispatches(t, a.world, a.alpha, 5, "hold-provider")
+	heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, grants[5].ID.UUID().String()))
+	return a, grants, onlyTrip(t, a.alpha)
 }
 
 // holdEvidence is the actor whose action opened hold, its target, and who
@@ -75,7 +68,7 @@ func TestDestructiveControls(t *testing.T) {
 	t.Run("OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
 		require.Equal(t, "merchant", hold.Scope)
-		require.Equal(t, "revoke_access", hold.Action)
+		require.Equal(t, "fixture_external_write", hold.Action)
 		require.Equal(t, "hour", hold.Window)
 		require.EqualValues(t, 5, hold.Observed)
 		require.EqualValues(t, 1, hold.Requested)
@@ -89,8 +82,7 @@ func TestDestructiveControls(t *testing.T) {
 		revoked := destructiveAccess(t, a, grants[0].ID)
 		require.NotNil(t, revoked.RevokedAt, "the earlier access correction took effect")
 		for range 2 {
-			err := a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
-			require.Error(t, err)
+			heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, grants[5].ID.UUID().String()))
 		}
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
@@ -104,14 +96,9 @@ func TestDestructiveControls(t *testing.T) {
 		public, _ := json.Marshal(findings.Items[0])
 		require.NotContains(t, string(public), "trigger_actor")
 
-		// A deployment's configured lower merchant quota refuses the third revoke.
 		low := newAuthorityWorld(t, merchantHourly(2))
-		lowGrants := destructiveAccesses(t, low, 3, "low-access")
-		for i := range 2 {
-			require.NoError(t, low.alphaRemote.RevokeProductAccess(t.Context(), lowGrants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
-		}
-		err = low.alphaRemote.RevokeProductAccess(t.Context(), lowGrants[2].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
-		require.Error(t, err)
+		dispatches(t, low.world, low.alpha, 2, "low-provider")
+		heldDispatch(t, providerDispatch(t.Context(), low.world, low.alpha, "low-provider-2"))
 		lowHolds, err := low.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, lowHolds.Items, 1)
@@ -135,10 +122,8 @@ func TestDestructiveControls(t *testing.T) {
 		status, raw := a.request(t, "POST", clear, support, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		// An application naming a person as its invoker is still refused.
-		path := "/v1/admin/product-access/" + grants[5].ID.String() + "/revoke"
-		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
-		require.Equal(t, 429, status, string(raw))
+		status, raw = a.request(t, "POST", clear, a.alphaKey.Secret, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.Len(t, stored.Items, 1)
@@ -163,6 +148,8 @@ func TestDestructiveControls(t *testing.T) {
 		require.Equal(t, hold.ID, cleared.ID)
 		_, _, clearedBy := holdEvidence(t, a, hold)
 		require.Equal(t, &holdReviewer, clearedBy, "the clear records the person the host named")
+		require.NoError(t, providerDispatch(t.Context(), a.world, a.alpha, grants[5].ID.UUID().String()))
+		require.NoError(t, providerDispatch(t.Context(), a.world, a.alpha, grants[5].ID.UUID().String()))
 		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		revoked := destructiveAccess(t, a, grants[5].ID)
 		require.NotNil(t, revoked.RevokedAt)
@@ -190,8 +177,7 @@ func TestDestructiveControls(t *testing.T) {
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodePermissionRequired, refusal.Code)
 		// Finding presentation operations cannot clear financial authority.
-		err = a.alphaRemote.RevokeProductAccess(t.Context(), grants[6].ID, billing.RevokeProductAccessParams{Reason: "another correction"})
-		require.Error(t, err)
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, grants[6].ID.UUID().String()))
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, stored.Items, 1)
