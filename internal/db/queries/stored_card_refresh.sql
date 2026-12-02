@@ -44,9 +44,11 @@ ORDER BY s.current_period_ends_at
 LIMIT 1;
 
 -- A card is checked when its holder answered, refused it for good, or could
--- not take its answer.
+-- not take its answer. Every check moves the stamp forward, even on a clock
+-- that has not: the next request's key names the card's last check.
 -- name: StampAccountUpdaterChecked :execrows
-UPDATE billing.payment_methods SET account_updater_checked_at = sqlc.arg(checked_at)::timestamptz
+UPDATE billing.payment_methods
+SET account_updater_checked_at = GREATEST(sqlc.arg(checked_at)::timestamptz, account_updater_checked_at + interval '1 microsecond')
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 
 -- Whether an open finding holds a vault's checks (its key was refused).
