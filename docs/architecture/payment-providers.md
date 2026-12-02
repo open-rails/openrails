@@ -326,7 +326,6 @@ and `credential`; uncertainty never triggers a compensating cancel or refund.
 Checks:
 - `Runner.executeOne` checks `AllowDestructive` and `Breaker.Check` before `Execute`.
 - OR-J34-S06, S30: a held webhook cancel keeps access; disarming mid-pull holds its retractions.
-- `PlanUndoRun` refuses `NeverRollbackableTables` (including `operation_log` and `webhook_events`).
 
 ## Tests
 

@@ -65,7 +65,7 @@ Does not apply: the history has no entry point of its own; its read routes are s
 Configuration history is permanent. Operations history follows its retention policy.
 
 Checks:
-- `NeverRollbackableTables` lists `change_log` and `operation_log`.
+- `change_log` refuses updates and deletes; `operation_log` rows are deleted only by retention (`guard_operation_log_delete`).
 
 ## Tests
 

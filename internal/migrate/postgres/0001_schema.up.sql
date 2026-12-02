@@ -594,7 +594,7 @@ CREATE TABLE billing.maintenance_runs (
          AND inventory_total_rows = (inventory_manifest ->> 'total_rows')::bigint)
     ) IS TRUE)
 );
-COMMENT ON TABLE billing.maintenance_runs IS 'Bulk maintenance runs on a merchant''s data (prune, approval, merchant purge, usage discard, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.maintenance_runs IS 'Bulk maintenance runs on a merchant''s data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.maintenance_runs.coverage IS 'The coverage proof that authorized a destructive run.';
 COMMENT ON COLUMN billing.maintenance_runs.inventory_manifest IS 'A purge''s row counts, secret names and omitted resources; not a backup.';
 COMMENT ON COLUMN billing.maintenance_runs.run_class IS 'Child foreign keys include it so they reference only destructive runs.';
@@ -4206,7 +4206,7 @@ CREATE TABLE billing.subscription_mrr (
     mrr bigint NOT NULL CHECK (mrr >= 0),
     ends_at timestamptz,
     changed_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
     recorded_currency text NOT NULL CHECK (recorded_currency ~ '^[A-Z0-9]{3,12}$'),
     recorded_product_id uuid NOT NULL,
     recorded_price_id uuid NOT NULL,
@@ -4245,7 +4245,7 @@ CREATE TABLE billing.mrr_movements (
     mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
     logo_delta integer NOT NULL CHECK (abs(logo_delta) <= 1),
     cohort_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
     voluntary boolean,
     occurred_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -4307,7 +4307,7 @@ CREATE TABLE billing.mrr_movement_lines (
     mrr_before bigint NOT NULL CHECK (mrr_before >= 0),
     mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
     subscriber_delta integer NOT NULL CHECK (abs(subscriber_delta) <= 1),
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
     occurred_at timestamptz NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     imported boolean NOT NULL,

@@ -128,7 +128,7 @@ Checks:
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
-- `credit_grants` is in `NeverRollbackableTables`. Its counters grow with the transfers that name it, and `units_refunding` follows pending refunds.
+- `credit_grants` counters grow with the transfers that name it, and `units_refunding` follows pending refunds.
 - A restore proves the lot's counters against the restored ledger at commit. Export and restore use the same fresh RC schema. Archives containing the retired manual lot fields or event table fail validation. Import credits through current grants or purchases and record provider reversals against the original payment.
 
 ### 7. Work scales with activity

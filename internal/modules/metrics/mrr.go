@@ -186,7 +186,7 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	cols, source := "m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ", "billing.mrr_movements m"
 	if byPSP(plan) {
 		a, unit, gain = "l", "l.subscription_id", "l.subscriber_delta = 1"
-		cols = `l.currency, CASE WHEN l.cause IN ('prune', 'undo') THEN 'correction'
+		cols = `l.currency, CASE WHEN l.cause = 'prune' THEN 'correction'
            WHEN l.subscriber_delta = -1 AND l.movement_id IS NOT NULL
             AND NOT bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id) THEN 'churn' END AS kind,
          l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,

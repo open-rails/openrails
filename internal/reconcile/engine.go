@@ -822,7 +822,7 @@ func narrowToReversals(snap *RemoteSnapshot) {
 // existing subscription state — the decider transitions. The other apply kinds
 // (backfill a payment, record a refund, adopt a vault entry, materialize a
 // missing subscription) are additive inserts: they destroy nothing, so they
-// need no before-image and do not by themselves make a pass destructive.
+// do not by themselves make a pass destructive.
 func countStateOverwrites(applyByID map[uuid.UUID]*Finding) int {
 	n := 0
 	for _, f := range applyByID {

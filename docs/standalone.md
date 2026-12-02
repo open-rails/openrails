@@ -966,6 +966,8 @@ Each proposal applies in its own transaction; a filtered set needs `--expect` eq
 
 `openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. The maintenance record tracks the run’s coverage and results.
 
+Nothing undoes a prune, an approved proposal or any other bulk command in place. Recovery from a wrong one is a database backup restore: point-in-time recovery to just before it ([backup and restore](#backup-and-restore)).
+
 ```sh
 openrails prune list --merchant <name>
 ```
@@ -999,7 +1001,7 @@ The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merch
 
 Back up PostgreSQL and the merchant configuration (Vault with its `credential_fingerprint_key`, or the manifest), plus `keys.json` and `totp.key` in your secret manager. PostgreSQL holds no credential, so a database alone cannot charge anyone.
 
-Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster, wrong for one damaged merchant. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (the ledger, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
+Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster and for a wrong bulk command (a prune, approved proposals, a burst of cancels), which nothing undoes in place. For one damaged merchant, recover to just before the command into a scratch instance and repair the merchant from what it holds. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (the ledger, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
 
 1. Stop and drain the source writers and disable their restart.
 2. Restore PostgreSQL; make the configuration available.

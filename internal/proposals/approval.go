@@ -186,7 +186,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			before = row.RowVersion
 		}
 		// The change applies in a savepoint: a write that finds nothing to do
-		// leaves no before-image behind.
+		// leaves nothing behind.
 		var done map[string]any
 		err = txdb.MerchantTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
 			x.d, x.q = txdb.NewWithPgxTx(sp), gen.New(sp)
