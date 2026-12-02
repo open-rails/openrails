@@ -196,24 +196,22 @@ func overrideLimit(t *testing.T, w *world, customer billing.CustomerID, limit st
 }
 
 func TestLeaseVersions(t *testing.T) {
-	t.Run("OR-J24-S18/a-lapsed-leases-report-counts-nowhere-until-it-syncs-again", func(t *testing.T) {
+	t.Run("OR-J24-S18/separate-gates-see-other-usage-after-it-is-reported", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		grantQuota(t, w, customer)
-		lease := newLease()
-		report := quotaInFlight(customer, 300)
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: report})
-		require.EqualValues(t, 300, customerLimit(t, w.alpha, customer, "quota").Held)
+		applyLimits(t, w.alpha, unitPlan)
+		grantLimitProduct(t, w.alpha, customer, "plan", 24)
+		a := newGate(t, w.alpha, openrails.GateDeps{})
+		started := gateAdmit(t, a, gateWork(customer, "started-work", 60))
+		time.Sleep(2500 * time.Millisecond)
+		requireLimitReached(t, decideWith(t, a, gateWork(customer, "local-overage", 50)), "quota")
 
-		// Past its lifetime the lease's report counts nowhere.
-		w.clock.Advance(limits.LeaseLifetime + time.Second)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
-		// Its next sync makes it live again.
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: report})
-		require.True(t, out.Lease.ExpiresAt.After(w.clock.Now()))
-		require.EqualValues(t, 300, customerLimit(t, w.alpha, customer, "quota").Held)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		b := newGate(t, w.alpha, openrails.GateDeps{})
+		other := gateAdmit(t, b, gateWork(customer, "other-gate", 50))
+		require.NoError(t, other.Release(t.Context()))
+		require.NoError(t, started.Capture(t.Context(), workUsage(60)))
+		gateFlush(t, a)
+		requireLimitReached(t, admitOne(t, w.alpha, gateWork(customer, "after-report", 50)), "quota")
 	})
 	t.Run("OR-J24-S19/lease-ids-are-uuidv7-an-id-past-the-replay-horizon-is-not-found-and-a-usage-only-close-ends-an-earlier-lease", func(t *testing.T) {
 		a := newAuthorityWorld(t)
@@ -467,13 +465,13 @@ func TestLeaseVersions(t *testing.T) {
 				defer wg.Done()
 				lease := newLease()
 				for round := range 5 {
-					// Each gate settles, reports and asks for its customers in its
+					// Each gate settles and asks for its customers in its
 					// own order.
 					params := billing.SyncLeasesParams{LeaseID: lease}
 					for i := range customers {
 						c := customers[(g+i+round)%len(customers)]
 						params.Views = append(params.Views, workView(c))
-						params.InFlight = append(params.InFlight, billing.InFlight{CustomerID: c, Limit: "quota", Unit: "units", Amount: 1})
+
 						params.Usage = append(params.Usage, workReport(c, fmt.Sprintf("use-%d-%d-%d", g, round, i), 1))
 					}
 					params.Usage = numbered(int64(round*len(customers))+1, params.Usage...)
@@ -506,7 +504,7 @@ func TestLeaseVersions(t *testing.T) {
 		}
 		progress := func() leaseProgress {
 			var p leaseProgress
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT last_sync_at, settled_through_n FROM "+pgx.Identifier{w.schema, "leases"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT last_sync_at, settled_through_n FROM "+pgx.Identifier{w.schema, "usage_streams"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&p.lastSync, &p.through))
 			return p
 		}

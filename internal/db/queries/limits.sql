@@ -133,7 +133,7 @@ VALUES (
 )
 ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO NOTHING;
 
--- The first time a read found a window's usage and holds at its capacity,
+-- The first time a read found a window's settled usage at its capacity,
 -- and the capacity then.
 -- name: ReachLimitWindow :exec
 UPDATE billing.limit_windows

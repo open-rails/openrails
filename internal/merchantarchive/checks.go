@@ -36,8 +36,7 @@ var excludedTables = map[string]string{
 	"merchant_controls":            "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
 	"psp_sync_state":               "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":           "outstanding event-store delivery: an archive requires a complete usage snapshot",
-	"leases":                     "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
-	"lease_in_flight":            "what live gates report in flight: a live lease refuses the archive, and gates report afresh at the destination",
+	"usage_streams":              "live usage writers can still report; gates start new streams at the destination",
 	"payment_attempts":           "decline analytics, kept 25 months; money is payments and provider_intents",
 	"rebill_cycles":              "rebill analytics: expected rebills, derived from subscriptions",
 	"idempotency_keys":           "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
@@ -83,8 +82,7 @@ var excludedColumns = map[string]string{
 	"psp_sync_state":               "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":         "merchant_id psp_id custodian_id day_at rejected drift",
 	"usage_deliveries":             "merchant_id id lease_id customer_ids events created_at",
-	"leases":                       "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
-	"lease_in_flight":              "merchant_id lease_id customer_id limit_key unit amount updated_at",
+	"usage_streams":                "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"payment_attempts":             "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
 	"rebill_cycles":                "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
 	"idempotency_keys":             "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
@@ -316,9 +314,8 @@ var preflightChecks = []rowCheck{
 	{"provider_intents", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
 	{"usage_deliveries", "TRUE"},
-	// A live gate lease's in-flight report sets capacity aside the archive
-	// would drop.
-	{"leases", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
+	// A live usage writer may still report work after an archive snapshot.
+	{"usage_streams", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
 	{"maintenance_runs", "status='running' OR kind NOT IN ('billing_restore','prune','approval','merchant_purge')"},
 	{"maintenance_runs", "kind IN ('prune','approval','merchant_purge') AND (coverage IS NOT NULL OR affected IS NOT NULL OR summary IS NOT NULL OR inventory_manifest IS NOT NULL OR inventory_total_rows IS NOT NULL)"},

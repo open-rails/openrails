@@ -659,32 +659,6 @@ type BillingInvoiceLine struct {
 	BillingIntervalMonths *int32
 }
 
-// A connection from a host's usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
-type BillingLease struct {
-	MerchantID uuid.UUID
-	// The UUID the client chose; lse_ on the wire.
-	ID         uuid.UUID
-	CreatedAt  time.Time
-	LastSyncAt time.Time
-	// The highest usage item number settled; items settle in order.
-	SettledThroughN int64
-	// Usage against a closed lease still settles.
-	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
-}
-
-// Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
-type BillingLeaseInFlight struct {
-	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	UpdatedAt  time.Time
-}
-
 // Accounts of the double-entry ledger: customers' balances and what they owe (units book) and the merchant's money accounts (general ledger), each in one currency. Retention: permanent, never pruned.
 type BillingLedgerAccount struct {
 	ID         uuid.UUID
@@ -803,7 +777,7 @@ type BillingLimitWindow struct {
 	Capacity int64
 	// Capacity staff added to this window only (negative takes it away).
 	Adjusted int64
-	// When usage and holds first reached capacity.
+	// When settled usage first reached capacity.
 	ReachedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -2199,6 +2173,21 @@ type BillingUsageReceipt struct {
 	Forgiven int64
 	// [{running_charge_id, starts_at, ends_at, amount}] per running charge taken.
 	Charges []byte
+}
+
+// A host gate or batch job's numbered usage stream, with its settled cursor and replay receipts; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+type BillingUsageStream struct {
+	MerchantID uuid.UUID
+	// The UUID the client chose; lse_ on the wire.
+	ID         uuid.UUID
+	CreatedAt  time.Time
+	LastSyncAt time.Time
+	// The highest usage item number settled; items settle in order.
+	SettledThroughN int64
+	// Usage against a closed lease still settles.
+	ClosedAt *time.Time
+	// The latest settlements' receipts, oldest first.
+	Receipts []byte
 }
 
 // Running usage totals per customer, currency, pricing period, meter cell and rate-card version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.

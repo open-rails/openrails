@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,8 +51,7 @@ func lineOf(t *testing.T, v billing.View, limit string) billing.ViewLimit {
 	return billing.ViewLimit{}
 }
 
-// quotaPlan is a lifetime quota of work units: what a gate reports in flight
-// against it is held while its lease is live. The balance is never reported.
+// quotaPlan is a lifetime quota of work units.
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -67,11 +65,6 @@ limits:
 products:
   plan: {display_name: Plan}
 `
-
-// quotaInFlight is amount of the customer's quota in flight.
-func quotaInFlight(customer billing.CustomerID, amount int64) []billing.InFlight {
-	return []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}
-}
 
 // grantQuota declares quotaPlan and gives the customer its quota.
 func grantQuota(t *testing.T, w *world, customer billing.CustomerID) {
@@ -112,19 +105,16 @@ func TestLeaseSyncs(t *testing.T) {
 		lease := newLease()
 		grantQuota(t, w, customer)
 		outbox := numbered(1, usageInput(customer, "a", 1), usageInput(customer, "b", 2), usageInput(customer, "c", 3))
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox[:2], Views: []billing.ViewParams{computeView(customer)},
-			InFlight: quotaInFlight(customer, 100)})
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox[:2], Views: []billing.ViewParams{computeView(customer)}})
 		require.Empty(t, out.Usage.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "quota").Held)
-		// The process dies with item 3 unsent and a request in flight; once
-		// the lease stops syncing its report counts nowhere.
+		// The process dies with item 3 unsent. Its stream remains available for replay.
 		w.clock.Advance(limits.LeaseLifetime + time.Second)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		// Its successor resends the outbox against the dead lease with close:
 		// the first two answer their receipts, the third settles as late
-		// usage, and the close clears the report for good.
+		// usage, and close ends the stream.
 		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox, Close: true})
 		require.EqualValues(t, 3, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
@@ -284,18 +274,16 @@ func TestLeaseSyncs(t *testing.T) {
 			require.EqualValues(t, 4, line.Remaining)
 		}
 	})
-	t.Run("OR-J24-S16/a-closed-lease-settles-and-clears-its-report", func(t *testing.T) {
+	t.Run("OR-J24-S16/a-closed-stream-settles-late-usage", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		grantQuota(t, w, customer)
 		lease := newLease()
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: quotaInFlight(customer, 200)})
-		require.EqualValues(t, 200, customerLimit(t, w.alpha, customer, "quota").Held)
+		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease})
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// A sync with close settles its usage, then clears its report and
-		// ends it, long before it would expire.
+		// A sync with close settles its usage and ends the stream.
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, usageInput(customer, "last", 1)), Close: true})
 		require.EqualValues(t, 1, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
@@ -303,10 +291,8 @@ func TestLeaseSyncs(t *testing.T) {
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 900, 100, 1000)
 
-		// Usage against a closed lease still settles, in full, and its report
-		// stays clear.
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(2, usageInput(customer, "late", 1)),
-			InFlight: quotaInFlight(customer, 100)})
+		// Late usage against a closed stream still settles.
+		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(2, usageInput(customer, "late", 1))})
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 800, 200, 1000)
@@ -464,27 +450,6 @@ func TestLeaseSyncs(t *testing.T) {
 		require.EqualValues(t, 200, line.Used, "only the item admitted at the end counts in the next window")
 	})
 
-	t.Run("OR-J24-S45/a-report-naming-a-customer-another-transaction-spends-does-not-wait", func(t *testing.T) {
-		w := newWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		lease := newLease()
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease})
-		// A host transaction holds the customer's spend lock.
-		tx, err := w.pool.Begin(t.Context())
-		require.NoError(t, err)
-		defer tx.Rollback(context.Background()) //nolint:errcheck
-		_, err = w.local.StartRunningChargeTx(t.Context(), tx, billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
-		require.NoError(t, err)
-		// A sync reporting the customer in flight for the first time takes no
-		// lock of the customer and so commits at once.
-		started := time.Now()
-		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, InFlight: quotaInFlight(customer, 200)})
-		require.NoError(t, err)
-		require.Less(t, time.Since(started), time.Second)
-		require.NoError(t, tx.Commit(t.Context()))
-		balance(t, w.alpha, customer, 1000, 0, 1000)
-	})
 }
 
 // failingFX is an FX wire that is down.

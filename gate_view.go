@@ -75,17 +75,15 @@ type span struct {
 
 func (s *span) inFlight() int64 { return s.open + s.unsent }
 
-// take is what a decision took from one window of one limit; limit and
-// unit name it without the view's lock.
+// take is what a decision took from one window of one limit.
 type take struct {
-	line        *lineState
-	span        *span
-	cost        int64
-	limit, unit string
+	line *lineState
+	span *span
+	cost int64
 }
 
 func takeOf(l *lineState, s *span, cost int64) take {
-	return take{line: l, span: s, cost: cost, limit: l.key, unit: l.line.Unit}
+	return take{line: l, span: s, cost: cost}
 }
 
 func newCustView(k viewKey) *custView {
@@ -221,9 +219,8 @@ type decision struct {
 // decide takes a request's costs from every limit its set claims, or from
 // none, against the view less what the gate has in flight: a limit refuses
 // a request that does not fit it, and the first refusal in the set's order
-// wins. Nothing is decided on the server, so what other gates admit unseen
-// may take a limit past its line, by about what they admit in four sync
-// intervals. Offline, a limit fits only within the gate's share of it, of a
+// wins. Work from other gates counts once it settles. Offline, a limit
+// fits only within the gate's share of a
 // view answered about when the outage began. A stale view decides one
 // request (probe) and holds the rest for a sync.
 func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, down outage) decision {
