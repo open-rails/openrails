@@ -184,7 +184,7 @@ func invoiceAgreement(ctx context.Context, d *db.DB, sub *models.Subscription, o
 		end = start.Add(time.Duration(*line.BillingIntervalHours) * time.Hour)
 	}
 	agreement = subscriptions.RenewalTerms{PSPID: *op.PspID, SubscriptionID: sub.ID, CustomerID: invoice.CustomerID, FromPriceID: *line.PriceID, FromProductID: *line.ProductID,
-		PriceID: *line.PriceID, ProductID: *line.ProductID, ProductName: line.Description, Amount: line.Amount, Currency: invoice.Currency,
+		PriceID: *line.PriceID, ProductID: *line.ProductID, ProductName: line.Description, Quantity: models.DerefIntPtr(line.Quantity), Amount: line.Amount, Currency: invoice.Currency,
 		PeriodStart: start, PeriodEnd: end, AccessDurationHours: access}
 	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
 		if err := json.Unmarshal(line.CreditGrant, &agreement.CreditGrant); err != nil {

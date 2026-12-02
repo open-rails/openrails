@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -27,13 +28,14 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 			ProductID: product.ID, Key: "daily", Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{
 				UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
+				Quantity: &catalog.Quantity{Min: 1, Max: 5},
 			},
 		})
 		require.NoError(t, err)
 
 		input := billing.CreateMyCheckoutSessionParams{
-			Lines:         []billing.InvoiceLineParams{{PriceID: price.ID}},
-			ExpectedTotal: ptr(int64(10_000_000)),
+			Lines:         []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}},
+			ExpectedTotal: ptr(int64(30_000_000)),
 			Attribution:   &billing.InvoiceAttribution{Source: ptr("newsletter")},
 			Reusable:      ptr(true),
 			Payment: &billing.InvoicePaymentParams{
@@ -52,7 +54,9 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, initial.Status)
 		require.Len(t, initial.Lines, 1)
+		require.Equal(t, ptr(3), initial.Lines[0].Quantity)
 		require.NotNil(t, initial.Lines[0].SubscriptionID)
+		require.EqualValues(t, 3_000, lastCharge(t, provider, 1))
 		status, raw = a.request(t, http.MethodGet, "/v1/me/invoices?origin=checkout", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var purchases billing.ListPage[billing.Invoice]
@@ -67,7 +71,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		renewedAt(t, a, fleet, sub.ID, due, due)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		lastCharge(t, provider, 2)
+		require.EqualValues(t, 3_000, lastCharge(t, provider, 2), "the same three seats renew at the purchased unit price")
 
 		renewals, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{
 			SubscriptionID: sub.ID, Origin: billing.InvoiceOriginSubscription,
@@ -77,6 +81,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		renewal := renewals.Items[0]
 		require.NotEqual(t, initial.ID, renewal.ID)
 		require.Equal(t, billing.InvoicePaid, renewal.Status)
+		require.EqualValues(t, 30_000_000, renewal.Total)
 		require.Equal(t, &checkout.ID, renewal.CheckoutSessionID)
 		require.NotNil(t, renewal.Renewal)
 		require.Equal(t, checkout.InvoiceID, renewal.Renewal.CheckoutInvoiceID)
