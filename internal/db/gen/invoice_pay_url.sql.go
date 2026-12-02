@@ -12,6 +12,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const countCheckoutDeclines = `-- name: CountCheckoutDeclines :one
+SELECT count(*) FROM billing.collection_attempts
+WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+  AND status = 'failed' AND deleted_at IS NULL
+`
+
+type CountCheckoutDeclinesParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+func (q *Queries) CountCheckoutDeclines(ctx context.Context, arg CountCheckoutDeclinesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countCheckoutDeclines, arg.MerchantID, arg.CheckoutSessionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countInvoiceDeclines = `-- name: CountInvoiceDeclines :one
 SELECT count(*) FROM billing.collection_attempts
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed'
@@ -29,6 +47,42 @@ func (q *Queries) CountInvoiceDeclines(ctx context.Context, arg CountInvoiceDecl
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const getCheckoutPayURL = `-- name: GetCheckoutPayURL :one
+SELECT id, customer_id, expires_at, success_url, cancel_url, saved_payment_methods, embedded
+FROM billing.checkout_sessions
+WHERE merchant_id = $1::uuid AND pay_url_secret_hash = $2::bytea
+`
+
+type GetCheckoutPayURLParams struct {
+	MerchantID uuid.UUID
+	SecretHash []byte
+}
+
+type GetCheckoutPayURLRow struct {
+	ID                  uuid.UUID
+	CustomerID          uuid.UUID
+	ExpiresAt           time.Time
+	SuccessUrl          *string
+	CancelUrl           *string
+	SavedPaymentMethods *bool
+	Embedded            *bool
+}
+
+func (q *Queries) GetCheckoutPayURL(ctx context.Context, arg GetCheckoutPayURLParams) (GetCheckoutPayURLRow, error) {
+	row := q.db.QueryRow(ctx, getCheckoutPayURL, arg.MerchantID, arg.SecretHash)
+	var i GetCheckoutPayURLRow
+	err := row.Scan(
+		&i.ID,
+		&i.CustomerID,
+		&i.ExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.Embedded,
+	)
+	return i, err
 }
 
 const getInvoiceMerchant = `-- name: GetInvoiceMerchant :many
@@ -100,6 +154,35 @@ func (q *Queries) GetInvoicePayURL(ctx context.Context, arg GetInvoicePayURLPara
 	return i, err
 }
 
+const resolveEmbeddedCheckoutPayURLMerchant = `-- name: ResolveEmbeddedCheckoutPayURLMerchant :many
+SELECT c.merchant_id
+FROM billing.checkout_sessions c
+JOIN billing.merchants m ON m.id = c.merchant_id
+WHERE c.id = $1::uuid AND c.embedded
+  AND m.deleted_at IS NULL AND m.status = 'active'
+LIMIT 2
+`
+
+func (q *Queries) ResolveEmbeddedCheckoutPayURLMerchant(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resolveEmbeddedCheckoutPayURLMerchant, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var merchant_id uuid.UUID
+		if err := rows.Scan(&merchant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, merchant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const resolveEmbeddedPayURLMerchant = `-- name: ResolveEmbeddedPayURLMerchant :many
 SELECT o.merchant_id
 FROM billing.invoices o
@@ -132,35 +215,74 @@ func (q *Queries) ResolveEmbeddedPayURLMerchant(ctx context.Context, id uuid.UUI
 	return items, nil
 }
 
-const resolveInvoicePayURLMerchant = `-- name: ResolveInvoicePayURLMerchant :many
-SELECT o.merchant_id
-FROM billing.invoices o
-JOIN billing.merchants m ON m.id = o.merchant_id
-WHERE o.pay_url_secret_hash = $1::bytea
-  AND m.deleted_at IS NULL AND m.status = 'active'
+const resolvePayURLMerchant = `-- name: ResolvePayURLMerchant :many
+SELECT payable.merchant_id, payable.kind
+FROM (
+    SELECT merchant_id, 'invoice'::text AS kind
+    FROM billing.invoices
+    WHERE pay_url_secret_hash = $1::bytea
+    UNION ALL
+    SELECT merchant_id, 'checkout_session'::text AS kind
+    FROM billing.checkout_sessions
+    WHERE pay_url_secret_hash = $1::bytea
+) payable
+JOIN billing.merchants m ON m.id = payable.merchant_id
+WHERE m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2
 `
 
-// Credential directory: resolve only a complete secret's hash before any
-// merchant connection is pinned. Two rows reveal ambiguity, never a choice.
-func (q *Queries) ResolveInvoicePayURLMerchant(ctx context.Context, secretHash []byte) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveInvoicePayURLMerchant, secretHash)
+type ResolvePayURLMerchantRow struct {
+	MerchantID uuid.UUID
+	Kind       string
+}
+
+// Resolve exactly one live document across both capability families before
+// binding its merchant. A duplicate match is ambiguous.
+func (q *Queries) ResolvePayURLMerchant(ctx context.Context, secretHash []byte) ([]ResolvePayURLMerchantRow, error) {
+	rows, err := q.db.Query(ctx, resolvePayURLMerchant, secretHash)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ResolvePayURLMerchantRow
 	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
+		var i ResolvePayURLMerchantRow
+		if err := rows.Scan(&i.MerchantID, &i.Kind); err != nil {
 			return nil, err
 		}
-		items = append(items, merchant_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveCheckoutPayURLReceipt = `-- name: SaveCheckoutPayURLReceipt :exec
+INSERT INTO billing.idempotency_keys
+    (merchant_id, operation, idempotency_key, status, token, result, lease_expires_at, expires_at)
+VALUES ($1::uuid, 'checkout_pay_url_creation', $2::uuid::text,
+    'succeeded', $2::uuid, jsonb_build_object('secret', $3::text),
+    $4::timestamptz, $5::timestamptz)
+`
+
+type SaveCheckoutPayURLReceiptParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+	Secret            string
+	Now               time.Time
+	ExpiresAt         time.Time
+}
+
+func (q *Queries) SaveCheckoutPayURLReceipt(ctx context.Context, arg SaveCheckoutPayURLReceiptParams) error {
+	_, err := q.db.Exec(ctx, saveCheckoutPayURLReceipt,
+		arg.MerchantID,
+		arg.CheckoutSessionID,
+		arg.Secret,
+		arg.Now,
+		arg.ExpiresAt,
+	)
+	return err
 }
 
 const saveInvoicePayURLReceipt = `-- name: SaveInvoicePayURLReceipt :exec
@@ -190,6 +312,50 @@ func (q *Queries) SaveInvoicePayURLReceipt(ctx context.Context, arg SaveInvoiceP
 		arg.ExpiresAt,
 	)
 	return err
+}
+
+const setCheckoutPayURL = `-- name: SetCheckoutPayURL :execrows
+UPDATE billing.checkout_sessions
+SET pay_url_secret_hash = $1::bytea,
+    success_url = $2::text,
+    cancel_url = $3::text,
+    saved_payment_methods = $4::boolean,
+    embedded = $5::boolean,
+    updated_at = $6::timestamptz
+WHERE merchant_id = $7::uuid AND id = $8::uuid
+  AND customer_id = $9::uuid AND status = 'open'
+  AND payment_status <> 'processing' AND expires_at > $6::timestamptz
+  AND (origin = 'customer' OR pay_url_secret_hash IS NULL)
+`
+
+type SetCheckoutPayURLParams struct {
+	SecretHash          []byte
+	SuccessUrl          *string
+	CancelUrl           *string
+	SavedPaymentMethods bool
+	Embedded            bool
+	Now                 time.Time
+	MerchantID          uuid.UUID
+	ID                  uuid.UUID
+	CustomerID          uuid.UUID
+}
+
+func (q *Queries) SetCheckoutPayURL(ctx context.Context, arg SetCheckoutPayURLParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setCheckoutPayURL,
+		arg.SecretHash,
+		arg.SuccessUrl,
+		arg.CancelUrl,
+		arg.SavedPaymentMethods,
+		arg.Embedded,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.CustomerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setInvoicePayURL = `-- name: SetInvoicePayURL :execrows
