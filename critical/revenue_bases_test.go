@@ -362,19 +362,23 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	}
 	require.Greater(t, planned, 40)
 
-	// June and the balances on 25 June, read on 25 June, read the same once
-	// July's boundary, a later sale and a spend have landed.
+	// The balances on 25 June, read on 25 June, and June, read once it
+	// closed, read the same once a later sale and a spend have landed. June
+	// was still open on 25 June: its share of the plan is recognised as it
+	// ends.
 	a.clock.Advance(10*24*time.Hour + time.Hour)
 	require.False(t, runPass(t, fleet))
 	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-30"}}
 	sold := billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"product_id"}, Range: june.Range}
 	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-25"}}
 	read := func(q billing.QueryMetricsParams) []map[string]any { return metricTable(t, a.alpha, q) }
-	before, soldBefore, heldBefore := read(june), read(sold), read(held)
+	heldBefore := read(held)
 	require.NotEmpty(t, keyed(t, heldBefore, "balance", "account"))
 
 	a.clock.Advance(time.Date(2026, time.July, 2, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
 	require.False(t, runPass(t, fleet))
+	before, soldBefore := read(june), read(sold)
+	require.NotZero(t, keyed(t, before, "recognized_revenue", "account")["subscription_revenue"], "June's share of the plan, recognised as June ended")
 	s.buy(t, s.pack(t, "s19-later", 11_000_000, 10_000_000, 30), 10_000_000, "s19-later")
 	s.spend(t, 1_000_000, "s19-later-spend")
 	require.ElementsMatch(t, before, read(june), "a past month reads what it read then")
