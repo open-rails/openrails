@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
@@ -93,7 +92,7 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 			return err
 		}
 		q := gen.New(tx)
-		if err := q.CheckBillingRestoreLedger(ctx, id.UUID()); err != nil {
+		if err := q.CheckBillingRestoreBalances(ctx, id.UUID()); err != nil {
 			return err
 		}
 		catalogRevision, err := q.GetCatalogRevision(ctx, id.UUID())
@@ -222,7 +221,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 			if err := q.SetCatalogBatchMerchant(ctx, id.String()); err != nil {
 				return err
 			}
-			if err := destructiveArchiveBarrier(ctx, tx, id, true); err != nil {
+			if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
 				return err
 			}
 			var done *gen.GetCompletedBillingRestoreRow
@@ -315,11 +314,8 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		} else if n != 1 {
 			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
 		}
-		// The archive carries no rollups or totals: they are rebuilt from
-		// the transfers and payments it restored, and proved at commit.
-		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
-			return err
-		}
+		// The archive carries no payment rollups: they are rebuilt from the
+		// payments it restored. Balances are proved at commit.
 		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}
@@ -462,13 +458,9 @@ func exportQuery(p contract.Profile) string {
 
 func exportWhere(table string) string {
 	where := "t.merchant_id=$1"
-	if table == "maintenance_runs" {
-		where += " AND t.kind IN ('prune','approval','merchant_purge')"
-	}
-	// Windows still open, and the end-less ones of lifetime and rate
-	// limits, carry their usage and staff adjustments to the destination.
+	// Open first-use windows, and staff resets within their replay horizon.
 	if table == "limit_windows" {
-		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+		where += " AND (t.window_ends_at > now() OR t.source_id IS NOT NULL)"
 	}
 	return where
 }

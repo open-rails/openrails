@@ -11,7 +11,7 @@ import (
 // is stopped: round_half_up(RatePerHour x whole seconds / 3600), per second,
 // no minimum. Nothing is written while it runs, and a stop only records its
 // instant. What it has accrued is taken off the customer's available balance
-// on every read (Balance.AccruedAmount), and reaches the ledger in the usage
+// on every read (Balance.AccruedAmount), and reaches the balance in the usage
 // postings: once a day, through midnight in the merchant's
 // accounting.timezone, and before a usage invoice bills or a credit lot it
 // draws is expired, revoked or refunded.
@@ -87,7 +87,7 @@ type StopRunningChargeParams struct {
 
 // RunningCharge is one charge that runs, or ran, at a rate. ChargedAmount is
 // what it has charged as of AsOf: now while it runs, StoppedAt once stopped,
-// when it is final. PostedAmount is the part the ledger holds; the rest is
+// when it is final. PostedAmount is the part the balance took; the rest is
 // held against the customer's balance.
 type RunningCharge struct {
 	ID              RunningChargeID    `json:"id"`

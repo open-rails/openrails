@@ -277,7 +277,9 @@ WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.
 
 -- name: ReconcileListPaymentsByTransactionIDs :many
 SELECT id, customer_id, rail, transaction_id, amount, currency, status,
-       subscription_id, refunded_payment_id, purchased_at, invoice_id, ledger_transfer_id, reversal_kind
+       subscription_id, refunded_payment_id, purchased_at, invoice_id, reversal_kind,
+       EXISTS (SELECT 1 FROM billing.balance_transactions x
+           WHERE x.merchant_id = payments.merchant_id AND x.payment_id = payments.id AND x.type = 'owed_payment')::boolean AS settled_owed
 FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND rail::text = ANY (sqlc.arg(rails)::text[])
   AND deleted_at IS NULL

@@ -54,7 +54,7 @@ func EventStoreOf(q *gen.Queries) *eventstore.Store {
 // transaction (credit lots, a merchant purge) reaches it.
 type UsageLedger interface {
 	// PostUsage posts, at now, what a customer's usage and running charges
-	// in a currency cost and the ledger has not taken: the usage that
+	// in a currency cost and the balance has not taken: the usage that
 	// occurred before cut (all of it with a zero cut) and the running
 	// charges through through (none with a zero through), in one receipt.
 	// reason is usage_receipts.reason.

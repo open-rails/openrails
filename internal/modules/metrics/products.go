@@ -142,8 +142,8 @@ func withoutProducts(plan *Plan) *Plan {
 // in a currency, its MRR the lines of the scope's products, or by product a
 // customer's holding of one product. Its lines at one instant are one
 // movement of the kind a customer's would be: new the first time it gains
-// MRR from none, reactivation after, churn to none, correction for a prune
-// or its undo. A first gain is a reactivation too where its customer's first
+// MRR from none, reactivation after, churn to none, correction for a prune.
+// A first gain is a reactivation too where its customer's first
 // movement in the currency was one (it paid for an earlier subscription no
 // MRR records). A move between products a unit holds both of is no movement. The lines are read from the first
 // before hi and by asOf, so each unit's MRR before a movement and its cohort
@@ -162,10 +162,10 @@ func lineMovements(sc productScope, merchant, hi, asOf string) string {
 	}
 	return `SELECT y.merchant_id, y.id, y.customer_id` + sc.unit("y") + `, y.currency, y.occurred_at, y.delta, y.mrr_before, y.logo_delta, y.cause, y.cohort_at,
        (y.active > 0)::int - (y.active - y.logo_delta > 0)::int AS customer_logo_delta,
-       CASE WHEN y.cause IN ('prune', 'undo') THEN 'correction'
+       CASE WHEN y.cause = 'prune' THEN 'correction'
             WHEN y.mrr_before = 0 THEN CASE WHEN y.n > 1 OR y.returned THEN 'reactivation' ELSE 'new' END
             WHEN y.mrr_before + y.delta = 0 THEN 'churn' WHEN y.delta > 0 THEN 'expansion' ELSE 'contraction' END AS kind,
-       CASE WHEN y.mrr_before > 0 AND y.mrr_before + y.delta = 0 AND y.cause NOT IN ('prune', 'undo')
+       CASE WHEN y.mrr_before > 0 AND y.mrr_before + y.delta = 0 AND y.cause <> 'prune'
             THEN y.cause IN ('canceled', 'merchant_canceled') END AS voluntary
   FROM (
     SELECT x.*, sum(x.logo_delta) OVER (PARTITION BY ` + unit + ` ORDER BY x.occurred_at, x.currency ROWS UNBOUNDED PRECEDING) AS active

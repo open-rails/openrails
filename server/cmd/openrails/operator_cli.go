@@ -170,7 +170,7 @@ func newMerchantsCreateCmd() *cobra.Command {
 func newMerchantsRenameCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rename <merchant> <new-name>",
-		Short: "Rename a merchant; its former name forwards under naming",
+		Short: "Rename a merchant; its former name resolves nothing",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withOperator(cmd, func(ctx context.Context, srv commandControlPlane) error {

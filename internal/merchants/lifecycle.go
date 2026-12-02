@@ -56,7 +56,7 @@ type ProvisionRequest struct {
 // ErrPermissionGroupRequired indicates control-plane merchant provisioning
 // tried to create a merchant namespace without its authkit permission-group id.
 var ErrPermissionGroupRequired = errors.New("merchants: permission group required")
-var ErrMerchantRetired = errors.New("merchants: billing identity retired")
+var ErrMerchantDeleted = errors.New("merchants: billing identity deleted")
 
 // Service is the merchant provisioning + lifecycle service (issue #225). It owns
 // the billing.merchants directory rows (billing buckets) and per-merchant
@@ -209,13 +209,13 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 	return s.merchantByGroupID(ctx, groupID)
 }
 
-// merchantByGroupID includes retired rows so the same group cannot silently
+// merchantByGroupID includes deleted rows so the same group cannot silently
 // acquire a new billing identity after deletion.
 func (s *Service) merchantByGroupID(ctx context.Context, groupID string) (*Merchant, error) {
 	row, err := s.database.Gen(ctx).GetMerchantByGroupID(ctx, groupID)
 	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
 	if err == nil && m.Status != StatusActive {
-		return nil, ErrMerchantRetired
+		return nil, ErrMerchantDeleted
 	}
 	return m, err
 }

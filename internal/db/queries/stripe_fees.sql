@@ -64,3 +64,10 @@ ON CONFLICT (merchant_id, psp_id, ref) DO UPDATE SET kind = 'dispute',
     due_at = CASE WHEN sqlc.arg(fresh)::boolean THEN now() ELSE r.due_at END,
     attempts = CASE WHEN sqlc.arg(fresh)::boolean THEN 0 ELSE r.attempts END,
     last_error = CASE WHEN sqlc.arg(fresh)::boolean THEN NULL ELSE r.last_error END;
+
+-- name: InsertProcessorFee :exec
+-- A fee a processor reported, once per balance transaction.
+INSERT INTO billing.processor_fees (merchant_id, psp_id, balance_transaction, ref, kind, amount, currency, occurred_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(balance_transaction)::text, sqlc.arg(ref)::text,
+    sqlc.arg(kind)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(occurred_at)::timestamptz)
+ON CONFLICT DO NOTHING;

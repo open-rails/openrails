@@ -799,6 +799,11 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			}
 		}
 	}
+	// The card details come before the stamp, so a read that settles the
+	// subscription has stated its cards.
+	if err := applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now); err != nil {
+		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
+	}
 	err = d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
 		if err := subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now); err != nil {
@@ -812,13 +817,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if err := applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now); err != nil {
-		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
-	}
-	return nil
+	return err
 }
 
 // applyPSPCards gives each stored card the details its provider now holds.

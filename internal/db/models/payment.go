@@ -39,9 +39,6 @@ type Payment struct {
 	SubscriptionID *uuid.UUID `json:"subscription_id,omitempty"`
 	// InvoiceID is the invoice this charge (or its refund) paid.
 	InvoiceID *uuid.UUID `json:"invoice_id,omitempty"`
-	// LedgerTransferID is the owed payment that settled a usage invoice's
-	// charge or remittance.
-	LedgerTransferID *uuid.UUID `json:"ledger_transfer_id,omitempty"`
 
 	// Optional linkage back to the payment that this record refunds
 	RefundedPaymentID *uuid.UUID `json:"refunded_payment_id,omitempty"`

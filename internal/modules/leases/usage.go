@@ -29,8 +29,7 @@ type UsageReader interface {
 // storeUsage answers a sync's views in batches: every viewed customer's
 // money is read at once (prefetch, PostgreSQL alone), and their limit rows at
 // once on the first limit read (PostgreSQL in the views' snapshot, then the
-// event store). A window a read finds at capacity is recorded once the
-// snapshot ends (reached).
+// event store).
 type storeUsage struct {
 	v       *viewing
 	store   *eventstore.Store
@@ -38,14 +37,6 @@ type storeUsage struct {
 	failed  map[viewKey]error
 	loaded  map[uuid.UUID][]eventstore.LimitRow
 	pending map[uuid.UUID]bool
-	reached []reachedWindow
-}
-
-// reachedWindow is a window a view found at capacity.
-type reachedWindow struct {
-	customer uuid.UUID
-	claim    limits.Claim
-	standing limits.Standing
 }
 
 // prefetch reads the money of every customer and currency the views name.
@@ -107,12 +98,9 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 		return limits.Standing{}, nil, err
 	}
 	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptLease: &v.run.lease.ID}
-	s, row, err := h.Standing(ctx, c)
+	s, err := h.Standing(ctx, c)
 	if err != nil {
 		return s, nil, err
-	}
-	if limits.Reached(c, s, row) {
-		u.reached = append(u.reached, reachedWindow{customer: customer, claim: c, standing: s})
 	}
 	return s, h.ResetsAt(ctx, c, s), nil
 }

@@ -59,11 +59,13 @@ type CustomerLimit struct {
 	ResetsAt       *time.Time `json:"resets_at"`
 }
 
-// ResetCustomerLimitParams starts a new counting boundary in the customer's
-// current calendar window. SourceID makes an identical retry idempotent.
+// ResetCustomerLimitParams restarts the customer's current calendar window
+// of a limit now. SourceID makes a retry replay the reset; Reason (1 to 500
+// characters) is why, kept in the staff action audit with who asked.
 type ResetCustomerLimitParams struct {
 	Limit    string `json:"limit"`
 	SourceID string `json:"source_id"`
+	Reason   string `json:"reason"`
 }
 
 // DenyCode is why a request was not admitted.

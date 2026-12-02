@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/auth"
-	"github.com/open-rails/authkit/notify"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/user-intelligence/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"

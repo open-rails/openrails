@@ -96,8 +96,8 @@ const (
 )
 
 // CreditGrantState is where a credit grant stands. The first that holds
-// wins: pending, when none of its units has posted;
-// refunded, when settled refunds or chargebacks took all of it, whatever its expiry;
+// wins: refunded, when settled refunds or chargebacks took all of it,
+// whatever its expiry;
 // expired, past its expiry; spent, when nothing is left (what refunds took is
 // in RefundedAmount); scheduled, before it starts; else active.
 type CreditGrantState string
@@ -105,7 +105,6 @@ type CreditGrantState string
 const (
 	CreditGrantActive    CreditGrantState = "active"
 	CreditGrantScheduled CreditGrantState = "scheduled"
-	CreditGrantPending   CreditGrantState = "pending"
 	CreditGrantSpent     CreditGrantState = "spent"
 	CreditGrantExpired   CreditGrantState = "expired"
 	CreditGrantRefunded  CreditGrantState = "refunded"
@@ -203,7 +202,7 @@ type BalanceTransaction struct {
 	CreatedAt time.Time     `json:"created_at"`
 }
 
-// BalanceTransactionListParams selects a customer's ledger in one currency,
+// BalanceTransactionListParams selects a customer's movements in one currency,
 // newest first. IDs instead reads 1 to MaxBatchItems of the customer's named
 // transactions in one page, in any currency; unknown ones are absent.
 type BalanceTransactionListParams struct {
@@ -227,14 +226,14 @@ type GetBalanceParams struct {
 }
 
 // Balance is a customer's money in one currency, as of AsOf. BalanceAmount
-// is the ledger's; AvailableAmount is BalanceAmount less PendingAmount and
-// AccruedAmount; OwedAmount is unpaid arrears.
+// is what its credit lots hold; AvailableAmount is BalanceAmount less
+// PendingAmount and AccruedAmount; OwedAmount is unpaid arrears.
 //
-// PendingAmount is usage the ledger has not taken yet, at the prices intake
+// PendingAmount is usage the balance has not taken yet, at the prices intake
 // gave it: it posts at the end of the merchant's accounting day, before a
 // usage invoice, and before a credit lot's expiry, revocation or refund.
 // AccruedAmount is what the customer's running charges have accrued and the
-// ledger has not taken, and AccrualRatePerHour their rates summed: until
+// balance has not taken, and AccrualRatePerHour their rates summed: until
 // DepletesAt a page shows AvailableAmount - AccrualRatePerHour x hours since
 // AsOf, without reading again. DepletesAt is when the customer's capacity
 // (what is available less what is owed, plus its overdraft or credit line)

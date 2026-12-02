@@ -23,8 +23,8 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
 // Attribution is who changed a subscription and the decision that did.
@@ -132,7 +132,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		return nil
 	}
 	if !sameTime(old.EndedAt, s.EndedAt) || !sameText(old.CancelType, s.CancelType) {
-		if err := books.SyncSubscriptionEnds(ctx, q, *s); err != nil {
+		if err := servicelog.EndSubscription(ctx, q, *s); err != nil {
 			return err
 		}
 	}

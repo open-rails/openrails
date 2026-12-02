@@ -64,7 +64,7 @@ func providerBillJSON(schedule bool) jsonRule {
 				if bill.SubscriptionID != nil {
 					return false
 				}
-			case "initial", "renewal", "adjustment":
+			case "initial", "renewal", "adjustment", observed.KindUnknown:
 				if bill.SubscriptionID == nil || *bill.SubscriptionID == uuid.Nil || bill.PeriodStart.IsZero() || !bill.PeriodEnd.After(bill.PeriodStart) {
 					return false
 				}

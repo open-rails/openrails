@@ -7297,7 +7297,7 @@
           "app"
         ],
         "operationId": "StopRunningCharge",
-        "description": "StopRunningCharge stops the charge reference names and posts the rest of it to the ledger: ChargedAmount is final. Stopping it again at the same instant answers it; at another it is billing.ErrIdempotencyKeyReused.",
+        "description": "StopRunningCharge stops the charge reference names and posts the rest of it to the balance: ChargedAmount is final. Stopping it again at the same instant answers it; at another it is billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "reference",
@@ -7776,7 +7776,7 @@
           "app"
         ],
         "operationId": "SyncLeases",
-        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, what its gate has had in flight across a sync and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the ledger daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, what its gate has had in flight across a sync and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7846,7 +7846,7 @@
           "admin"
         ],
         "operationId": "ResetCustomerLimit",
-        "description": "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",
+        "description": "ResetCustomerLimit restarts the customer's current calendar week or month of a limit now: usage admitted from then counts in the new window. Live holds remain. A repeated SourceID returns the current standing without resetting again. params.Reason is why; the staff action audit records it with who asked.",
         "parameters": [
           {
             "name": "customer_id",
@@ -8709,7 +8709,7 @@
           "admin"
         ],
         "operationId": "ListDisputes",
-        "description": "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks and prevented disputes), newest first.",
+        "description": "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks, prevented disputes and fraud warnings), newest first.",
         "parameters": [
           {
             "name": "cursor",
@@ -8736,6 +8736,7 @@
                 "type": "string",
                 "enum": [
                   "chargeback",
+                  "fraud_warning",
                   "inquiry",
                   "prevented",
                   "unknown"
@@ -12917,7 +12918,7 @@
           "merchant_config"
         ],
         "operationId": "ListDestructiveHolds",
-        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when its windows roll back under quota (EndsAt).",
+        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when it releases, a day after it tripped (EndsAt).",
         "parameters": [
           {
             "name": "cursor",
@@ -13438,6 +13439,66 @@
                     "data",
                     "next_cursor"
                   ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:metrics:read",
+          "root": "root:metrics:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/metrics/revenue-report": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "GetRevenueReport",
+        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same every time; the console downloads it as CSV.",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevenueReport"
                 }
               }
             }
@@ -17986,7 +18047,6 @@
             "enum": [
               "active",
               "expired",
-              "pending",
               "refunded",
               "scheduled",
               "spent"
@@ -19215,9 +19275,6 @@
           "scope": {
             "type": "string"
           },
-          "activity": {
-            "type": "string"
-          },
           "action": {
             "type": "string"
           },
@@ -19264,7 +19321,6 @@
           "id",
           "merchant_id",
           "scope",
-          "activity",
           "action",
           "window",
           "observed",
@@ -19334,6 +19390,7 @@
             "type": "string",
             "enum": [
               "chargeback",
+              "fraud_warning",
               "inquiry",
               "prevented",
               "unknown"
@@ -19421,17 +19478,6 @@
               }
             ]
           },
-          "evidence_due_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "closed_at": {
             "oneOf": [
               {
@@ -19462,6 +19508,33 @@
                 "type": "null"
               }
             ]
+          },
+          "actionable": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "response": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "disputed",
+                  "nothing_to_refund",
+                  "pending",
+                  "recorded",
+                  "refunded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -19481,10 +19554,11 @@
           "currency",
           "disputed_at",
           "chargeback_at",
-          "evidence_due_at",
           "closed_at",
           "reversal_payment_id",
-          "recovery_payment_id"
+          "recovery_payment_id",
+          "actionable",
+          "response"
         ]
       },
       "DisputeStanding": {
@@ -20158,6 +20232,7 @@
               "subscription_resumable",
               "too_many_buckets",
               "trial_unsupported_on_rail",
+              "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
@@ -27643,6 +27718,7 @@
               "subscription_resumable",
               "too_many_buckets",
               "trial_unsupported_on_rail",
+              "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
@@ -28772,6 +28848,9 @@
           },
           "source_id": {
             "type": "string"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },
@@ -28802,6 +28881,86 @@
             "type": "string"
           }
         }
+      },
+      "RevenueReport": {
+        "type": "object",
+        "properties": {
+          "month": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevenueReportLine"
+            }
+          }
+        },
+        "required": [
+          "month",
+          "timezone",
+          "from",
+          "to",
+          "lines"
+        ]
+      },
+      "RevenueReportLine": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "product_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "figure": {
+            "type": "string",
+            "enum": [
+              "breakage_revenue",
+              "chargebacks",
+              "credit_closing",
+              "credit_opening",
+              "credits_sold",
+              "deferred_revenue_closing",
+              "deferred_revenue_opening",
+              "one_time_revenue",
+              "processor_fees",
+              "refunds",
+              "revenue_adjustments",
+              "subscription_revenue",
+              "usage_owed_closing",
+              "usage_owed_opening",
+              "usage_revenue"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "currency",
+          "product_id",
+          "figure",
+          "amount"
+        ]
       },
       "RevokeProductAccessParams": {
         "type": "object",
@@ -33202,6 +33361,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "This rail cannot run a trial first phase."
+    },
+    "trust_tier_pending": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."
     },
     "unknown_field": {
       "status": 400,

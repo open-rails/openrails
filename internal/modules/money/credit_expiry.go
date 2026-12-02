@@ -9,8 +9,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ExpireCreditLotsInTx settles the credit lots that lapsed by at. The credit
-// ledger takes the customer lock before rereading and posting each balance.
+// ExpireCreditLotsInTx settles the credit lots that lapsed by at. The balance
+// writer takes the customer lock before rereading and posting each balance.
 func (s *MoneyService) ExpireCreditLotsInTx(ctx context.Context, txDB *db.DB, customer identity.CustomerID, currency string, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {

@@ -378,44 +378,6 @@ func TestImportThroughput(t *testing.T) {
 		c.noMoney(t)
 	})
 
-	t.Run("OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg", func(t *testing.T) {
-		l, profile := throughputWorld(t)
-		c := l.c
-		// A hundred ended schedules NMI charged four times each.
-		var ms []claimed
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
-		for i := range 100 {
-			start := c.now.Add(-time.Duration(30+i%6) * claimDay)
-			m := c.schedule(t, start, start.Add(28*claimDay))
-			for k := range 4 {
-				c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(k*7)*claimDay))
-			}
-			c.p.core.DeleteSchedule(m.schedule)
-			ms = append(ms, m)
-			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
-			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "charged-"+m.schedule, &billing.DeclaredEnd{}))
-		}
-		require.NoError(t, c.p.persist(t.Context()))
-		l.land(t, profile, "100 ended members", book, len(ms))
-		var payments int
-		stats, wall := profile.measure(func() {
-			c.readAll(t, ms...)
-			require.Eventually(t, func() bool {
-				payments = c.count(t, "payments", "status = 'succeeded'")
-				return payments == 400
-			}, time.Minute, 100*time.Millisecond, "NMI's charges are recorded")
-		})
-		logProfile(t, c.a.pool, "reads of 100 members' 400 charges", len(ms), 0, stats, wall)
-		legs := stats["ListPaymentBooksLegs"]
-		require.NotEmpty(t, legs.sql, "recording a payment reads its ledger legs")
-		// A merchant's tables a read is filling are not yet analyzed: the
-		// read stays within one pass over its payments' legs, never one per leg.
-		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			require.Less(t, sharedBlocks(t, c.a.pool, mode, legs), payments,
-				"a payment's legs, among %d payments', in fewer buffers than payments (%s):\n%s", payments, mode, explainStatement(t, c.a.pool, mode, legs))
-		}
-	})
-
 	t.Run("OR-J55-S26/a-fresh-merchants-first-thousand-landed-rows-analyze-the-tables-books-fill", func(t *testing.T) {
 		l, profile := throughputWorld(t)
 		c := l.c

@@ -194,3 +194,18 @@ func TestWindowCountsNowsDay(t *testing.T) {
 		}
 	}
 }
+
+// An evaluation reads at most 62 days, and nothing outside them counts.
+func TestSpanBoundsTheRead(t *testing.T) {
+	month := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	for _, now := range []time.Time{month.AddDate(0, 0, 2), month.AddDate(0, 0, 20), month.AddDate(0, 2, 5)} {
+		from, to := Span(month, now)
+		if days := to.Sub(from).Hours() / 24; days > 62 {
+			t.Errorf("at %s the span is %v days", now, days)
+		}
+		outside := map[time.Time]Activity{from.AddDate(0, 0, -1): {Sales: 1, Chargebacks: 1}, to: {Sales: 1, Chargebacks: 1}}
+		if w := WindowFor(month, now, outside); w.SoFar != (Activity{}) || w.Prior != (Activity{}) {
+			t.Errorf("at %s days outside [%s, %s) count: %+v", now, from, to, w)
+		}
+	}
+}

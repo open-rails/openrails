@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -56,11 +56,11 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		}
 		// Left out, a new grant is a grant and a replay matches what the lot
 		// recorded (a deposit migrated as a purchase among them).
-		var funding credits.FundingSource
+		var funding balance.FundingSource
 		switch item.FundingSource {
 		case "":
 		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
-			funding = credits.FundingSource(item.FundingSource)
+			funding = balance.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}

@@ -56,7 +56,7 @@ internal/modules/webhooks/stripe.go|return time.Now()|business_time_boundary|Exp
 internal/reconcile/appliers.go|return time.Now().UTC()|business_time_boundary|Explicit default local-writer clock boundary; owning engine clock takes precedence|1
 internal/reconcile/destructive_run_converge.go|MerchantID: mid, ID: runID, Status: status, Now: time.Now().UTC(), Affected: payload,|db_audit_timestamp|Destructive-run completion audit timestamp|1
 internal/reconcile/engine.go|return time.Now().UTC()|business_time_boundary|Explicit reconcile-engine default clock boundary; supplied engine clock takes precedence|1
-internal/reconcile/prune.go|now := time.Now().UTC()|db_audit_timestamp|Prune row audit timestamps use the actual operator-action time|1
+internal/reconcile/prune.go|now := time.Now().UTC().Truncate(time.Microsecond)|db_audit_timestamp|Prune row audit timestamps use the actual operator-action time|1
 internal/reconcile/prune.go|MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res),|db_audit_timestamp|Successful prune-run completion audit timestamp|1
 internal/reconcile/prune.go|MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res),|db_audit_timestamp|Failed prune-run completion audit timestamp|1
 internal/reconcile/reconcile.go|return time.Now().UTC()|business_time_boundary|Standalone provider fetch default; owning reconcile paths pass an observation instant|1

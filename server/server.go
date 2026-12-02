@@ -82,9 +82,9 @@ type Config struct {
 	// agreements, usernames, group OAuth clients, SMS countries). Set in
 	// code.
 	AuthKit func(*authkit.Config) `yaml:"-"`
-	// Naming is the rename policy for merchant names: renames allowed every
-	// 72 hours, a former name forwarding and reserved 90 days. AuthKit's
-	// username policy governs usernames. Set in code.
+	// Naming is the rename policy for merchant names: renames allowed, a
+	// renamed merchant answering only at its new name. AuthKit's username
+	// policy governs usernames. Set in code.
 	Naming billing.NamingConfig `yaml:"-"`
 	// MerchantCreation is the policy for the merchants users create and
 	// rename through a hosted product (ProvisionMerchant with an owner,
@@ -112,17 +112,13 @@ type Config struct {
 }
 
 // DefaultConfig is every setting's default: the engine's (openrails.
-// DefaultConfig) and the server's own. A finite former-names duration left
-// unset is 90 days.
+// DefaultConfig) and the server's own.
 func DefaultConfig() Config {
 	return Config{
 		Engine: openrails.DefaultConfig(),
-		Naming: billing.NamingConfig{
-			Enabled: new(true), RenameInterval: new(72 * time.Hour),
-			FormerNames: billing.FormerNamesConfig{Mode: billing.FormerNamesFinite},
-		},
-		Host: "127.0.0.1",
-		Port: 3053,
+		Naming: billing.NamingConfig{Enabled: new(true)},
+		Host:   "127.0.0.1",
+		Port:   3053,
 	}
 }
 
@@ -134,18 +130,7 @@ func (c Config) WithDefaults() Config {
 	c.Host = cmp.Or(strings.TrimSpace(c.Host), d.Host)
 	c.Port = cmp.Or(c.Port, d.Port)
 	c.Naming.Enabled = cmp.Or(c.Naming.Enabled, d.Naming.Enabled)
-	c.Naming.RenameInterval = cmp.Or(c.Naming.RenameInterval, d.Naming.RenameInterval)
-	c.Naming.FormerNames.Mode = cmp.Or(c.Naming.FormerNames.Mode, d.Naming.FormerNames.Mode)
-	c.Naming.FormerNames = formerNamesDuration(c.Naming.FormerNames)
 	return c
-}
-
-// formerNamesDuration is f with a finite mode's unset duration at 90 days.
-func formerNamesDuration(f billing.FormerNamesConfig) billing.FormerNamesConfig {
-	if f.Mode == billing.FormerNamesFinite && f.Duration == nil {
-		f.Duration = new(2160 * time.Hour)
-	}
-	return f
 }
 
 // registrationGuard runs controlplane.RegistrationGuard inside a host's own
