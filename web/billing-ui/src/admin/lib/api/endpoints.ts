@@ -700,12 +700,11 @@ export function createEndpoints(client: AdminClient) {
       signal,
     })
 
-  // clearDestructiveHold lifts a hold: a trip with the configuration's
-  // manage, an erasure hold through its own route with provisioning's. The
-  // server requires a different person from the one the hold stopped.
-  const clearDestructiveHold = (hold: DestructiveHold, reason: string) =>
+  // clearDestructiveHold lifts a hold. The server requires a different person
+  // from the one the hold stopped, holding the unlock permission.
+  const clearDestructiveHold = (id: string, reason: string) =>
     api<DestructiveHold>(
-      `/merchant/${hold.scope === "erasure" ? "erasure-holds" : "destructive-holds"}/${encodeURIComponent(hold.id)}/clear`,
+      `/merchant/destructive-holds/${encodeURIComponent(id)}/clear`,
       { method: "POST", body: { reason } }
     )
 

@@ -1068,12 +1068,6 @@ export const billingAdminMessages = {
     "refunds, revokes or cancels in a day.",
   "They are paused at every merchant": "They are paused at every merchant",
   "These are paused": "These are paused",
-  "Contact erasures reached the limit of":
-    "Contact erasures reached the limit of",
-  "in an hour.": "in an hour.",
-  "in a day.": "in a day.",
-  "The rest wait until someone clears the hold.":
-    "The rest wait until someone clears the hold.",
   "until about": "until about",
   ", or until someone clears the hold.": ", or until someone clears the hold.",
   "until someone clears the hold.": "until someone clears the hold.",
@@ -1082,8 +1076,6 @@ export const billingAdminMessages = {
   "Clear this hold?": "Clear this hold?",
   "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
     "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
-  "The waiting contact erasures run. Someone other than the person who asked for the erasure it stopped must clear it.":
-    "The waiting contact erasures run. Someone other than the person who asked for the erasure it stopped must clear it.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",

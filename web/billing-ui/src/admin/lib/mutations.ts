@@ -7,7 +7,6 @@ import type {
   CreateAlertWebhookParams,
   CreatePSPParams,
   CreatePriceParams,
-  DestructiveHold,
   PendingActionDecisionParams,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
@@ -285,13 +284,8 @@ export function createMutations(
       const opsKey = merchantQueryKeys().ops()
       return mutationOptions({
         mutationKey: [...opsKey, "destructive-holds", "clear"],
-        mutationFn: ({
-          hold,
-          reason,
-        }: {
-          hold: DestructiveHold
-          reason: string
-        }) => clearDestructiveHold(hold, reason),
+        mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+          clearDestructiveHold(id, reason),
         onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
       })
     },
