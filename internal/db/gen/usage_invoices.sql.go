@@ -83,19 +83,19 @@ func (q *Queries) CompleteUsageInvoice(ctx context.Context, arg CompleteUsageInv
 	return result.RowsAffected(), nil
 }
 
-const countInvoiceAttempts = `-- name: CountInvoiceAttempts :one
-SELECT count(*)::bigint FROM billing.invoice_attempts
+const countCollectionAttempts = `-- name: CountCollectionAttempts :one
+SELECT count(*)::bigint FROM billing.collection_attempts
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
 `
 
-type CountInvoiceAttemptsParams struct {
+type CountCollectionAttemptsParams struct {
 	MerchantID uuid.UUID
 	InvoiceID  uuid.UUID
 }
 
 // An invoice's attempts so far: a scheduled collection's ordinal.
-func (q *Queries) CountInvoiceAttempts(ctx context.Context, arg CountInvoiceAttemptsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countInvoiceAttempts, arg.MerchantID, arg.InvoiceID)
+func (q *Queries) CountCollectionAttempts(ctx context.Context, arg CountCollectionAttemptsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countCollectionAttempts, arg.MerchantID, arg.InvoiceID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

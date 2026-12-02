@@ -13,7 +13,7 @@ import (
 )
 
 const countInvoiceDeclines = `-- name: CountInvoiceDeclines :one
-SELECT count(*) FROM billing.invoice_attempts
+SELECT count(*) FROM billing.collection_attempts
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed'
   AND deleted_at IS NULL
 `

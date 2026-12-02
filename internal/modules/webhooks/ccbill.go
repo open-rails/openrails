@@ -441,7 +441,7 @@ func (s *CCBillWebhookService) validateWebhookAuth(ctx context.Context) error {
 // collection attempt of OpenRails' issued: a FlexForm link OpenRails did not sign.
 const CCBillNewSubscriptionRefused = "ccbill_new_subscription_unsupported"
 
-// CCBillSaleUnhonored is the refusal code for a sale of an collection attempt
+// CCBillSaleUnhonored is the refusal code for a sale of a collection attempt
 // that the invoice no longer takes, or that contradicts the attempt.
 const CCBillSaleUnhonored = "ccbill_sale_unhonored"
 
@@ -520,7 +520,7 @@ func ccbillReservation(raw string) (uuid.UUID, bool) {
 	return providerAttemptID(raw)
 }
 
-// providerAttemptID reads an collection attempt id a provider echoes back.
+// providerAttemptID reads a collection attempt id a provider echoes back.
 func providerAttemptID(raw string) (uuid.UUID, bool) {
 	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, "iat_") || strings.HasPrefix(raw, "oat_") {
@@ -590,7 +590,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	if _, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode"); err != nil {
 		return err
 	}
-	// The decline of an collection attempt's sale: the invoice takes another
+	// The decline of a collection attempt's sale: the invoice takes another
 	// payment, and the attempt names its customer.
 	ordered := ""
 	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionAttemptService != nil {

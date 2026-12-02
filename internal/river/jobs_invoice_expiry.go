@@ -35,7 +35,7 @@ type InvoiceExpiryWorker struct {
 // Each read is indexed on the expiry, so a pass costs what is due.
 const invoiceExpiryBatch = 200
 
-// DueBy reports an invoice or an collection attempt past its expiry since before at.
+// DueBy reports an invoice or a collection attempt past its expiry since before at.
 func (w InvoiceExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	due, err := invoices.ExpiryMerchants(ctx, w.DB, at, uuid.Nil, 1)
 	return len(due) > 0, err

@@ -34,7 +34,7 @@ const (
 	// PaymentAttempts keeps payment attempts, rebill cycles and NMI history
 	// months 25 months.
 	PaymentAttempts = 761 * Day
-	// ExpiredCollectionAttempts keeps an collection attempt that expired without
+	// ExpiredCollectionAttempts keeps a collection attempt that expired without
 	// reaching a provider 90 days past its expiry.
 	ExpiredCollectionAttempts = 90 * Day
 	// UnpaidInvoices keeps an unpaid closed invoice that never started a payment

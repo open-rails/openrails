@@ -273,7 +273,7 @@ func (q *Queries) InsertPaymentAttempt(ctx context.Context, arg InsertPaymentAtt
 	return result.RowsAffected(), nil
 }
 
-const latestPaymentInvoiceAttempt = `-- name: LatestPaymentInvoiceAttempt :one
+const latestPaymentCollectionAttempt = `-- name: LatestPaymentCollectionAttempt :one
 SELECT purchase_id::uuid AS purchase_id, kind, outcome
 FROM billing.payment_attempts
 WHERE merchant_id = $1::uuid
@@ -284,28 +284,28 @@ ORDER BY attempted_at DESC, id DESC
 LIMIT 1
 `
 
-type LatestPaymentInvoiceAttemptParams struct {
+type LatestPaymentCollectionAttemptParams struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	PurchaseTarget string
 	Since          time.Time
 }
 
-type LatestPaymentInvoiceAttemptRow struct {
+type LatestPaymentCollectionAttemptRow struct {
 	PurchaseID uuid.UUID
 	Kind       string
 	Outcome    string
 }
 
 // The buyer's most recent attempt on one purchase target since a moment.
-func (q *Queries) LatestPaymentInvoiceAttempt(ctx context.Context, arg LatestPaymentInvoiceAttemptParams) (LatestPaymentInvoiceAttemptRow, error) {
-	row := q.db.QueryRow(ctx, latestPaymentInvoiceAttempt,
+func (q *Queries) LatestPaymentCollectionAttempt(ctx context.Context, arg LatestPaymentCollectionAttemptParams) (LatestPaymentCollectionAttemptRow, error) {
+	row := q.db.QueryRow(ctx, latestPaymentCollectionAttempt,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.PurchaseTarget,
 		arg.Since,
 	)
-	var i LatestPaymentInvoiceAttemptRow
+	var i LatestPaymentCollectionAttemptRow
 	err := row.Scan(&i.PurchaseID, &i.Kind, &i.Outcome)
 	return i, err
 }

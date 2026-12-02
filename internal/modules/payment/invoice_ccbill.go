@@ -39,7 +39,7 @@ import (
 // recorded and held for refund when it paid an invoice, else refused, and the
 // merchant refunds and cancels it at CCBill.
 
-// ccbillFlow marks an collection attempt paid on a CCBill FlexForm.
+// ccbillFlow marks a collection attempt paid on a CCBill FlexForm.
 const ccbillFlow = "ccbill_flexform"
 
 // ccbillPageTTL is how long an invoice waits on its CCBill page before another
@@ -245,7 +245,7 @@ func (s *CollectionAttemptService) confirmInvoiceCCBill(ctx context.Context, att
 	return InvoiceCharge{Failed: err == nil}, err
 }
 
-// SettleInvoiceCCBill settles the CCBill sale of an collection attempt: in one
+// SettleInvoiceCCBill settles the CCBill sale of a collection attempt: in one
 // transaction the invoice completes and the subscription CCBill bills opens
 // with its access. A redelivered sale changes nothing. A sale for an invoice
 // another payment completed, or that closed while what it buys is held, is
@@ -405,7 +405,7 @@ func unhonored(reason, format string, args ...any) error {
 	return &payments.CCBillSaleUnhonored{Reason: reason, Detail: fmt.Sprintf(format, args...)}
 }
 
-// DeclineInvoiceCCBill records CCBill's decline of an collection attempt's sale:
+// DeclineInvoiceCCBill records CCBill's decline of a collection attempt's sale:
 // the invoice takes another payment. It answers the attempt's customer, or
 // pgx.ErrNoRows when attemptID is no CCBill attempt. A settled attempt is
 // left as it is.

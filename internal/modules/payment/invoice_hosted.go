@@ -41,7 +41,7 @@ type InvoiceHosted struct {
 	ReturnURL string
 }
 
-// hostedFlow marks an collection attempt paid on a provider's hosted page.
+// hostedFlow marks a collection attempt paid on a provider's hosted page.
 const hostedFlow = "hosted"
 
 // payInvoiceHosted opens the key's hosted attempt on the invoice; a key already
@@ -179,7 +179,7 @@ func HostedOption(options []InvoiceOption, psp uuid.UUID) (*InvoiceOption, error
 	return pick(options, psp, func(o InvoiceOption) bool { return o.Hosted })
 }
 
-// hostedAttempt reports an collection attempt paid on a hosted page.
+// hostedAttempt reports a collection attempt paid on a hosted page.
 func hostedAttempt(attempt gen.BillingCollectionAttempt) bool {
 	return railStateText(attempt.RailState, "flow") == hostedFlow
 }
