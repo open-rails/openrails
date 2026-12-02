@@ -15,17 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// openPurchase is alice's unpaid purchase of quantity of price: a checkout,
-// the one kind of invoice that expires, a day after it is made.
-func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quantity int) billing.Invoice {
+// openPurchase prepares the customer's checkout for the requested quantity.
+func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quantity int) billing.CheckoutSession {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceOriginCustomer, invoice.Origin)
-	require.NotNil(t, invoice.ExpiresAt)
-	return invoice
+	session := readCheckout(t, raw)
+	require.Equal(t, billing.CheckoutSessionOriginCustomer, session.Origin)
+	require.False(t, session.ExpiresAt.IsZero())
+	return session
 }
 
 // billFor is the merchant's bill to alice for price.
@@ -135,24 +133,23 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		_, price := publicSale(t, a, "lapsed-checkout", 9_990_000, nil)
 		purchase := openPurchase(t, a, price.ID, 1)
 		bill := billFor(t, a, "kept-bill", price.ID)
-		require.ElementsMatch(t, []billing.InvoiceID{purchase.ID, bill.ID}, myInvoiceList(t, a, ""))
-		// Read expired before any pass writes it, then after.
+		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))
 		advanceTo(a.world, purchase.ExpiresAt.Add(time.Minute))
-		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""), "a lapsed checkout leaves the list at once")
-		require.False(t, runPass(t, fleet))
-		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""), "the bill stays; the expired purchase is not one")
-		require.Empty(t, myInvoiceList(t, a, "?status=expired"))
-		status, raw := a.request(t, http.MethodGet, "/v1/me/invoices/"+purchase.ID.String(), a.aliceToken, nil)
+		path := "/v1/me/checkout-sessions/" + purchase.ID.String()
+		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var own billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &own))
-		require.Equal(t, billing.InvoiceExpired, own.Status, "read by its id it is still the customer's")
-		staff, err := a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: purchase.CustomerID})
+		require.Equal(t, billing.CheckoutSessionExpired, readCheckout(t, raw).Status)
+		require.False(t, runPass(t, fleet))
+		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))
+		status, raw = a.request(t, http.MethodGet, "/v1/me/checkout-sessions?status=expired", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var mine billing.ListPage[billing.CheckoutSession]
+		require.NoError(t, json.Unmarshal(raw, &mine))
+		require.Len(t, mine.Items, 1)
+		require.Equal(t, purchase.ID, mine.Items[0].ID)
+		staff, err := a.alphaRemote.GetCheckoutSession(t.Context(), purchase.ID)
 		require.NoError(t, err)
-		statuses := map[billing.InvoiceID]billing.InvoiceStatus{}
-		for _, invoice := range staff.Items {
-			statuses[invoice.ID] = invoice.Status
-		}
-		require.Equal(t, map[billing.InvoiceID]billing.InvoiceStatus{purchase.ID: billing.InvoiceExpired, bill.ID: billing.InvoiceOpen}, statuses, "the merchant's list keeps it")
+		require.Equal(t, billing.CheckoutSessionExpired, staff.Status)
+		require.Nil(t, staff.InvoiceID)
 	})
 }

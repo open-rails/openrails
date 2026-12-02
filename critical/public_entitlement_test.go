@@ -58,12 +58,11 @@ func TestPublicEntitlements(t *testing.T) {
 		unique, uniquePrice := publicSale(t, a, "duplicate-unique", 5_000_000, nil)
 		buy := func(price billing.PriceID, key string) billing.Invoice {
 			t.Helper()
-			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(5_000_000)), Reusable: ptr(false),
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(5_000_000)), Reusable: ptr(false),
 				Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			return invoice
 		}
@@ -374,11 +373,10 @@ func TestPublicEntitlements(t *testing.T) {
 			require.False(t, member(t, a, sub))
 			// Nothing stands between the customer and buying it again.
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			again := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, again, map[string]string{"Idempotency-Key": "membership-again"})
+			again := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, again, map[string]string{"Idempotency-Key": "membership-again"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.True(t, member(t, a, sub))
 		})

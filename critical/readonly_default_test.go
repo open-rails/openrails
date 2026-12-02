@@ -99,7 +99,7 @@ func TestReadonlyDefault(t *testing.T) {
 			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
-			refusedWrite(t, a, http.MethodPost, "/v1/me/invoices", billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
+			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
 				ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}, "readonly-nmi-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
 				billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111"}), BillingDetails: billedTo("US", "10001")})
@@ -117,7 +117,7 @@ func TestReadonlyDefault(t *testing.T) {
 			})
 			requireNewMerchantControls(t, a.alpha)
 			psp := pspArmed(t, a)
-			refusedWrite(t, a, http.MethodPost, "/v1/me/invoices", saleInput(t, a, p), "readonly-stripe-sale")
+			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", saleInput(t, a, p), "readonly-stripe-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
 				billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})})
 			require.NotEqual(t, http.StatusCreated, status, string(raw))
@@ -132,7 +132,7 @@ func TestReadonlyDefault(t *testing.T) {
 		requireNewMerchantControls(t, a.alpha)
 		pspArmed(t, a)
 		input := saleInput(t, a, p)
-		refusedWrite(t, a, http.MethodPost, "/v1/me/invoices", input, "before-writes")
+		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "before-writes")
 
 		// An embedded host turns writes on in its own setup.
 		after, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
@@ -140,13 +140,13 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, billing.ProviderWritesFull, after.Writes)
 		require.True(t, after.RebillsHeld, "a control not named keeps its value")
 		require.Equal(t, "host", *after.ChangedBy)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "after-host-writes"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "after-host-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 1, "the customer's purchase reaches Stripe")
 
 		// The CLI holds it again.
 		operator(t, a.world, "writes", "readonly", "alpha", "incident")
-		refusedWrite(t, a, http.MethodPost, "/v1/me/invoices", input, "after-cli-readonly")
+		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "after-cli-readonly")
 
 		// The console's route: a person, with a reason.
 		_, err = a.alphaRemote.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "an API key"})
@@ -165,7 +165,7 @@ func TestReadonlyDefault(t *testing.T) {
 		read, err := a.alphaRemote.GetMerchantControls(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, console, *read, "configuration readers see the controls")
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 2)
 
@@ -239,13 +239,13 @@ func TestReadonlyDefault(t *testing.T) {
 }
 
 // saleInput2 is another sale for the same customer and price as saleInput's.
-func saleInput2(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyInvoiceParams {
+func saleInput2(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyCheckoutSessionParams {
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale-again", DisplayName: "Sale again", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:again"}})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
-	return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	return billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
 
 func TestReadonlyGates(t *testing.T) {

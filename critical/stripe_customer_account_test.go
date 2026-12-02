@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -48,10 +47,9 @@ func TestStripeCustomerPerAccount(t *testing.T) {
 			t.Helper()
 			input := sale
 			input.Payment = &billing.InvoicePaymentParams{PSPID: &psp, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			charges := p.core.Submitted("/v1/payment_intents")
 			require.NotEmpty(t, charges)

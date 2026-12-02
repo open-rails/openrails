@@ -360,7 +360,7 @@ func TestRevenueRecognition(t *testing.T) {
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var preview billing.InvoicePreview
 		require.NoError(t, json.Unmarshal(raw, &preview))
@@ -374,7 +374,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Alice opens the CCBill page and leaves; the invoice expires and she
 		// buys the membership by card in another.
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
 			Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var abandoned billing.Invoice
@@ -631,12 +631,11 @@ func oneOffPrice(t *testing.T, a *authorityWorld, key string, amount int64, hour
 // buy is alice paying for lines with a new card she keeps.
 func buy(t *testing.T, a *authorityWorld, provider *providerLedger, key string, lines []billing.InvoiceLineParams, total int64) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(total), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(total), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return invoice

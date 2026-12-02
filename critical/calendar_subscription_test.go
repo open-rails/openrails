@@ -73,11 +73,10 @@ products:
 		require.Nil(t, price.BillingIntervalHours)
 		require.Equal(t, 1, *price.BillingIntervalMonths)
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "calendar-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "calendar-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Nil(t, invoice.Lines[0].BillingIntervalHours)
 		require.Equal(t, 1, *invoice.Lines[0].BillingIntervalMonths)

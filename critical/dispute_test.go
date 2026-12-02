@@ -955,9 +955,9 @@ func (s *sales) buy(t *testing.T, key string) billing.Payment {
 // buyAs is one sale to the customer token signs in.
 func (s *sales) buyAs(t *testing.T, token, key string) billing.Payment {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := s.a.request(t, http.MethodPost, "/v1/me/invoices", token, input, map[string]string{"Idempotency-Key": key})
+	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
@@ -1304,8 +1304,8 @@ func disputeBlockedCard(t *testing.T) {
 		require.NoError(t, err)
 		price, err := m.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &card}}
-		status, raw := m.a.request(t, http.MethodPost, "/v1/me/invoices", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &card}}
+		status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
@@ -1355,12 +1355,11 @@ func disputeOtherCardCredits(t *testing.T) {
 
 	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.CreditGrantID) {
 		price := s.pack(t, key, amount, amount, 365)
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(amount),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(amount),
 			Payment: &billing.InvoicePaymentParams{PaymentMethodID: &card}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.NotNil(t, invoice.Payment)
 		require.Equal(t, &card, invoice.Payment.PaymentMethodID)
@@ -1636,12 +1635,11 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	payment := paid.Items[0]
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	otherPayment := *invoice.Payment.PaymentID
 	otherSubscription := *invoice.Lines[0].SubscriptionID
@@ -1808,12 +1806,11 @@ func disputeNMIClosest(t *testing.T) {
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-other-purchase"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-other-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	otherPayment := *invoice.Payment.PaymentID
@@ -1871,12 +1868,11 @@ func disputeNMISameDay(t *testing.T) {
 				require.NoError(t, err)
 				price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-same-day-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000}})
 				require.NoError(t, err)
-				input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(7_000_000)), Reusable: ptr(true),
+				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(7_000_000)), Reusable: ptr(true),
 					Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
-				status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 				require.Equal(t, http.StatusCreated, status, string(raw))
-				var invoice billing.Invoice
-				require.NoError(t, json.Unmarshal(raw, &invoice))
+				invoice := paidCheckoutInvoice(t, a, raw)
 				require.Equal(t, billing.InvoicePaid, invoice.Status)
 				require.NotNil(t, invoice.Payment.PaymentID)
 				payments[i] = *invoice.Payment.PaymentID
@@ -1952,12 +1948,11 @@ func nmiTwoCharges(t *testing.T) (*authorityWorld, billing.Payment, billing.Paym
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-reprocessed-purchase"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-reprocessed-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, paid.Items[0], *invoice.Payment.PaymentID

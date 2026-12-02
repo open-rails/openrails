@@ -38,7 +38,7 @@ func checkoutOf(t *testing.T, a *authorityWorld, id billing.InvoiceID) *billing.
 // openCheckout creates alice's open invoice of price in person, with headers.
 func openCheckout(t *testing.T, a *authorityWorld, price billing.PriceID, attribution *billing.InvoiceAttribution, headers map[string]string) billing.Invoice {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, Attribution: attribution}, headers)
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, Attribution: attribution}, headers)
 	require.Contains(t, []int{http.StatusCreated, http.StatusOK}, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
@@ -179,10 +179,9 @@ func TestCheckoutFunnel(t *testing.T) {
 
 		// A one-call buy is opened and submitted when it is created.
 		input := saleInput(t, a, p)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-one-call"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-one-call"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var bought billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &bought))
+		bought := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, bought.Status)
 		facts = checkoutOf(t, a, bought.ID)
 		require.Equal(t, 2, facts.PurchaseNumber)
@@ -250,9 +249,9 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 
 		// Alice buys at once from France, from a newsletter: her first purchase.
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: card()}, Attribution: &billing.InvoiceAttribution{Source: ptr("newsletter")}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, via("FR", map[string]string{"Idempotency-Key": "measures-first"}))
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, via("FR", map[string]string{"Idempotency-Key": "measures-first"}))
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		// She opens a second checkout from Germany and pays it.
 		second := openCheckout(t, a, sale("measures-second"), &billing.InvoiceAttribution{Source: ptr("search")}, via("DE", nil))
@@ -260,7 +259,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		status, _ = payCheckout(t, a, second, billing.InvoicePaymentParams{Token: card()}, "measures-second", nil)
 		require.Equal(t, http.StatusOK, status)
 		// Bob opens one and leaves.
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-left")}}}, via("FR", nil))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: sale("measures-left")}}}, via("FR", nil))
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var left billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &left))
@@ -482,7 +481,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "newsletter", *checkoutOf(t, a, invoice.ID).Attribution.Source, "the open invoice keeps its first attribution")
 
 		// An @creator source still makes the invoice, without that field.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: creator.ID}},
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: creator.ID}},
 			Attribution: &billing.InvoiceAttribution{Source: ptr("@creator"), Campaign: ptr("launch")}})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var made billing.Invoice
@@ -572,12 +571,11 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, Attribution: &billing.InvoiceAttribution{Campaign: ptr("renewals")}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var bought billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &bought))
+		bought := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, bought.Status)
 		require.NotNil(t, bought.Lines[0].SubscriptionID)
 		sub, err := a.alpha.GetSubscription(t.Context(), *bought.Lines[0].SubscriptionID)
@@ -650,9 +648,9 @@ func TestCheckoutFunnel(t *testing.T) {
 		_, extra := publicSale(t, a, "type-extra", 6_000_000, nil)
 
 		// A first purchase by a customer who never subscribed is new.
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: card()}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "type-membership"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "type-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var joined billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &joined))

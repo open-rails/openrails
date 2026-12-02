@@ -240,7 +240,7 @@ func TestHostedCheckout(t *testing.T) {
 
 		sale := saleInput(t, a, p)
 		hosted := func(key, returnURL string) (int, []byte) {
-			return a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
+			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
 				Payment: &billing.InvoicePaymentParams{ReturnURL: returnURL}}, map[string]string{"Idempotency-Key": key})
 		}
 		status, raw := hosted("hosted-beta", betaShop+"/paid")
@@ -248,10 +248,9 @@ func TestHostedCheckout(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"invalid_param"`)
 		status, raw = hosted("hosted-embed", alphaShop+"/paid")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction)
-		require.Equal(t, "redirect_to_url", invoice.Payment.NextAction.Type)
+		session := readCheckout(t, raw)
+		require.NotNil(t, session.Payment.NextAction)
+		require.Equal(t, "redirect_to_url", session.Payment.NextAction.Type)
 	})
 	t.Run("OR-J03-S05/real-assets-and-config-redact-private-state", func(t *testing.T) {
 		var page *httptest.Server

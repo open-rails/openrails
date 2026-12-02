@@ -64,7 +64,7 @@ func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Cli
 	fleet := hostFleet(t, a.world)
 	input := saleInput(t, a, p)
 	p.interruptPaymentResponses()
-	_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "accepted-unknown-sale"})
+	_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "accepted-unknown-sale"})
 	invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 	require.NoError(t, err)
 	require.Len(t, invoices.Items, 1)
@@ -335,8 +335,8 @@ func TestCallbackContracts(t *testing.T) {
 		passlessFleet(t, a.world)
 		p.core.SendThinEventsTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_thin")
 		sale := saleInput(t, a, p)
-		hosted := billing.CreateMyInvoiceParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, hosted, map[string]string{"Idempotency-Key": "thin-hosted"})
+		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, hosted, map[string]string{"Idempotency-Key": "thin-hosted"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
@@ -370,9 +370,9 @@ func TestCallbackContracts(t *testing.T) {
 	t.Run("OR-J28-S24/a-hosted-payment-settles-with-an-earlier-attempt-prefix", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		sale := saleInput(t, a, p)
-		in := billing.CreateMyInvoiceParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
+		in := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
 			Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, in,
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, in,
 			map[string]string{"Idempotency-Key": "earlier-collection"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice

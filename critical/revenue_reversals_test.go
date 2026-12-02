@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -383,12 +382,11 @@ func TestRevenueReversals(t *testing.T) {
 			itemPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 			require.NoError(t, err)
 			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.InvoiceLineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
-			input := billing.CreateMyInvoiceParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
+			input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
 				Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "gold-and-item"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "gold-and-item"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			payment := *invoice.Payment.PaymentID
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)

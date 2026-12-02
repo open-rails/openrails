@@ -38,14 +38,32 @@ func publicSale(t *testing.T, a *authorityWorld, key string, amount int64, hours
 	return product, price
 }
 
+func readCheckout(t *testing.T, raw []byte) billing.CheckoutSession {
+	t.Helper()
+	var session billing.CheckoutSession
+	require.NoError(t, json.Unmarshal(raw, &session), string(raw))
+	require.False(t, session.ID.IsZero(), string(raw))
+	return session
+}
+
+func paidCheckoutInvoice(t *testing.T, a *authorityWorld, raw []byte) billing.Invoice {
+	t.Helper()
+	session := readCheckout(t, raw)
+	require.Equal(t, billing.CheckoutSessionComplete, session.Status, string(raw))
+	require.NotNil(t, session.InvoiceID)
+	invoice, err := a.alphaRemote.GetInvoice(t.Context(), *session.InvoiceID)
+	require.NoError(t, err)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	require.Equal(t, &session.ID, invoice.CheckoutSessionID)
+	return *invoice
+}
+
 func publicPurchase(t *testing.T, a *authorityWorld, p *providerLedger, price billing.PriceID, quantity int, total int64, key string) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), invoice.CustomerID)
 	require.Equal(t, total, invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)

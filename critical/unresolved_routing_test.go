@@ -74,14 +74,14 @@ func TestUnresolvedRouting(t *testing.T) {
 		control := input
 		control.Payment = &billing.InvoicePaymentParams{PaymentMethodID: &saved.ID}
 		control.Reusable = nil
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, control, map[string]string{"Idempotency-Key": "alternate-positive-control"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, control, map[string]string{"Idempotency-Key": "alternate-positive-control"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, alternate.effects(t), 1)
 		require.EqualValues(t, 3000, alternate.effects(t)[0].Amount)
 		input.Payment.PSPID = &primaryID
 		p.interruptPaymentResponses()
 		p.unavailableEvidence(true)
-		_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unresolved-account"})
+		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unresolved-account"})
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 2)

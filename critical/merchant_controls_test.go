@@ -369,7 +369,7 @@ func TestMerchantControls(t *testing.T) {
 		require.True(t, view.Posture(t.Context(), mid).ReadOnly(), "unreadable writes are readonly")
 		require.NotEmpty(t, view.RebillHold(t.Context(), mid), "unreadable rebills are held")
 		require.False(t, destructive.New(database).CheckMerchant(t.Context(), mid).Allowed, "unreadable arming is disarmed")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unreadable-controls"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unreadable-controls"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
 		require.Empty(t, p.effects(t), "nothing reaches the provider")
 	})
