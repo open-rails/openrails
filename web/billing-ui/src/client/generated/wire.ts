@@ -738,7 +738,7 @@ export type CustomerMessage = {
   channel: "email"
   status: "disabled" | "failed" | "no_contact" | "queued" | "rate_limited" | "readonly" | "sending" | "sent" | "test_environment"
   attempts: number
-  last_error: "event_missing" | "event_unreadable" | "invalid_recipient" | "no_sender" | "refused" | "render_failed" | "send_failed" | "unavailable" | null
+  last_error: "event_missing" | "event_unreadable" | "invalid_recipient" | "no_from_address" | "no_sender" | "refused" | "render_failed" | "send_failed" | "sender_refused" | "unavailable" | null
   recipient: string | null
   sent_at: string | null
   created_at: string

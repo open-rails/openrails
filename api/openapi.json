@@ -18661,10 +18661,12 @@
                   "event_missing",
                   "event_unreadable",
                   "invalid_recipient",
+                  "no_from_address",
                   "no_sender",
                   "refused",
                   "render_failed",
                   "send_failed",
+                  "sender_refused",
                   "unavailable"
                 ]
               },

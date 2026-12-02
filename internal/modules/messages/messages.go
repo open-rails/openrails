@@ -27,9 +27,12 @@ import (
 
 const (
 	// RateCap is how many messages one customer is sent per RateWindow;
-	// more are rate_limited.
+	// more wait until the customer is under it.
 	RateCap    = 10
 	RateWindow = time.Hour
+	// MaxWait bounds how long a message waits out the cap, a mail outage or
+	// a refused sender: one older ends instead of waiting again.
+	MaxWait = 48 * time.Hour
 	// TestCap is how many test messages a merchant sends per TestWindow.
 	TestCap    = 10
 	TestWindow = time.Hour
@@ -60,6 +63,8 @@ func APIStatus(s delivery.Status) billing.MessageStatus {
 const (
 	errSendFailed       = string(billing.MessageSendFailed)
 	errRefused          = string(billing.MessageRefused)
+	errSenderRefused    = string(billing.MessageSenderRefused)
+	errNoFromAddress    = string(billing.MessageNoFromAddress)
 	errRenderFailed     = string(billing.MessageRenderFailed)
 	errInvalidRecipient = string(billing.MessageInvalidRecipient)
 	errNoSender         = string(billing.MessageNoSender)

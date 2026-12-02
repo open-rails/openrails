@@ -29,8 +29,15 @@ const (
 	// the hourly cap: something sends them far more than billing should.
 	FindingCustomerMessagesRateLimited reconcile.FindingType = "life.customer.messages_rate_limited"
 	// FindingCustomerMessagesSenderRefused is a mail server that refused the
-	// merchant's sender, so its customer messages wait for it.
+	// merchant's sender, or a sender with no From address, so its customer
+	// messages wait for it.
 	FindingCustomerMessagesSenderRefused reconcile.FindingType = "life.customer.messages_sender_refused"
+	// FindingCustomerMessagesSendFailing is a sender whose messages keep
+	// failing: a message's third failed attempt raises it.
+	FindingCustomerMessagesSendFailing reconcile.FindingType = "life.customer.messages_send_failing"
+	// FindingCustomerMessagesNoSender is a deployment with no email sender,
+	// so its customer messages fail no_sender.
+	FindingCustomerMessagesNoSender reconcile.FindingType = "life.customer.messages_no_sender"
 	// FindingWebhookReplayRefused is a signed delivery dated before its
 	// replay record would be kept, refused unapplied.
 	FindingWebhookReplayRefused reconcile.FindingType = "life.webhook.replay_refused"
@@ -169,6 +176,7 @@ type MessageRateLimit struct {
 	EventType  string
 	Cap        int
 	Window     time.Duration
+	MaxWait    time.Duration
 }
 
 // RecordMessageRateLimit raises the customer's rate-limited finding; a later
@@ -180,8 +188,8 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 	customer := billing.CustomerID(limit.CustomerID).String()
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingCustomerMessagesRateLimited, SubjectKey: customer,
-		RecommendedAction: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message was not sent. Find what records so many billing facts for them.",
-			customer, limit.Cap, limit.Window, limit.EventType),
+		RecommendedAction: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message waits until they are under it, for up to %.0f hours, then ends rate_limited. Find what records so many billing facts for them.",
+			customer, limit.Cap, limit.Window, limit.EventType, limit.MaxWait.Hours()),
 		Evidence: map[string]any{"customer_id": customer, "message_id": limit.MessageID.String(), "event_type": limit.EventType,
 			"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)},
 	})
@@ -192,15 +200,20 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 }
 
 // MessageSenderRefusal is a mail server's refusal of the sender of a
-// customer message: its credentials (AUTH) or its from address (MAIL FROM).
+// customer message (its credentials at AUTH, its from address at MAIL FROM,
+// the message at DATA), or no From address at all (step From).
 type MessageSenderRefusal struct {
 	// From is the merchant's from address; empty is the sender's own.
-	From      string
-	Step      string
-	Code      int
+	From string
+	Step string
+	Code int
+	// Reply is the server's text; empty at DATA, whose reply can quote the
+	// recipient.
 	Reply     string
 	MessageID uuid.UUID
 	EventType string
+	// MaxWait is how long a message waits for the sender to be fixed.
+	MaxWait time.Duration
 }
 
 // senderSubject is the sender-refused finding's subject for from, the
@@ -224,10 +237,16 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 	if r.From == "" {
 		sender = "the deployment's sender"
 	}
+	action := fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages wait and are tried again for up to %.0f hours, then fail sender_refused. Fix the sender's credentials or let it send as this address.",
+		sender, r.Step, r.Code, r.Reply, r.MaxWait.Hours())
+	switch r.Step {
+	case "From":
+		action = fmt.Sprintf("Customer messages have no From address, so they wait and are tried again for up to %.0f hours, then fail no_from_address. Set the merchant's profile from_email or the sender's From.", r.MaxWait.Hours())
+	case "DATA":
+		action = fmt.Sprintf("The mail server refused a message from %s at DATA (%d); each is retried until its last attempt. Check the sender's domain authentication (SPF, DKIM, DMARC) and its mail policy.", sender, r.Code)
+	}
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject,
-		RecommendedAction: fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages are not sent; each is retried. Fix the sender's credentials or let it send as this address.",
-			sender, r.Step, r.Code, r.Reply),
+		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject, RecommendedAction: action,
 		Evidence: map[string]any{"from_email": r.From, "step": r.Step, "reply_code": r.Code, "reply": r.Reply,
 			"message_id": r.MessageID.String(), "event_type": r.EventType, "observed_at": now.UTC().Format(time.RFC3339)},
 	})
@@ -242,6 +261,59 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 func ResolveMessageSenderRefused(ctx context.Context, database *db.DB, from string) error {
 	if err := (&reconcile.PGStore{DB: database}).ResolveRaisedFinding(ctx, FindingCustomerMessagesSenderRefused, senderSubject(from)); err != nil {
 		return fmt.Errorf("message sender recovered: %w", err)
+	}
+	return nil
+}
+
+// MessageSendFailure is a customer message its sender failed again. It names
+// no recipient or error: either may quote the address.
+type MessageSendFailure struct {
+	From      string
+	Attempts  int32
+	MessageID uuid.UUID
+	EventType string
+}
+
+// RecordMessageSendFailing raises the sender's send-failing finding; a later
+// failure observes it again.
+func RecordMessageSendFailing(ctx context.Context, database *db.DB, f MessageSendFailure) error {
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesSendFailing, SubjectKey: senderSubject(f.From),
+		RecommendedAction: "Customer messages keep failing to send. Each is tried again; one the mail server cannot be reached for waits until it is too old to send. Check the email sender and the way to its mail server.",
+		Evidence:          map[string]any{"from_email": f.From, "attempts": f.Attempts, "message_id": f.MessageID.String(), "event_type": f.EventType},
+	})
+	if err != nil {
+		return fmt.Errorf("message send failing: %w", err)
+	}
+	return nil
+}
+
+// RecordMessageNoSender raises the merchant's no-sender finding.
+func RecordMessageNoSender(ctx context.Context, database *db.DB) error {
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesNoSender, SubjectKey: "no_sender",
+		RecommendedAction: "Customer messages fail no_sender: the deployment has no email sender. Wire one (Deps.Email, or email_smtp on the server), or turn off the messages the merchant does not send.",
+	})
+	if err != nil {
+		return fmt.Errorf("message no sender: %w", err)
+	}
+	return nil
+}
+
+// ResolveMessageSendFailing closes the send-failing finding of from once the
+// sender accepts a message from it.
+func ResolveMessageSendFailing(ctx context.Context, database *db.DB, from string) error {
+	if err := (&reconcile.PGStore{DB: database}).ResolveRaisedFinding(ctx, FindingCustomerMessagesSendFailing, senderSubject(from)); err != nil {
+		return fmt.Errorf("message send recovered: %w", err)
+	}
+	return nil
+}
+
+// ResolveMessageNoSender closes the no-sender finding once a sender accepts
+// a message.
+func ResolveMessageNoSender(ctx context.Context, database *db.DB) error {
+	if err := (&reconcile.PGStore{DB: database}).ResolveRaisedFinding(ctx, FindingCustomerMessagesNoSender, "no_sender"); err != nil {
+		return fmt.Errorf("message sender wired: %w", err)
 	}
 	return nil
 }
