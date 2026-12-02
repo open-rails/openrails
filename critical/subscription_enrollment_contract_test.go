@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -40,7 +39,7 @@ func TestEnrollmentContracts(t *testing.T) {
 			}()
 		}
 		close(begin)
-		ids := []billing.InvoiceID{}
+		var accepted []billing.CheckoutSession
 		for range 2 {
 			r := <-answers
 			require.NoError(t, r.err)
@@ -48,22 +47,34 @@ func TestEnrollmentContracts(t *testing.T) {
 				require.Contains(t, string(r.raw), "idempotency_key_in_use")
 				continue
 			}
-			require.Equal(t, http.StatusCreated, r.status, string(r.raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(r.raw, &invoice))
-			require.Equal(t, billing.InvoicePaid, invoice.Status)
-			ids = append(ids, invoice.ID)
+			require.Contains(t, []int{http.StatusCreated, http.StatusOK}, r.status, string(r.raw))
+			session := readCheckout(t, r.raw)
+			if session.Status == billing.CheckoutSessionOpen {
+				require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+				require.Nil(t, session.InvoiceID)
+			} else {
+				require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+				require.NotNil(t, session.InvoiceID)
+			}
+			accepted = append(accepted, session)
 		}
-		require.NotEmpty(t, ids)
+		require.NotEmpty(t, accepted)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "one-membership"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
-		for _, id := range ids {
-			require.Equal(t, id, replay.ID)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := readCheckout(t, raw)
+		paid := paidCheckoutInvoice(t, a, raw)
+		for _, session := range accepted {
+			require.Equal(t, replay.ID, session.ID)
+			if session.InvoiceID != nil {
+				require.Equal(t, paid.ID, *session.InvoiceID)
+			}
 		}
-		require.Equal(t, billing.InvoicePaid, replay.Status)
-		subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, invoices.Items, 1)
+		require.Equal(t, paid.ID, invoices.Items[0].ID)
+		subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, subscriptions.Items, 1)
 		require.Equal(t, billing.SubscriptionActive, subscriptions.Items[0].Status)

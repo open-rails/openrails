@@ -272,7 +272,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		select {
 		case <-gate.arrived:
 		case <-time.After(10 * time.Second):
-			t.Fatal("invoice did not reach the provider acceptance barrier")
+			t.Fatal("checkout did not reach the provider acceptance barrier")
 		}
 		require.Len(t, p.effects(t), 1)
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+saved.ID.String(), a.aliceToken, nil)
@@ -285,16 +285,17 @@ func TestPaymentMethodContracts(t *testing.T) {
 		answer := <-finished
 		require.NoError(t, answer.err)
 		require.Equal(t, http.StatusCreated, answer.status, string(answer.raw))
-		var accepted billing.Invoice
-		require.NoError(t, json.Unmarshal(answer.raw, &accepted))
-		require.Equal(t, billing.InvoicePaid, accepted.Status)
+		accepted := readCheckout(t, answer.raw)
+		paid := paidCheckoutInvoice(t, a, answer.raw)
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, replay.Status)
 		require.Equal(t, accepted.ID, replay.ID)
-		require.Equal(t, accepted.Payment.PaymentID, replay.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *accepted.Payment.PaymentID)
+		require.Equal(t, accepted.InvoiceID, replay.InvoiceID)
+		require.Equal(t, paid.Payment.PaymentID, replay.Payment.PaymentID)
+		require.NotNil(t, paid.Payment.PaymentID)
+		payment, err := a.alpha.GetPayment(t.Context(), *paid.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 30_000_000, payment.Amount)
