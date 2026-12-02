@@ -38,7 +38,8 @@ const (
 	// reaching a provider 90 days past its expiry.
 	ExpiredCollectionAttempts = 90 * Day
 	// UnpaidInvoices keeps an unpaid closed invoice that never started a payment
-	// attempt 397 days past its close: the checkout funnel compares a month
+	// attempt or an expired checkout with no attempt 397 days past its close.
+	// The checkout funnel compares a month
 	// with the same month a year before.
 	UnpaidInvoices = 397 * Day
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is

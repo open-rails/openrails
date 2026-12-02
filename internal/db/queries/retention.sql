@@ -33,7 +33,7 @@ FROM (
     (SELECT DISTINCT ca.merchant_id AS mid
        FROM billing.collection_attempts ca
       WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL
+        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
         AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < sqlc.arg(collection_attempt_cutoff)::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
@@ -46,6 +46,17 @@ FROM (
       WHERE (sqlc.narg(after)::uuid IS NULL OR o.merchant_id > sqlc.narg(after)::uuid)
         AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
         AND COALESCE(o.canceled_at, o.expired_at) < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
+      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
+    UNION
+    (SELECT DISTINCT c.merchant_id AS mid
+       FROM billing.checkout_sessions c
+      WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.expired_at < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.collection_attempts ca
+            WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+        )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT wh.merchant_id AS mid
@@ -181,7 +192,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT ca.id FROM billing.collection_attempts ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL
+      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
       AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)

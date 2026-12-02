@@ -43,12 +43,16 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
-	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
-		return s.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
-	}
-	now := s.now()
 	if charge == nil || charge.PaymentID == uuid.Nil || charge.Amount != row.Total || !strings.EqualFold(charge.Currency, row.Currency) {
 		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
+	}
+	now := s.now()
+	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
+		outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
+		if err != nil {
+			return "", err
+		}
+		return outcome, recordAttemptReceipt(ctx, q, row, charge, now)
 	}
 	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(now) {
 		if _, err := expire(ctx, q, row, now); err != nil {
@@ -132,13 +136,8 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	if err := payments.NewPaymentService(d, s.clock).Create(ctx, p); err != nil {
 		return "", err
 	}
-	if charge.AttemptID != uuid.Nil {
-		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
-			MerchantID: row.MerchantID, ID: charge.AttemptID, Status: "succeeded",
-			PaymentID: &p.ID, TransactionID: &p.TransactionID, Now: now,
-		}); err != nil {
-			return "", err
-		}
+	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
+		return "", err
 	}
 	if _, err := q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
 		MerchantID: row.MerchantID, ID: row.ID, PaymentID: p.ID, Now: now,
@@ -146,6 +145,17 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 		return "", err
 	}
 	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.clock)
+}
+
+func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) error {
+	if charge == nil || charge.AttemptID == uuid.Nil {
+		return nil
+	}
+	_, err := q.SettleCheckoutCollectionAttempt(ctx, gen.SettleCheckoutCollectionAttemptParams{
+		MerchantID: row.MerchantID, ID: charge.AttemptID, CheckoutSessionID: row.ID,
+		PaymentID: charge.PaymentID, TransactionID: charge.TransactionID, Now: now,
+	})
+	return err
 }
 
 func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
@@ -176,6 +186,9 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	}
 	if outcome != invoices.OutcomePaid {
 		return "", fmt.Errorf("checkout %s settlement returned %q", row.ID, outcome)
+	}
+	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
+		return "", err
 	}
 	p := gen.CompleteCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, InvoiceID: id, Now: now}
 	if charge != nil && charge.PaymentID != uuid.Nil {

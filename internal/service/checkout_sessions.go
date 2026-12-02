@@ -282,7 +282,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 	}
 	if view.Payment.Status != billing.InvoicePaymentProcessing {
 		for _, option := range options {
-			if option.Rail != billing.RailCCBill && option.Rail != billing.RailSolana {
+			if option.Rail != billing.RailSolana {
 				view.PaymentOptions = append(view.PaymentOptions, option)
 			}
 		}

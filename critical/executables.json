@@ -3274,6 +3274,14 @@
     "OR-J08-S77": [
       "TestCheckoutSessionLifecycle/OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts"
     ],
+    "OR-J08-S78": [
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/still-buyable",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/already-bought-by-card"
+    ],
+    "OR-J08-S79": [
+      "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

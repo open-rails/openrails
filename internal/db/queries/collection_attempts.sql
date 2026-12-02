@@ -61,7 +61,7 @@ WHERE deleted_at IS NULL
     SELECT cs.ctid FROM billing.collection_attempts cs
     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid
       AND cs.expires_at IS NOT NULL AND cs.expires_at < sqlc.arg(now)::timestamptz
-      AND cs.status IN ('created', 'requires_action')
+      AND cs.status IN ('created', 'requires_action') AND cs.checkout_session_id IS NULL
       AND cs.deleted_at IS NULL
     LIMIT sqlc.arg(row_limit)::int
 );

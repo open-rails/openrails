@@ -394,8 +394,8 @@ var jsonRules = map[string]jsonRule{
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
 		"instrument":     frozenInstrumentJSON,
 		"client_network": clientNetworkDigest,
-		// An invoice's sale: its invoice, and a new card the charge saves.
-		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
+		// A sale retains its payable and the card it saved.
+		"order_id": uuidValue, "checkout_session_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
 		"billing":     object(map[string]jsonRule{"first_name": textValue, "last_name": textValue, "address1": textValue, "address2": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue, "phone": phoneValue, "email": textValue}),
 		"card":        object(map[string]jsonRule{"brand": textValue, "last4": textValue, "exp_month": integerValue, "exp_year": integerValue}),

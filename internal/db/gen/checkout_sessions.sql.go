@@ -49,24 +49,26 @@ func (q *Queries) ClaimCheckoutOwnership(ctx context.Context, arg ClaimCheckoutO
 const completeCheckoutSession = `-- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'complete', payment_status = 'succeeded', invoice_id = $1::uuid,
-    payment_id = $2::uuid, last_payment_error = NULL,
-    completed_at = $3::timestamptz, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid
+    payment_id = $2::uuid, payment_method_id = $3::uuid, last_payment_error = NULL,
+    completed_at = $4::timestamptz, updated_at = $4::timestamptz
+WHERE merchant_id = $5::uuid AND id = $6::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL
 `
 
 type CompleteCheckoutSessionParams struct {
-	InvoiceID  uuid.UUID
-	PaymentID  *uuid.UUID
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	InvoiceID       uuid.UUID
+	PaymentID       *uuid.UUID
+	PaymentMethodID *uuid.UUID
+	Now             time.Time
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
 }
 
 func (q *Queries) CompleteCheckoutSession(ctx context.Context, arg CompleteCheckoutSessionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, completeCheckoutSession,
 		arg.InvoiceID,
 		arg.PaymentID,
+		arg.PaymentMethodID,
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,

@@ -5158,6 +5158,16 @@
       "name": "A checkout card decline leaves no invoice; a successful retry issues one invoice while retaining both attempt receipts"
     },
     {
+      "id": "OR-J08-S78",
+      "journey": "J08",
+      "name": "A late CCBill sale completes a buyable checkout and is held for refund if the customer bought the same membership"
+    },
+    {
+      "id": "OR-J08-S79",
+      "journey": "J08",
+      "name": "The expiry pass closes an overdue unpaid checkout, releases its ownership claims, and records its expiry without an invoice"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"

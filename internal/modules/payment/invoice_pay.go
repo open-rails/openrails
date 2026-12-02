@@ -524,6 +524,18 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		return InvoiceCharge{}, err
 	}
 
+	if document.session != nil {
+		if document.session.Status != string(billing.CheckoutSessionOpen) {
+			return InvoiceCharge{}, checkout.ErrNotPayable
+		}
+		prior, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+		if err != nil && !db.IsNotFound(err) {
+			return InvoiceCharge{}, err
+		}
+		if err == nil && document.owns(prior) {
+			return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
+		}
+	}
 	// A card is charged in whole minor units; a sub-minor total has no card option.
 	if _, err := moneyutil.NativeToRailMinorExact(document.currency, document.total); err != nil {
 		return InvoiceCharge{}, invoices.ErrOptionMissing
@@ -1127,7 +1139,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 			return err
 		}
 		if attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != p.CheckoutSessionID || attempt.CustomerID != customer ||
-			attempt.PspID != *in.PspID || attempt.Amount != p.Amount || attempt.Currency != p.Currency {
+			attempt.PspID != *in.PspID || attempt.Amount == nil || *attempt.Amount != p.Amount || attempt.Currency == nil || *attempt.Currency != p.Currency {
 			return ErrCollectionAttemptConflict
 		}
 	}
