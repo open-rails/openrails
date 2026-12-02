@@ -96,9 +96,13 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 		if h.ActorIssuer != "" && h.ActorID != "" {
 			actor = destructive.Actor{Issuer: h.ActorIssuer, ID: h.ActorID, Credential: h.Credential}
 		}
-		alert = Alert{Title: "Destructive actions tripped their breaker", Severity: SeverityCritical,
-			Summary:       fmt.Sprintf("The %s destructive-action breaker tripped (%s). New destructive actions are refused and irreversible provider writes held until its window rolls back under quota or an authorized operator resets it.", h.Scope, h.ID),
+		alert = Alert{Title: "External writes tripped their breaker", Severity: SeverityCritical,
+			Summary:       fmt.Sprintf("The %s breaker tripped (%s). The affected external activity waits until there is room in its quota or an authorized operator clears the hold.", h.Scope, h.ID),
 			DashboardLink: s.opsLink("destructive_hold=" + h.ID.String()), FiredAt: h.OpenedAt}
+		if h.Scope == string(destructive.ScopeErasure) {
+			alert.Title = "Contact erasures reached their limit"
+			alert.Summary = fmt.Sprintf("Contact erasures wait for an authorized operator to clear hold %s.", h.ID)
+		}
 		key = "destructive-hold:" + h.ID.String()
 	case a.PSP != nil:
 		alert = s.pspAlert(*a.PSP)
