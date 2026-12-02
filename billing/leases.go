@@ -34,22 +34,40 @@ func (id *LeaseID) UnmarshalText(text []byte) error {
 const (
 	MaxSyncUsageItems = 1000
 	MaxSyncViews      = 1000
+	MaxSyncInFlight   = 10_000
 )
 
 // MaxUsageMetadataBytes bounds a usage item's metadata, as compact JSON: a
 // longer one is refused (invalid_param, metadata).
 const MaxUsageMetadataBytes = 1024
 
-// SyncLeasesParams is one sync of a usage stream: the usage it settles and
-// the views it asks for. The first sync under a new LeaseID creates the
-// stream (its id must be a UUIDv7 no older than the replay horizon); later
-// syncs renew it until one with Close. Usage against a closed stream still
-// settles. A process resending an earlier stream's usage sends Close.
+// SyncLeasesParams is one sync of a lease: the usage it settles, what its
+// gate has in flight beyond it, and the views it asks for. The first sync
+// under a new LeaseID creates the lease (its id must be a UUIDv7 no older
+// than the replay horizon); every later one renews it, until one with Close:
+// that sync settles its usage, clears its in-flight report and ends it.
+// Usage against a closed lease still settles. A process resending an earlier
+// lease's usage sends Close.
 type SyncLeasesParams struct {
 	LeaseID LeaseID      `json:"lease_id"`
 	Usage   []LeaseUsage `json:"usage"`
-	Views   []ViewParams `json:"views"`
-	Close   bool         `json:"close,omitempty"`
+	// InFlight replaces the lease's last report; null or empty clears it.
+	InFlight []InFlight   `json:"in_flight"`
+	Views    []ViewParams `json:"views"`
+	Close    bool         `json:"close,omitempty"`
+}
+
+// InFlight is what a gate has had in flight for one customer's declared
+// limit or spend window across at least one sync: tickets open since before
+// its previous sync, and usage a previous sync left unsettled. Other leases'
+// views count it as held while the lease is live. The balance is never
+// reported: a sync refuses it.
+type InFlight struct {
+	CustomerID CustomerID `json:"customer_id"`
+	// Limit is a declared limit or a spend window's key; Unit is its unit.
+	Limit  string `json:"limit"`
+	Unit   string `json:"unit"`
+	Amount int64  `json:"amount,string"`
 }
 
 // LeaseUsage is one usage item of a lease, numbered once per lease and sent
@@ -166,10 +184,10 @@ type View struct {
 	Limits     []ViewLimit      `json:"limits"`
 }
 
-// ViewLimit is one limit of a view in its current window. For balance,
-// Held is pending usage and running accrual, and Remaining is what the
-// customer may spend before any credit line. Other limits show settled
-// usage. A session not yet open has no window.
+// ViewLimit is one limit of a view in its current window. Held is what other
+// live leases' in-flight reports set aside; Remaining is Capacity − Used −
+// Held (for balance, what the customer may spend before any credit line). A
+// session not yet open has no window.
 type ViewLimit struct {
 	Limit          string              `json:"limit"`
 	Unit           string              `json:"unit"`

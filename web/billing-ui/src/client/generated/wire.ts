@@ -1209,6 +1209,13 @@ export type HeldEntitlements = {
   truncated: boolean
 }
 
+export type InFlight = {
+  customer_id?: string
+  limit?: string
+  unit?: string
+  amount?: string
+}
+
 export type Invoice = {
   id: string
   customer_id: string
@@ -2953,6 +2960,7 @@ export type SubscriptionTerms = {
 export type SyncLeasesParams = {
   lease_id?: string
   usage?: LeaseUsage[]
+  in_flight?: InFlight[]
   views?: ViewParams[]
   close?: boolean
 }

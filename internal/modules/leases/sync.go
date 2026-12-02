@@ -1,6 +1,7 @@
-// Package leases syncs usage streams: in one transaction per sync it settles
-// usage in order, as far as its time allows. After commit it inserts the
-// usage into the event store and answers views of the customers it serves.
+// Package leases syncs gates' leases: in one transaction per sync it settles
+// their usage in order, as far as its time allows, and keeps their in-flight
+// reports; once it committed it inserts the usage into the event store and
+// answers views of the customers they serve.
 //
 // A sync locks its lease, shares the merchant's catalog fence, and locks
 // customers in ID order before settling new usage. Lease progress, balance
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,6 +147,11 @@ func invalid(param, format string, args ...any) error {
 	return apperr.Invalidf(format, args...).WithParam(param)
 }
 
+var (
+	limitKeyPattern = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,63}|spend:[0-9a-f]{64})$`)
+	unitPattern     = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
+)
+
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or usage item is refused alone, never the sync.
 func validate(p billing.SyncLeasesParams) error {
@@ -155,8 +162,24 @@ func validate(p billing.SyncLeasesParams) error {
 		return invalid("lease_id", "lease_id must be a UUIDv7")
 	case len(p.Usage) > billing.MaxSyncUsageItems:
 		return invalid("usage", "a sync carries at most %d usage items", billing.MaxSyncUsageItems)
+	case len(p.InFlight) > billing.MaxSyncInFlight:
+		return invalid("in_flight", "a sync carries at most %d in-flight lines", billing.MaxSyncInFlight)
 	case len(p.Views) > billing.MaxSyncViews:
 		return invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
+	}
+	for i, f := range p.InFlight {
+		switch {
+		case f.CustomerID.IsZero():
+			return invalid(fmt.Sprintf("in_flight[%d].customer_id", i), "customer_id is required")
+		case f.Limit == catalog.BalanceLimit:
+			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "the balance is not reported in flight: other gates see usage once it settles")
+		case !limitKeyPattern.MatchString(f.Limit):
+			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "limit must be a limit key or a spend window")
+		case !unitPattern.MatchString(f.Unit):
+			return invalid(fmt.Sprintf("in_flight[%d].unit", i), "unit must be a unit or currency code")
+		case f.Amount < 0:
+			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be nonnegative")
+		}
 	}
 	for i, u := range p.Usage {
 		if u.N <= 0 {
@@ -174,6 +197,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 	if err := validate(p); err != nil {
 		return nil, err
 	}
+	p.InFlight = clampInFlight(p.InFlight)
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -333,7 +357,7 @@ type syncRun struct {
 	// began is the sync's start by the real clock.
 	began time.Time
 
-	lease  gen.BillingUsageStream
+	lease  gen.BillingLease
 	result *billing.SyncLeasesResult
 	prefix prefix
 	// spend caches the billing policy of each item's attributes.
@@ -408,6 +432,13 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 		return nil, err
 	}
 	closedAt := r.lease.ClosedAt
+	if r.p.Close || closedAt != nil {
+		if err := r.q.ClearLeaseInFlight(r.ctx, gen.ClearLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID}); err != nil {
+			return nil, err
+		}
+	} else if err := r.report(); err != nil {
+		return nil, err
+	}
 	if r.p.Close && closedAt == nil {
 		if err := r.q.CloseLease(r.ctx, gen.CloseLeaseParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.lease.ID}); err != nil {
 			return nil, err
@@ -476,6 +507,58 @@ func (r *syncRun) lockLease() error {
 		return nil
 	}
 	return r.q.RenewLease(r.ctx, gen.RenewLeaseParams{Now: r.now, MerchantID: r.merchant, ID: id})
+}
+
+// report replaces the lease's in-flight report, writing only the lines that
+// changed: its own rows, never the customer's.
+func (r *syncRun) report() error {
+	type line struct {
+		customer    uuid.UUID
+		limit, unit string
+	}
+	want := map[line]int64{}
+	for _, f := range r.p.InFlight {
+		if f.Amount == 0 || (r.Allows != nil && !r.Allows(f.CustomerID)) {
+			continue
+		}
+		k := line{f.CustomerID.UUID(), f.Limit, f.Unit}
+		want[k] = satAdd(want[k], f.Amount)
+	}
+	rows, err := r.q.ListLeaseInFlight(r.ctx, gen.ListLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID})
+	if err != nil {
+		return err
+	}
+	have := map[line]int64{}
+	for _, row := range rows {
+		k := line{row.CustomerID, row.LimitKey, row.Unit}
+		have[k] = row.Amount
+		if _, kept := want[k]; !kept {
+			if err := r.q.DeleteLeaseInFlight(r.ctx, gen.DeleteLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID,
+				CustomerID: k.customer, LimitKey: k.limit, Unit: k.unit}); err != nil {
+				return err
+			}
+		}
+	}
+	keys := slices.Collect(func(yield func(line) bool) {
+		for k := range want {
+			if !yield(k) {
+				return
+			}
+		}
+	})
+	slices.SortFunc(keys, func(a, b line) int {
+		return cmp.Or(compareUUID(a.customer, b.customer), strings.Compare(a.limit, b.limit), strings.Compare(a.unit, b.unit))
+	})
+	for _, k := range keys {
+		if have[k] == want[k] {
+			continue
+		}
+		if err := r.q.UpsertLeaseInFlight(r.ctx, gen.UpsertLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID, CustomerID: k.customer,
+			LimitKey: k.limit, Unit: k.unit, Amount: want[k], Now: r.now}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settle settles the sync's usage prefix in order and answers what it
@@ -830,10 +913,35 @@ func itemDigest(u billing.LeaseUsage) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }
+
 func deref[T any](v *T) T {
 	var zero T
 	if v == nil {
 		return zero
 	}
 	return *v
+}
+
+func satAdd(a, b int64) int64 {
+	const maxInt64 = int64(^uint64(0) >> 1)
+	switch {
+	case b > 0 && a > maxInt64-b:
+		return maxInt64
+	case b < 0 && a < -maxInt64-1-b:
+		return -maxInt64 - 1
+	}
+	return a + b
+}
+
+// clampInFlight caps each in-flight amount at limits.MaxUnits. A report is a
+// short hold each sync replaces and only makes limits stricter, so an absurd
+// one (open tickets of absurd estimates) holds the most rather than failing
+// the sync, which would leave the gate's every customer unsettled.
+func clampInFlight(lines []billing.InFlight) []billing.InFlight {
+	out := slices.Clone(lines)
+	for i := range out {
+		out[i].Amount = min(out[i].Amount, limits.MaxUnits)
+	}
+	return out
 }

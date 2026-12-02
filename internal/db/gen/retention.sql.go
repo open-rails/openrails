@@ -157,10 +157,10 @@ func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg Del
 }
 
 const deleteLeasesBefore = `-- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.usage_streams l
+DELETE FROM billing.leases l
 WHERE (l.merchant_id, l.id) IN (
     SELECT e.merchant_id, e.id
-    FROM billing.usage_streams e
+    FROM billing.leases e
     WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
     ORDER BY e.last_sync_at
     LIMIT $3::int
@@ -174,7 +174,7 @@ type DeleteLeasesBeforeParams struct {
 	RowLimit   int32
 }
 
-// Expire the usage stream cursor and its replay receipts.
+// A lease goes with its holds.
 func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteLeasesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -515,7 +515,7 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.usage_streams le
+       FROM billing.leases le
       WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
         AND le.last_sync_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)

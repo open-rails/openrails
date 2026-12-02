@@ -710,7 +710,7 @@ type ReachLimitWindowParams struct {
 	WindowStartsAt time.Time
 }
 
-// The first time a read found a window's settled usage at its capacity,
+// The first time a read found a window's usage and holds at its capacity,
 // and the capacity then.
 func (q *Queries) ReachLimitWindow(ctx context.Context, arg ReachLimitWindowParams) error {
 	_, err := q.db.Exec(ctx, reachLimitWindow,

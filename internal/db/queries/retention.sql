@@ -90,7 +90,7 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.usage_streams le
+       FROM billing.leases le
       WHERE (sqlc.narg(after)::uuid IS NULL OR le.merchant_id > sqlc.narg(after)::uuid)
         AND le.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
@@ -236,12 +236,12 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- Expire the usage stream cursor and its replay receipts.
+-- A lease goes with its holds.
 -- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.usage_streams l
+DELETE FROM billing.leases l
 WHERE (l.merchant_id, l.id) IN (
     SELECT e.merchant_id, e.id
-    FROM billing.usage_streams e
+    FROM billing.leases e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.last_sync_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.last_sync_at
     LIMIT sqlc.arg(row_limit)::int

@@ -343,9 +343,9 @@ func TestBillingArchive(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
 		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
-		// An active writer has a live stream.
+		// A live gate has a request in flight.
 		lease := newLease()
-		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease})
+		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
 		var partial bytes.Buffer
 		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
 		require.Error(t, err)

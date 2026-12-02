@@ -21,8 +21,9 @@
 // 90 days after completion; idempotency_keys and
 // solana_pay_references at expiry (after the 7-day watch); limit_windows a day after
 // window_ends_at, 61 days once reached_at is set (lifetime and rate limits
-// stay; usage settled after a window ended counts toward none); usage_streams
-// 61 days after their last sync, and limit_adjustments after 61 days; usage_totals a day after their period's late usage window closes;
+// stay; usage settled after a window ended counts toward none); leases with
+// their in-flight reports, and limit_adjustments, 61 days after the last
+// sync; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
 // run_leases 30 days after they expire.
 //
