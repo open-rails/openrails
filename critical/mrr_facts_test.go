@@ -47,11 +47,11 @@ func mrrThrough(t *testing.T, a *authorityWorld, measure string, to time.Time) i
 	return whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{measure}, Range: window, Filters: usdOnly}))[measure])
 }
 
-// subscriptionMRRRow is the subscription's MRR now as its log states it:
-// what it adds while live and the end its cancel states, still ahead.
-func subscriptionMRRRow(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) (int64, *time.Time) {
+// subscriptionMRRRow is the subscription's MRR at at as its log states it:
+// what it adds while live and the end its cancel states, still ahead then.
+func subscriptionMRRRow(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, at time.Time) (int64, *time.Time) {
 	t.Helper()
-	rows := mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), a.clock.Now(), "SELECT level, ends_at FROM mrr_now WHERE subscription_id = $2", sub.UUID())
+	rows := mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), at, "SELECT level, ends_at FROM mrr_now WHERE subscription_id = $2", sub.UUID())
 	defer rows.Close()
 	require.True(t, rows.Next(), "the subscription has MRR facts")
 	var level int64
@@ -107,9 +107,12 @@ func cancelCountsAtItsEnd(t *testing.T) {
 	require.Equal(t, -1, moves[1].Logo)
 	require.NotNil(t, moves[1].Voluntary)
 	require.True(t, *moves[1].Voluntary)
-	level, ends := subscriptionMRRRow(t, a, sub.ID)
+	level, ends := subscriptionMRRRow(t, a, sub.ID, a.clock.Now())
 	require.EqualValues(t, dailyTenMRR, level)
-	require.NotNil(t, ends)
+	require.Nil(t, ends, "its end has passed")
+	level, ends = subscriptionMRRRow(t, a, sub.ID, end.Add(-time.Second))
+	require.EqualValues(t, dailyTenMRR, level)
+	require.NotNil(t, ends, "the end its cancel states is ahead until it passes")
 	require.True(t, ends.Equal(end))
 }
 
@@ -398,8 +401,8 @@ func nothingWrittenAtAnEnd(t *testing.T) {
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end))
 }
 
-// rawMRR writes subscriptions of one plan as their writers do, each change
-// recorded in its transaction.
+// rawMRR writes engine-run card subscriptions (seats are theirs alone) of
+// one plan as their writers do, each change recorded in its transaction.
 type rawMRR struct {
 	w                   *world
 	database            *db.DB
@@ -412,16 +415,23 @@ func newRawMRR(t *testing.T, key string) rawMRR {
 	t.Helper()
 	a, _ := newPaymentWorld(t)
 	w := a.world
-	id := mrrPlan(t, w.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
 	r := rawMRR{w: w, ctx: merchant.WithID(t.Context(), w.alpha.MerchantID()), mid: w.alpha.MerchantID().UUID()}
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+booksTable(w, "prices")+" WHERE merchant_id = $1 AND public_id = $2",
-		r.mid, id.String()).Scan(&r.product, &r.price))
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
 	r.psp = psps.Items[0].ID.UUID()
 	r.database, err = producerDB(w.pool, w.schema)
 	require.NoError(t, err)
+	return r.onPlan(t, key)
+}
+
+// onPlan is r writing subscriptions of a new plan of the same terms: a
+// customer holds one engine-run subscription of a product.
+func (r rawMRR) onPlan(t *testing.T, key string) rawMRR {
+	t.Helper()
+	id := mrrPlan(t, r.w.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
+	require.NoError(t, r.w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+booksTable(r.w, "prices")+" WHERE merchant_id = $1 AND public_id = $2",
+		r.mid, id.String()).Scan(&r.product, &r.price))
 	return r
 }
 
@@ -435,14 +445,14 @@ func (r rawMRR) customer(t *testing.T) uuid.UUID {
 
 // insert writes an active subscription of the customer, started at start
 // (none when nil), and records it.
-func (r rawMRR) insert(t *testing.T, customer uuid.UUID, ref string, start *time.Time, at time.Time) uuid.UUID {
+func (r rawMRR) insert(t *testing.T, customer uuid.UUID, start *time.Time, at time.Time) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
 	require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'provider', $5, $6, $7, $8, $9, $10, $10) RETURNING id",
-			r.mid, customer, r.product, r.price, ref, r.psp, start, at, at.AddDate(0, 1, 0), at).Scan(&id); err != nil {
+			" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'engine', $5, $6, $7, $8, $9, $9) RETURNING id",
+			r.mid, customer, r.product, r.price, r.psp, start, at, at.AddDate(0, 1, 0), at).Scan(&id); err != nil {
 			return err
 		}
 		q := gen.New(tx)
@@ -484,8 +494,8 @@ func restateIsIdempotent(t *testing.T) {
 	now := w.clock.Now().Truncate(time.Second)
 	start := now.Add(-20 * 24 * time.Hour)
 	customer := r.customer(t)
-	id := r.insert(t, customer, "s62-member", nil, now.Add(-time.Hour))
-	other := r.insert(t, r.customer(t), "s62-other", nil, now.Add(-time.Hour))
+	id := r.insert(t, customer, nil, now.Add(-time.Hour))
+	other := r.insert(t, r.customer(t), nil, now.Add(-time.Hour))
 	for _, sub := range []uuid.UUID{id, other} {
 		require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
 			reason, err := reconcile.FillSubscriptionUnknowns(ctx, r.database.NewWithPgxTx(tx), sub, nil, &start, now, nil)
@@ -562,8 +572,8 @@ func customerChangesDoNotWait(t *testing.T) {
 	now := w.clock.Now().Truncate(time.Second)
 	started := now.Add(-10 * 24 * time.Hour)
 	customer := r.customer(t)
-	first := r.insert(t, customer, "s63-first", &started, started)
-	second := r.insert(t, customer, "s63-second", &started, started)
+	first := r.insert(t, customer, &started, started)
+	second := r.onPlan(t, "s63-other").insert(t, customer, &started, started)
 	w.clock.Advance(time.Hour)
 	at := w.clock.Now()
 
@@ -604,7 +614,7 @@ func lateStampedWritesLandInOrder(t *testing.T) {
 	base := w.clock.Now().Truncate(time.Second)
 	started := base.Add(-10 * 24 * time.Hour)
 	customer := r.customer(t)
-	id := r.insert(t, customer, "s64-member", &started, started)
+	id := r.insert(t, customer, &started, started)
 	write := func(at time.Time, set string, args ...any) {
 		t.Helper()
 		require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error { return r.change(ctx, tx, id, at, set, args...) }))
