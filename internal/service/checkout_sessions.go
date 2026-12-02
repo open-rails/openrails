@@ -71,40 +71,53 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 }
 
 // CreateMyCheckoutSession prepares the caller's purchase.
-func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.CreateMyCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, error) {
+func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.CreateMyCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, bool, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	defer release()
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
-		return nil, false, err
+		return nil, false, false, err
+	}
+	if p.Payment != nil {
+		switch {
+		case p.PayURL != nil:
+			return nil, false, false, apperr.Invalidf("pay_url and payment are exclusive").WithParam("pay_url")
+		case p.ExpectedTotal == nil:
+			return nil, false, false, apperr.Invalidf("expected_total is required with a payment").WithParam("expected_total")
+		case key == "":
+			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
+		}
+		if _, err := readInvoicePayment(p.Payment, p.Reusable); err != nil {
+			return nil, false, false, err
+		}
 	}
 	if p.Cart && len(p.Lines) > 0 {
-		return nil, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
+		return nil, false, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
 	}
 	facts := actor.checkout()
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, FromCart: p.Cart,
-		ExpectedTotal: p.ExpectedTotal, Facts: facts,
+		ExpectedTotal: p.ExpectedTotal, Facts: facts, Charge: p.Payment != nil,
 	}
 	if key != "" {
 		in.Key = "customer:" + actor.Customer.String() + ":" + key
 		if in.Digest, err = checkoutRequestDigest(p); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 	}
 	if !p.Cart && key == "" {
 		if in.LinesDigest, err = s.invoiceLinesDigest(ctx, p.Lines); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 	}
 	var url string
 	if p.PayURL != nil {
 		payOrigin, err := s.payURLOrigin(ctx, billing.CreateMyInvoiceParams{PayURL: p.PayURL})
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		in.Attach = func(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, replay bool, now time.Time) error {
 			var err error
@@ -114,11 +127,22 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	}
 	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
+	}
+	if p.Payment != nil {
+		if actor.Present && session.OpenedAt == nil {
+			if err := s.rt.Checkouts.MarkOpened(ctx, session, actor.checkout()); err != nil {
+				s.Log.WarnContext(ctx, "checkout: cannot record that its payment page opened", logx.Err(err), "checkout_session_id", session.ID.String())
+			}
+		}
+		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayInvoiceParams{
+			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
+		}, key)
+		return view, replayed, failed, err
 	}
 	view, err := s.checkoutView(ctx, session, &actor)
 	s.showNewCheckoutURL(ctx, view, url)
-	return view, replayed, err
+	return view, replayed, false, err
 }
 
 // CreateMerchantCheckoutSession prepares a purchaser's checkout from the
@@ -184,6 +208,9 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	view, err := s.checkoutView(ctx, session, nil)
+	if err == nil {
+		view.Facts = session.Facts()
+	}
 	s.showNewCheckoutURL(ctx, view, url)
 	return view, replayed, err
 }
@@ -291,6 +318,15 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	pay, err := readInvoicePayment(&p.Payment, p.Reusable)
 	if err != nil {
 		return nil, false, err
+	}
+	var country string
+	if pay.card != nil && pay.card.Billing != nil && pay.card.Billing.Address != nil && pay.card.Billing.Address.Country != nil {
+		country = *pay.card.Billing.Address.Country
+	}
+	if actor.Present && (session.SubmittedAt == nil || country != "" || pay.method != uuid.Nil) {
+		if err := s.rt.Checkouts.MarkSubmitted(ctx, actor.Customer, id, actor.checkout(), country, pay.method, s.now()); err != nil {
+			s.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
+		}
 	}
 	lines, err := s.checkoutFrozenQuote(ctx, session)
 	if err != nil {

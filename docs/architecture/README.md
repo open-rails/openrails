@@ -9,7 +9,8 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Books | The units book (prepaid balances, credit lots, usage owed) and the general ledger, per merchant and currency | [books.md](books.md) |
 | Revenue recognition | Revenue schedules, recognised monthly in the accounting timezone; deferred revenue and breakage; adjustments for refunds and chargebacks | in [books.md](books.md#cash-and-revenue-recognition) |
 | Catalog | Products, fixed and metered prices, meters and limits; the catalog document and applying it; price migrations | [catalog.md](catalog.md) |
-| Invoices and checkout | Invoices (one-off, renewal, usage), carts, previews, the payment page | [invoices.md](invoices.md) |
+| Checkout sessions | Frozen purchases, payment links, collection attempts, expiry, and settlement | [checkout.md](checkout.md) |
+| Invoices | Bills for purchases, merchant invoices, renewals, usage, and collection | [invoices.md](invoices.md) |
 | Subscriptions | The state machine, renewals, cancel and resume, plan and seat changes | [subscriptions.md](subscriptions.md) |
 | Recurring revenue (MRR) | MRR movements at every subscription change, scheduled churn and contraction, MRR at risk, the rollups | [mrr.md](mrr.md) |
 | Collection and dunning | Retry schedules, the decline table and network advice, arrears delinquency | [dunning.md](dunning.md) |

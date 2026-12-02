@@ -3297,6 +3297,9 @@
       "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/still-buyable",
       "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/claimed-by-a-bill"
     ],
+    "OR-J08-S81": [
+      "TestCheckoutSessionLifecycle/OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

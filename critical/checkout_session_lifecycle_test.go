@@ -235,4 +235,32 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, billing.InvoiceOpen, bill.Status)
 	})
 
+	t.Run("OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice", func(t *testing.T) {
+		a, provider := newPaymentWorld(t)
+		_, price := publicSale(t, a, "one-call-checkout", 9_990_000, nil)
+		const path = "/v1/me/checkout-sessions"
+		params := billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
+			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}
+		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, params)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyRequired))
+		require.Empty(t, provider.effects(t))
+		key := map[string]string{"Idempotency-Key": "single-call-checkout"}
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, params, key)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var purchased billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &purchased))
+		require.Equal(t, billing.CheckoutSessionComplete, purchased.Status)
+		require.NotNil(t, purchased.InvoiceID)
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, params, key)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var replay billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Equal(t, purchased.ID, replay.ID)
+		require.Equal(t, purchased.InvoiceID, replay.InvoiceID)
+		require.Len(t, provider.effects(t), 1)
+	})
+
 }

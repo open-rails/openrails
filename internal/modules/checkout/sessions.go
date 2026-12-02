@@ -50,6 +50,7 @@ type CreateInput struct {
 	Lines         []billing.InvoiceLineParams
 	FromCart      bool
 	ExpectedTotal *int64
+	Charge        bool
 	Key           string
 	Digest        []byte
 	LinesDigest   []byte
@@ -83,7 +84,16 @@ func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billi
 			return nil, err
 		}
 	}
-	return s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, holder, s.now())
+	now := s.now()
+	quote, err := s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, holder, now)
+	if err != nil || len(digest) == 0 || holder != uuid.Nil {
+		return quote, err
+	}
+	prior, err := replaceableCheckout(ctx, q, mid.UUID(), customer, quote)
+	if err != nil || prior == nil {
+		return quote, err
+	}
+	return s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, prior.ID, now)
 }
 
 // Create prices a purchase and reserves its ownership claims in one
@@ -158,25 +168,51 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 		if err != nil {
 			return err
 		}
+		if in.Origin == billing.CheckoutSessionOriginCustomer && !in.FromCart {
+			prior, err := replaceableCheckout(ctx, q, merchantID, in.CustomerID, quote)
+			if err != nil {
+				return err
+			}
+			if prior != nil {
+				current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: prior.ID})
+				if err != nil {
+					return err
+				}
+				expiredAttempt, err = expire(ctx, q, current, now)
+				if err != nil {
+					return err
+				}
+				quote, err = s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, uuid.Nil, now)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if i := quote.Refused(); i >= 0 {
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
 		}
 		if in.ExpectedTotal != nil && *in.ExpectedTotal != quote.Total {
 			return invoices.ErrTotalChanged
 		}
+		unit := invoices.InMerchantUnit(quote.Currency)
+		if in.Charge && (unit || quote.Total == 0) {
+			return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
+		}
 		params := gen.CreateCheckoutSessionParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
 			Total: quote.Total, RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
 		}
-		kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
-		if err != nil {
-			return err
+		if !unit {
+			kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
+			if err != nil {
+				return err
+			}
+			params.CustomerType, params.PurchaseNumber = &kind, &number
+			params.IpCountry, params.Language = invoices.CheckoutRequestLocation(in.Facts)
+			a := in.Facts.Attribution
+			params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
+			params.AttributionTerm, params.AttributionContent, params.AttributionReferrer, params.AttributionAffiliate = a.Term, a.Content, a.Referrer, a.Affiliate
 		}
-		params.CustomerType, params.PurchaseNumber = &kind, &number
-		params.IpCountry, params.Language = invoices.CheckoutRequestLocation(in.Facts)
-		a := in.Facts.Attribution
-		params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
-		params.AttributionTerm, params.AttributionContent, params.AttributionReferrer, params.AttributionAffiliate = a.Term, a.Content, a.Referrer, a.Affiliate
 		if in.Key != "" {
 			params.IdempotencyKey = &in.Key
 		}
@@ -188,7 +224,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 		if err := storeLines(ctx, q, row, quote, now); err != nil {
 			return err
 		}
-		if quote.Total == 0 || invoices.InMerchantUnit(quote.Currency) {
+		if quote.Total == 0 || unit {
 			if quote.Total > 0 && in.Key == "" {
 				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
 			}
@@ -203,6 +239,38 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	s.abandonAttempt(ctx, expiredAttempt)
 	session, err := s.Get(ctx, billing.CheckoutSessionID(id), in.CustomerID)
 	return session, found, err
+}
+
+// replaceableCheckout recognizes the buyer's own unpaid session for one
+// unique product when they pick a different price.
+func replaceableCheckout(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *invoices.Quote) (*gen.BillingCheckoutSession, error) {
+	if len(quote.Lines) != 1 {
+		return nil, nil
+	}
+	line := quote.Lines[0]
+	if line.Refusal == nil || line.Refusal.Code != invoices.RefusalAlreadyOwned || line.Refusal.OwnedBy == nil || line.Price == nil {
+		return nil, nil
+	}
+	id, err := billing.ParseCheckoutSessionID(*line.Refusal.OwnedBy)
+	if err != nil || id.IsZero() {
+		return nil, nil
+	}
+	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: merchantID, ID: id.UUID()})
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.CustomerID != customerID || row.Origin != string(billing.CheckoutSessionOriginCustomer) ||
+		row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+		return nil, nil
+	}
+	prior, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: merchantID, CheckoutSessionID: row.ID})
+	if err != nil || len(prior) != 1 || prior[0].PriceID == line.Price.ID {
+		return nil, err
+	}
+	return &row, nil
 }
 
 func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote, now time.Time) error {
@@ -544,6 +612,17 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	}
 	now := s.now()
 	q := d.Gen(ctx)
+	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: session})
+	if err != nil {
+		return err
+	}
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: row.CustomerID}); err != nil {
+		return err
+	}
+	row, err = q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: session})
+	if err != nil {
+		return err
+	}
 	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
 		MerchantID: mid.UUID(), ID: attempt, Status: "failed", Now: now,
 	}); err != nil {
@@ -553,21 +632,33 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	if err != nil {
 		return err
 	}
-	_, err = q.SetCheckoutPaymentFailed(ctx, gen.SetCheckoutPaymentFailedParams{
+	n, err := q.SetCheckoutPaymentFailed(ctx, gen.SetCheckoutPaymentFailedParams{
 		MerchantID: mid.UUID(), ID: session, AttemptID: attempt, LastPaymentError: raw, Now: now,
 	})
+	if err != nil || n == 0 || row.ExpiresAt.After(now) {
+		return err
+	}
+	row.PaymentStatus = string(billing.InvoicePaymentRequiresPaymentMethod)
+	_, err = expire(ctx, q, row, now)
 	return err
 }
 
 // MarkSubmitted records when the customer tried to pay and fills missing
 // request facts from that first submission.
-func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID, id billing.CheckoutSessionID, facts invoices.CheckoutFacts, now time.Time) error {
+
+func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID, id billing.CheckoutSessionID, facts invoices.CheckoutFacts, country string, method uuid.UUID, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	params := gen.MarkCheckoutSessionSubmittedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), ID: id.UUID(), Now: now}
 	params.IpCountry, params.Language = invoices.CheckoutRequestLocation(facts)
+	if country = invoices.Country(country); country != "" {
+		params.BillingCountry = &country
+	}
+	if method != uuid.Nil {
+		params.PaymentMethodID = &method
+	}
 	return s.database.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
 }
 

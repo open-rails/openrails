@@ -162,13 +162,26 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'expired' AND payment_id IS NULL;
 
 -- name: MarkCheckoutSessionSubmitted :exec
-UPDATE billing.checkout_sessions
-SET submitted_at = coalesce(submitted_at, sqlc.arg(now)::timestamptz),
-    ip_country = coalesce(ip_country, sqlc.narg(ip_country)::text),
-    language = coalesce(language, sqlc.narg(language)::text)
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
-  AND expires_at > sqlc.arg(now)::timestamptz;
+WITH evidence AS (
+    SELECT COALESCE(sqlc.narg(billing_country)::text, (
+        SELECT upper(pm.metadata->>'billing_country')
+        FROM billing.payment_methods pm
+        WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.narg(payment_method_id)::uuid
+          AND pm.customer_id = sqlc.arg(customer_id)::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+    )) AS country
+)
+UPDATE billing.checkout_sessions c
+SET submitted_at = coalesce(c.submitted_at, sqlc.arg(now)::timestamptz),
+    ip_country = coalesce(c.ip_country, sqlc.narg(ip_country)::text),
+    language = coalesce(c.language, sqlc.narg(language)::text),
+    billing_country = coalesce(evidence.country, c.billing_country)
+FROM evidence
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(id)::uuid
+  AND c.customer_id = sqlc.arg(customer_id)::uuid AND c.status = 'open'
+  AND c.expires_at > sqlc.arg(now)::timestamptz
+  AND (c.submitted_at IS NULL OR c.ip_country IS NULL AND sqlc.narg(ip_country)::text IS NOT NULL
+       OR c.language IS NULL AND sqlc.narg(language)::text IS NOT NULL
+       OR evidence.country IS NOT NULL AND evidence.country IS DISTINCT FROM c.billing_country);
 
 -- name: DeleteExpiredUnattemptedCheckouts :execrows
 DELETE FROM billing.checkout_sessions c
@@ -231,3 +244,11 @@ SET opened_at = sqlc.arg(now)::timestamptz,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
   AND payment_status <> 'processing' AND expires_at > sqlc.arg(now)::timestamptz AND opened_at IS NULL;
+
+-- name: EraseCustomerCheckoutAttribution :exec
+UPDATE billing.checkout_sessions
+SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL, attribution_affiliate = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
+      attribution_content, attribution_referrer, attribution_affiliate) > 0;

@@ -107,10 +107,14 @@ type CheckoutPayURLParams struct {
 }
 
 // CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
+// Payment optionally submits it in the same request with ExpectedTotal and an
+// Idempotency-Key.
 type CreateMyCheckoutSessionParams struct {
 	Lines         []InvoiceLineParams    `json:"lines,omitempty"`
 	Cart          bool                   `json:"cart,omitempty"`
 	ExpectedTotal *int64                 `json:"expected_total,string,omitempty"`
+	Payment       *InvoicePaymentParams  `json:"payment,omitempty"`
+	Reusable      *bool                  `json:"reusable,omitempty"`
 	PayURL        *MyInvoicePayURLParams `json:"pay_url,omitempty"`
 	Attribution   *InvoiceAttribution    `json:"attribution,omitempty"`
 }

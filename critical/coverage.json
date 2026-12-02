@@ -5188,6 +5188,11 @@
       "name": "A verified Solana transfer completes an expired checkout within its quote window or is held for refund when an open bill holds the product"
     },
     {
+      "id": "OR-J08-S81",
+      "journey": "J08",
+      "name": "Creating and paying a checkout in one call requires an idempotency key, and a replay returns the same session and invoice"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"

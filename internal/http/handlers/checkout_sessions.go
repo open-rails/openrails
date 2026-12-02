@@ -105,12 +105,12 @@ func CreateMyCheckoutSession(r *httprequest.Request) {
 	if p.PayURL != nil && !signedInPerson(r) {
 		return
 	}
-	actor := invoiceActor(r, false)
+	actor := invoiceActor(r, p.Payment != nil)
 	if actor == nil {
 		return
 	}
 	var key string
-	if strings.TrimSpace(r.Header("Idempotency-Key")) != "" {
+	if p.Payment != nil || strings.TrimSpace(r.Header("Idempotency-Key")) != "" {
 		if key = invoiceKey(r); key == "" {
 			return
 		}
@@ -119,7 +119,12 @@ func CreateMyCheckoutSession(r *httprequest.Request) {
 	if svc == nil {
 		return
 	}
-	session, replay, err := svc.CreateMyCheckoutSession(r.Request.Context(), *actor, p, key)
+	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
+	session, replay, failed, err := svc.CreateMyCheckoutSession(ctx, *actor, p, key)
+	if failed && err == nil {
+		writeCheckoutPaymentFailure(r, session)
+		return
+	}
 	writeCheckoutCreated(r, session, replay, err)
 }
 
@@ -229,12 +234,17 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 		return
 	}
 	if failed {
-		failure := api.Coded(billing.CodePaymentFailed, "The payment could not be completed.")
-		failure.CheckoutSession = session
-		r.APIError(failure)
+		writeCheckoutPaymentFailure(r, session)
 		return
 	}
 	writeCheckout(r, session, nil)
+}
+
+func writeCheckoutPaymentFailure(r *httprequest.Request, session *billing.CheckoutSession) {
+	r.SetHeader("Cache-Control", "no-store")
+	failure := api.Coded(billing.CodePaymentFailed, "The payment could not be completed.")
+	failure.CheckoutSession = session
+	r.APIError(failure)
 }
 
 func ConfirmMyCheckoutSession(r *httprequest.Request) {
