@@ -168,8 +168,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- An invoice whose one line is a subscription: its payment is that
 -- subscription's first, so refunds and disputes of it reach the subscription.
 -- name: SetPaymentSubscription :exec
-UPDATE billing.payments SET subscription_id = sqlc.arg(subscription_id)::uuid,
-    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('period_start', sqlc.arg(period_start)::text)
+UPDATE billing.payments SET subscription_id = sqlc.arg(subscription_id)::uuid
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND subscription_id IS NULL AND deleted_at IS NULL;
 
 -- An attempt starts on an open invoice: one that takes payment, or awaits the

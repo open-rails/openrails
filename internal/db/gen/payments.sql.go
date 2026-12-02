@@ -444,11 +444,13 @@ const getPeriodChargedAndKept = `-- name: GetPeriodChargedAndKept :one
 WITH charges AS (
     SELECT p.id, p.amount FROM billing.payments p
     WHERE p.merchant_id = $1::uuid
-      AND p.subscription_id = $2::uuid
-      AND p.currency = $3::text
-      AND p.metadata ->> 'period_start' = $4::text
+      AND p.currency = $2::text
       AND p.reversal_kind IS NULL AND p.amount > 0
       AND p.deleted_at IS NULL
+      AND p.invoice_id IN (SELECT l.invoice_id FROM billing.invoice_lines l
+                           WHERE l.merchant_id = $1::uuid
+                             AND l.subscription_id = $3::uuid
+                             AND l.service_starts_at = $4::timestamptz)
 )
 SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
        GREATEST(COALESCE((SELECT sum(c.amount) FROM charges c), 0)
@@ -459,9 +461,9 @@ SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
 
 type GetPeriodChargedAndKeptParams struct {
 	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
 	Currency       string
-	PeriodStart    string
+	SubscriptionID uuid.UUID
+	PeriodStart    time.Time
 }
 
 type GetPeriodChargedAndKeptRow struct {
@@ -469,14 +471,15 @@ type GetPeriodChargedAndKeptRow struct {
 	Kept    int64
 }
 
-// What a subscription's charges for one paid period took, and what they keep
+// What the charges for a subscription's period starting at period_start took
+// (those paying an invoice whose line serves that period), and what they keep
 // after their refunds, chargebacks and won disputes. A pending refund counts
 // as given back.
 func (q *Queries) GetPeriodChargedAndKept(ctx context.Context, arg GetPeriodChargedAndKeptParams) (GetPeriodChargedAndKeptRow, error) {
 	row := q.db.QueryRow(ctx, getPeriodChargedAndKept,
 		arg.MerchantID,
-		arg.SubscriptionID,
 		arg.Currency,
+		arg.SubscriptionID,
 		arg.PeriodStart,
 	)
 	var i GetPeriodChargedAndKeptRow
@@ -531,33 +534,37 @@ func (q *Queries) GetRefundByAdminIdempotencyKey(ctx context.Context, arg GetRef
 }
 
 const getSolanaPeriodPaidAmount = `-- name: GetSolanaPeriodPaidAmount :one
-SELECT COALESCE(sum(p.amount), 0)::bigint AS amount
-FROM billing.payments p
-WHERE p.merchant_id = $1::uuid
-  AND p.psp_id = $2::uuid
-  AND p.subscription_id = $3::uuid
-  AND p.currency = $4::text
-  AND p.metadata ->> 'period_start' = $5::text
-  AND p.channel = 'rail' AND p.rail = 'solana'
-  AND p.reversal_kind IS NULL AND p.amount > 0
-  AND p.deleted_at IS NULL
+SELECT COALESCE(sum(l.amount), 0)::bigint AS amount
+FROM billing.invoice_lines l
+JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+WHERE l.merchant_id = $1::uuid
+  AND l.subscription_id = $2::uuid
+  AND l.service_starts_at = $3::timestamptz
+  AND o.status = 'paid' AND o.currency = $4::text
+  AND EXISTS (SELECT 1 FROM billing.payments p
+              WHERE p.merchant_id = o.merchant_id AND p.invoice_id = o.id AND p.psp_id = $5::uuid
+                AND p.channel = 'rail' AND p.rail = 'solana'
+                AND p.reversal_kind IS NULL AND p.amount > 0 AND p.deleted_at IS NULL)
 `
 
 type GetSolanaPeriodPaidAmountParams struct {
 	MerchantID     uuid.UUID
-	PspID          uuid.UUID
 	SubscriptionID uuid.UUID
+	PeriodStart    time.Time
 	Currency       string
-	PeriodStart    string
+	PspID          uuid.UUID
 }
 
+// What Solana transfers paid for a subscription's period starting at
+// period_start: its lines serving that period on the paid invoices a Solana
+// charge paid. A period no transfer paid reads zero, never a list price.
 func (q *Queries) GetSolanaPeriodPaidAmount(ctx context.Context, arg GetSolanaPeriodPaidAmountParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getSolanaPeriodPaidAmount,
 		arg.MerchantID,
-		arg.PspID,
 		arg.SubscriptionID,
-		arg.Currency,
 		arg.PeriodStart,
+		arg.Currency,
+		arg.PspID,
 	)
 	var amount int64
 	err := row.Scan(&amount)

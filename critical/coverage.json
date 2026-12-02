@@ -2623,6 +2623,11 @@
       "name": "A pull the old Solana subscription refuses while its plan change is pending cancels nothing"
     },
     {
+      "id": "OR-J37-S79",
+      "journey": "J37",
+      "name": "A Solana upgrade halfway through a period the crank pulled credits the pulled amount's unused half: $40 due less $5"
+    },
+    {
       "id": "OR-J06-S60",
       "journey": "J06",
       "name": "A boot reconciles a Stripe webhook endpoint only when its configuration changed"

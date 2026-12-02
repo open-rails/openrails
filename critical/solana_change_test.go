@@ -309,4 +309,33 @@ func TestSolanaPlanChanges(t *testing.T) {
 		settleOperations(t, fleet)
 		require.Empty(t, s.unbooked(t))
 	})
+	t.Run("OR-J37-S79/an-upgrade-after-a-pulled-renewal-credits-what-the-pull-paid", func(t *testing.T) {
+		// The crank pulls the second week's $10; halfway through it the
+		// customer upgrades to $40 a fortnight: its unused half, $5, is credited.
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		pulledAt := s.clock.Now()
+		wakeOperations(t, fleet)
+		s.renewed(t, sub, pulledAt.Add(168*time.Hour))
+		settleOperations(t, fleet)
+		renewed, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, pulledAt, *renewed.CurrentPeriodStartsAt)
+		lines := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "invoice_lines"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND service_starts_at = $3 AND service_ends_at = $4 AND amount = 10000000",
+			s.alpha.MerchantID().UUID(), sub.ID.UUID(), pulledAt, pulledAt.Add(168*time.Hour))
+		var served int
+		require.NoError(t, lines.Scan(&served))
+		require.Equal(t, 1, served, "the pulled renewal's invoice line serves the period it paid")
+
+		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		s.clock.Advance(84 * time.Hour)
+		change, _ := s.prepareChange(t, sub, gold)
+		require.Equal(t, "now", change.Effective)
+		require.EqualValues(t, 35_000_000, change.AmountDueNow, "$40 less the pulled period's unused $5")
+	})
 }

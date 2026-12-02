@@ -532,8 +532,9 @@ func (s *PaymentService) GetLatestChargeBySubscriptionID(ctx context.Context, su
 	return models.PaymentFromGen(row)
 }
 
-// GetSolanaPeriodPaidAmount reads real charges for this subscription's paid period.
-// A no-transfer period has no charge rows and returns zero, never a list price.
+// GetSolanaPeriodPaidAmount is what Solana transfers paid for the
+// subscription's period starting at periodStart, read from the invoice lines
+// serving it. A no-transfer period returns zero, never a list price.
 func (s *PaymentService) GetSolanaPeriodPaidAmount(ctx context.Context, subscriptionID uuid.UUID, periodStart time.Time, currency string) (int64, error) {
 	queryMerchant, err := merchant.Require(ctx)
 	if err != nil {
@@ -545,7 +546,7 @@ func (s *PaymentService) GetSolanaPeriodPaidAmount(ctx context.Context, subscrip
 	}
 	return s.db.Gen(ctx).GetSolanaPeriodPaidAmount(ctx, gen.GetSolanaPeriodPaidAmountParams{
 		MerchantID: queryMerchant.UUID(), PspID: pspID, SubscriptionID: subscriptionID,
-		PeriodStart: periodStart.UTC().Format(time.RFC3339), Currency: moneyutil.NormalizeCurrency(currency),
+		PeriodStart: periodStart, Currency: moneyutil.NormalizeCurrency(currency),
 	})
 }
 

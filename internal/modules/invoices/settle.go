@@ -473,8 +473,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 		if len(invoice.Lines) == 1 && charge.PaymentID != uuid.Nil {
-			if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID,
-				PeriodStart: terms.PeriodStart.UTC().Format(time.RFC3339)}); err != nil {
+			if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID}); err != nil {
 				return err
 			}
 		}

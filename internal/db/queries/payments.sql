@@ -123,29 +123,36 @@ ORDER BY purch.occurred_at DESC
 LIMIT 1;
 
 -- name: GetSolanaPeriodPaidAmount :one
-SELECT COALESCE(sum(p.amount), 0)::bigint AS amount
-FROM billing.payments p
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND p.psp_id = sqlc.arg(psp_id)::uuid
-  AND p.subscription_id = sqlc.arg(subscription_id)::uuid
-  AND p.currency = sqlc.arg(currency)::text
-  AND p.metadata ->> 'period_start' = sqlc.arg(period_start)::text
-  AND p.channel = 'rail' AND p.rail = 'solana'
-  AND p.reversal_kind IS NULL AND p.amount > 0
-  AND p.deleted_at IS NULL;
+-- What Solana transfers paid for a subscription's period starting at
+-- period_start: its lines serving that period on the paid invoices a Solana
+-- charge paid. A period no transfer paid reads zero, never a list price.
+SELECT COALESCE(sum(l.amount), 0)::bigint AS amount
+FROM billing.invoice_lines l
+JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND l.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND l.service_starts_at = sqlc.arg(period_start)::timestamptz
+  AND o.status = 'paid' AND o.currency = sqlc.arg(currency)::text
+  AND EXISTS (SELECT 1 FROM billing.payments p
+              WHERE p.merchant_id = o.merchant_id AND p.invoice_id = o.id AND p.psp_id = sqlc.arg(psp_id)::uuid
+                AND p.channel = 'rail' AND p.rail = 'solana'
+                AND p.reversal_kind IS NULL AND p.amount > 0 AND p.deleted_at IS NULL);
 
 -- name: GetPeriodChargedAndKept :one
--- What a subscription's charges for one paid period took, and what they keep
+-- What the charges for a subscription's period starting at period_start took
+-- (those paying an invoice whose line serves that period), and what they keep
 -- after their refunds, chargebacks and won disputes. A pending refund counts
 -- as given back.
 WITH charges AS (
     SELECT p.id, p.amount FROM billing.payments p
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND p.subscription_id = sqlc.arg(subscription_id)::uuid
       AND p.currency = sqlc.arg(currency)::text
-      AND p.metadata ->> 'period_start' = sqlc.arg(period_start)::text
       AND p.reversal_kind IS NULL AND p.amount > 0
       AND p.deleted_at IS NULL
+      AND p.invoice_id IN (SELECT l.invoice_id FROM billing.invoice_lines l
+                           WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+                             AND l.subscription_id = sqlc.arg(subscription_id)::uuid
+                             AND l.service_starts_at = sqlc.arg(period_start)::timestamptz)
 )
 SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
        GREATEST(COALESCE((SELECT sum(c.amount) FROM charges c), 0)

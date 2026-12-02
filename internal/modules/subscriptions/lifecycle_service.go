@@ -651,7 +651,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			TransactionID: params.TransactionID,
 			Amount:        amount,
 			Currency:      currency,
-			Metadata:      WithPaidPeriod(params.PaymentMetadata, periodStartsAt),
+			Metadata:      params.PaymentMetadata,
 			OccurredAt:    purchasedAt,
 			CreatedAt:     now,
 		}
@@ -1014,7 +1014,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				TransactionID:  params.TransactionID,
 				Amount:         amount,
 				Currency:       currency,
-				Metadata:       WithPaidPeriod(params.PaymentMetadata, renewalPeriodStart(params, subscription, now)),
+				Metadata:       params.PaymentMetadata,
 				OccurredAt:     purchasedAt,
 				CreatedAt:      now,
 			}
