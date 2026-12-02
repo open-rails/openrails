@@ -819,6 +819,7 @@ pkg openrails/billing, const InvoiceCollectionNMISchedule InvoiceCollectionOwner
 pkg openrails/billing, const InvoiceCollectionProvider InvoiceCollectionOwner = "provider"
 pkg openrails/billing, const InvoiceExpired InvoiceStatus = "expired"
 pkg openrails/billing, const InvoiceOpen InvoiceStatus = "open"
+pkg openrails/billing, const InvoiceOriginCheckout InvoiceOrigin = "checkout"
 pkg openrails/billing, const InvoiceOriginCustomer InvoiceOrigin = "customer"
 pkg openrails/billing, const InvoiceOriginMerchant InvoiceOrigin = "merchant"
 pkg openrails/billing, const InvoiceOriginSubscription InvoiceOrigin = "subscription"

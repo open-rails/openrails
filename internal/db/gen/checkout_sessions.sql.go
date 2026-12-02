@@ -496,6 +496,34 @@ func (q *Queries) GetCheckoutSessionByKey(ctx context.Context, arg GetCheckoutSe
 	return i, err
 }
 
+const getCheckoutSessionMerchant = `-- name: GetCheckoutSessionMerchant :many
+SELECT checkout.merchant_id
+FROM billing.checkout_sessions checkout
+JOIN billing.merchants m ON m.id = checkout.merchant_id
+WHERE checkout.id = $1::uuid AND m.deleted_at IS NULL AND m.status = 'active'
+LIMIT 2
+`
+
+func (q *Queries) GetCheckoutSessionMerchant(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, getCheckoutSessionMerchant, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var merchant_id uuid.UUID
+		if err := rows.Scan(&merchant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, merchant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getOpenCheckoutSessionByLines = `-- name: GetOpenCheckoutSessionByLines :one
 SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid

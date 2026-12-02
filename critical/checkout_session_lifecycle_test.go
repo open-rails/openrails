@@ -19,15 +19,21 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 	t.Run("OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		price := uniqueSale(t, a, "session-settlement")
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, Attribution: &billing.InvoiceAttribution{Source: ptr("newsletter")}}
 		path := "/v1/me/checkout-sessions"
-		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, input)
+		status, raw := a.request(t, http.MethodPost, path+"/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: input.Lines})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.InvoicePreview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Len(t, preview.Lines, 1)
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var session billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &session))
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 		require.Nil(t, session.InvoiceID)
 		require.Len(t, session.Lines, 1)
+		require.Equal(t, preview.Total, session.Total)
 		bills := func() int {
 			t.Helper()
 			var count int
@@ -73,6 +79,14 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
 		require.Equal(t, 1, bills())
 		require.Len(t, p.core.Ledger(""), 1)
+		require.Equal(t, &session.ID, invoice.CheckoutSessionID)
+		a.clock.Advance(time.Second)
+		metricsRange := &billing.MetricsRange{Last: "7d"}
+		recorded := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"sales"}, By: []string{"attribution_source"}, Range: metricsRange,
+		}))
+		require.Equal(t, "newsletter", recorded["attribution_source"])
+		require.EqualValues(t, 1, whole(t, recorded["sales"]))
 		host, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, host.Events, 2)

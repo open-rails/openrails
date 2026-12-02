@@ -21,6 +21,55 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
+// PreviewCheckoutSession prices the customer's cart or the given lines.
+func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+	return s.previewCheckout(ctx, actor.Customer, &actor, p)
+}
+
+// PreviewMerchantCheckoutSession prices a checkout for the merchant's customer.
+func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
+	if p.CustomerID.IsZero() {
+		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
+	}
+	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyInvoiceParams{Lines: p.Lines})
+}
+
+func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rt, err := s.invoiceRuntime()
+	if err != nil {
+		return nil, err
+	}
+	lines, err := invoiceLinesOf(ctx, rt, customer, p.Lines, p.Cart)
+	if err != nil {
+		return nil, err
+	}
+	var digest []byte
+	if actor != nil && !p.Cart {
+		digest, err = s.invoiceLinesDigest(ctx, lines)
+		if err != nil {
+			return nil, err
+		}
+	}
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), lines, digest)
+	if err != nil {
+		return nil, err
+	}
+	var options []billing.InvoicePaymentOption
+	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products())
+		if err != nil {
+			return nil, err
+		}
+	}
+	view := quote.Preview(options)
+	return &view, nil
+}
+
 // CreateMyCheckoutSession prepares the caller's purchase.
 func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.CreateMyCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, error) {
 	ctx, release, err := s.pin(ctx)
@@ -34,9 +83,11 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	if p.Cart && len(p.Lines) > 0 {
 		return nil, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
 	}
+	facts := actor.checkout()
+	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, FromCart: p.Cart,
-		ExpectedTotal: p.ExpectedTotal,
+		ExpectedTotal: p.ExpectedTotal, Facts: facts,
 	}
 	if key != "" {
 		in.Key = "customer:" + actor.Customer.String() + ":" + key
@@ -44,7 +95,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			return nil, false, err
 		}
 	}
-	if !p.Cart {
+	if !p.Cart && key == "" {
 		if in.LinesDigest, err = s.invoiceLinesDigest(ctx, p.Lines); err != nil {
 			return nil, false, err
 		}
@@ -78,6 +129,10 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	defer release()
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	}
 	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
 		return nil, false, err
 	}
@@ -88,6 +143,7 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	in := checkout.CreateInput{
 		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
 		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
+		Facts: invoices.CheckoutFacts{Attribution: s.attribution(ctx, p.Attribution)},
 	}
 	var url string
 	if p.PayURL != nil {
@@ -167,7 +223,40 @@ func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err != nil {
 		return nil, err
 	}
+	if actor.Customer.IsZero() {
+		view := session.View()
+		view.Facts = session.Facts()
+		return &view, nil
+	}
+	if actor.Present && session.OpenedAt == nil && session.Status == string(billing.CheckoutSessionOpen) {
+		if err := s.rt.Checkouts.MarkOpened(ctx, session, actor.checkout()); err != nil {
+			s.Log.WarnContext(ctx, "checkout: cannot record that its payment page opened", logx.Err(err), "checkout_session_id", id.String())
+		}
+	}
 	return s.checkoutView(ctx, session, &actor)
+}
+
+// ListCheckoutSessions pages the customer's purchases, or staff's merchant scope.
+func (s *Service) ListCheckoutSessions(ctx context.Context, customer billing.CustomerID, p billing.CheckoutSessionListParams) (billing.ListPage[billing.CheckoutSession], error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return billing.ListPage[billing.CheckoutSession]{}, err
+	}
+	defer release()
+	if !customer.IsZero() {
+		p.CustomerID = customer
+	}
+	switch p.Status {
+	case "", billing.CheckoutSessionOpen, billing.CheckoutSessionExpired, billing.CheckoutSessionComplete:
+	default:
+		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("unknown checkout status").WithParam("status")
+	}
+	switch p.Origin {
+	case "", billing.CheckoutSessionOriginCustomer, billing.CheckoutSessionOriginMerchant:
+	default:
+		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("unknown checkout origin").WithParam("origin")
+	}
+	return s.rt.Checkouts.List(ctx, p, customer.IsZero())
 }
 
 func (s *Service) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID, customer uuid.UUID) (*billing.CheckoutSession, error) {

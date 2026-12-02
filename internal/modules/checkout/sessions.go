@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -52,6 +53,7 @@ type CreateInput struct {
 	Key           string
 	Digest        []byte
 	LinesDigest   []byte
+	Facts         invoices.CheckoutFacts
 	Attach        func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
 }
 
@@ -60,6 +62,28 @@ type Session struct {
 	gen.BillingCheckoutSession
 	Lines           []gen.BillingCheckoutSessionLine
 	priceReferences map[uuid.UUID]billing.PriceID
+}
+
+// Preview prices the same lines as Create without taking any claims.
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.InvoiceLineParams, digest []byte) (*invoices.Quote, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := s.database.Gen(ctx)
+	var holder uuid.UUID
+	if len(digest) != 0 {
+		prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
+			MerchantID: mid.UUID(), CustomerID: customer, LinesDigest: digest,
+		})
+		switch {
+		case err == nil:
+			holder = prior.ID
+		case !db.IsNotFound(err):
+			return nil, err
+		}
+	}
+	return s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, holder, s.now())
 }
 
 // Create prices a purchase and reserves its ownership claims in one
@@ -109,6 +133,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			})
 			switch {
 			case err == nil && prior.ExpiresAt.After(now):
+				if in.ExpectedTotal != nil && *in.ExpectedTotal != prior.Total {
+					return invoices.ErrTotalChanged
+				}
 				id, found = prior.ID, true
 				return attach(prior, true)
 			case err == nil:
@@ -141,6 +168,15 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
 			Total: quote.Total, RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
 		}
+		kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
+		if err != nil {
+			return err
+		}
+		params.CustomerType, params.PurchaseNumber = &kind, &number
+		params.IpCountry, params.Language = invoices.CheckoutRequestLocation(in.Facts)
+		a := in.Facts.Attribution
+		params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
+		params.AttributionTerm, params.AttributionContent, params.AttributionReferrer, params.AttributionAffiliate = a.Term, a.Content, a.Referrer, a.Affiliate
 		if in.Key != "" {
 			params.IdempotencyKey = &in.Key
 		}
@@ -249,10 +285,85 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 	if err != nil {
 		return nil, err
 	}
-	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(s.now()) {
+	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, priceReferences: refs}, nil
+}
+
+func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
+	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(now) {
 		row.Status, row.PaymentStatus, row.ExpiredAt = string(billing.CheckoutSessionExpired), string(billing.InvoicePaymentRequiresPaymentMethod), &row.ExpiresAt
 	}
-	return &Session{BillingCheckoutSession: row, Lines: lines, priceReferences: refs}, nil
+	return row
+}
+
+// List returns a filtered, stable page of frozen checkout documents.
+func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListParams, staff bool) (billing.ListPage[billing.CheckoutSession], error) {
+	var page billing.ListPage[billing.CheckoutSession]
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return page, err
+	}
+	limit, err := pagination.Limit(filter.PageRequest)
+	if err != nil {
+		return page, err
+	}
+	at, after, err := pagination.After(filter.Cursor)
+	if err != nil {
+		return page, err
+	}
+	now, q := s.now(), s.database.Gen(ctx)
+	params := gen.ListCheckoutSessionsParams{
+		MerchantID: mid.UUID(), AfterCreatedAt: at, AfterID: after, Now: now, RowLimit: pagination.Fetch(limit),
+	}
+	if !filter.CustomerID.IsZero() {
+		customer := filter.CustomerID.UUID()
+		params.CustomerID = &customer
+	}
+	if filter.Status != "" {
+		status := string(filter.Status)
+		params.Status = &status
+	}
+	if filter.Origin != "" {
+		origin := string(filter.Origin)
+		params.Origin = &origin
+	}
+	rows, err := q.ListCheckoutSessions(ctx, params)
+	if err != nil {
+		return page, err
+	}
+	cut := pagination.Cut(rows, limit, func(row gen.BillingCheckoutSession) any {
+		return pagination.TimeID{At: row.CreatedAt, ID: row.ID}
+	})
+	if len(cut.Items) == 0 {
+		return page, nil
+	}
+	ids := make([]uuid.UUID, 0, len(cut.Items))
+	for _, row := range cut.Items {
+		ids = append(ids, row.ID)
+	}
+	lines, err := q.ListCheckoutSessionLinesByIDs(ctx, gen.ListCheckoutSessionLinesByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+	if err != nil {
+		return page, err
+	}
+	bySession := make(map[uuid.UUID][]gen.BillingCheckoutSessionLine, len(ids))
+	priceIDs := make([]uuid.UUID, 0, len(lines))
+	for _, line := range lines {
+		priceIDs = append(priceIDs, line.PriceID)
+		bySession[line.CheckoutSessionID] = append(bySession[line.CheckoutSessionID], line)
+	}
+	refs, err := db.PriceReferences(ctx, q, priceIDs)
+	if err != nil {
+		return page, err
+	}
+	page.Next = cut.Next
+	for _, row := range cut.Items {
+		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs}
+		view := s.View()
+		if staff {
+			view.Facts = s.Facts()
+		}
+		page.Items = append(page.Items, view)
+	}
+	return page, nil
 }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC().Truncate(time.Microsecond) }
@@ -456,11 +567,38 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 		return err
 	}
 	params := gen.MarkCheckoutSessionSubmittedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), ID: id.UUID(), Now: now}
-	if facts.IPCountry != "" {
-		params.IpCountry = &facts.IPCountry
-	}
-	if facts.Language != "" {
-		params.Language = &facts.Language
-	}
+	params.IpCountry, params.Language = invoices.CheckoutRequestLocation(facts)
 	return s.database.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
+}
+
+// MarkOpened records the buyer's first authenticated view of an open checkout.
+func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.CheckoutFacts) error {
+	country, language := invoices.CheckoutRequestLocation(facts)
+	return s.database.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
+		MerchantID: session.MerchantID, ID: session.ID, CustomerID: session.CustomerID,
+		Now: s.now(), IpCountry: country, Language: language,
+	})
+}
+
+// Facts reads the location and progress recorded for staff's checkout reports.
+func (s *Session) Facts() *billing.InvoiceCheckout {
+	if s.PurchaseNumber == nil || s.CustomerType == nil {
+		return nil
+	}
+	out := &billing.InvoiceCheckout{CustomerType: billing.CustomerType(*s.CustomerType), PurchaseNumber: int(*s.PurchaseNumber),
+		OpenedAt: s.OpenedAt, SubmittedAt: s.SubmittedAt, BillingCountry: s.BillingCountry, CardCountry: s.CardCountry,
+		IPCountry: s.IpCountry, Language: s.Language,
+		Attribution: billing.InvoiceAttribution{Source: s.AttributionSource, Medium: s.AttributionMedium, Campaign: s.AttributionCampaign,
+			Term: s.AttributionTerm, Content: s.AttributionContent, Referrer: s.AttributionReferrer, Affiliate: s.AttributionAffiliate}}
+	for _, evidence := range []struct {
+		country *string
+		source  billing.CountrySource
+	}{{s.BillingCountry, billing.CountrySourceBillingAddress}, {s.CardCountry, billing.CountrySourceCard}, {s.IpCountry, billing.CountrySourceIP}} {
+		if evidence.country != nil {
+			country, source := *evidence.country, evidence.source
+			out.Country, out.CountrySource = &country, &source
+			break
+		}
+	}
+	return out
 }

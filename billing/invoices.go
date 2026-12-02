@@ -263,9 +263,10 @@ type Invoice struct {
 	CustomerID CustomerID `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
 	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
-	Origin          InvoiceOrigin    `json:"origin"`
-	Status          InvoiceStatus    `json:"status"`
+	CustomerContact   *CustomerContact   `json:"customer_contact,omitempty"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	Origin            InvoiceOrigin      `json:"origin"`
+	Status            InvoiceStatus      `json:"status"`
 	// CollectionOwner is frozen when the bill is accepted. Only engine
 	// invoices accept generic pay, confirm and remittance commands.
 	CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`

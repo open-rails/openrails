@@ -23,6 +23,80 @@ func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool)
 	return id, true
 }
 
+func PreviewMyCheckoutSession(r *httprequest.Request) {
+	var p billing.PreviewMyInvoiceParams
+	if !r.BindJSON(&p) {
+		return
+	}
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	preview, err := svc.PreviewCheckoutSession(r.Request.Context(), *actor, p)
+	writeCheckoutPreview(r, preview, err)
+}
+
+func PreviewMerchantCheckoutSession(r *httprequest.Request) {
+	var p billing.PreviewInvoiceParams
+	if !r.BindJSON(&p) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	preview, err := svc.PreviewMerchantCheckoutSession(r.Request.Context(), p)
+	writeCheckoutPreview(r, preview, err)
+}
+
+func writeCheckoutPreview(r *httprequest.Request, view *billing.InvoicePreview, err error) {
+	if err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.JSON(http.StatusOK, view)
+}
+
+func ListMyCheckoutSessions(r *httprequest.Request) {
+	actor := invoiceActor(r, false)
+	if actor != nil && !actor.Customer.IsZero() {
+		listCheckoutSessions(r, actor.Customer)
+	}
+}
+
+func ListCheckoutSessions(r *httprequest.Request) {
+	listCheckoutSessions(r, billing.CustomerID{})
+}
+
+func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
+	var p billing.CheckoutSessionListParams
+	if !r.BindQuery(&p) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	page, err := svc.ListCheckoutSessions(r.Request.Context(), customer, p)
+	if err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	if customer.IsZero() {
+		customers := make([]billing.CustomerID, 0, len(page.Items))
+		for _, session := range page.Items {
+			customers = append(customers, session.CustomerID)
+		}
+		contacts := customerContacts(r, customers)
+		for i := range page.Items {
+			page.Items[i].CustomerContact = contacts[page.Items[i].CustomerID]
+		}
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.JSON(http.StatusOK, page)
+}
+
 func CreateMyCheckoutSession(r *httprequest.Request) {
 	var p billing.CreateMyCheckoutSessionParams
 	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
@@ -100,6 +174,9 @@ func GetCheckoutSession(r *httprequest.Request) {
 		return
 	}
 	session, err := svc.GetCheckoutSession(r.Request.Context(), billingservice.InvoiceActor{}, id)
+	if err == nil {
+		session.CustomerContact = customerContacts(r, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	}
 	writeCheckout(r, session, err)
 }
 
