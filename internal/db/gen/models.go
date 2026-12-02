@@ -768,6 +768,8 @@ type BillingMerchant struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
+	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
+	ManifestBoundAt *time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

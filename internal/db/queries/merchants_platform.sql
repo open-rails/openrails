@@ -69,3 +69,13 @@ LIMIT 1;
 SELECT id, slug
 FROM billing.merchants
 ORDER BY slug;
+
+-- name: MerchantManifestBound :one
+SELECT manifest_bound_at IS NOT NULL AS bound
+  FROM billing.merchants
+ WHERE id = $1;
+
+-- name: MarkMerchantManifestBound :exec
+UPDATE billing.merchants
+   SET manifest_bound_at = COALESCE(manifest_bound_at, current_timestamp)
+ WHERE id = $1;

@@ -191,6 +191,17 @@ func (q *Queries) ListPlatformMerchants(ctx context.Context, arg ListPlatformMer
 	return items, nil
 }
 
+const markMerchantManifestBound = `-- name: MarkMerchantManifestBound :exec
+UPDATE billing.merchants
+   SET manifest_bound_at = COALESCE(manifest_bound_at, current_timestamp)
+ WHERE id = $1
+`
+
+func (q *Queries) MarkMerchantManifestBound(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markMerchantManifestBound, id)
+	return err
+}
+
 const merchantExists = `-- name: MerchantExists :one
 SELECT EXISTS (SELECT 1 FROM billing.merchants WHERE id = $1)
 `
@@ -200,6 +211,19 @@ func (q *Queries) MerchantExists(ctx context.Context, id uuid.UUID) (bool, error
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const merchantManifestBound = `-- name: MerchantManifestBound :one
+SELECT manifest_bound_at IS NOT NULL AS bound
+  FROM billing.merchants
+ WHERE id = $1
+`
+
+func (q *Queries) MerchantManifestBound(ctx context.Context, id uuid.UUID) (*bool, error) {
+	row := q.db.QueryRow(ctx, merchantManifestBound, id)
+	var bound *bool
+	err := row.Scan(&bound)
+	return bound, err
 }
 
 const restorePlatformMerchant = `-- name: RestorePlatformMerchant :one

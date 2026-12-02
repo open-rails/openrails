@@ -324,7 +324,12 @@ none boots control-plane-only. At boot:
 
 1. The manifest parses strictly: unknown fields, settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP refuse boot.
 2. Missing merchants are created and each PSP's and custodian's identity is
-   recorded; PostgreSQL keeps only those identities, never configuration.
+   recorded; PostgreSQL keeps only those identities, never configuration. A
+   name that already belongs to a merchant is bound only when the manifest
+   created or bound that merchant before, or nobody (no user, key or
+   application) holds a role in it. Any other merchant under the name, such as
+   one a user claimed, is refused and reported until an operator renames one of
+   them and restarts, and never receives the manifest's configuration.
 3. A document the merchant still cannot serve is refused alone and reported (`openrails_configuration`); the merchant serves the rest.
 4. Each PSP's environment is verified with its provider in the background
    before it arms; the server never waits on a provider to start.

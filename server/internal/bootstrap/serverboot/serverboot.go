@@ -42,6 +42,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return err
 	}
 	pass.settle()
+	notManifest := pass.notManifest
 	if len(pass.unprovisioned) > 0 {
 		rt.Go("merchant manifest", func(ctx context.Context) {
 			err := retry.Forever(ctx, func(ctx context.Context) error {
@@ -70,6 +71,9 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 	}
 	var declared []billing.MerchantID
 	for _, slug := range slugs {
+		if notManifest[slug] {
+			continue // another's merchant holds the name
+		}
 		if m, err := rt.Merchants.GetBySlug(ctx, slug); err == nil {
 			declared = append(declared, m.ID)
 			rt.NameMerchant(m.ID, slug)
@@ -88,6 +92,8 @@ type bootPass struct {
 	refused  map[string]bool
 	// unprovisioned are the merchants the pass could not provision.
 	unprovisioned []string
+	// notManifest are the declared names another's merchant holds.
+	notManifest map[string]bool
 }
 
 func (p *bootPass) refuse(subject string, err error) {
@@ -97,6 +103,12 @@ func (p *bootPass) refuse(subject string, err error) {
 	p.refused[subject] = true
 	if errors.Is(err, bootstrap.ErrNotProvisioned) {
 		p.unprovisioned = append(p.unprovisioned, strings.TrimPrefix(subject, "merchants."))
+	}
+	if errors.Is(err, bootstrap.ErrNotManifestMerchant) {
+		if p.notManifest == nil {
+			p.notManifest = map[string]bool{}
+		}
+		p.notManifest[strings.TrimPrefix(subject, "merchants.")] = true
 	}
 	p.rt.Refuse(subject, err)
 }

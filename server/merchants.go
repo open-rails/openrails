@@ -49,8 +49,9 @@ func (s *Server) RenameMerchant(ctx context.Context, id billing.MerchantID, req 
 	return s.rename(ctx, id, req, "")
 }
 
-// RenameUserMerchant is userID's rename of their own merchant: the name also
-// answers to Config.MerchantCreation's reserved names and pattern.
+// RenameUserMerchant is userID's rename of a merchant they own: a user who
+// does not hold its owner role is billing.ErrDenied, and the name also answers
+// to Config.MerchantCreation's reserved names and pattern.
 func (s *Server) RenameUserMerchant(ctx context.Context, id billing.MerchantID, userID string, req billing.RenameMerchantParams) (*billing.MerchantName, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("%w: a user rename names its user", billing.ErrInvalid)

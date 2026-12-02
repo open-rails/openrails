@@ -36,6 +36,17 @@ func (c *ControlPlane) createMerchantGroup(ctx context.Context, tx pgx.Tx, mid b
 // with authkit.InTx(tx)) and the merchant row commit together: a name that
 // cannot be claimed (ErrMerchantNameTaken) leaves nothing behind.
 func (c *ControlPlane) CreateMerchant(ctx context.Context, name, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
+	return c.createMerchant(ctx, name, ownerUserID, prepare, false)
+}
+
+// CreateManifestMerchant is CreateMerchant for the standalone merchant
+// manifest: ownerless, and recorded as the manifest's in the same transaction,
+// so no crash leaves a manifest merchant the manifest would not bind.
+func (c *ControlPlane) CreateManifestMerchant(ctx context.Context, name string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
+	return c.createMerchant(ctx, name, "", prepare, true)
+}
+
+func (c *ControlPlane) createMerchant(ctx context.Context, name, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error, manifest bool) (*merchants.Merchant, error) {
 	if c.Core() == nil {
 		return nil, ErrNoControlPlane
 	}
@@ -48,7 +59,7 @@ func (c *ControlPlane) CreateMerchant(ctx context.Context, name, ownerUserID str
 		return nil, err
 	}
 	mid := billing.MerchantID(id)
-	return directory.Provision(ctx, merchants.ProvisionRequest{ID: mid, Slug: name, PermissionGroupID: mid.String()}, func(ctx context.Context, tx pgx.Tx) error {
+	return directory.Provision(ctx, merchants.ProvisionRequest{ID: mid, Slug: name, PermissionGroupID: mid.String(), ManifestBound: manifest}, func(ctx context.Context, tx pgx.Tx) error {
 		group, err := c.createMerchantGroup(ctx, tx, mid, ownerUserID)
 		if err != nil || prepare == nil {
 			return err
