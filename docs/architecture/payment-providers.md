@@ -310,8 +310,9 @@ Deletes (NMI subscription deletes, CCBill cancels, card deletes:
 `ArmedIntentTypes`) pass the merchant's destructive arming (`destructive.Gate`
 on `merchant_controls.destructive_armed`; it starts disarmed, so nothing
 destructive runs and pulls stay advisory until an operator arms it; a card
-delete the customer or an operator explicitly asked for, and a customer's
-accepted cancel, skip the arming but still pass the write posture). Every
+delete the customer or an operator explicitly asked for, a customer's
+accepted cancel, and the NMI delete of a schedule whose charge a provider's
+notice charged back, skip the arming but still pass the write posture). Every
 irreversible write (`IrreversibleIntentTypes`: those, Stripe cancels, refunds
 and decline cleanups, `nmi_vault_discard`) passes the destructive-action breaker
 at execution ([quotas](../standalone.md#destructive-action-breaker)): held, it

@@ -130,7 +130,7 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 				return err
 			}
 			for _, sub := range own {
-				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, true, cause); err != nil {
+				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, true, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 					return err
 				}
 			}
@@ -164,8 +164,10 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 	})
 }
 
-// protectChargeback blocks the charged-back card and cancels the other
-// subscriptions a provider bills on it. The cancellations require arming.
+// protectChargeback blocks the charged-back card and stops the NMI schedule
+// the charge paid for, then cancels the other subscriptions a provider bills
+// on the card. The cancellations require arming; the first step requires it
+// only for a case a pull found.
 func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -198,6 +200,9 @@ func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
 		if err := s.BlockCard(ctx, d, payment, &dispute); err != nil {
 			return err
 		}
+		if err := stopCharged(ctx, d, s.Lifecycle, payment, billing.DisputeID(id), !g.pulled); err != nil {
+			return err
+		}
 		return s.finishProtectionIfAlone(ctx, d, payment, func() error { return done(ctx, d) })
 	}); err != nil {
 		return err
@@ -223,15 +228,17 @@ func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment
 	return finish()
 }
 
-// cancelOthers cancels other provider-billed subscriptions on the charge's
-// card. It records their paid period and revokes access immediately.
+// cancelOthers stops the other provider-billed subscriptions on the charge's
+// card from renewing. Their own payments stand, so each is a merchant cancel
+// that keeps its paid period; cause names the case. A chargeback cancel would
+// end their access now.
 func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Payment, cause string, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil {
 		return err
 	}
 	for _, sub := range others {
-		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeChargeback, false, cause); err != nil {
+		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, false, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 			return err
 		}
 	}
