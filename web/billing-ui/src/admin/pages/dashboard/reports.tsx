@@ -552,13 +552,15 @@ function MonthlyReport({
 // unspent credit and usage owed as the month opens and closes, and credits
 // sold, per currency and product, downloaded as CSV.
 // Its months are the accounting zone's, which the page's renewals read
-// names; it waits for it.
+// names; it waits for the first and keeps it while a new range reloads.
 function RevenueReportCard({ timeZone }: { timeZone?: string }) {
   const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
+  const [zone, setZone] = React.useState(timeZone)
+  if (timeZone && timeZone !== zone) setZone(timeZone)
   const months = React.useMemo(
-    () => (timeZone ? recentMonths(13, timeZone) : []),
-    [timeZone]
+    () => (zone ? recentMonths(13, zone) : []),
+    [zone]
   )
   const [picked, setMonth] = React.useState<string>()
   const month = picked ?? months[1] ?? ""
