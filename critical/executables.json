@@ -2299,10 +2299,10 @@
       "TestDisputes/OR-J46-S31/the-program-ratios-are-read-from-the-records"
     ],
     "OR-J43-S08": [
-      "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
+      "TestOperationsHistory/OR-J43-S08/a-provider-writes-claim-commits-before-its-call-and-survives-a-crash"
     ],
     "OR-J43-S09": [
-      "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-reads-its-operations-from-the-operations-history"
+      "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-lists-its-provider-writes-with-their-outcome"
     ],
     "OR-J43-S16": [
       "TestOperationsHistory/OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log"
@@ -2315,9 +2315,6 @@
     ],
     "OR-J43-S12": [
       "TestOperationsHistory/OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock"
-    ],
-    "OR-J43-S14": [
-      "TestOperationsHistory/OR-J43-S14/the-operations-history-refuses-a-delete-retention-did-not-make"
     ],
     "OR-J43-S15": [
       "TestIntentsCancel/OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran"

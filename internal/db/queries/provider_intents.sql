@@ -729,8 +729,9 @@ SET next_attempt_at = LEAST(next_attempt_at, sqlc.arg(now)::timestamptz), update
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'unknown_needs_verify';
 
--- Succeeded-intent slimming (PruneSucceeded). Qualified receipts/enrollments
--- and collections keep their payload and evidence.
+-- Succeeded-intent slimming (PruneSucceeded): the payload drops, and the
+-- evidence only where its handler says another row holds it. Qualified
+-- receipts/enrollments and collections keep both.
 -- name: PruneSucceededProviderIntentPayload :exec
 UPDATE billing.provider_intents
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
@@ -741,17 +742,6 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
 -- name: PruneSucceededProviderIntentEvidence :exec
 UPDATE billing.provider_intents
 SET result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
-        THEN COALESCE(sqlc.narg(evidence)::jsonb, '{}'::jsonb) || jsonb_build_object('qualified_receipt', result_evidence -> 'qualified_receipt')
-        ELSE sqlc.narg(evidence)::jsonb END,
-    updated_at = now()
-WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'succeeded'
-  AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
-
--- name: PruneSucceededProviderIntent :exec
-UPDATE billing.provider_intents
-SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END,
-    result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
         THEN COALESCE(sqlc.narg(evidence)::jsonb, '{}'::jsonb) || jsonb_build_object('qualified_receipt', result_evidence -> 'qualified_receipt')
         ELSE sqlc.narg(evidence)::jsonb END,
     updated_at = now()

@@ -62,22 +62,6 @@ func TestIntentsCancel(t *testing.T) {
 			}
 			return status, *reason
 		}
-		canceledEntries := func() map[uuid.UUID][2]string {
-			t.Helper()
-			rows, err := a.pool.Query(t.Context(), "SELECT operation_id, actor, source FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-				" WHERE action = 'canceled' AND reason = 'legacy void is no evidence'")
-			require.NoError(t, err)
-			defer rows.Close()
-			out := map[uuid.UUID][2]string{}
-			for rows.Next() {
-				var id uuid.UUID
-				var actor, source string
-				require.NoError(t, rows.Scan(&id, &actor, &source))
-				out[id] = [2]string{actor, source}
-			}
-			require.NoError(t, rows.Err())
-			return out
-		}
 		cancelCLI := func(args ...string) billing.ProviderIntentCancelResult {
 			t.Helper()
 			out := hostCLI(t, a.world, append([]string{"intents", "cancel", "--merchant", "id:" + a.alpha.MerchantID().String(),
@@ -100,10 +84,10 @@ func TestIntentsCancel(t *testing.T) {
 		require.Len(t, dry.Canceled, 4)
 		require.ElementsMatch(t, []uuid.UUID{inFlight, unknown}, ids(dry.Skipped), "in flight or unknown, they may have reached NMI")
 		for _, id := range append(pending, retrying) {
-			status, _ := state(id)
+			status, reason := state(id)
 			require.NotEqual(t, "superseded", status)
+			require.NotContains(t, reason, "canceled by")
 		}
-		require.Empty(t, canceledEntries())
 
 		// Only a person with the merchant's configuration authority cancels.
 		body := billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(pending[0])}, Reason: "legacy void is no evidence"}
@@ -155,16 +139,13 @@ func TestIntentsCancel(t *testing.T) {
 			status, _ := state(id)
 			require.Equal(t, want, status, "%s is untouched", id)
 		}
-		_, reason := state(pending[1])
-		require.Contains(t, reason, "critical operator", "the cancel names who")
-
-		// Each cancel is in the operations history, with who and how.
-		entries := canceledEntries()
-		require.Len(t, entries, 4)
-		require.True(t, strings.HasPrefix(entries[pending[0]][0], "staff:"), entries[pending[0]][0])
-		require.Contains(t, []string{"api", "console"}, entries[pending[0]][1])
+		// Each canceled intent's reason is its record: who canceled it and why.
+		_, reason := state(pending[0])
+		require.True(t, strings.HasPrefix(reason, "canceled by "), reason)
+		require.NotContains(t, reason, "critical operator", "the person signed in, not a name the request gave")
 		for _, id := range []uuid.UUID{pending[1], pending[2], retrying} {
-			require.Equal(t, [2]string{"staff:critical operator", "cli"}, entries[id])
+			_, reason := state(id)
+			require.Equal(t, "canceled by critical operator: legacy void is no evidence", reason)
 		}
 
 		// The Go client: nothing is left of the import's; the other reason's is

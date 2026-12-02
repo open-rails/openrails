@@ -286,7 +286,7 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	}
 	provenance := history.ProvenanceAt(ctx, after.ChangedAt)
 	provenance.Reason = reason
-	if err := history.Record(ctx, q, history.ChangeLog, merchantID, provenance, history.Entry{
+	if err := history.Record(ctx, q, merchantID, provenance, history.Entry{
 		ObjectType: billing.LogObjectControls, ObjectID: merchantID.String(), Action: billing.LogActionUpdate,
 		Changes: history.Fields{Version: history.Version, Fields: fields},
 	}); err != nil {

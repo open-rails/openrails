@@ -1,7 +1,9 @@
 package intents
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -138,4 +140,19 @@ func isAcceptedCustomerCancel(in gen.BillingProviderIntent) bool {
 	default:
 		return false
 	}
+}
+
+// MarkSent records, in the breaker's transaction and under its lock, that
+// the claim holding attempt goes to the provider: the breaker counts it from
+// then. A claim that lost the intent, or whose attempt is already marked,
+// marks nothing.
+func (s *Store) MarkSent(ctx context.Context, merchantID, id uuid.UUID, attempt int32) error {
+	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: merchantID, ID: id, Attempt: attempt})
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return fmt.Errorf("intents: attempt %d of %s is no longer in flight", attempt, id)
+	}
+	return nil
 }

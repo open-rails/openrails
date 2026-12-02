@@ -22,13 +22,14 @@ ORDER BY i.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ApproveProviderIntents :many
--- A person approves the named waiting system operations: each runs as that
--- person's request from now. One held, or blocked on the merchant's limited
+-- A person approves the named waiting system operations, saying why: each
+-- runs as that person's request from now. One held, or blocked on the merchant's limited
 -- writes or held rebills (which hold only the system's), is due again at once.
 -- One that is running, approved before, or not the system's is left.
 UPDATE billing.provider_intents
 SET approved_at = sqlc.arg(now)::timestamptz,
     approved_by = sqlc.arg(approved_by)::text,
+    approval_reason = sqlc.arg(approval_reason)::text,
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
     blocked_by = CASE WHEN blocked_by IN ('merchant.limited', 'merchant.rebills') THEN NULL ELSE blocked_by END,

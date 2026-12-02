@@ -25,8 +25,9 @@ type SubscriptionHistoryCoverage struct {
 
 // SubscriptionHistoryEntry contains exactly one source fact. ID is an opaque,
 // source-qualified identifier, stable across reads. At is the source's recorded
-// time: database observation time for transitions/operations, provider attempt
-// time for payment attempts. RecordedAt is when OpenRails stored the fact.
+// time: database observation time for transitions, provider attempt time for
+// payment attempts, creation for provider operations. RecordedAt is when
+// OpenRails stored the fact.
 // Neither implies the original signup time of an imported subscription.
 type SubscriptionHistoryEntry struct {
 	ID          string                          `json:"id"`
@@ -74,15 +75,17 @@ type SubscriptionHistoryAttempt struct {
 	OperationID     string           `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryOperation is a recorded provider execution phase. An
-// unknown outcome is not a decline, parked means execution was held,
-// and succeeded refers to this operation, not necessarily a payment.
+// SubscriptionHistoryOperation is one write OpenRails queued for the
+// subscription at a provider, as it stands now. Succeeded means the provider
+// confirmed this operation at ExecutedAt (not necessarily a payment);
+// unknown_needs_verify is not a decline. Reason is why its latest attempt did
+// not succeed, or why it was canceled.
 type SubscriptionHistoryOperation struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Phase   string `json:"phase"`
-	Attempt int    `json:"attempt"`
-	Reason  string `json:"reason,omitempty"`
+	ID         ProviderIntentID     `json:"id"`
+	Kind       string               `json:"kind"`
+	Status     ProviderIntentStatus `json:"status"`
+	ExecutedAt *time.Time           `json:"executed_at"`
+	Reason     string               `json:"reason,omitempty"`
 }
 
 // SubscriptionHistoryAttribution identifies the recorded initiator and executing

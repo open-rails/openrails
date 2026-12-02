@@ -1490,7 +1490,7 @@ export type LogEntry = {
   id: string
   occurred_at: string
   actor: "file" | "system" | "vault"
-  source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "intent" | "job" | "provider_read" | "reload" | "webhook"
+  source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "job" | "provider_read" | "reload" | "webhook"
   object_type: "controls" | "custodian" | "grant" | "limit" | "merchant" | "messages" | "meter" | "price" | "product" | "psp"
   object_id: string
   action: "archive" | "create" | "delete" | "key_add" | "key_remove" | "key_rename" | "move" | "unarchive" | "update"
@@ -2158,6 +2158,7 @@ export type PendingAction = {
   blockers: ("destructive_disarmed" | "rebills_held" | "writes_limited" | "writes_readonly")[]
   approved_by: string | null
   approved_at: string | null
+  approval_reason: string | null
   approvable: boolean
   deniable: boolean
 }
@@ -2960,8 +2961,8 @@ export type SubscriptionHistoryEntry = {
 export type SubscriptionHistoryOperation = {
   id: string
   kind: string
-  phase: string
-  attempt: number
+  status: "expired" | "failed_retryable" | "failed_terminal" | "in_flight" | "pending" | "succeeded" | "superseded" | "unknown_needs_verify"
+  executed_at: string | null
   reason?: string
 }
 

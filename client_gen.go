@@ -1518,8 +1518,8 @@ func (c *Client) ListFindingSubjects(ctx context.Context, id billing.FindingID, 
 // CancelProviderIntents cancels the merchant's queued provider operations
 // that never ran: those IDs, Type and OriginReason name together (at least
 // one), pending or waiting to retry. One in flight, unknown or past its
-// submission is left and reported as skipped. Each cancel records who and
-// why in the operations history; DryRun reports what would be canceled and
+// submission is left and reported as skipped. Each canceled operation's
+// reason names who and why; DryRun reports what would be canceled and
 // changes nothing. Only a person signed in, or the in-process host, cancels.
 func (c *Client) CancelProviderIntents(ctx context.Context, params billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error) {
 	var out billing.ProviderIntentCancelResult
@@ -1569,14 +1569,14 @@ func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingA
 }
 
 // ApprovePendingActions makes each waiting system operation the params name
-// the approver's request, recorded with its reason in the operations
-// history: it runs under limited writes at once, is no longer held by held
-// rebills, and under readonly runs only once writes are above readonly;
-// destructive arming still holds a destructive one. A filtered approval
-// names the number it approves (Expect); DryRun reports it and changes
-// nothing. Only a person signed in, or the in-process host, approves.
-// Proposals it names are approved as ApproveProposals approves them, needing
-// what that route and each change's own route need.
+// the approver's request, recording who approved it and why on it: it runs
+// under limited writes at once, is no longer held by held rebills, and under
+// readonly runs only once writes are above readonly; destructive arming
+// still holds a destructive one. A filtered approval names the number it
+// approves (Expect); DryRun reports it and changes nothing. Only a person
+// signed in, or the in-process host, approves. Proposals it names are
+// approved as ApproveProposals approves them, needing what that route and
+// each change's own route need.
 func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
@@ -1586,10 +1586,10 @@ func (c *Client) ApprovePendingActions(ctx context.Context, params billing.Pendi
 }
 
 // DenyPendingActions cancels each operation the params name that never
-// reached its provider, recorded with its reason in the operations history,
-// as CancelProviderIntents does; one in flight, unknown, past its submission
-// or a collection is left and reported as skipped. A filtered denial names
-// the number it denies (Expect); DryRun reports it and changes nothing.
+// reached its provider, its reason naming who and why, as
+// CancelProviderIntents does; one in flight, unknown, past its submission or
+// a collection is left and reported as skipped. A filtered denial names the
+// number it denies (Expect); DryRun reports it and changes nothing.
 // Proposals it names are dismissed with the reason, as DismissProposals
 // does. Only a person signed in, or the in-process host, denies.
 func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {

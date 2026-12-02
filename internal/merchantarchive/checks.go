@@ -44,7 +44,6 @@ var excludedTables = map[string]string{
 	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"provisioning_tokens":      "credentials; the destination mints its own",
 	"carts":                    "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
-	"operation_log":            "the source deployment's record of the provider operations it ran: operator evidence, never moved",
 	"operator_findings":        "operator observations",
 	"operator_finding_records": "operator observations: the records a finding affects",
 	"stored_card_checks":       "derived: re-planned from subscriptions",
@@ -84,7 +83,6 @@ var excludedColumns = map[string]string{
 	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"provisioning_tokens":      "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_versions":    "recipient id version",
-	"operation_log":            "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
 	"psp_reads":                "merchant_id subscription_id psp_id reason due_at attempts last_read_at last_error created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
@@ -119,7 +117,7 @@ var omittedColumns = map[string]string{
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew. A cause is the source's: the destination's gates decide.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at blocked_by",
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason admitted_at blocked_by",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",

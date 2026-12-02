@@ -73,12 +73,6 @@ FROM (
         AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT ol.merchant_id AS mid
-       FROM billing.operation_log ol
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ol.merchant_id > sqlc.narg(after)::uuid)
-        AND ol.occurred_at < sqlc.arg(provider_write_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT pk.merchant_id AS mid
        FROM billing.parked_provider_subscriptions pk
       WHERE (sqlc.narg(after)::uuid IS NULL OR pk.merchant_id > sqlc.narg(after)::uuid)
@@ -195,8 +189,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- Finished intents that only carried an instruction to a provider. An intent
 -- that moved or refused money, enrolled a membership or erased a card is the
--- record of that: it is not one of these types and is never deleted here. An
--- operation log entry of a deleted intent keeps its row and its operation id.
+-- record of that: it is not one of these types and is never deleted here.
 -- name: DeleteFinishedOutboxIntentsBefore :execrows
 DELETE FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -207,18 +200,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
       AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
       AND pi.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY pi.updated_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
--- Counted on the database clock, the one billing.guard_operation_log_delete reads.
--- name: DeleteOperationLogPastRetention :execrows
-DELETE FROM billing.operation_log
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT ol.id FROM billing.operation_log ol
-    WHERE ol.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ol.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY ol.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 

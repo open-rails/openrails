@@ -210,12 +210,8 @@ func (r *Runner) applyResolution(ctx context.Context, logEntry *slog.Logger, cla
 		evidence[k] = v
 	}
 	outcome.Evidence = evidence
-	reason := "operator resolution: " + resolution.Reason
-	if outcome.Reason != "" {
-		reason += "; " + outcome.Reason
-	}
 	logEntry.WarnContext(ctx, "operator resolution applied", "outcome", outcome.Class.String())
 	var stats Stats
-	r.record(ctx, logEntry, &stats, r.Registry.Lookup(claimed.IntentType), claimed, outcome, reason, true)
+	r.record(ctx, logEntry, &stats, r.Registry.Lookup(claimed.IntentType), claimed, outcome, true)
 	return r.Store.Get(ctx, claimed.ID)
 }

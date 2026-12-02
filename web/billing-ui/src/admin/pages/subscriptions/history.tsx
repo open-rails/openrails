@@ -180,13 +180,19 @@ function historyLine(
       what: text(statusLabel(e.change.kind)),
       detail: e.change.decision ? text(statusLabel(e.change.decision)) : "",
     }
-  if (e.operation)
+  if (e.operation) {
+    const o = e.operation
     return {
-      what: text(statusLabel(e.operation.kind)),
-      detail: [statusLabel(e.operation.phase), e.operation.reason]
+      what: text(statusLabel(o.kind)),
+      detail: [
+        text(statusLabel(o.status)),
+        o.executed_at && `${text("executed")} ${formatDate(o.executed_at)}`,
+        o.reason,
+      ]
         .filter(Boolean)
         .join(" · "),
     }
+  }
   return { what: text(statusLabel(e.kind)), detail: "" }
 }
 

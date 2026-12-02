@@ -143,7 +143,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		r.park(ctx, logEntry, stats, intent, now, Blocked(hold.Cause, hold.Reason))
 		return
 	case hold.Reason != "":
-		r.park(withHistoryHold(ctx, hold.code), logEntry, stats, intent, now, Parked(hold.Reason))
+		r.park(ctx, logEntry, stats, intent, now, Parked(hold.Reason))
 		return
 	}
 
@@ -163,20 +163,16 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 			r.park(ctx, logEntry, stats, intent, now, Blocked(blocks.Breaker(held.Hold.ScopeKey), fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until %s or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit, held.Hold.OpenedAt.Add(destructive.TripHold).UTC().Format(time.RFC3339))))
 			return
 		case err != nil:
-			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
+			r.park(ctx, logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
 			return
 		}
 	}
 
-	if err := r.logOperation(ctx, intent, OperationAttempting, "", nil); err != nil {
-		r.park(ctx, logEntry, stats, intent, now, Parked("operation log unavailable: "+err.Error()))
-		return
-	}
 	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, intent)
 	defer stopBeat() // A panic must not keep an abandoned claim alive.
 	outcome := handler.Execute(ctx, intent)
 	stopBeat()
-	r.record(ctx, logEntry, stats, handler, intent, outcome, outcome.Reason, false)
+	r.record(ctx, logEntry, stats, handler, intent, outcome, false)
 }
 
 // Hold is what keeps an intent from its provider call at the runner's
@@ -192,8 +188,6 @@ type Hold struct {
 	Until time.Time
 	// Superseded: it no longer applies.
 	Superseded bool
-	// code names a park time fixes in the operation's history.
-	code string
 }
 
 // gates runs the checks before an intent's provider call, in order: its
@@ -202,19 +196,19 @@ type Hold struct {
 func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c controls.Controls, err error) (context.Context, Handler, Hold) {
 	ctx, bindErr := r.bindIntentAction(ctx, intent)
 	if bindErr != nil {
-		return ctx, nil, Hold{Reason: bindErr.Error(), code: "admission_unavailable"}
+		return ctx, nil, Hold{Reason: bindErr.Error()}
 	}
 	handler := r.Registry.Lookup(intent.IntentType)
 	if handler == nil {
 		// Likely deploy skew (an intent type from a newer/older build). Keep
 		// it pending — a build that knows the type will drain it.
-		return ctx, nil, Hold{Reason: "no handler registered for intent type " + intent.IntentType, code: "handler_unavailable"}
+		return ctx, nil, Hold{Reason: "no handler registered for intent type " + intent.IntentType}
 	}
 	rel, relErr := handler.CheckRelevance(ctx, intent)
 	if relErr != nil {
 		// Local read failed; not an attempt — re-check soon without burning
 		// backoff.
-		return ctx, handler, Hold{Reason: "relevance check failed: " + relErr.Error(), code: "relevance_unavailable"}
+		return ctx, handler, Hold{Reason: "relevance check failed: " + relErr.Error()}
 	}
 	if !rel.Applicable {
 		return ctx, handler, Hold{Superseded: true, Reason: rel.Reason}
@@ -223,7 +217,7 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c 
 		return ctx, handler, Hold{Reason: rel.Reason, Until: rel.Until}
 	}
 	if err != nil {
-		return ctx, handler, Hold{Reason: "merchant controls unreadable; refusing to attempt a provider write: " + err.Error(), code: "controls_unavailable"}
+		return ctx, handler, Hold{Reason: "merchant controls unreadable; refusing to attempt a provider write: " + err.Error()}
 	}
 	if held := MerchantHolds(ctx, intent, c); len(held) > 0 {
 		return ctx, handler, held[0]
@@ -280,16 +274,13 @@ func (r *Runner) Preview(ctx context.Context, intent gen.BillingProviderIntent, 
 	return hold
 }
 
-// record persists what the handler did — the operation log's result phase and
-// the ledger transition — on a context detached from the caller's cancellation
-// (LedgerWriteContext): the provider call is already made, so its outcome must
-// land even when the caller has since timed out.
-func (r *Runner) record(ctx context.Context, logEntry *slog.Logger, stats *Stats, handler Handler, intent gen.BillingProviderIntent, outcome Outcome, reason string, verifying bool) {
+// record persists what the handler did — the ledger transition — on a context
+// detached from the caller's cancellation (LedgerWriteContext): the provider
+// call is already made, so its outcome must land even when the caller has
+// since timed out.
+func (r *Runner) record(ctx context.Context, logEntry *slog.Logger, stats *Stats, handler Handler, intent gen.BillingProviderIntent, outcome Outcome, verifying bool) {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	if err := r.logOperation(ctx, intent, operationPhase(outcome), reason, outcome.Evidence); err != nil {
-		logEntry.ErrorContext(ctx, "intent ledger: operation result log failed", logx.Err(err))
-	}
 	r.apply(ctx, logEntry, stats, handler, intent, outcome, verifying)
 }
 
@@ -356,6 +347,11 @@ func (r *Runner) ExecuteNowByID(ctx context.Context, id uuid.UUID) (gen.BillingP
 }
 
 func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(context.Context, uuid.UUID, time.Time, time.Time) (gen.BillingProviderIntent, bool, error)) (gen.BillingProviderIntent, error) {
+	// The in_flight claim is the record that a call may follow: it commits
+	// before the call, never with a caller's transaction.
+	if r.Store.db.Tx() != nil {
+		return gen.BillingProviderIntent{}, errors.New("intents: a provider write's claim must commit before its call, outside any transaction")
+	}
 	row, err := r.Store.Get(ctx, id)
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
@@ -493,7 +489,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 				// control, not a re-read.
 				c, cerr := r.Controls.Get(ctx, intent.MerchantID)
 				if cerr != nil {
-					err = r.Store.MarkUnknown(withHistoryHold(ctx, "controls_unavailable"), intent.ID, now.Add(ParkRetryInterval), "merchant controls unreadable: "+cerr.Error(), nil)
+					err = r.Store.MarkUnknown(ctx, intent.ID, now.Add(ParkRetryInterval), "merchant controls unreadable: "+cerr.Error(), nil)
 					applied = OutcomeAmbiguous
 					break
 				}
@@ -533,11 +529,11 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 		}
 	case OutcomeParked:
 		if verifying {
-			err = r.Store.MarkUnknown(withHistoryHold(ctx, "execution_held"), intent.ID, now.Add(ParkRetryInterval), outcome.Reason, outcome.Evidence)
+			err = r.Store.MarkUnknown(ctx, intent.ID, now.Add(ParkRetryInterval), outcome.Reason, outcome.Evidence)
 			applied = OutcomeAmbiguous
 		} else {
 			if unsent, _ := outcome.Evidence["destructive_before_effect"].(bool); unsent && outcome.Cause == "" {
-				if err := r.Store.park(ctx, intent.ID, now.Add(ParkRetryInterval), outcome.Reason, []byte(`{"destructive_before_effect":true}`), true); err != nil {
+				if err := r.Store.park(ctx, intent.ID, now.Add(ParkRetryInterval), outcome.Reason, []byte(`{"destructive_before_effect":true}`)); err != nil {
 					logEntry.ErrorContext(ctx, "cannot persist unsent destructive operation", logx.Err(err))
 				} else {
 					stats.Parked++
@@ -590,11 +586,10 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	}
 }
 
-// prunePolicy lets a handler keep the heavy columns the prune would otherwise
-// drop from its succeeded tombstone. Implement it only when something reads
-// the column after success: archive replay of the payload, or the catalog
-// status view's verification booleans (internal/service/catalog_extras.go).
-// The default drops the payload and slims evidence to pruneEvidenceKeys.
+// prunePolicy lets a handler keep its payload after success (archive replay,
+// or what it did), or slim its evidence to pruneEvidenceKeys where another
+// row is the record of its answer. The default drops the payload, which may
+// carry card data, and keeps the evidence: the provider's answer.
 type prunePolicy interface {
 	PrunePolicy() (keepPayload, keepEvidence bool)
 }
@@ -605,13 +600,13 @@ type terminalPayloadPruner interface {
 	PruneTerminalPayload() bool
 }
 
-// prunePolicyFor resolves the handler's prune policy, defaulting to the
-// aggressive slim (drop payload, slim evidence to the pointer keys).
+// prunePolicyFor resolves the handler's prune policy: by default the payload
+// drops and the evidence stays.
 func prunePolicyFor(handler Handler) (keepPayload, keepEvidence bool) {
 	if pp, ok := handler.(prunePolicy); ok {
 		return pp.PrunePolicy()
 	}
-	return false, false
+	return false, true
 }
 
 func pruneTerminalPayloadFor(handler Handler) bool {
@@ -736,40 +731,6 @@ func (r *Runner) supersede(ctx context.Context, logEntry *slog.Logger, stats *St
 	logEntry.DebugContext(ctx, "intent superseded (no longer applicable)", "reason", reason)
 }
 
-func (r *Runner) logOperation(ctx context.Context, intent gen.BillingProviderIntent, phase OperationPhase, reason string, evidence map[string]any) error {
-	return r.Store.LogOperation(ctx, intent, phase, reason, operationEvidence(intent, evidence))
-}
-
-func operationPhase(outcome Outcome) OperationPhase {
-	switch outcome.Class {
-	case OutcomeSucceeded:
-		return OperationSucceeded
-	case OutcomeAmbiguous:
-		return OperationUnknown
-	case OutcomeParked:
-		return OperationParked
-	default:
-		return OperationFailed
-	}
-}
-
-func operationEvidence(intent gen.BillingProviderIntent, evidence map[string]any) map[string]any {
-	out := map[string]any{}
-	if intent.SubscriptionID != nil {
-		out["subscription_id"] = intent.SubscriptionID.String()
-	}
-	if intent.PaymentID != nil {
-		out["payment_id"] = intent.PaymentID.String()
-	}
-	if intent.PriceID != nil {
-		out["price_id"] = intent.PriceID.String()
-	}
-	for k, v := range evidence {
-		out[k] = v
-	}
-	return out
-}
-
 // pinIntentAddress puts the account the intent is addressed to on the context,
 // so every mirror row a handler or verifier writes inherits the intent's
 // provenance instead of re-resolving it. An intent names a PSP, a custodian,
@@ -835,7 +796,7 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, hold Hold) {
 	submitted, malformed := hasSubmissionEvidence(in)
 	if in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection || submitted || malformed != nil {
-		writeCtx, cancel := LedgerWriteContext(withHistoryHold(ctx, string(hold.Cause)))
+		writeCtx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
 		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, hold.Reason, nil); err != nil {
 			logger.ErrorContext(ctx, "cannot schedule held operation readback", logx.Err(err))

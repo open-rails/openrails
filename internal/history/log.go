@@ -11,50 +11,23 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// Log is one history table. Every log shares one envelope: when, actor,
-// source, object, action, a versioned payload, reason, request and
-// operation.
-type Log string
-
-const (
-	// ChangeLog is configuration history: the catalog and merchant
-	// configuration.
-	ChangeLog Log = "merchant_config_changes"
-	// OperationLog is operations history: what OpenRails did to the outside
-	// world, each phase of each provider operation.
-	OperationLog Log = "operation_log"
-)
-
-// Entry is one object's change.
+// Entry is one object's change in the configuration history
+// (merchant_config_changes). Every entry shares one envelope: when, actor,
+// source, object, action, a versioned payload, reason, request and operation.
 type Entry struct {
 	ObjectType billing.LogObjectType
 	ObjectID   string
 	Action     billing.LogAction
-	// Changes is the action's payload: Fields, Keys, KeyRename, Move or
-	// Operation.
+	// Changes is the action's payload: Fields, Keys, KeyRename or Move.
 	Changes any
-	// Address is where an operation entry's operation was sent; only the
-	// operation log has one.
-	Address *Address
-}
-
-// Address is the account an operation was sent to, and the subscription it
-// acted on.
-type Address struct {
-	Rail           string
-	PSPID          *uuid.UUID
-	CustodianID    *uuid.UUID
-	SubscriptionID *uuid.UUID
 }
 
 // Provenance is who made a set of changes, how and when.
 type Provenance struct {
-	// At is when; zero stamps the database's clock as each entry is written,
-	// which orders an operation's entries with the holds SQL records.
+	// At is when; zero stamps the database's clock as each entry is written.
 	At          time.Time
 	Actor       billing.LogActor
 	Source      billing.LogSource
@@ -63,26 +36,9 @@ type Provenance struct {
 	OperationID *uuid.UUID
 }
 
-// Record writes entries in q's transaction: they commit and roll back with
-// the change they record.
-func Record(ctx context.Context, q *gen.Queries, log Log, merchantID uuid.UUID, p Provenance, entries ...Entry) error {
-	return write(ctx, q, log, merchantID, p, entries)
-}
-
-// WriteAhead writes entries on pool as statements of their own, outside any
-// business transaction: evidence of an operation written before it runs,
-// kept whatever follows.
-func WriteAhead(ctx context.Context, pool *db.Pool, log Log, merchantID uuid.UUID, p Provenance, entries ...Entry) error {
-	if pool == nil {
-		return fmt.Errorf("history: write-ahead needs a pool")
-	}
-	return write(ctx, gen.New(pool), log, merchantID, p, entries)
-}
-
-func write(ctx context.Context, q *gen.Queries, log Log, merchantID uuid.UUID, p Provenance, entries []Entry) error {
-	if log != ChangeLog && log != OperationLog {
-		return fmt.Errorf("history: unknown log %q", log)
-	}
+// Record writes entries to the configuration history in q's transaction:
+// they commit and roll back with the change they record.
+func Record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p Provenance, entries ...Entry) error {
 	if p.Actor == "" || p.Source == "" {
 		return fmt.Errorf("history: a change needs its actor and source")
 	}
@@ -91,28 +47,15 @@ func write(ctx context.Context, q *gen.Queries, log Log, merchantID uuid.UUID, p
 		at = new(p.At.UTC())
 	}
 	for _, e := range entries {
-		if (log == OperationLog) != (e.Address != nil) {
-			return fmt.Errorf("history: %s %s: an operation entry, and only one, names its address", e.ObjectType, e.ObjectID)
-		}
 		raw, err := json.Marshal(e.Changes)
 		if err != nil {
 			return fmt.Errorf("history: %s %s: %w", e.ObjectType, e.ObjectID, err)
 		}
-		if log == OperationLog {
-			err = q.InsertOperationLogEntry(ctx, gen.InsertOperationLogEntryParams{
-				MerchantID: merchantID, OccurredAt: at, Actor: string(p.Actor), Source: string(p.Source),
-				ObjectType: string(e.ObjectType), ObjectID: e.ObjectID, Action: string(e.Action), Changes: raw,
-				Reason: optional(p.Reason), RequestID: optional(p.RequestID), OperationID: p.OperationID,
-				Rail: e.Address.Rail, PspID: e.Address.PSPID, CustodianID: e.Address.CustodianID, SubscriptionID: e.Address.SubscriptionID,
-			})
-		} else {
-			err = q.InsertChangeLogEntry(ctx, gen.InsertChangeLogEntryParams{
-				MerchantID: merchantID, OccurredAt: at, Actor: string(p.Actor), Source: string(p.Source),
-				ObjectType: string(e.ObjectType), ObjectID: e.ObjectID, Action: string(e.Action), Changes: raw,
-				Reason: optional(p.Reason), RequestID: optional(p.RequestID), OperationID: p.OperationID,
-			})
-		}
-		if err != nil {
+		if err := q.InsertChangeLogEntry(ctx, gen.InsertChangeLogEntryParams{
+			MerchantID: merchantID, OccurredAt: at, Actor: string(p.Actor), Source: string(p.Source),
+			ObjectType: string(e.ObjectType), ObjectID: e.ObjectID, Action: string(e.Action), Changes: raw,
+			Reason: optional(p.Reason), RequestID: optional(p.RequestID), OperationID: p.OperationID,
+		}); err != nil {
 			return fmt.Errorf("history: record %s %s: %w", e.ObjectType, e.ObjectID, err)
 		}
 	}
@@ -131,11 +74,6 @@ func Staff(invoker string) billing.LogActor { return billing.LogActor("staff:" +
 
 // Customer is a customer, by its invoker.
 func Customer(invoker string) billing.LogActor { return billing.LogActor("customer:" + invoker) }
-
-// Provider is a rail's provider.
-func Provider(rail billing.Rail) billing.LogActor {
-	return billing.LogActor("provider:" + string(rail))
-}
 
 type requestKey struct{}
 type sourceKey struct{}

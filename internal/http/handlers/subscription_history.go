@@ -78,7 +78,7 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 		Coverage: billing.SubscriptionHistoryCoverage{
 			Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
 			RetentionDays: 761,
-			Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution", "operation_logs_not_portable"},
+			Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution"},
 		},
 	})
 }
@@ -133,12 +133,8 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 		}
 	case row.Source == 3:
 		out.Kind = "provider_operation"
-		out.Operation = &billing.SubscriptionHistoryOperation{
-			Kind: row.Kind, Phase: row.Category, Attempt: int(row.Attempt), Reason: row.Reason,
-		}
-		if row.OperationID != nil {
-			out.Operation.ID = row.OperationID.String()
-		}
+		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderIntentID(row.ID), Kind: row.Kind,
+			Status: billing.ProviderIntentStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
 	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,

@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -21,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
@@ -66,8 +63,11 @@ window, never fired).
 
 An unknown row is never resent. The verifier keeps reading the provider; when
 reads cannot settle it, close it with "openrails intents resolve" from an exact
-provider receipt or provider-confirmed non-execution. "openrails intents-log"
-shows each attempt. A healthy deployment shows few active rows.`,
+provider receipt or provider-confirmed non-execution. A healthy deployment
+shows few active rows.
+
+Each row is the record of its write: --format json adds who asked, who
+approved it and why, when it executed and the provider's answer.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runIntentsList(c, status, provider, intentType, format, merchantSlug, limit)
@@ -85,8 +85,7 @@ shows each attempt. A healthy deployment shows few active rows.`,
 }
 
 // newIntentsCancelCmd cancels a merchant's queued provider intents that
-// never ran, by id, type or origin reason, each recorded in the operations
-// history with who and why.
+// never ran, by id, type or origin reason, each naming who and why.
 func newIntentsCancelCmd() *cobra.Command {
 	var (
 		merchantSlug, intentType, originReason, by, reason, format string
@@ -98,10 +97,10 @@ func newIntentsCancelCmd() *cobra.Command {
 		Short: "Cancel a merchant's queued provider intents that never ran, by id, type or origin reason",
 		Long: `Cancels the merchant's pending and retry-waiting provider intents that
 --intent, --type and --origin-reason name together (at least one): each becomes
-superseded, never sent, and the operations history records who canceled it and
-why ("openrails intents-log --phase canceled"). An intent in flight, unknown or
-past its submission may have reached its provider: it is left and reported as
-skipped. A later producer of the same intent may queue it again.
+superseded, never sent, its reason naming who canceled it and why. An intent in
+flight, unknown or past its submission may have reached its provider: it is
+left and reported as skipped. A later producer of the same intent may queue it
+again.
 
 --dry-run reports what would be canceled and writes nothing.`,
 		Args: cobra.NoArgs,
@@ -125,7 +124,7 @@ skipped. A later producer of the same intent may queue it again.
 				return fmt.Errorf("invalid --format %q", format)
 			}
 			return withIntentsListDB(c, merchantSlug, func(ctx context.Context, database *db.DB) error {
-				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations())), billing.LogSourceCLI)
+				ctx = destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations()))
 				out, err := intents.NewStore(database).Cancel(ctx, intents.CancelRequest{Filter: filter, By: by, Reason: reason, DryRun: dryRun})
 				if err != nil {
 					return err
@@ -290,34 +289,6 @@ func runIntentsResolve(ctx context.Context, cfg *billing.Config, merchantSlug st
 	})
 }
 
-func newIntentsLogCmd() *cobra.Command {
-	var (
-		provider string
-		intent   string
-		psp      string
-		phase    string
-		format   string
-		merchant string
-		limit    int
-	)
-	cmd := &cobra.Command{
-		Use:   "intents-log",
-		Short: "List the operations history: provider operation attempts, results and holds",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			return runIntentsMutationLog(c, provider, intent, psp, phase, format, merchant, limit)
-		},
-	}
-	cmd.Flags().StringVar(&provider, "rail", "", "Rail filter (e.g. nmi, stripe)")
-	cmd.Flags().StringVar(&intent, "intent", "", "Provider intent id filter")
-	cmd.Flags().StringVar(&psp, "psp", "", "PSP id filter")
-	cmd.Flags().StringVar(&phase, "phase", "", "Phase filter: attempting, succeeded, failed, unknown, parked, canceled")
-	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
-	cmd.Flags().StringVar(&merchant, "merchant", "", "Merchant public name or id:<uuid> (required)")
-	cmd.Flags().IntVar(&limit, "limit", 500, "Maximum rows to list")
-	return cmd
-}
-
 // activeStatuses is the live working set — the statuses the executor/verifier
 // can still act on (mirrors the provider_intents_next_attempt_at_idx partial index). This
 // is the default `openrails intents` view (#607): succeeded tombstones,
@@ -434,6 +405,9 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"id":              row.ID,
 					"type":            row.IntentType,
 					"origin":          row.Origin,
+					"actor":           row.Actor,
+					"approved_by":     row.ApprovedBy,
+					"approval_reason": row.ApprovalReason,
 					"executes_under":  executesUnder(row),
 					"rail":            row.Rail,
 					"subscription_id": row.SubscriptionID,
@@ -447,6 +421,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"executed_at":     row.ExecutedAt,
 					"created_at":      row.CreatedAt,
 					"psp_id":          row.PspID,
+					"custodian_id":    row.CustodianID,
 				}
 				if len(row.Payload) > 0 {
 					item["payload"] = json.RawMessage(row.Payload)
@@ -495,124 +470,6 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 	})
 }
 
-func runIntentsMutationLog(cmd *cobra.Command, provider, intentID, pspID, phase, format, merchantSlug string, limit int) error {
-	var providerFilter *string
-	if p := strings.ToLower(strings.TrimSpace(provider)); p != "" {
-		providerFilter = &p
-	}
-	var intentFilter *uuid.UUID
-	if raw := strings.TrimSpace(intentID); raw != "" {
-		id, err := uuid.Parse(raw)
-		if err != nil {
-			return fmt.Errorf("invalid --intent %q: %w", raw, err)
-		}
-		intentFilter = &id
-	}
-	var accountFilter *uuid.UUID
-	if raw := strings.TrimSpace(pspID); raw != "" {
-		id, err := uuid.Parse(raw)
-		if err != nil {
-			return fmt.Errorf("invalid --psp %q: %w", raw, err)
-		}
-		accountFilter = &id
-	}
-	var phaseFilter *string
-	if p := strings.ToLower(strings.TrimSpace(phase)); p != "" {
-		if !slices.Contains(intents.OperationPhases(), intents.OperationPhase(p)) {
-			return fmt.Errorf("invalid --phase %q", phase)
-		}
-		phaseFilter = &p
-	}
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format == "" {
-		format = "table"
-	}
-	if format != "table" && format != "json" {
-		return fmt.Errorf("invalid --format %q", format)
-	}
-	if limit <= 0 {
-		limit = 500
-	}
-
-	return withIntentsListDB(cmd, merchantSlug, func(ctx context.Context, database *db.DB) error {
-		merchantID, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		total, err := database.Gen(ctx).CountOperationLog(ctx, gen.CountOperationLogParams{
-			MerchantID:  merchantID.UUID(),
-			Rail:        providerFilter,
-			OperationID: intentFilter,
-			PspID:       accountFilter,
-			Action:      phaseFilter,
-		})
-		if err != nil {
-			return fmt.Errorf("count operation log: %w", err)
-		}
-		rows, err := database.Gen(ctx).ListOperationLog(ctx, gen.ListOperationLogParams{
-			MerchantID:  merchantID.UUID(),
-			Rail:        providerFilter,
-			OperationID: intentFilter,
-			PspID:       accountFilter,
-			Action:      phaseFilter,
-			RowLimit:    int32(min(limit, math.MaxInt32)), // #nosec G115 -- bounded above
-		})
-		if err != nil {
-			return fmt.Errorf("list operation log: %w", err)
-		}
-		operations := make([]history.Operation, len(rows))
-		for i, row := range rows {
-			if err := json.Unmarshal(row.Changes, &operations[i]); err != nil {
-				return fmt.Errorf("operation log entry %s: %w", row.ID, err)
-			}
-		}
-
-		if format == "json" {
-			items := make([]map[string]any, 0, len(rows))
-			for i, row := range rows {
-				items = append(items, map[string]any{
-					"id":              row.ID,
-					"occurred_at":     row.OccurredAt,
-					"actor":           row.Actor,
-					"source":          row.Source,
-					"rail":            row.Rail,
-					"psp_id":          row.PspID,
-					"custodian_id":    row.CustodianID,
-					"subscription_id": row.SubscriptionID,
-					"operation_id":    row.OperationID,
-					"phase":           row.Action,
-					"request_id":      row.RequestID,
-					"operation":       operations[i],
-				})
-			}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			return enc.Encode(map[string]any{"total": total, "operations": items})
-		}
-
-		fmt.Printf("Provider operations: %d entries, showing %d\n\n", total, len(rows))
-		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "OCCURRED\tPROVIDER\tACCOUNT\tINTENT\tTYPE\tATTEMPT\tPHASE\tACTOR\tREASON")
-		for i, row := range rows {
-			// An intent is addressed to a PSP or to a custodian.
-			account := intentAddress(row.PspID, row.CustodianID)
-			intent := ""
-			if row.OperationID != nil {
-				intent = row.OperationID.String()
-			}
-			op := operations[i]
-			reason := op.Reason
-			if reason == "" {
-				reason = op.ReasonCode
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
-				row.OccurredAt.Format("2006-01-02 15:04"),
-				row.Rail, account, intent, op.Kind, op.Attempt, row.Action, row.Actor, reason)
-		}
-		return w.Flush()
-	})
-}
-
 func withIntentsListDB(cmd *cobra.Command, merchantSlug string, fn func(ctx context.Context, database *db.DB) error) error {
 	database, err := openCLIDB(cmd.Context())
 	if err != nil {
@@ -632,7 +489,7 @@ func withIntentsListDB(cmd *cobra.Command, merchantSlug string, fn func(ctx cont
 	})
 }
 
-// intentAddress renders whichever account an intent or mutation log names.
+// intentAddress renders whichever account an intent names.
 func intentAddress(psp, custodian *uuid.UUID) string {
 	if psp != nil {
 		return psp.String()

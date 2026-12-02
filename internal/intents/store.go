@@ -562,15 +562,14 @@ func (s *Store) MarkSucceeded(ctx context.Context, id uuid.UUID, now time.Time, 
 	}, destructive.OutcomeSucceeded)
 }
 
-// pruneEvidenceKeys are the result-pointer keys a slim succeeded tombstone
-// keeps by default. The rest of the evidence is already in the operations
-// history (operation_log), unless the handler's PrunePolicy keeps it.
-var pruneEvidenceKeys = []string{"transaction_id", "response_code"}
+// pruneEvidenceKeys are the evidence a slimmed succeeded intent keeps: the
+// provider's pointers and who resolved it by hand.
+var pruneEvidenceKeys = []string{"transaction_id", "response_code", "operator_resolution"}
 
-// PruneSucceeded slims a just-succeeded intent to a dedupe tombstone: the
-// payload is dropped and result_evidence reduced to pruneEvidenceKeys, unless
-// the handler's PrunePolicy keeps them. The row itself stays: it is the
-// effectively-once tombstone (UNIQUE merchant_id+idempotency_key), and
+// PruneSucceeded slims a just-succeeded intent: its payload drops and its
+// result_evidence reduces to pruneEvidenceKeys, each unless the handler's
+// PrunePolicy keeps it. The row itself stays: it is the record of the write
+// and the effectively-once tombstone (UNIQUE merchant_id+idempotency_key);
 // deleting it would let a re-enqueue re-run the provider mutation. A no-op
 // unless the row is still succeeded; a failed prune leaves the full row, which
 // is safe.
@@ -586,23 +585,23 @@ func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[s
 		return fmt.Errorf("intents: prune succeeded intent: %w", err)
 	}
 	q := s.db.Gen(ctx)
-	if keepEvidence {
-		// Drop the payload only; leave result_evidence intact for the handler's
-		// post-success readers.
-		return q.PruneSucceededProviderIntentPayload(ctx, gen.PruneSucceededProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
-	}
-	var ev []byte
-	if slim := slimEvidence(evidence); len(slim) > 0 {
-		b, err := json.Marshal(slim)
-		if err != nil {
-			return fmt.Errorf("intents: marshal slim evidence: %w", err)
+	if !keepEvidence {
+		var ev []byte
+		if slim := slimEvidence(evidence); len(slim) > 0 {
+			b, err := json.Marshal(slim)
+			if err != nil {
+				return fmt.Errorf("intents: marshal slim evidence: %w", err)
+			}
+			ev = b
 		}
-		ev = b
+		if err := q.PruneSucceededProviderIntentEvidence(ctx, gen.PruneSucceededProviderIntentEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev}); err != nil {
+			return err
+		}
 	}
 	if keepPayload {
-		return q.PruneSucceededProviderIntentEvidence(ctx, gen.PruneSucceededProviderIntentEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
+		return nil
 	}
-	return q.PruneSucceededProviderIntent(ctx, gen.PruneSucceededProviderIntentParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
+	return q.PruneSucceededProviderIntentPayload(ctx, gen.PruneSucceededProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
 }
 
 // PruneTerminalPayload removes a short-lived credential from a terminal
@@ -733,9 +732,6 @@ func (s *Store) MarkUnknown(ctx context.Context, id uuid.UUID, nextAttemptAt tim
 		rows, err := txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ResultEvidence: raw,
 		})
-		if err == nil && rows > 0 && historyHold(ctx) != "" {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		return rows, nextAttemptAt, err
 	}))
 }
@@ -769,22 +765,19 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, id uuid.UUID, reason str
 	}, outcome)
 }
 
-// Park returns the intent to pending until nextAttemptAt and records the hold
-// in its operations history; an empty reason records no failure.
+// Park returns the intent to pending until nextAttemptAt with the hold's
+// reason; an empty reason records no failure.
 func (s *Store) Park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string) error {
-	return s.park(ctx, id, nextAttemptAt, reason, nil, true)
+	return s.park(ctx, id, nextAttemptAt, reason, nil)
 }
 
 // Defer returns the intent to pending until it is due. A wait is neither an
-// attempt, a failure nor a hold: it writes no operation entry.
+// attempt, a failure nor a hold.
 func (s *Store) Defer(ctx context.Context, id uuid.UUID, until time.Time) error {
-	return s.park(ctx, id, until, "", nil, false)
+	return s.park(ctx, id, until, "", nil)
 }
 
-func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, recovery []byte, hold bool) error {
-	if historyHold(ctx) == "" {
-		ctx = withHistoryHold(ctx, "execution_held")
-	}
+func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, recovery []byte) error {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
@@ -799,9 +792,6 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
 			RecoveryEvidence: recovery,
 		})
-		if err == nil && rows > 0 && hold {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		if err != nil || rows != 0 {
 			return rows, wake, err
 		}
@@ -824,9 +814,6 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 				MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
 				ResultEvidence: recovery,
 			})
-			if err == nil && rows > 0 {
-				err = txs.recordHistoryHold(ctx, id)
-			}
 			return rows, wake, err
 		}
 		return 0, time.Time{}, nil
@@ -840,9 +827,6 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 // never blocks: like a park, it is read back instead, from
 // now+ParkRetryInterval.
 func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, reason string, recovery []byte, attempted bool, now time.Time) error {
-	if historyHold(ctx) == "" {
-		ctx = withHistoryHold(ctx, string(cause))
-	}
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
@@ -855,9 +839,6 @@ func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, rea
 			return 0, time.Time{}, err
 		}
 		if rows > 0 {
-			if err := txs.recordHistoryHold(ctx, id); err != nil {
-				return 0, time.Time{}, err
-			}
 			row, err := txs.Get(ctx, id)
 			if err != nil || row.ExpiresAt == nil {
 				return rows, time.Time{}, err
@@ -880,9 +861,6 @@ func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, rea
 		rows, err = txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: next.UTC(), Reason: &failure, ResultEvidence: recovery,
 		})
-		if err == nil && rows > 0 {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		return rows, next, err
 	}))
 }

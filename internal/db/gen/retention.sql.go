@@ -146,8 +146,7 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 
 // Finished intents that only carried an instruction to a provider. An intent
 // that moved or refused money, enrolled a membership or erased a card is the
-// record of that: it is not one of these types and is never deleted here. An
-// operation log entry of a deleted intent keeps its row and its operation id.
+// record of that: it is not one of these types and is never deleted here.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedOutboxIntentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -232,33 +231,6 @@ type DeleteLimitWindowsBeforeParams struct {
 // for a later pass.
 func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitWindowsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteLimitWindowsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteOperationLogPastRetention = `-- name: DeleteOperationLogPastRetention :execrows
-DELETE FROM billing.operation_log
-WHERE merchant_id = $1::uuid
-  AND id IN (
-    SELECT ol.id FROM billing.operation_log ol
-    WHERE ol.merchant_id = $1::uuid
-      AND ol.occurred_at < now() - make_interval(days => $2::int)
-    ORDER BY ol.occurred_at
-    LIMIT $3::int
-)
-`
-
-type DeleteOperationLogPastRetentionParams struct {
-	MerchantID    uuid.UUID
-	RetentionDays int32
-	RowLimit      int32
-}
-
-// Counted on the database clock, the one billing.guard_operation_log_delete reads.
-func (q *Queries) DeleteOperationLogPastRetention(ctx context.Context, arg DeleteOperationLogPastRetentionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOperationLogPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -489,12 +461,6 @@ FROM (
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
         AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
         AND pi.updated_at < $10::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT ol.merchant_id AS mid
-       FROM billing.operation_log ol
-      WHERE ($1::uuid IS NULL OR ol.merchant_id > $1::uuid)
-        AND ol.occurred_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT pk.merchant_id AS mid

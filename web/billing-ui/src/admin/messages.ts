@@ -1493,6 +1493,7 @@ export const billingAdminMessages = {
   "A late provider charge": "A late provider charge",
   "Recorded as": "Recorded as",
   "paid through": "paid through",
+  executed: "executed",
   "Billing history": "Billing history",
   "Nothing recorded yet.": "Nothing recorded yet.",
   "What happened": "What happened",

@@ -57,9 +57,9 @@ type CanceledIntent struct {
 const cancelBatch = 500
 
 // Cancel supersedes the merchant's intents the filter names that are not
-// executing and never reached their provider, each with an operations-history
-// entry naming who and why. An intent in flight, unknown or past a submission
-// fence is left and reported. A destructive action whose last live effect it
+// executing and never reached their provider, each recording who and why as
+// its reason. An intent in flight, unknown or past a submission fence is left
+// and reported. A destructive action whose last live effect it
 // cancels finishes with what its other effects did. A later producer of the
 // same intent may queue it again.
 func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
@@ -80,15 +80,14 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 	if reason == "" || len(reason) > 1024 {
 		return out, apperr.Invalidf("a cancel needs its reason (at most 1024 bytes)")
 	}
-	p := history.ProvenanceAt(ctx, time.Time{})
+	canceler := history.ProvenanceAt(ctx, time.Time{}).Actor
 	if by := strings.TrimSpace(req.By); by != "" {
-		p.Actor = history.Staff(by)
+		canceler = history.Staff(by)
 	}
-	if p.Actor == billing.LogActorSystem {
+	if canceler == billing.LogActorSystem {
 		return out, apperr.Invalidf("a cancel names who cancels")
 	}
-	p.Reason = reason
-	note := "canceled by " + strings.TrimPrefix(string(p.Actor), "staff:") + ": " + reason
+	note := "canceled by " + strings.TrimPrefix(string(canceler), "staff:") + ": " + reason
 	after := uuid.Nil
 	for {
 		page, err := s.db.Gen(ctx).ListProviderIntentsForCancel(ctx, gen.ListProviderIntentsForCancelParams{
@@ -119,7 +118,7 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 				}
 			}
 		} else if len(ids) > 0 {
-			canceled, err := s.cancelPage(ctx, mid.UUID(), ids, note, p)
+			canceled, err := s.cancelPage(ctx, mid.UUID(), ids, note)
 			if err != nil {
 				return out, err
 			}
@@ -159,9 +158,9 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 	return true
 }
 
-// cancelPage cancels ids in one transaction with their history entries and
-// the destructive actions they end.
-func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, p history.Provenance) ([]gen.BillingProviderIntent, error) {
+// cancelPage cancels ids in one transaction with the destructive actions
+// they end.
+func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string) ([]gen.BillingProviderIntent, error) {
 	var canceled []gen.BillingProviderIntent
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -171,21 +170,6 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 		}
 		actions := map[uuid.UUID]bool{}
 		for _, row := range rows {
-			entry := p
-			entry.OperationID = &row.ID
-			payload := history.Operation{Version: history.Version, Kind: row.IntentType, Attempt: row.Attempts, Origin: row.Origin,
-				Executor: "operator", IdempotencyKey: row.IdempotencyKey, Reason: scrubOperationString(note)}
-			payload, actor, err := payload.Fit(entry.Actor)
-			if err != nil {
-				return fmt.Errorf("intents: cancel entry: %w", err)
-			}
-			entry.Actor = actor
-			if err := history.Record(ctx, q, history.OperationLog, mid, entry, history.Entry{
-				ObjectType: history.ObjectProviderIntent, ObjectID: row.ID.String(), Action: billing.LogAction(OperationCanceled), Changes: payload,
-				Address: &history.Address{Rail: row.Rail, PSPID: row.PspID, CustodianID: row.CustodianID, SubscriptionID: row.SubscriptionID},
-			}); err != nil {
-				return err
-			}
 			if row.DestructiveActionID != nil {
 				actions[*row.DestructiveActionID] = true
 			}

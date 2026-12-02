@@ -96,17 +96,6 @@ func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID
 	return count, err
 }
 
-const countMerchantRowsOperationLog = `-- name: CountMerchantRowsOperationLog :one
-SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsOperationLog(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsOperationLog, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsPaymentAttempts = `-- name: CountMerchantRowsPaymentAttempts :one
 SELECT count(*) FROM billing.payment_attempts WHERE merchant_id = $1
 `
@@ -284,15 +273,6 @@ WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS
 
 func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsMoneyAccounts, merchantID)
-	return err
-}
-
-const purgeMerchantRowsOperationLog = `-- name: PurgeMerchantRowsOperationLog :exec
-DELETE FROM billing.operation_log WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsOperationLog(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsOperationLog, merchantID)
 	return err
 }
 

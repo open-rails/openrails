@@ -572,6 +572,11 @@ function Queue({
                         <span className="block text-muted-foreground">
                           {formatDate(a.approved_at)}
                         </span>
+                        {a.approval_reason && (
+                          <span className="block text-muted-foreground">
+                            {a.approval_reason}
+                          </span>
+                        )}
                       </>
                     ) : (
                       "—"

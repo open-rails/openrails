@@ -270,5 +270,5 @@ func (s *Service) recordCatalogHistory(ctx context.Context, q *gen.Queries, merc
 	if s.catalogApplying && p.Source != billing.LogSourceCLI {
 		p.Source = billing.LogSourceCatalogApply
 	}
-	return history.Record(ctx, q, history.ChangeLog, merchantID, p, entries...)
+	return history.Record(ctx, q, merchantID, p, entries...)
 }
