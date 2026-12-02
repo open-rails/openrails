@@ -72,8 +72,11 @@ type Deps struct {
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails emails a customer or shows
-	// one, and never copied. Nil keeps the copy SCIM pushes fill instead
-	// (RouteGroups.Programmatic); without either, customers get no email.
+	// one, and never copied. Its Email is an address the person proved: a
+	// PSP import links a provider's cards and subscriptions to whoever holds
+	// it, so an unverified address is answered empty, as AuthKit does. Nil
+	// keeps the copy SCIM pushes fill instead (RouteGroups.Programmatic);
+	// without either, customers get no email.
 	UserInfo userinfo.Lookup
 
 	// Notifications publishes selected customer notices to the host's inbox
