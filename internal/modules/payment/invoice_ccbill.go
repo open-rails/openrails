@@ -362,9 +362,12 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 			if err != nil {
 				return err
 			}
+			// Another payment in flight holds a live session; one past its
+			// expiry settles the sale as late money (checkout.Service.Settle).
 			if checkoutRow.Status == string(billing.CheckoutSessionOpen) &&
 				(checkoutRow.AttemptID == nil || *checkoutRow.AttemptID != attemptID) &&
-				(checkoutRow.PaymentStatus == string(billing.PaymentIntentProcessing) || checkoutRow.PaymentStatus == string(billing.PaymentIntentRequiresAction)) {
+				(checkoutRow.PaymentStatus == string(billing.PaymentIntentProcessing) ||
+					checkoutRow.PaymentStatus == string(billing.PaymentIntentRequiresAction) && checkoutRow.ExpiresAt.After(now)) {
 				return errCCBillSaleWaits
 			}
 			charge := invoices.Charge{PaymentID: paymentID, AttemptID: attemptID, PSPID: attempt.PspID,
