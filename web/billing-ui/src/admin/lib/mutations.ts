@@ -333,11 +333,20 @@ export function createMutations(
           amount,
           reason,
           revokeAccess,
+          idempotencyKey,
         }: {
           amount: string
           reason: string
           revokeAccess: boolean
-        }) => refundPayment(paymentId, amount, reason, revokeAccess),
+          idempotencyKey: string
+        }) =>
+          refundPayment(
+            paymentId,
+            amount,
+            reason,
+            revokeAccess,
+            idempotencyKey
+          ),
         onSuccess: () =>
           Promise.all([
             queryClient.invalidateQueries({ queryKey: paymentsKey }),

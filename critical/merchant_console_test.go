@@ -648,6 +648,24 @@ products:
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 
+	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		id := paid.Items[0].ID
+		staff := consoleStaff(t, a, "console-refunds", billing.MerchantCustomerRead, billing.MerchantCustomerManage)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()}, nil,
+			"console-refund-retried-after-a-lost-answer-refunds-once")
+		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		// The retry after the lost answer replayed the first refund; the
+		// second amount was a refund of its own.
+		payment, err := a.alpha.GetPayment(t.Context(), id)
+		require.NoError(t, err)
+		require.EqualValues(t, 3_000_000, payment.AmountRefunded)
+		require.Len(t, payment.Refunds, 2)
+	})
+
 	t.Run("OR-J38-S122/console-shared-cards-name-each-account-on-a-card", func(t *testing.T) {
 		w := newSharedCardWorld(t)
 		staff := consoleStaff(t, w.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)

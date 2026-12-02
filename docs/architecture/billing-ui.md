@@ -72,6 +72,7 @@ Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.
 - The 401 path resends only on `credential_expired`, only once, only with a `tokenSource`.
 - OR-J04-S03 and OR-J04-S04 drive both through a real browser and server.
+- The console's refund keeps one `Idempotency-Key` for its terms until it succeeds (`src/admin/pages/payments/detail.tsx`); OR-J38-S125 retries one whose answer was lost.
 
 ### 2. Agreement with providers
 Does not apply: the UI renders OpenRails' state; `onPaid` is a hint, and hosts confirm access from their own API.

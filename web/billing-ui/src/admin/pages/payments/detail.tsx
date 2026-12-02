@@ -296,6 +296,9 @@ function RefundDialog({
     BigInt(payment.amount) - BigInt(payment.amount_refunded)
   ).toString()
   const queryClient = useQueryClient()
+  // One refund keeps one key until it succeeds, so a retry after a lost
+  // answer replays it instead of refunding again. Other terms get a new key.
+  const attempt = React.useRef<{ terms: string; key: string } | null>(null)
   const refund = useMutation(
     adminMutations.refundPayment(
       queryClient,
@@ -318,12 +321,18 @@ function RefundDialog({
         BigInt(amount) > BigInt(remaining)
       )
         return
+      const terms = JSON.stringify([amount, value.reason, value.revokeAccess])
+      if (attempt.current?.terms !== terms) {
+        attempt.current = { terms, key: crypto.randomUUID() }
+      }
       try {
         const result = await refund.mutateAsync({
           amount,
           reason: value.reason,
           revokeAccess: value.revokeAccess,
+          idempotencyKey: attempt.current.key,
         })
+        attempt.current = null
         toast.success(
           result.status === "pending" ? "Refund submitted" : "Refunded"
         )

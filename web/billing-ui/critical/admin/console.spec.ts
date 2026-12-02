@@ -1802,6 +1802,49 @@ test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
   await expect(page.getByRole("button", { name: "Clear hold" })).toHaveCount(0)
 })
 
+test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
+  page,
+}) => {
+  const fx = await fixture<{ payment: string }>(page)
+  // The first refund reaches the server, but its answer is lost.
+  const keys: string[] = []
+  let lose = true
+  await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
+    keys.push(route.request().headers()["idempotency-key"])
+    const answer = await route.fetch()
+    if (lose) {
+      lose = false
+      return route.abort("connectionreset")
+    }
+    return route.fulfill({ response: answer })
+  })
+  await open(page, `/payments/${fx.payment}`)
+  const refund = async (amount: string) => {
+    await page.getByRole("button", { name: "Refund", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await dialog.getByLabel(/^Amount/).fill(amount)
+    await dialog.getByRole("button", { name: `Refund $${amount}` }).click()
+    return dialog
+  }
+  const dialog = await refund("1.00")
+  await expect(
+    page.getByText("Couldn't reach the server").first()
+  ).toBeVisible()
+  // Its dialog stays open; trying again replays the same refund.
+  await dialog.getByRole("button", { name: "Refund $1.00" }).click()
+  await expect(
+    page.locator("[data-sonner-toast]", { hasText: "Refunded" })
+  ).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+  // Another refund is a refund of its own.
+  await refund("2.00")
+  await expect(page.getByRole("dialog")).toBeHidden()
+  expect(keys).toHaveLength(3)
+  expect(keys[2]).not.toBe(keys[0])
+})
+
 test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   type Person = { id: string; email: string }
   const fx = await fixture<{
