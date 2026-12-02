@@ -122,6 +122,9 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
+		if err := q.ClearAbandonedCheckoutPaymentMethods(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
