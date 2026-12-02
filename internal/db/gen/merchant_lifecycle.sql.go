@@ -267,7 +267,7 @@ func (q *Queries) PurgeMerchantRowsMandates(ctx context.Context, merchantID uuid
 const purgeMerchantRowsMoneyAccounts = `-- name: PurgeMerchantRowsMoneyAccounts :exec
 UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, default_payment_method_id = NULL,
     collection_revoked_at = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
-    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL, usage_collection_due = false,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
     usage_due_at = NULL, updated_at = now()
 WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
 `

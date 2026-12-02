@@ -26,10 +26,6 @@ import (
 // KindUsageInvoices bills the due usage accounts and queues the due collections.
 const KindUsageInvoices = "openrails.usage_invoices"
 
-// UsageInvoicesInterval is the pass's cadence: how long a bill date or a due
-// collection waits. A threshold crossing queues a pass at once.
-const UsageInvoicesInterval = 5 * time.Minute
-
 // usageOutstanding are a pass's states before it finishes.
 var usageOutstanding = []rivertype.JobState{
 	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled,
@@ -181,17 +177,12 @@ func (s *MoneyService) enrollUsageBilling(ctx context.Context, q *gen.Queries, c
 // queueUsageBilling runs inside the accrual transaction. The due record is the
 // source of work; the coalesced River job only wakes its processor.
 func (s *MoneyService) queueUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string) error {
-	return s.requestUsageBilling(ctx, q, customer, currency, false, 0)
+	return s.requestUsageBilling(ctx, q, customer, currency, 0)
 }
 
-// RequestUsageCollection asks to collect an existing balance when a new request
-// would exceed the credit limit. A denial commits this wakeup without reserving
-// or charging the rejected work.
-func (s *MoneyService) RequestUsageCollection(ctx context.Context, q *gen.Queries, customer identity.CustomerID, currency string) error {
-	return s.requestUsageBilling(ctx, q, customer.UUID(), currency, true, 0)
-}
-
-func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, force bool, pending int64) error {
+// requestUsageBilling checks the account at once when what it owes, with
+// pending, reaches its collection threshold and minimum.
+func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, pending int64) error {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil || cur == nil {
 		return err
@@ -204,9 +195,6 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 	if err != nil {
 		return err
 	}
-	if row.UsageCollectionDue {
-		return nil
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -216,10 +204,10 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 		return err
 	}
 	owed = addSat(owed, pending)
-	if (!force && owed < terms.threshold) || owed <= 0 || owed < terms.minimum {
-		return err
+	if owed < terms.threshold || owed <= 0 || owed < terms.minimum {
+		return nil
 	}
-	if err = q.FlagUsageCollectionDue(ctx, gen.FlagUsageCollectionDueParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, Now: s.now()}); err != nil {
+	if err = q.PullUsageDue(ctx, gen.PullUsageDueParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, Now: s.now()}); err != nil {
 		return err
 	}
 	_, err = s.db.InsertRiverJob(ctx, UsageInvoiceArgs{}, nil)
@@ -288,10 +276,10 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:
-// everything pending at its bill date, the period so far once spending
-// crossed its threshold or an admission asked to collect. The account is
-// then due at its next bill date, or not at all with nothing pending. The
-// check serializes with spending on the customer.
+// everything pending at its bill date, the period so far once what it owes
+// reaches its threshold or a chargeback reopened debt. The account is then
+// due at its next bill date, or not at all with nothing pending. The check
+// serializes with spending on the customer.
 func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
@@ -343,7 +331,14 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		if err != nil {
 			return err
 		}
-		if due || row.UsageCollectionDue || owed >= terms.threshold {
+		// The check posted first: a threshold is judged on what is owed now.
+		bill := due || owed >= terms.threshold
+		if !bill {
+			if bill, err = q.HasPendingReopenedOwed(ctx, gen.HasPendingReopenedOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err != nil {
+				return err
+			}
+		}
+		if bill {
 			if billed, err = s.billPendingUsage(ctx, s.db.NewWithPgxTx(tx), customer, currency, owed, terms, now); err != nil {
 				return err
 			}

@@ -3,8 +3,11 @@
 package critical_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +106,32 @@ func unscheduledAgreement(t *testing.T, a *authorityWorld) billing.Agreement {
 	}
 	require.Fail(t, "alice has no USD collection agreement")
 	return billing.Agreement{}
+}
+
+// usageDueAt is when the customer's USD usage account is next checked.
+func usageDueAt(t *testing.T, w *world, customer billing.CustomerID) *time.Time {
+	t.Helper()
+	var due *time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_due_at FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+		" WHERE customer_id = $1 AND currency = 'USD'", customer.UUID()).Scan(&due))
+	return due
+}
+
+// usageInvoices are the customer's usage invoices.
+func usageInvoices(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.Invoice {
+	t.Helper()
+	rows, err := client.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	require.NoError(t, err)
+	return rows.Items
+}
+
+// nextUsageBill is the customer's USD bill date, nil with nothing pending.
+func nextUsageBill(t *testing.T, client *openrails.Client, customer billing.CustomerID) *time.Time {
+	t.Helper()
+	c, err := client.GetCustomer(t.Context(), customer)
+	require.NoError(t, err)
+	require.Len(t, c.Settings.UsageBilling, 1)
+	return c.Settings.UsageBilling[0].NextBillAt
 }
 
 func oneUsageInvoice(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.Invoice {
@@ -389,8 +418,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		mid := a.alpha.MerchantID().UUID()
 		_, err := a.pool.Exec(t.Context(), `WITH c AS (INSERT INTO `+pgx.Identifier{a.schema, "customers"}.Sanitize()+` (id, merchant_id)
 			SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(g), 12, '0'))::uuid, $1 FROM generate_series(1, 200) g RETURNING id)
-			INSERT INTO `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+` (merchant_id, customer_id, billing_mode, currency, usage_collection_due, usage_due_at)
-			SELECT $1, id, 'arrears', 'USD', true, to_timestamp(0) FROM c`, mid)
+			INSERT INTO `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+` (merchant_id, customer_id, billing_mode, currency, usage_due_at)
+			SELECT $1, id, 'arrears', 'USD', to_timestamp(0) FROM c`, mid)
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "past-the-first-page", 3))
 		fleet := startFleet(t, a.world)
@@ -436,6 +465,112 @@ func TestUsageBillingContracts(t *testing.T) {
 		next := nextBill()
 		require.NotNil(t, next)
 		require.Equal(t, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), next.UTC())
+	})
+	t.Run("OR-J26-S73/a-restored-account-keeps-its-due-date-and-bills-once", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, false)
+		// $30 reaches the credit line: the account is checked at once, and no
+		// pass runs before the archive.
+		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Close: true, Usage: numbered(1, usageInput(customer, "pulled-forward", 3))})
+		exported := usageDueAt(t, a.world, customer)
+		require.NotNil(t, exported)
+		require.False(t, exported.After(a.clock.Now()), "the crossing checks it at once, before its bill date")
+		archive := archiveBytes(t, a.alpha)
+		declaration := cfgMerchant(a.cfg, "alpha")
+		require.NoError(t, a.engine.Close(context.Background()))
+
+		// The destination restores an hour later: the due date is the one
+		// exported, not the restore's.
+		target, client := archiveTarget(t, a.world, func(w *world) {
+			w.deps.NMITransport = a.deps.NMITransport
+			advanceTo(w, a.clock.Now().Add(time.Hour))
+		})
+		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		restored := usageDueAt(t, target, customer)
+		require.NotNil(t, restored)
+		require.True(t, exported.Equal(*restored), "restored due %s, exported %s", restored, exported)
+
+		require.NoError(t, target.engine.Close(t.Context()))
+		cfg := target.cfg
+		cfg.Merchants = slices.Clone(target.cfg.Merchants)
+		setCfgMerchant(&cfg, "restored-source", declaration)
+		target.cfg = cfg
+		target.engine, err = openrails.New(t.Context(), cfg, target.deps)
+		require.NoError(t, err)
+		client, err = target.engine.Merchant(a.alpha.MerchantID())
+		require.NoError(t, err)
+		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
+		fleet := quietFleet(t, target)
+		runUsageDue(t, fleet)
+		runUsageDue(t, fleet)
+		invoices := usageInvoices(t, client, customer)
+		require.Len(t, invoices, 1, "billed at once, and once")
+		require.EqualValues(t, 30_000_000, invoices[0].Total)
+		require.Nil(t, nextUsageBill(t, client, customer), "nothing is left to bill")
+	})
+	t.Run("OR-J26-S74/a-bill-under-the-minimum-moves-its-date-a-month-and-does-not-repeat", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, false, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.UsageBilling.Currencies[0].MinimumInvoiceAmount = 15_000_000
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		oneUsage(t, a.alpha, usageInput(customer, "under-the-minimum", 1))
+		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+		fleet := quietFleet(t, a.world)
+		advanceTo(a.world, time.Date(2026, 9, 25, 1, 0, 0, 0, time.UTC))
+		runUsageDue(t, fleet)
+		require.Empty(t, usageInvoices(t, a.alpha, customer), "$10 is under the $15 minimum")
+		require.EqualValues(t, 10_000_000, owed(t, a.alpha, customer), "the debt stays")
+		require.Equal(t, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+		due := usageDueAt(t, a.world, customer)
+		require.NotNil(t, due)
+		require.Equal(t, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), due.UTC(), "next checked at its new bill date")
+		a.clock.Advance(time.Hour)
+		runUsageDue(t, fleet)
+		require.Empty(t, usageInvoices(t, a.alpha, customer))
+		require.Equal(t, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC(), "the check does not repeat before it")
+		advanceTo(a.world, time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC))
+		runUsageDue(t, fleet)
+		require.Empty(t, usageInvoices(t, a.alpha, customer))
+		require.Equal(t, time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+	})
+	t.Run("OR-J26-S75/a-threshold-crossed-after-a-bill-date-before-the-pass-bills-at-once", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, false)
+		oneUsage(t, a.alpha, usageInput(customer, "before-the-date", 1))
+		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+		advanceTo(a.world, time.Date(2026, 9, 25, 1, 0, 0, 0, time.UTC))
+		oneUsage(t, a.alpha, usageInput(customer, "past-the-date", 2))
+		fleet := quietFleet(t, a.world)
+		runUsageDue(t, fleet)
+		invoices := usageInvoices(t, a.alpha, customer)
+		require.Len(t, invoices, 1, "one check bills the bill date and the crossing")
+		require.EqualValues(t, 30_000_000, invoices[0].Total)
+		runUsageDue(t, fleet)
+		require.Len(t, usageInvoices(t, a.alpha, customer), 1)
+	})
+	t.Run("OR-J26-S76/an-anchor-moved-later-checks-the-old-date-and-bills-at-the-new-one", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, false)
+		oneUsage(t, a.alpha, usageInput(customer, "anchored", 2))
+		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{
+			{Currency: "USD", BillingAnchor: catalog.Value(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))}}})
+		require.NoError(t, err)
+		require.Equal(t, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
+		due := usageDueAt(t, a.world, customer)
+		require.NotNil(t, due)
+		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), due.UTC(), "a later date leaves the check at the old one")
+		fleet := quietFleet(t, a.world)
+		advanceTo(a.world, time.Date(2026, 9, 25, 1, 0, 0, 0, time.UTC))
+		runUsageDue(t, fleet)
+		require.Empty(t, usageInvoices(t, a.alpha, customer), "the old date checks and bills nothing under the threshold")
+		due = usageDueAt(t, a.world, customer)
+		require.NotNil(t, due)
+		require.Equal(t, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), due.UTC())
+		advanceTo(a.world, time.Date(2026, 10, 5, 1, 0, 0, 0, time.UTC))
+		runUsageDue(t, fleet)
+		invoices := usageInvoices(t, a.alpha, customer)
+		require.Len(t, invoices, 1)
+		require.EqualValues(t, 20_000_000, invoices[0].Total)
 	})
 	t.Run("OR-J26-S53/usage-pass-queues-the-charge-without-waiting-on-the-gateway", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)

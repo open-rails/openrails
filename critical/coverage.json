@@ -4468,6 +4468,26 @@
       "name": "A customer's admin balance and own summary show the billing mode the gate admits it under: prepaid without a card, arrears with one under the merchant's usage terms"
     },
     {
+      "id": "OR-J26-S73",
+      "journey": "J26",
+      "name": "A usage account restored keeps the due date it was exported with, its bill date if sooner, so one pulled forward by a threshold is billed at once and once"
+    },
+    {
+      "id": "OR-J26-S74",
+      "journey": "J26",
+      "name": "A usage bill under the minimum invoice bills nothing, keeps the debt, moves the bill date a month and is not checked again before it"
+    },
+    {
+      "id": "OR-J26-S75",
+      "journey": "J26",
+      "name": "A threshold crossed after the bill date but before the pass is billed at once, in one invoice with what the bill date bills"
+    },
+    {
+      "id": "OR-J26-S76",
+      "journey": "J26",
+      "name": "A billing anchor moved later leaves the check at the old date, which bills nothing under the threshold, and bills at the new date"
+    },
+    {
       "id": "OR-J24-S66",
       "journey": "J24",
       "name": "Two engines starting together on a fresh schema and a fresh ClickHouse database take turns migrating it: each migration is recorded once, one store identity, and both serve usage"

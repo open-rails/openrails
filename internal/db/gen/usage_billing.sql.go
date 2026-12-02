@@ -13,7 +13,7 @@ import (
 )
 
 const completeUsageBillingCheck = `-- name: CompleteUsageBillingCheck :exec
-UPDATE billing.money_accounts SET usage_collection_due = false,
+UPDATE billing.money_accounts SET
     usage_next_bill_at = $1::timestamptz, usage_due_at = $1::timestamptz,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
@@ -51,7 +51,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     usage_billing_anchor = COALESCE(a.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_collection_due, usage_due_at, usage_post_due_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
@@ -93,36 +93,12 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
 		&i.UsageMinimumInvoiceAmount,
-		&i.UsageCollectionDue,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const flagUsageCollectionDue = `-- name: FlagUsageCollectionDue :exec
-UPDATE billing.money_accounts SET usage_collection_due = true, usage_due_at = LEAST(usage_due_at, $1::timestamptz)
-WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-`
-
-type FlagUsageCollectionDueParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Bill the period so far at once, whatever the threshold.
-func (q *Queries) FlagUsageCollectionDue(ctx context.Context, arg FlagUsageCollectionDueParams) error {
-	_, err := q.db.Exec(ctx, flagUsageCollectionDue,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
-	return err
 }
 
 const inheritMoneyAccountCreditLimit = `-- name: InheritMoneyAccountCreditLimit :exec
@@ -326,13 +302,38 @@ func (q *Queries) MarkUsageAccountsDue(ctx context.Context, arg MarkUsageAccount
 	return err
 }
 
+const pullUsageDue = `-- name: PullUsageDue :exec
+UPDATE billing.money_accounts SET usage_due_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
+  AND (usage_due_at IS NULL OR usage_due_at > $1::timestamptz)
+`
+
+type PullUsageDueParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// Checks the account at once: its due date moves to now, written only when
+// it was later.
+func (q *Queries) PullUsageDue(ctx context.Context, arg PullUsageDueParams) error {
+	_, err := q.db.Exec(ctx, pullUsageDue,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+	)
+	return err
+}
+
 const rebuildUsageDue = `-- name: RebuildUsageDue :exec
-UPDATE billing.money_accounts s SET usage_due_at = CASE
-    WHEN s.usage_collection_due THEN $1::timestamptz
-    WHEN s.usage_next_bill_at IS NOT NULL THEN s.usage_next_bill_at
-    ELSE $1::timestamptz END
+UPDATE billing.money_accounts s SET usage_due_at = LEAST(s.usage_due_at, s.usage_next_bill_at,
+    CASE WHEN s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.owed_items oi
+        WHERE oi.merchant_id = s.merchant_id AND oi.customer_id = s.customer_id AND oi.currency = s.currency
+          AND oi.invoice_id IS NULL) THEN $1::timestamptz END)
 WHERE s.merchant_id = $2::uuid
-  AND (s.usage_collection_due OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.owed_items oi
+  AND (s.usage_due_at IS NOT NULL OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.owed_items oi
       WHERE oi.merchant_id = s.merchant_id AND oi.customer_id = s.customer_id AND oi.currency = s.currency
         AND oi.invoice_id IS NULL))
 `
@@ -342,8 +343,9 @@ type RebuildUsageDueParams struct {
 	MerchantID uuid.UUID
 }
 
-// A restored merchant's usage accounts are due again: at their bill date, or
-// at once when they were due to bill or have unbilled charges and no date.
+// A restored merchant's usage accounts are due again: at the due date they
+// were exported with, their bill date if sooner, or at once with unbilled
+// charges and no bill date.
 func (q *Queries) RebuildUsageDue(ctx context.Context, arg RebuildUsageDueParams) error {
 	_, err := q.db.Exec(ctx, rebuildUsageDue, arg.Now, arg.MerchantID)
 	return err

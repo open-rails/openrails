@@ -753,11 +753,10 @@ type BillingMoneyAccount struct {
 	TierRulesGeneration *int64
 	// Monthly UTC anchor of a usage-billed currency's pricing and invoicing; threshold payments never move it.
 	UsageBillingAnchor *time.Time
-	// The next monthly usage bill; NULL while nothing is pending.
+	// The next monthly usage bill, past until its check runs; NULL while nothing is pending.
 	UsageNextBillAt           *time.Time
 	UsageMinimumInvoiceAmount *int64
-	UsageCollectionDue        bool
-	// When the usage account is next checked; NULL while nothing is pending.
+	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
 	// When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.
 	UsagePostDueAt *time.Time

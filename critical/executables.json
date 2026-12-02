@@ -2869,6 +2869,18 @@
     "OR-J26-S65": [
       "TestUsageBillingContracts/OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one"
     ],
+    "OR-J26-S73": [
+      "TestUsageBillingContracts/OR-J26-S73/a-restored-account-keeps-its-due-date-and-bills-once"
+    ],
+    "OR-J26-S74": [
+      "TestUsageBillingContracts/OR-J26-S74/a-bill-under-the-minimum-moves-its-date-a-month-and-does-not-repeat"
+    ],
+    "OR-J26-S75": [
+      "TestUsageBillingContracts/OR-J26-S75/a-threshold-crossed-after-a-bill-date-before-the-pass-bills-at-once"
+    ],
+    "OR-J26-S76": [
+      "TestUsageBillingContracts/OR-J26-S76/an-anchor-moved-later-checks-the-old-date-and-bills-at-the-new-one"
+    ],
     "OR-J24-S66": [
       "TestEventStore/OR-J24-S66/two-engines-migrating-one-fresh-clickhouse-database-together-both-start"
     ],

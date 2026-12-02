@@ -127,9 +127,9 @@ var omittedColumns = map[string]string{
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
-	// When a usage account is next checked: restore schedules it again. The
-	// earned tier is evaluated from the payments restored (paymentlog.Rebuild).
-	"money_accounts": "usage_due_at earned_tier tier_next_at tier_rules_generation",
+	// The earned tier is evaluated from the payments restored
+	// (paymentlog.Rebuild).
+	"money_accounts": "earned_tier tier_next_at tier_rules_generation",
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
 }

@@ -328,7 +328,7 @@ SELECT COALESCE(b.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(b.c
        COALESCE(b.balance, 0)::bigint AS stored_amount, COALESCE(x.amount, 0)::bigint AS logged_amount,
        COALESCE(b.owed, 0)::bigint AS stored_owed, COALESCE(x.owed, 0)::bigint AS logged_owed,
        (b.customer_id IS NOT NULL)::boolean AS kept
-FROM (SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_collection_due, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts WHERE merchant_id = $1::uuid) b
+FROM (SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts WHERE merchant_id = $1::uuid) b
 FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, sum(owed) AS owed FROM billing.balance_transactions
     WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
   ON x.customer_id = b.customer_id AND x.currency = b.currency

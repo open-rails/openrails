@@ -111,7 +111,7 @@ func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, c
 		}
 		for _, c := range customers {
 			if u := balances[c].Pending; u > 0 {
-				if err := s.requestUsageBilling(ctx, q, c, currency, false, max(u-max(balances[c].Balance, 0), 0)); err != nil {
+				if err := s.requestUsageBilling(ctx, q, c, currency, max(u-max(balances[c].Balance, 0), 0)); err != nil {
 					return err
 				}
 			}

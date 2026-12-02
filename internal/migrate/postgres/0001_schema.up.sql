@@ -1316,7 +1316,6 @@ CREATE TABLE billing.money_accounts (
     usage_billing_anchor timestamptz,
     usage_next_bill_at timestamptz,
     usage_minimum_invoice_amount bigint CHECK (usage_minimum_invoice_amount >= 0),
-    usage_collection_due boolean NOT NULL DEFAULT false,
     usage_due_at timestamptz,
     usage_post_due_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -1341,8 +1340,8 @@ COMMENT ON COLUMN billing.money_accounts.earned_tier IS 'The last tier earned un
 COMMENT ON COLUMN billing.money_accounts.tier_next_at IS 'When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.';
 COMMENT ON COLUMN billing.money_accounts.tier_rules_generation IS 'The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.';
 COMMENT ON COLUMN billing.money_accounts.usage_billing_anchor IS 'Monthly UTC anchor of a usage-billed currency''s pricing and invoicing; threshold payments never move it.';
-COMMENT ON COLUMN billing.money_accounts.usage_next_bill_at IS 'The next monthly usage bill; NULL while nothing is pending.';
-COMMENT ON COLUMN billing.money_accounts.usage_due_at IS 'When the usage account is next checked; NULL while nothing is pending.';
+COMMENT ON COLUMN billing.money_accounts.usage_next_bill_at IS 'The next monthly usage bill, past until its check runs; NULL while nothing is pending.';
+COMMENT ON COLUMN billing.money_accounts.usage_due_at IS 'When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.';
 COMMENT ON COLUMN billing.money_accounts.usage_post_due_at IS 'When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.';
 
 CREATE INDEX money_accounts_tier_next_at_idx ON billing.money_accounts (merchant_id, tier_next_at)
