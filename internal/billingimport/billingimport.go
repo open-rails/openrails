@@ -82,10 +82,11 @@ const (
 )
 
 // Import lands one book in one merchant-scoped transaction, keyed by its
-// source ids: what is new is created, what the book owns is filled in, and a
-// fact a read of the provider established is never changed. It writes no
-// money, no provider intent and cancels nothing. A refused row is an ordinary
-// outcome; an infrastructure failure rolls the book back.
+// source ids and a subscription by its provider id: what is new is created,
+// what the book owns is filled in, and a fact a read of the provider or a
+// newer declaration established is never changed. It writes no money, no
+// provider intent and cancels nothing. A refused row is an ordinary outcome;
+// an infrastructure failure rolls the book back.
 func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, error) {
 	res := Result{Imported: []string{}, Updated: []string{}, Skipped: []string{}, Blocked: []string{}, Reasons: map[string]string{}}
 	if ctx == nil {

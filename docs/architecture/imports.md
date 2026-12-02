@@ -5,7 +5,7 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 ## Concepts
 
 - **Book** (`billing.DeclaredBilling`): customers, card and customer references at PSPs, provider subscriptions and the product each grants (with how and why one ended), comps and one-off sales' access. It carries no amounts, starts, periods or charges.
-- **Source id**: the host's stable identifier for a row in an import result. The merchant, provider account and normalized provider subscription ID identify a subscription. Import other book items by their source IDs.
+- **Source id**: the host's stable id of a row, which its outcome reports. A book is keyed by it and is a delta: post what is new or changed, as often as needed. A provider subscription is keyed instead by its PSP and normalized provider id, so a book and a roster share its record; one named by a charge keeps its source id.
 - **Import** (`imports`): a merchant's one book import (`kind` `book`), or one roster pull of one PSP (`roster`; `pulling`, `pulled`, `applying`, `applied` or `failed`).
 - **Import record** (`import_records`): the staged provider item or the outcome of applying an item. It stores its target (`object_id`), review state, and the evidence time of a subscription's applied declaration. A host book and a provider roster share an exact subscription record.
 - **Provider read** (`subscriptions.provider_read_at`): when a read of its provider last settled a subscription (`subscriptions.StampProviderRead`). From then on a book never changes its end.
@@ -20,8 +20,9 @@ Staff can upload a JSON book from Data › Provider imports. Preview runs the im
 
 - **Customers, cards, PSP customers**: created when absent. A customer the book dates (`created_at`, its signup in the source) is created then: a later book only moves the date earlier, and no customer is created after its first record here (a subscription's start, a payment, a grant or access), which a provider read also enforces. A customer's `contact` (email, username, name) is kept on `customers` and dated by the book's `as_of`, as the directory's own reports are: a newer report wins, an erased contact stays erased, and a username another customer holds is left out (`username_taken`). A card or PSP customer another customer holds is refused alone (`foreign_customer`), never reassigned.
 - **Subscriptions** (NMI, Stripe, CCBill): a new one lands `unverified` (`awaiting_provider`) with no start or period, or `canceled` when the book ends it, its `cancel_type` and `cancel_feedback` as the book states them (`unknown` and none when it does not). A live one keeps its member's access until a read of its provider decides it: the landing opens an open-ended renewal-grace window of its product (`product_access`, source `grace`), which the read's paid period supersedes from its start and the read's end revokes; a read that cannot tell leaves it open. One with a future end opens a grace window from landing until that end; a past or undated end opens none. The book's transaction queues a read of each NMI subscription it created or ended (`psp_reads`, [provider reads](payment-providers.md#batched-reads)) and, for CCBill, its DataLink history (`openrails.ccbill_history`). The read states the start, period, terms, payments and card; a start it does not state is the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record), and an ended one's end it does not state, the last (its start, its cancel decision, its paid period, a charge). A date the evidence gives opens no access: a subscription with no paid period holds only what its landing or its read gave. Stripe's are read when it converges.
-- **A subscription named by a charge**: verify its NMI schedule ID before applying a new item. Rows already accepted with only a transaction ID retain their access and continue through the `resolve_schedule` provider read. A repeat of one of those rows uses the earlier source mapping while the provider establishes its schedule.
+- **A subscription named by a charge**: a source that lost an NMI schedule's id names one of its charges (`rail_transaction_id`). It lands as any other, with no provider id and its access held, its record `awaiting_schedule`, and a `resolve_schedule` read looks the charge up at NMI by transaction id, a batch at a time: the schedule NMI names on it becomes the subscription's (`reconcile.ResolveImportedSchedule`) and is read next. Live accounts usually name none: then the charge is tied, as the history read ties one, to the live schedule on its vault whose report filtered by that schedule returns it (the schedule roster, read once a run, states each schedule's vault). A charge NMI holds no transaction of or ties to no schedule, or a schedule another subscription holds, refuses it (`import.subscription.unreadable`, reported to the next book as `unresolved`); it stays unverified, unread and with its access. The lookup itself stamps, ends and cancels nothing. Later books name it by its source id; one naming a schedule for it before its read finds one is refused (`schedule_held`).
 - **Later books**: a re-sent row updates what the book owns: why it ended, the feedback and when the cancel was decided; when it ended only while no read has settled it (`provider_read` otherwise), its access moving with it. A live row no read has settled keeps one window however often it is posted, and a book that ends it ends its access at that end, or now when it has passed. An end of a subscription a read has settled and not ended, `unverified` included, ends nothing: it is kept for when a read ends it, the subscription is read again and `import.subscription.conflict` is raised (`live_at_provider`). The kept end is the weakest evidence. When the provider ends the subscription (a read or notice), the end's own write takes it: its reason applies where that end states none (`provider`, `unknown`) and its feedback where the end has none (the provider-confirmed note is none), never to a chargeback; any other cancel that says why (a chargeback, a refund, a staff or member cancel, dunning) drops it.
+- **Older books**: a subscription's record keeps the `as_of` of the latest declaration applied to it (`applied_as_of`), a roster's pull included. A book older than that changes nothing a newer one stated and moves no end (`superseded`). Its end of an ended row fills only what is unrecorded, as a pending end would: a reason where the row states none, feedback where it has none, the decision date where it has none, never a chargeback's. Its end of a row still live ends nothing and is kept as the pending end, unless one is kept already; no conflict is raised.
 - **Comps** (`AdminGrants`): a product window with no payment behind it. A later book may move or end it; a row naming only its source id and `ends_at` ends it.
 - **Purchases**: the access each line of a one-off sale grants from `paid_at`. Its money is the provider's.
 - **Book access is provisional**: the grace window a book opens for a subscription is `product_access.provisional`. The first NMI read (`psp_reads`) or CCBill DataLink row (pull or history) that dates the subscription's paid-through settles it (`subscriptions.SettleBookAccess`): the paid-through is the latest of its latest paid bill's end, its latest charge plus a cycle of its price, and CCBill's expiry. A canceled subscription's window running past it ends there, never before now, and the subscription's own `ended_at` moves to the paid-through too (never before its cancel decision), its MRR history and churn written again from it; no later book moves that end back. A live one's window keeps the renewal grace its policy gives on top (open-ended by default, so nothing is cut). The window keeps the book's end in `granted_ends_at`, the change is a `subscription_changes` row of kind `access` (decision `provider_paid_through`), and each read batch lists what it shortened on one informational `import.access.shortened` finding that never alerts. A read that finds no charge leaves the window as the book gave it. Comps, purchases and windows a read created are never touched, and no destructive action is spent: it settles provisional imported data with provider evidence and never ends access the provider shows paid.
@@ -46,8 +47,8 @@ While a roster import is pulling, or holds a subscription staged, it owns it (`p
 
 ## Interfaces
 
-- **Go** (`*Client`): `ImportBilling`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`, `ListProviderReads`, `CreateProviderRead`.
-- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
+- **Go** (`*Client`): `ImportBilling`, `PreviewBillingImport`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`, `ListProviderReads`, `CreateProviderRead`.
+- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import` and its `preview`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
 - **Docs**: [imports](../client.md#imports-and-archives).
 
 ## Guarantees
@@ -59,6 +60,7 @@ A roster pull and an adoption only read; a book calls no provider and queues no 
 Checks:
 - `internal/pspimport/pull.go` sets `ReadOnly` on the NMI and DataLink clients and reads Stripe through `ReadOnlyClient`.
 - OR-J61-S01 and S04: a book records no money or provider write and cancels nothing.
+- OR-J61-S36 and S37: a preview reports what apply would do and writes nothing, through the API and the console.
 
 ### 2. Provider facts win
 
@@ -75,10 +77,12 @@ Checks:
 
 ### 3. Re-runnable
 
-A book identifies provider subscriptions by provider account and canonical subscription ID. Equivalent declarations in a batch are applied once. Conflicting declarations are reported for all their source IDs. An earlier subscription observation preserves the later applied evidence. A merchant's books share one `imports` row and apply only the items they name.
+A book is idempotent by source id, a provider subscription by its PSP and provider id; absence is never deletion; a merchant's books share one `imports` row, its records upserted. Rows of one batch naming one subscription alike apply once; rows naming it differently are all refused (`invalid`), whatever their order. An older book keeps the newer facts and adds only what they left unrecorded.
 
 Checks:
 - OR-J61-S05: a delta book changes only its rows.
+- OR-J61-S35: rows naming one subscription coalesce in any order, conflicting ones are refused together, and a replay changes nothing.
+- OR-J61-S38: an older book fills only the reason and feedback a newer declaration left unrecorded, and keeps its end of a live row pending.
 - OR-J61-S06: a subscription named by a charge is landed once and updated by source id once its schedule is found.
 - OR-J61-S12: its PSP's read job finds that schedule from the charge, tied to its vault's schedule when NMI names none, or leaves the subscription unverified and unread with its access when NMI holds no such charge or ties it to no schedule.
 
@@ -107,6 +111,6 @@ Staff routes only. A book is scanned for card numbers before anything is written
 
 ## Tests
 
-- `TestImportBook`: OR-J61-S01 to S06.
+- `TestImportBook`: OR-J61-S01 to S09, S11 to S22, S35, S36 and S38; `TestImportPreviewBrowser`: OR-J61-S37.
 - `TestBookAccess`: OR-J61-S30 to S34.
 - `TestPSPImport`, `TestPSPReconcile`, `TestCCBillIdentity`: the roster import (journey J38).

@@ -11,8 +11,9 @@ import (
 // and why one ended, comps and one-off sales' access. It carries no money and
 // no provider-statable dates: a read of the provider supplies those.
 //
-// A book is keyed by its rows' source ids and is a delta: post only what is
-// new or changed, as often as needed. Each run creates what is new and
+// A book is keyed by its rows' source ids, a provider subscription by its PSP
+// and provider id, and is a delta: post only what is new or changed, as often
+// as needed. Each run creates what is new and
 // updates what the book owns (how and why a subscription ended, comps, card
 // and customer links); it never changes a fact a read of the provider
 // established, and a row it omits is not visited. A book never cancels
@@ -135,8 +136,11 @@ type DeclaredSubscription struct {
 	Product ProductID `json:"product,omitzero"`
 	Rail    Rail      `json:"rail"`
 	// RailSubscriptionID and the PSP identify the provider subscription. A
-	// charge-only NMI row already awaiting its schedule can still be replayed
-	// by its RailTransactionID. A new subscription needs the schedule ID.
+	// source that lost it names RailTransactionID instead, one charge of the
+	// subscription (NMI): it lands as any other, holding its access, its
+	// record PSPImportAwaitingSchedule until a read of the provider finds the
+	// schedule that charge billed; later books name it by its SourceID.
+	// Exactly one is set.
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 	RailTransactionID  string `json:"rail_transaction_id,omitempty"`
 	// PSP is the merchant account owning this subscription at the provider;
@@ -151,7 +155,9 @@ type DeclaredSubscription struct {
 // defaulted. A later book's CancelType, Feedback and CanceledAt replace an
 // earlier one's; At applies only while no read of the provider has settled
 // the subscription. An end of a subscription a read holds live ends nothing:
-// it is kept for when a read ends it (ImportReasonLiveAtProvider).
+// it is kept for when a read ends it (ImportReasonLiveAtProvider). A book
+// older (AsOf) than the subscription's latest applied declaration moves no
+// end and only fills what that left unrecorded (ImportReasonSuperseded).
 type DeclaredEnd struct {
 	// At is when its access ended.
 	At time.Time `json:"at,omitzero"`
@@ -277,6 +283,11 @@ const (
 	// read holds live. Why it ended and the feedback are kept for when a read
 	// ends it, the subscription is read again, and an operator finding says so.
 	ImportReasonLiveAtProvider ImportReason = "live_at_provider"
+	// ImportReasonSuperseded: a declaration of the subscription newer than
+	// the book's AsOf landed first. The book's end was not applied; why it
+	// ended, the feedback and when the cancel was decided fill only what that
+	// left unrecorded, now or, while it is live, when its provider ends it.
+	ImportReasonSuperseded ImportReason = "superseded"
 	// ImportReasonPSPCustomerKept: the customer already maps another customer
 	// object on this PSP, which is kept.
 	ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"

@@ -5810,7 +5810,7 @@
     {
       "id": "OR-J61-S35",
       "journey": "J61",
-      "name": "Exact provider subscription identity coalesces aliases and retries, refuses conflicting declarations regardless of order, preserves newer evidence and holds new charge-only rows for verified identity"
+      "name": "Exact provider subscription identity coalesces aliases and retries, refuses conflicting declarations regardless of order, and an older book leaves the newer facts intact"
     },
     {
       "id": "OR-J61-S36",
@@ -5821,6 +5821,11 @@
       "id": "OR-J61-S37",
       "journey": "J61",
       "name": "The merchant console previews an uploaded billing book without creating subscriptions and applies the exact reviewed file on confirmation"
+    },
+    {
+      "id": "OR-J61-S38",
+      "journey": "J61",
+      "name": "A book older than a subscription's latest applied declaration moves no end and ends nothing: it fills only the reason, feedback and decision date that declaration left unrecorded, keeps its end of a live row pending for its provider's end without a conflict, changes nothing when replayed, and a newer book still replaces what the book owns"
     },
     {
       "id": "OR-J38-S102",

@@ -800,6 +800,7 @@ pkg openrails/billing, const ImportReasonPriceNotPSPs ImportReason = "price_not_
 pkg openrails/billing, const ImportReasonProviderRead ImportReason = "provider_read"
 pkg openrails/billing, const ImportReasonScheduleHeld ImportReason = "schedule_held"
 pkg openrails/billing, const ImportReasonSourceMoved ImportReason = "source_moved"
+pkg openrails/billing, const ImportReasonSuperseded ImportReason = "superseded"
 pkg openrails/billing, const ImportReasonUnknownPrice ImportReason = "unknown_price"
 pkg openrails/billing, const ImportReasonUnknownProduct ImportReason = "unknown_product"
 pkg openrails/billing, const ImportReasonUnresolved ImportReason = "unresolved"

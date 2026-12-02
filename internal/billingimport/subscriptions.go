@@ -38,7 +38,9 @@ type subFact struct {
 // already held keeps every fact a read of its provider established: the book
 // fills in an end on a row no read has settled, and why it ended and the
 // customer's feedback where nothing recorded them. A book never ends a row a
-// read found live: that is a conflict for an operator.
+// read found live: that is a conflict for an operator. A book older than a
+// row's latest applied declaration moves no end and fills only what that
+// left unrecorded.
 func (l *landing) subscriptions(ctx context.Context) error {
 	if len(l.book.Subscriptions) == 0 {
 		return nil
@@ -76,7 +78,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			ids = append(ids, r.BillingSubscription.ID)
 		}
 	}
-	// Older charge-only records can identify a pending or resolved subscription.
+	// A record of a row named by a charge holds the subscription it landed
+	// as, pending or resolved.
 	var charged []uuid.UUID
 	for _, rec := range records {
 		if rec.ObjectID != nil && (rec.State == stateAwaitingSchedule || rec.State == stateUnresolved) {
@@ -140,15 +143,14 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				return loaded && sub.PspID == f.psp && sub.RailSubscriptionID == nil
 			}
 			if pending(f.d.SourceID) || slices.ContainsFunc(aliases[f.d.SourceID], pending) {
-				l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "the earlier charge-only subscription is awaiting provider verification")
+				l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "its source, named by a charge, still awaits the schedule a read finds")
 				continue
 			}
 		}
-		if f.d.RailTransactionID != "" {
-			if !recorded || rec.ObjectID == nil {
-				l.refuseSubscription(f, billing.ImportReasonInvalid, "verify the provider subscription id before applying this subscription")
-				continue
-			}
+		// A row named by one of its charges is the subscription its record
+		// landed as, pending or resolved; a new one lands awaiting its schedule.
+		charge := f.d.RailTransactionID != "" && recorded && rec.ObjectID != nil
+		if charge {
 			if rec.PspID == nil || *rec.PspID != f.psp {
 				l.refuseSubscription(f, billing.ImportReasonSourceMoved, "this source already belongs to another payment provider account")
 				continue
@@ -169,10 +171,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				continue
 			}
 		}
-		if recorded && rec.AppliedAsOf != nil && rec.AppliedAsOf.After(l.book.AsOf) {
-			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
-			continue
-		}
+		older := recorded && rec.AppliedAsOf != nil && rec.AppliedAsOf.After(l.book.AsOf)
 		if recorded && rec.State == stateUnresolved && rec.Reason != nil {
 			if l.unresolved == nil {
 				l.unresolved = map[string]string{}
@@ -187,10 +186,22 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 		}
 		switch {
-		case f.d.RailTransactionID != "" && (!exists || sub.RailSubscriptionID == nil && models.DerefStr(rec.ProviderRef) != f.d.RailTransactionID):
+		case charge && (!exists || sub.RailSubscriptionID == nil && models.DerefStr(rec.ProviderRef) != f.d.RailTransactionID):
 			l.refuseSubscription(f, billing.ImportReasonSourceMoved, fmt.Sprintf("it landed as subscription %s; it now names another provider subscription", billing.SubscriptionID(*rec.ObjectID)))
 		case exists && sub.CustomerID != f.d.Customer.UUID():
 			l.refuseSubscription(f, billing.ImportReasonForeignCustomer, "another customer holds the provider subscription")
+		case older && (!exists || f.d.End == nil):
+			// A newer declaration landed first; this one adds nothing.
+			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
+		case older && sub.Status == string(models.StatusCanceled):
+			e := newEndRow(sub.ID, f.d.End)
+			e.Older = true
+			fills = append(fills, e)
+			endFacts[sub.ID] = f
+		case older:
+			if err := l.keepOlderEnd(f, sub, rec); err != nil {
+				return err
+			}
 		case !exists:
 			row := newLandRow(len(fresh), f)
 			fresh = append(fresh, row)
@@ -435,6 +446,31 @@ func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.Billing
 
 const liveAtProviderDetail = "the book ends it, but a read of its provider holds it live; its provider is read again"
 
+// keepOlderEnd keeps an older book's end of a subscription its newer
+// declaration holds live: it ends nothing. Why it ended and the feedback wait
+// on its record for its provider to end it, as a live-at-provider end does,
+// unless a newer one waits there already; the record is otherwise unchanged.
+func (l *landing) keepOlderEnd(f subFact, sub gen.BillingSubscription, rec gen.BillingImportRecord) error {
+	o := l.heldOutcome(f, sub, "")
+	o.state, o.reason, o.observedAt = rec.State, models.DerefStr(rec.Reason), nil
+	if len(rec.PendingEnd) == 0 {
+		pending, err := json.Marshal(newEndRow(sub.ID, f.d.End))
+		if err != nil {
+			return err
+		}
+		o.pendingEnd = string(pending)
+	}
+	l.records = append(l.records, o)
+	l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
+	l.res.Reasons[f.d.SourceID] = reason(billing.ImportReasonSuperseded, supersededLiveDetail)
+	return nil
+}
+
+const (
+	supersededLiveDetail  = "a newer declaration holds it live; why it ended and the feedback are kept for when its provider ends it"
+	supersededEndedDetail = "a newer declaration dated its end; the book's end.at was not applied"
+)
+
 // landRow is one new subscription, as LandImportedSubscriptions inserts it.
 type landRow struct {
 	Ord                           int        `json:"ord"`
@@ -479,6 +515,9 @@ type endRow struct {
 	CanceledAt     *time.Time `json:"canceled_at"`
 	CancelType     string     `json:"cancel_type"`
 	CancelFeedback string     `json:"cancel_feedback"`
+	// Older: a newer declaration landed first; the book moves no end and
+	// fills only what that left unrecorded.
+	Older bool `json:"older,omitempty"`
 }
 
 // newEndRow: a reason the source did not record is unknown, never defaulted.
@@ -519,7 +558,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	for _, s := range inserted {
 		landed[s.ID] = true
 	}
-	var dated, ccbill []uuid.UUID
+	var dated, ccbill, pending []uuid.UUID
 	var kept []member
 	for _, r := range rows {
 		f := facts[r.ID]
@@ -535,6 +574,14 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		} else {
 			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
 		}
+		if r.RailSubscriptionID == nil {
+			// Named by a charge: it holds its access while a read finds its
+			// schedule.
+			pending = append(pending, r.ID)
+			l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailTransactionID,
+				customer: r.CustomerID, object: r.ID, state: stateAwaitingSchedule, observedAt: &l.book.AsOf})
+			continue
+		}
 		if r.Rail == string(models.RailCCBill) && !slices.Contains(ccbill, r.PspID) {
 			ccbill = append(ccbill, r.PspID)
 		}
@@ -547,6 +594,10 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
 	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
+		return err
+	}
+	// A charge's schedule is found by a read of its provider.
+	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, pending, l.now); err != nil {
 		return err
 	}
 	if len(dated) == 0 {
@@ -640,7 +691,8 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 }
 
 // fillCancels fills in what the book owns of ended rows: why they ended and
-// the customer's feedback, and on a row no read settled, its end.
+// the customer's feedback, and on a row no read settled, its end. An older
+// book's row (Older) moves no end and fills only what is unrecorded.
 func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
 	if len(rows) == 0 {
 		return nil
@@ -654,7 +706,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 		targets = append(targets, r.ID)
 	}
 	changed, err := subscriptionlog.WriteIDs(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
+		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Note: models.ProviderConfirmedNote})
 	})
 	if err != nil {
 		return fmt.Errorf("fill in the book's cancels: %w", err)
@@ -675,7 +727,10 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 		f := facts[r.ID]
 		sub := held[r.ID]
 		note := ""
-		if sub.ProviderReadAt != nil && r.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*r.EndedAt)) {
+		switch moved := r.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*r.EndedAt)); {
+		case r.Older && moved:
+			note = reason(billing.ImportReasonSuperseded, supersededEndedDetail)
+		case sub.ProviderReadAt != nil && moved:
 			note = reason(billing.ImportReasonProviderRead, "a read of its provider dated its end; the book's end.at was not applied")
 		}
 		if _, ok := types[r.ID]; ok {
