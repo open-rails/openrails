@@ -6631,6 +6631,11 @@
       "id": "OR-J04-S101",
       "journey": "J04",
       "name": "An embedded host's merchant document with retired keys (card_vault, charge_psps) and a stale key parses, naming each for the host to log, and serves; one with a near miss of a key is refused with what it meant"
+    },
+    {
+      "id": "OR-J06-S160",
+      "journey": "J06",
+      "name": "A PSP keyed like its rail (nmi) wins the rail's selector only while it takes new payments: turned off for a second NMI PSP that takes them, checkout and an explicit nmi preview route to the second, and with neither on the namesake is skipped as not taking new payments"
     }
   ]
 }

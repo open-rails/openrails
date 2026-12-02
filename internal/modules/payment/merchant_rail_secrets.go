@@ -203,20 +203,29 @@ func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested strin
 
 // resolveNewPaymentTarget resolves a selector for a new checkout: a bare rail
 // kind picks among its PSPs that take new payments, so a rail with several
-// accounts and one of them on resolves to that one.
+// accounts and one of them on resolves to that one. A PSP keyed like its rail
+// wins the rail's selector only while it takes new payments; off, the rail
+// picks among the others as a bare rail kind would.
 func (s *PurchaseService) resolveNewPaymentTarget(ctx context.Context, requested string) (railTarget, error) {
 	target, err := s.resolveRailTarget(ctx, requested)
+	rail := strings.ToLower(strings.TrimSpace(requested))
+	_, isRail := knownRails[rail]
+	keyedOff := err == nil && isRail && target.Scope != nil && !target.Scope.TakesNewPayments
 	var ambiguous *AmbiguousRailError
-	if !errors.As(err, &ambiguous) {
+	switch {
+	case keyedOff:
+	case errors.As(err, &ambiguous):
+		rail = ambiguous.Rail
+	default:
 		return target, err
 	}
 	tid, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return railTarget{}, scopeErr
 	}
-	scopes, scopeErr := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, ambiguous.Rail)
+	scopes, scopeErr := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, rail)
 	if scopeErr != nil {
-		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", ambiguous.Rail, scopeErr)
+		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", rail, scopeErr)
 	}
 	var taking []merchants.PSPScope
 	for _, scope := range scopes {
@@ -226,16 +235,20 @@ func (s *PurchaseService) resolveNewPaymentTarget(ctx context.Context, requested
 	}
 	switch len(taking) {
 	case 0:
-		// Every one is off: the first is named, and newPaymentsSkip says why.
-		return resolvedRailTarget(ambiguous.Rail, scopes[0])
+		// Every one is off: the keyed or first is named, and newPaymentsSkip
+		// says why.
+		if keyedOff {
+			return target, nil
+		}
+		return resolvedRailTarget(rail, scopes[0])
 	case 1:
-		return resolvedRailTarget(ambiguous.Rail, taking[0])
+		return resolvedRailTarget(rail, taking[0])
 	}
 	keys := make([]string, 0, len(taking))
 	for _, scope := range taking {
 		keys = append(keys, strings.ToLower(strings.TrimSpace(scope.Key)))
 	}
-	return railTarget{}, &AmbiguousRailError{Rail: ambiguous.Rail, Keys: keys}
+	return railTarget{}, &AmbiguousRailError{Rail: rail, Keys: keys}
 }
 
 func resolvedRailTarget(requested string, scope merchants.PSPScope) (railTarget, error) {
