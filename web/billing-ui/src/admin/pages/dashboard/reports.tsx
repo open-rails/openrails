@@ -137,7 +137,11 @@ function Reports({ range }: { range: DashboardRange }) {
       <Explorer range={range} />
       <DailyReport range={range} />
       <MonthlyReport range={range} renewals={renewals} />
-      <RevenueReportCard />
+      <RevenueReportCard
+        timeZone={
+          renewals.data?.timezone ?? (renewals.isError ? "UTC" : undefined)
+        }
+      />
     </div>
   )
 }
@@ -547,14 +551,21 @@ function MonthlyReport({
 // merchant's accountant: recognised revenue by account, deferred revenue,
 // unspent credit and usage owed as the month opens and closes, and credits
 // sold, per currency and product, downloaded as CSV.
-function RevenueReportCard() {
+// Its months are the accounting zone's, which the page's renewals read
+// names; it waits for it.
+function RevenueReportCard({ timeZone }: { timeZone?: string }) {
   const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
-  const months = React.useMemo(() => recentMonths(13), [])
-  const [month, setMonth] = React.useState(months[1] ?? months[0])
+  const months = React.useMemo(
+    () => (timeZone ? recentMonths(13, timeZone) : []),
+    [timeZone]
+  )
+  const [picked, setMonth] = React.useState<string>()
+  const month = picked ?? months[1] ?? ""
   const report = useQuery({
     ...adminQueries.revenueReport(month),
     placeholderData: keepPreviousData,
+    enabled: !!month,
   })
   const rows = report.data ? revenueRows(report.data) : []
   return (

@@ -228,11 +228,19 @@ export function revenueCsv(report: RevenueReport) {
   }
 }
 
-// recentMonths are the last n accounting months (YYYY-MM), newest first.
-export function recentMonths(n: number, now = new Date()): string[] {
+// recentMonths are the last n accounting months (YYYY-MM), newest first:
+// months in timeZone, the accounting one.
+export function recentMonths(
+  n: number,
+  timeZone: string,
+  now = new Date()
+): string[] {
+  const [year, month] = calendarDate(now.toISOString(), timeZone)
+    .split("-")
+    .map(Number)
   const out: string[] = []
   for (let i = 0; i < n; i++) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
+    const d = new Date(Date.UTC(year, month - 1 - i, 1))
     out.push(
       `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`
     )
