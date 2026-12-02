@@ -1,7 +1,10 @@
 package postgresmigrations_test
 
 import (
+	"fmt"
 	"io/fs"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +14,7 @@ import (
 )
 
 // The baseline writes out the delivery receipt table the store reads and
-// writes: each column, constraint and index of delivery.SchemaSQL as the
+// writes: each column, constraint and index of delivery.SchemaV1 as the
 // store declares it, OpenRails' own keys and checks beside them.
 func TestBaselineHoldsDeliveryReceipts(t *testing.T) {
 	raw, err := fs.ReadFile(postgresmigrations.FS, "0001_schema.up.sql")
@@ -19,19 +22,45 @@ func TestBaselineHoldsDeliveryReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline := string(raw)
-	store := strings.ReplaceAll(delivery.SchemaSQL("billing"), `"billing".`, "billing.")
+	store, err := delivery.SchemaV1("billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = strings.ReplaceAll(store, `"billing".`, "billing.")
 	table := "CREATE TABLE billing." + delivery.Table + " ("
 	held := tableBody(t, baseline, table)
 	for _, line := range tableBody(t, store, table) {
-		if !containsLine(held, line) {
+		if !slices.Contains(held, line) {
 			t.Errorf("the baseline's %s lacks the store's %q", delivery.Table, line)
 		}
 	}
 	for _, statement := range strings.Split(store, ";") {
-		statement = strings.TrimSpace(statement)
-		if strings.HasPrefix(statement, "CREATE INDEX") && !strings.Contains(baseline, statement+";") {
+		at := strings.Index(statement, "CREATE INDEX")
+		if at < 0 {
+			continue
+		}
+		if statement = strings.TrimSpace(statement[at:]); !strings.Contains(baseline, statement+";") {
 			t.Errorf("the baseline lacks the store's %q", statement)
 		}
+	}
+	// The status check names every status the store writes, and no other.
+	var check string
+	for _, line := range held {
+		if strings.HasPrefix(line, "status text") {
+			check = line
+		}
+	}
+	listed := regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(check, -1)
+	var names []string
+	for _, m := range listed {
+		names = append(names, m[1])
+	}
+	var want []string
+	for _, s := range delivery.Statuses() {
+		want = append(want, string(s))
+	}
+	if len(want) != 9 || fmt.Sprint(names) != fmt.Sprint(want) {
+		t.Errorf("the status check allows %v; the store writes %v", names, want)
 	}
 }
 
@@ -55,13 +84,4 @@ func tableBody(t *testing.T, sql, header string) []string {
 		}
 	}
 	return lines
-}
-
-func containsLine(lines []string, want string) bool {
-	for _, line := range lines {
-		if line == want {
-			return true
-		}
-	}
-	return false
 }

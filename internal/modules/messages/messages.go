@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 const (
@@ -37,16 +38,24 @@ const (
 
 // Where a message stands (delivery_receipts.status).
 const (
-	statusQueued          = string(billing.MessageQueued)
-	statusSending         = string(billing.MessageSending)
-	statusSent            = string(billing.MessageSent)
-	statusDisabled        = string(billing.MessageDisabled)
-	statusReadOnly        = string(billing.MessageReadOnly)
-	statusTestEnvironment = string(billing.MessageTestEnvironment)
-	statusNoContact       = string(billing.MessageNoContact)
-	statusRateLimited     = string(billing.MessageRateLimited)
-	statusFailed          = string(billing.MessageFailed)
+	statusQueued          = delivery.Queued
+	statusSending         = delivery.Sending
+	statusSent            = delivery.Sent
+	statusDisabled        = delivery.Disabled
+	statusReadOnly        = delivery.ReadOnly
+	statusTestEnvironment = delivery.TestEnvironment
+	statusNoContact       = delivery.NoContact
+	statusRateLimited     = delivery.RateLimited
+	statusFailed          = delivery.Failed
 )
+
+// APIStatus is a receipt's status as the API names it.
+func APIStatus(s delivery.Status) billing.MessageStatus {
+	if s == delivery.ReadOnly {
+		return billing.MessageReadOnly
+	}
+	return billing.MessageStatus(s)
+}
 
 // Why an attempt did not send (delivery_receipts.last_error_code).
 const (

@@ -87,7 +87,7 @@ type sendError struct{ error }
 var errUnclaimedMessage = errors.New("customer message settled before its dispatch claim")
 
 func (s *Service) send(ctx context.Context, m messageForDelivery, actor destructive.Actor, last bool) error {
-	end := func(status, code string) error {
+	end := func(status delivery.Status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
 	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.ScopeID)
@@ -185,9 +185,10 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, actor destruct
 // recipient is whom a readable, enabled message goes to, or the status it
 // ends with instead (a test PSP's, no sender, no contact).
 type recipient struct {
-	status, code string
-	contact      identity.Contact
-	to           *mail.Address
+	status  delivery.Status
+	code    string
+	contact identity.Contact
+	to      *mail.Address
 }
 
 func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data billing.NotificationData) (recipient, error) {
@@ -228,13 +229,13 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 		return "", "", err
 	}
 	if !Enabled(settings, eventType, data) {
-		return billing.MessageStatus(statusDisabled), "", nil
+		return APIStatus(statusDisabled), "", nil
 	}
 	r, err := s.recipient(ctx, merchantID, customerID, data)
 	if err != nil || r.status == "" {
 		return "", "", err
 	}
-	return billing.MessageStatus(r.status), r.code, nil
+	return APIStatus(r.status), r.code, nil
 }
 
 // A claim spends the dispatch budget and records the attempt together. The
@@ -252,12 +253,12 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destruc
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store := db.MessageReceipts(q)
-		attempt := delivery.Attempt{Receipt: m.Receipt, Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap}
+		attempt := delivery.Attempt{Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap}
 		probe, err := tx.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		result, err := store.Claim(ctx, probe, attempt)
+		result, err := store.Claim(ctx, probe, m.Receipt, attempt)
 		if err != nil {
 			return err
 		}
@@ -268,7 +269,7 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destruc
 		case delivery.Stale:
 			return nil
 		case delivery.Capped:
-			settled, err := store.Settle(ctx, tx, delivery.Settlement{Receipt: m.Receipt, Status: statusRateLimited, Now: now})
+			settled, err := store.Settle(ctx, tx, m.Receipt, delivery.Settlement{Status: statusRateLimited, Now: now})
 			if err != nil || !settled {
 				return err
 			}
@@ -292,7 +293,7 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destruc
 			}
 			return err
 		}
-		if result, err = store.Claim(ctx, tx, attempt); err != nil {
+		if result, err = store.Claim(ctx, tx, m.Receipt, attempt); err != nil {
 			return err
 		}
 		if result != delivery.Claimed {
@@ -312,7 +313,7 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destruc
 
 // settled is where a message moves.
 type settled struct {
-	status   string
+	status   delivery.Status
 	attempts int32
 	code     string
 	sentAt   *time.Time
@@ -328,11 +329,8 @@ func (s *Service) settle(ctx context.Context, m messageForDelivery, v settled) e
 	defer cancel()
 	q := s.DB.Gen(ctx)
 	m.Attempts = v.attempts
-	next := delivery.Settlement{Receipt: m.Receipt, Status: v.status, SentAt: v.sentAt, Now: s.Clock.Now().UTC()}
-	if v.code != "" {
-		next.LastErrorCode = &v.code
-	}
-	_, err := db.MessageReceipts(q).Settle(ctx, q.DBTX(), next)
+	next := delivery.Settlement{Status: v.status, ErrorCode: v.code, SentAt: v.sentAt, Now: s.Clock.Now().UTC()}
+	_, err := db.MessageReceipts(q).Settle(ctx, q.DBTX(), m.Receipt, next)
 	return err
 }
 

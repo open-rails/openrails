@@ -61,7 +61,7 @@ The baseline declares `delivery_receipts` itself: the columns, constraints and i
 
 Checks:
 - `go run ./scripts/contracts` finds `client_gen.go`, `api/openapi.json`, `api/go.txt` and the route tables current.
-- `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares.
+- `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares, or its status check differs from the store's statuses.
 - OR-J39-S16 reads the message log in process and remotely alike.
 
 ### 6. Data lifecycle

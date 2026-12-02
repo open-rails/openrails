@@ -17,7 +17,6 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -96,9 +95,7 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		return time.Time{}, err
 	}
 	if c.Posture().ReadOnly() {
-		_, err := store.Settle(ctx, q.DBTX(), delivery.Settlement{
-			Receipt: message, Status: string(billing.MessageReadOnly), Now: message.CreatedAt,
-		})
+		_, err := store.Settle(ctx, q.DBTX(), message, delivery.Settlement{Status: delivery.ReadOnly, Now: message.CreatedAt})
 		return at, err
 	}
 	args := SendArgs{MerchantID: f.MerchantID, MessageID: message.ID}

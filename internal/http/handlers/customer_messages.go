@@ -50,7 +50,7 @@ func ListCustomerMessages(r *httprequest.Request) {
 func customerMessageToAPI(m delivery.Receipt) billing.CustomerMessage {
 	out := billing.CustomerMessage{
 		ID: billing.CustomerMessageID(m.ID), CustomerID: billing.CustomerID(m.SubjectID), EventID: billing.NotificationID(m.SourceID),
-		EventType: m.Category, Channel: billing.MessageChannel(m.Channel), Status: billing.MessageStatus(m.Status), Attempts: int(m.Attempts),
+		EventType: m.Category, Channel: billing.MessageChannel(m.Channel), Status: messages.APIStatus(m.Status), Attempts: int(m.Attempts),
 		Recipient: m.Address, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(),
 	}
 	if m.LastErrorCode != nil {

@@ -3942,7 +3942,7 @@ CREATE TABLE billing.delivery_receipts (
     source_id uuid NOT NULL,
     category text NOT NULL CHECK (octet_length(category) BETWEEN 1 AND 255),
     channel text NOT NULL CHECK (octet_length(channel) BETWEEN 1 AND 64),
-    status text NOT NULL CHECK (octet_length(status) BETWEEN 1 AND 64),
+    status text NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'rate_limited', 'no_contact', 'disabled', 'read_only', 'test_environment')),
     attempts integer NOT NULL CHECK (attempts >= 0),
     last_error_code text CHECK (last_error_code ~ '^[a-z][a-z0-9_]{0,63}$'),
     address text CHECK (octet_length(address) BETWEEN 1 AND 320),

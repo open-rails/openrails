@@ -2726,7 +2726,6 @@
       "uuid": "github.com/google/uuid"
     },
     "internal/billingfact/billingfact.go": {
-      "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
