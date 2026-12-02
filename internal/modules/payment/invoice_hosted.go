@@ -99,8 +99,8 @@ func (s *InvoiceAttemptService) payInvoiceHosted(ctx context.Context, in Invoice
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+	err = purchase.admitHostedCharge(ctx, mid.UUID(), "stripe_checkout", attemptID.String(), func(ctx context.Context, d *db.DB) error {
+		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: invoice.CustomerID}); err != nil {
 			return err
 		}
@@ -109,7 +109,7 @@ func (s *InvoiceAttemptService) payInvoiceHosted(ctx context.Context, in Invoice
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
-		if err := s.releaseLapsedCCBill(ctx, s.db.NewWithPgxTx(tx), &current, now); err != nil {
+		if err := s.releaseLapsedCCBill(ctx, d, &current, now); err != nil {
 			return err
 		}
 		switch {
