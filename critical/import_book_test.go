@@ -200,7 +200,9 @@ func TestImportBook(t *testing.T) {
 		valid := c.subscription(live, "live", nil)
 		blocked := c.subscription(live, "unknown-price", nil)
 		blocked.RailSubscriptionID = "8000990001"
-		blocked.Price = billing.PriceID(uuid.New())
+		missing, err := billing.NewPriceID("nmi-membership", "unmapped", 1)
+		require.NoError(t, err)
+		blocked.Price = missing
 		book := billing.DeclaredBilling{
 			AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Subscriptions: []billing.DeclaredSubscription{valid, blocked},
