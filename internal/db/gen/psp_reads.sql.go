@@ -24,14 +24,14 @@ WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[]) AND CASE
 type CompleteOtherPSPReadsParams struct {
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
-	Full       bool
+	FullRead   bool
 }
 
 // What a read settled: a full read every reason but a verification still open,
 // a decision read only a verification it closed. An import's or a person's
 // read waits for its full read.
 func (q *Queries) CompleteOtherPSPReads(ctx context.Context, arg CompleteOtherPSPReadsParams) error {
-	_, err := q.db.Exec(ctx, completeOtherPSPReads, arg.MerchantID, arg.Ids, arg.Full)
+	_, err := q.db.Exec(ctx, completeOtherPSPReads, arg.MerchantID, arg.Ids, arg.FullRead)
 	return err
 }
 
@@ -48,7 +48,7 @@ type DeferPSPReadsParams struct {
 	LastError  *string
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
-	Full       bool
+	FullRead   bool
 }
 
 // The subscriptions whose read was failed or inconclusive, due again at due_at:
@@ -60,7 +60,7 @@ func (q *Queries) DeferPSPReads(ctx context.Context, arg DeferPSPReadsParams) er
 		arg.LastError,
 		arg.MerchantID,
 		arg.Ids,
-		arg.Full,
+		arg.FullRead,
 	)
 	return err
 }

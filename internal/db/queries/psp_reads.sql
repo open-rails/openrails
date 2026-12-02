@@ -53,7 +53,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.a
 UPDATE billing.psp_reads
 SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[])
-  AND (sqlc.arg(full)::boolean OR reason = 'unverified');
+  AND (sqlc.arg(full_read)::boolean OR reason = 'unverified');
 
 -- name: ExpeditePSPReads :many
 -- An operator refresh makes the merchant's queued reads due now, a failed
@@ -85,7 +85,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.a
     WHEN reason = 'unverified' THEN NOT EXISTS (
         SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
           AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL)
-    ELSE sqlc.arg(full)::boolean END;
+    ELSE sqlc.arg(full_read)::boolean END;
 
 -- name: ListSubscriptionRails :many
 -- The named subscriptions' rails and provider ids.
