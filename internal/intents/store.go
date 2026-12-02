@@ -563,16 +563,17 @@ func (s *Store) MarkSucceeded(ctx context.Context, id uuid.UUID, now time.Time, 
 }
 
 // pruneEvidenceKeys are the evidence a slimmed succeeded intent keeps: the
-// provider's pointers and who resolved it by hand.
+// provider's pointers and who resolved it by hand. The subscription, payment
+// or price it names holds the provider's own reference.
 var pruneEvidenceKeys = []string{"transaction_id", "response_code", "operator_resolution"}
 
-// PruneSucceeded slims a just-succeeded intent: its payload drops and its
-// result_evidence reduces to pruneEvidenceKeys, each unless the handler's
-// PrunePolicy keeps it. The row itself stays: it is the record of the write
-// and the effectively-once tombstone (UNIQUE merchant_id+idempotency_key);
-// deleting it would let a re-enqueue re-run the provider mutation. A no-op
-// unless the row is still succeeded; a failed prune leaves the full row, which
-// is safe.
+// PruneSucceeded slims a just-succeeded intent to a dedupe tombstone: the
+// payload is dropped and result_evidence reduced to pruneEvidenceKeys, unless
+// the handler's PrunePolicy keeps them. The row itself stays: it is the record
+// of the write and the effectively-once tombstone (UNIQUE
+// merchant_id+idempotency_key); deleting it would let a re-enqueue re-run the
+// provider mutation. A no-op unless the row is still succeeded; a failed
+// prune leaves the full row, which is safe.
 func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[string]any, keepPayload, keepEvidence bool) error {
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
@@ -585,23 +586,23 @@ func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[s
 		return fmt.Errorf("intents: prune succeeded intent: %w", err)
 	}
 	q := s.db.Gen(ctx)
-	if !keepEvidence {
-		var ev []byte
-		if slim := slimEvidence(evidence); len(slim) > 0 {
-			b, err := json.Marshal(slim)
-			if err != nil {
-				return fmt.Errorf("intents: marshal slim evidence: %w", err)
-			}
-			ev = b
+	if keepEvidence {
+		// Drop the payload only; leave result_evidence intact for the handler's
+		// post-success readers.
+		return q.PruneSucceededProviderIntentPayload(ctx, gen.PruneSucceededProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
+	}
+	var ev []byte
+	if slim := slimEvidence(evidence); len(slim) > 0 {
+		b, err := json.Marshal(slim)
+		if err != nil {
+			return fmt.Errorf("intents: marshal slim evidence: %w", err)
 		}
-		if err := q.PruneSucceededProviderIntentEvidence(ctx, gen.PruneSucceededProviderIntentEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev}); err != nil {
-			return err
-		}
+		ev = b
 	}
 	if keepPayload {
-		return nil
+		return q.PruneSucceededProviderIntentEvidence(ctx, gen.PruneSucceededProviderIntentEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
 	}
-	return q.PruneSucceededProviderIntentPayload(ctx, gen.PruneSucceededProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
+	return q.PruneSucceededProviderIntent(ctx, gen.PruneSucceededProviderIntentParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
 }
 
 // PruneTerminalPayload removes a short-lived credential from a terminal

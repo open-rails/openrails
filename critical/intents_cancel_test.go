@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,5 +162,92 @@ func TestIntentsCancel(t *testing.T) {
 		require.Equal(t, billing.ProviderIntentID(wanted), other.Canceled[0].ID)
 		left, _ := state(wanted)
 		require.Equal(t, "pending", left, "a dry run cancels nothing")
+	})
+
+	t.Run("OR-J43-S17/a-revive-keeps-a-persons-cancel-and-clears-an-earlier-approval", func(t *testing.T) {
+		a, _ := newNMIWorld(t)
+		page, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		store, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		key := "critical-revive-" + uuid.NewString()
+		// The system's provider write, queued as a converge queues it.
+		enqueue := func(schedule string) billing.ProviderIntentID {
+			t.Helper()
+			row, err := intents.NewStore(store).Enqueue(ctx, intents.EnqueueParams{MerchantID: a.alpha.MerchantID().UUID(), Provider: "nmi",
+				IntentType: "nmi_delete_subscription", PspID: page.Items[0].ID.UUID(), Payload: map[string]string{"rail_subscription_id": schedule},
+				IdempotencyKey: key, NextAttemptAt: time.Now().UTC(), Origin: intents.OriginSystem, OriginReason: "critical converge"})
+			require.NoError(t, err)
+			return billing.ProviderIntentID(row.ID)
+		}
+		type record struct {
+			Status, Payload                    string
+			Attempts                           int32
+			Reason, ApprovedBy, ApprovalReason *string
+			CanceledBy, CancelReason           *string
+			ApprovedAt, CanceledAt             *time.Time
+		}
+		read := func(id billing.ProviderIntentID) record {
+			t.Helper()
+			var r record
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, payload::text, attempts, last_failure_reason, approved_by, approval_reason, canceled_by, cancel_reason, approved_at, canceled_at FROM "+
+				pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id.UUID()).
+				Scan(&r.Status, &r.Payload, &r.Attempts, &r.Reason, &r.ApprovedBy, &r.ApprovalReason, &r.CanceledBy, &r.CancelReason, &r.ApprovedAt, &r.CanceledAt))
+			return r
+		}
+		decide := func(decision string, id billing.ProviderIntentID, reason string) {
+			t.Helper()
+			status, raw := a.request(t, http.MethodPost, "/v1/merchant/pending-actions/"+decision, a.aliceToken,
+				billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{id}, Reason: reason})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var out billing.PendingActionDecision
+			require.NoError(t, json.Unmarshal(raw, &out))
+			require.Len(t, out.Decided, 1, string(raw))
+		}
+
+		// A person approves it, then denies it before it runs.
+		id := enqueue("schedule-1")
+		decide("approve", id, "reviewed: the schedule is gone")
+		decide("deny", id, "the customer resubscribed")
+		denied := read(id)
+		require.Equal(t, "superseded", denied.Status)
+		require.NotNil(t, denied.CanceledAt)
+		require.NotNil(t, denied.CanceledBy)
+		require.True(t, strings.HasPrefix(*denied.CanceledBy, "staff:"), *denied.CanceledBy)
+		require.Equal(t, ptr("the customer resubscribed"), denied.CancelReason)
+		require.NotNil(t, denied.ApprovedBy, "a denial leaves the approval it overrides on record")
+
+		// The same write queued again revives it: the cancel stays on record,
+		// and the approval of the old terms does not carry over.
+		require.Equal(t, id, enqueue("schedule-2"), "the idempotency key names the same row")
+		revived := read(id)
+		require.Equal(t, "pending", revived.Status)
+		require.Zero(t, revived.Attempts)
+		require.Nil(t, revived.Reason)
+		require.JSONEq(t, `{"rail_subscription_id": "schedule-2"}`, revived.Payload)
+		require.Nil(t, revived.ApprovedAt, "a revived write needs a new approval")
+		require.Nil(t, revived.ApprovedBy)
+		require.Nil(t, revived.ApprovalReason)
+		require.True(t, revived.CanceledAt.Equal(*denied.CanceledAt), "who canceled it, and why, survives the revive")
+		require.Equal(t, denied.CanceledBy, revived.CanceledBy)
+		require.Equal(t, denied.CancelReason, revived.CancelReason)
+		pending, err := a.alpha.ListPendingActions(t.Context(), billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
+		require.NoError(t, err)
+		require.Len(t, pending.Items, 1)
+		require.True(t, pending.Items[0].Approvable, "it waits for a person again")
+		require.Nil(t, pending.Items[0].ApprovedBy)
+
+		// Approved again, the same terms queued again keep the approval; new
+		// terms clear it.
+		decide("approve", id, "reviewed again")
+		enqueue("schedule-2")
+		require.Equal(t, ptr("reviewed again"), read(id).ApprovalReason, "the same terms keep their approval")
+		enqueue("schedule-3")
+		changed := read(id)
+		require.Nil(t, changed.ApprovedAt, "new terms need a new approval")
+		require.Nil(t, changed.ApprovalReason)
+		require.Equal(t, denied.CancelReason, changed.CancelReason)
 	})
 }

@@ -67,7 +67,7 @@ provider receipt or provider-confirmed non-execution. A healthy deployment
 shows few active rows.
 
 Each row is the record of its write: --format json adds who asked, who
-approved it and why, when it executed and the provider's answer.`,
+approved or canceled it and why, when it executed and the provider's answer.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runIntentsList(c, status, provider, intentType, format, merchantSlug, limit)
@@ -408,6 +408,9 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"actor":           row.Actor,
 					"approved_by":     row.ApprovedBy,
 					"approval_reason": row.ApprovalReason,
+					"canceled_at":     row.CanceledAt,
+					"canceled_by":     row.CanceledBy,
+					"cancel_reason":   row.CancelReason,
 					"executes_under":  executesUnder(row),
 					"rail":            row.Rail,
 					"subscription_id": row.SubscriptionID,

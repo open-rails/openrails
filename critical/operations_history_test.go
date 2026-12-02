@@ -205,7 +205,8 @@ func TestOperationsHistory(t *testing.T) {
 			}
 			require.NotNil(t, read.Attribution)
 			require.Equal(t, w.Origin, read.Attribution.Origin, "who asked")
-			require.Equal(t, w.ID.String(), read.Attribution.OperationID)
+			require.NotNil(t, read.Attribution.OperationID)
+			require.Equal(t, billing.ProviderIntentID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
 		}
 		require.Positive(t, succeeded, "the renewal's charge, with when Stripe took it")
 	})

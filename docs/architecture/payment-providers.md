@@ -38,13 +38,16 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    re-execution (`Store.PrepareDispatch`). Unknown work runs `Verify`, reads only.
    The row is the record of the write: what (`intent_type`, the subscription,
    payment or price), where (`rail`, `psp_id`, `custodian_id`), who asked
-   (`origin`, `actor`, `subject`, `credential`, `approved_by` and
-   `approval_reason`), when it executed (`executed_at`) and the provider's answer
-   (`status`, `result_evidence`, `last_failure_reason`). Success drops the
-   payload, which may carry card data, unless the handler's `PrunePolicy` keeps
-   it; the evidence stays unless the policy says another row holds the answer.
-   Each attempt's own outcome is not kept: application logs and findings cover a
-   write that keeps failing.
+   (`origin`, `actor`, `subject`, `credential`), who approved it and why
+   (`approved_by`, `approval_reason`), who canceled it and why (`canceled_by`,
+   `cancel_reason`), when it executed (`executed_at`) and the outcome (`status`,
+   `last_failure_reason`, `result_evidence`). A re-enqueue that revives a
+   superseded or expired row keeps its cancel record and clears its approval, as
+   does a refresh that changes its origin, PSP or payload: an approval approves
+   the terms it saw. Success drops the payload, which may carry card data, and
+   slims the evidence to the provider's pointers and an operator's resolution,
+   unless the handler's `PrunePolicy` keeps them. Each attempt's own outcome is
+   not kept: application logs and findings cover a write that keeps failing.
 5. What reads cannot settle waits for `openrails intents resolve`: `--receipt`
    is read back and matched to the frozen terms; `--not-executed` needs the
    type's own non-execution proof.

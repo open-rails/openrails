@@ -115,9 +115,10 @@ var omittedColumns = map[string]string{
 	// provider until the destination reads it.
 	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// The breaker's sent attempt and admission: the destination's breaker
-	// counts its own. An approval is the source operator's: the destination's
-	// approves anew. A cause is the source's: the destination's gates decide.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason admitted_at blocked_by",
+	// counts its own. An approval or cancel is the source operator's (a
+	// canceled row's reason still names it): the destination's decides anew.
+	// A cause is the source's: the destination's gates decide.
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",

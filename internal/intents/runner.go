@@ -586,10 +586,11 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	}
 }
 
-// prunePolicy lets a handler keep its payload after success (archive replay,
-// or what it did), or slim its evidence to pruneEvidenceKeys where another
-// row is the record of its answer. The default drops the payload, which may
-// carry card data, and keeps the evidence: the provider's answer.
+// prunePolicy lets a handler keep the heavy columns the prune would otherwise
+// drop from its succeeded tombstone. Implement it only when something reads
+// the column after success: archive replay of the payload, or the catalog
+// status view's verification booleans (internal/service/catalog_extras.go).
+// The default drops the payload and slims evidence to pruneEvidenceKeys.
 type prunePolicy interface {
 	PrunePolicy() (keepPayload, keepEvidence bool)
 }
@@ -600,13 +601,13 @@ type terminalPayloadPruner interface {
 	PruneTerminalPayload() bool
 }
 
-// prunePolicyFor resolves the handler's prune policy: by default the payload
-// drops and the evidence stays.
+// prunePolicyFor resolves the handler's prune policy, defaulting to the
+// aggressive slim (drop payload, slim evidence to the pointer keys).
 func prunePolicyFor(handler Handler) (keepPayload, keepEvidence bool) {
 	if pp, ok := handler.(prunePolicy); ok {
 		return pp.PrunePolicy()
 	}
-	return false, true
+	return false, false
 }
 
 func pruneTerminalPayloadFor(handler Handler) bool {

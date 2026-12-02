@@ -2319,6 +2319,9 @@
     "OR-J43-S15": [
       "TestIntentsCancel/OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran"
     ],
+    "OR-J43-S17": [
+      "TestIntentsCancel/OR-J43-S17/a-revive-keeps-a-persons-cancel-and-clears-an-earlier-approval"
+    ],
     "OR-J43-S13": [
       "TestOperationsHistory/OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent"
     ],

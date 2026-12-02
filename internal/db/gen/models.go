@@ -1349,7 +1349,7 @@ type BillingProviderIntent struct {
 	LastFailureReason *string
 	// Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.
 	ExpiresAt *time.Time
-	// How the terminal status was established: the provider's references and answer, kept with the row.
+	// How the terminal status was established. Success slims it to the provider's pointers and an operator's resolution unless its handler keeps it.
 	ResultEvidence []byte
 	CreatedAt      time.Time
 	// When OpenRails recorded the provider's confirmation that the write took effect.
@@ -1369,8 +1369,12 @@ type BillingProviderIntent struct {
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
-	// Why the approver approved it.
+	// Why the approver approved it. A revive, or a re-enqueue that changes its terms, clears the approval.
 	ApprovalReason *string
+	// When a person last canceled or denied it before it ran; a revive keeps it, with canceled_by and cancel_reason.
+	CanceledAt   *time.Time
+	CanceledBy   *string
+	CancelReason *string
 	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
 	AdmittedAt *time.Time
 	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.

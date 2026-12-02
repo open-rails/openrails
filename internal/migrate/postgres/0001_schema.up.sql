@@ -2485,6 +2485,9 @@ CREATE TABLE billing.provider_intents (
     approved_at timestamptz,
     approved_by text CHECK (approved_by <> ''),
     approval_reason text CHECK (octet_length(approval_reason) BETWEEN 1 AND 1024),
+    canceled_at timestamptz,
+    canceled_by text CHECK (canceled_by <> ''),
+    cancel_reason text CHECK (octet_length(cancel_reason) BETWEEN 1 AND 1024),
     admitted_at timestamptz,
     blocked_by text CHECK (blocked_by <> ''),
     PRIMARY KEY (merchant_id, id),
@@ -2499,6 +2502,9 @@ CREATE TABLE billing.provider_intents (
     -- A person's approval of a waiting system-initiated operation: it then
     -- runs as that person's request once writes allow it.
     CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL) = (approval_reason IS NULL) AND (approved_at IS NULL OR origin = 'system')),
+    -- A person's cancel or denial of it before it ran: kept by a revive,
+    -- replaced only by the next cancel.
+    CONSTRAINT provider_intents_cancel_check CHECK ((canceled_at IS NULL) = (canceled_by IS NULL) AND (canceled_at IS NULL) = (cancel_reason IS NULL)),
     -- Only waiting work waits on a cause.
     CONSTRAINT provider_intents_blocked_check CHECK (blocked_by IS NULL OR status = 'pending')
 );
@@ -2511,7 +2517,7 @@ COMMENT ON COLUMN billing.provider_intents.origin IS 'user and admin intents run
 COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.';
 COMMENT ON COLUMN billing.provider_intents.last_failure_reason IS 'Why the latest attempt did not succeed.';
 COMMENT ON COLUMN billing.provider_intents.expires_at IS 'Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.';
-COMMENT ON COLUMN billing.provider_intents.result_evidence IS 'How the terminal status was established: the provider''s references and answer, kept with the row.';
+COMMENT ON COLUMN billing.provider_intents.result_evidence IS 'How the terminal status was established. Success slims it to the provider''s pointers and an operator''s resolution unless its handler keeps it.';
 COMMENT ON COLUMN billing.provider_intents.custodian_id IS 'Set for a custodian-addressed intent (the batch account updater).';
 COMMENT ON COLUMN billing.provider_intents.subject IS 'Whose authority produced a user or admin intent.';
 COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself, as kind:id (session:…, api_key:…).';
@@ -2519,7 +2525,8 @@ COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The admitte
 COMMENT ON COLUMN billing.provider_intents.admitted_at IS 'When the destructive-action breaker admitted the customer''s own card removal this operation is, on the application''s clock: the breaker counts the removal by it.';
 COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.';
 COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system operation; it then runs as that person''s request.';
-COMMENT ON COLUMN billing.provider_intents.approval_reason IS 'Why the approver approved it.';
+COMMENT ON COLUMN billing.provider_intents.approval_reason IS 'Why the approver approved it. A revive, or a re-enqueue that changes its terms, clears the approval.';
+COMMENT ON COLUMN billing.provider_intents.canceled_at IS 'When a person last canceled or denied it before it ran; a revive keeps it, with canceled_by and cancel_reason.';
 COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause''s release wakes it.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)

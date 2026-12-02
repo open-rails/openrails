@@ -219,27 +219,23 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "the resume reaches Stripe with the request")
 		subscriptionState(t, a, sub.ID, "active")
-		// Each write is its intent's record: what was sent, who asked, when it
-		// executed and Stripe's answer, which success keeps.
-		rows, err := a.pool.Query(t.Context(), "SELECT intent_type, status, origin, actor, executed_at, payload IS NULL, result_evidence->>'rail_subscription_id' FROM "+
+		// Each write is its intent's record: what was sent, who asked and when
+		// Stripe took it.
+		rows, err := a.pool.Query(t.Context(), "SELECT intent_type, status, origin, actor, executed_at FROM "+
 			pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription')",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		written := map[string]bool{}
 		for rows.Next() {
 			var kind, state, origin string
-			var actor, answered *string
+			var actor *string
 			var executed *time.Time
-			var dropped bool
-			require.NoError(t, rows.Scan(&kind, &state, &origin, &actor, &executed, &dropped, &answered))
+			require.NoError(t, rows.Scan(&kind, &state, &origin, &actor, &executed))
 			require.Equal(t, "succeeded", state, kind)
 			require.Equal(t, "user", origin, "%s: the member asked", kind)
 			require.NotNil(t, actor, kind)
 			require.NotEmpty(t, *actor, kind)
 			require.NotNil(t, executed, "%s: when Stripe took it", kind)
-			require.True(t, dropped, "%s: success drops the payload", kind)
-			require.NotNil(t, answered, "%s: and keeps Stripe's answer", kind)
-			require.Equal(t, remote, *answered, kind)
 			written[kind] = true
 		}
 		require.NoError(t, rows.Err())

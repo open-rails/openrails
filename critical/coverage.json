@@ -555,7 +555,7 @@
     {
       "id": "OR-J17-S07",
       "journey": "J17",
-      "name": "A Stripe resume is a provider operation: the local resume and the Stripe write commit together and run once; the cancel's and the resume's intents each record who asked, when Stripe took it and Stripe's answer"
+      "name": "A Stripe resume is a provider operation: the local resume and the Stripe write commit together and run once; the cancel's and the resume's intents each record that the member asked and when Stripe took it"
     },
     {
       "id": "OR-J17-S08",
@@ -4091,6 +4091,11 @@
       "id": "OR-J43-S15",
       "journey": "J43",
       "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded, each naming who and why in its reason; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
+    },
+    {
+      "id": "OR-J43-S17",
+      "journey": "J43",
+      "name": "A system write a person approved and then denied, queued again under its idempotency key, revives with its new terms: who canceled it and why stay on record, the approval of the old terms is cleared and it waits for a person again; approved again, the same terms queued again keep the approval and new terms clear it"
     },
     {
       "id": "OR-J45-S01",

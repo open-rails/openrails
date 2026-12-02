@@ -87,9 +87,7 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 	out := billing.SubscriptionHistoryEntry{At: row.At, RecordedAt: row.RecordedAt}
 	if row.AttributionOrigin != "" || row.Actor != "" || row.Executor != "" || (row.Source != 2 && row.OperationID != nil) {
 		out.Attribution = &billing.SubscriptionHistoryAttribution{Origin: row.AttributionOrigin, Actor: row.Actor, Executor: row.Executor}
-		if row.OperationID != nil {
-			out.Attribution.OperationID = row.OperationID.String()
-		}
+		out.Attribution.OperationID = (*billing.ProviderIntentID)(row.OperationID)
 	}
 	switch {
 	case row.Source == 1 && row.Kind == "status":
@@ -128,9 +126,7 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			id := billing.PaymentMethodID(*row.PaymentMethodID)
 			out.Attempt.PaymentMethodID = &id
 		}
-		if row.OperationID != nil {
-			out.Attempt.OperationID = row.OperationID.String()
-		}
+		out.Attempt.OperationID = (*billing.ProviderIntentID)(row.OperationID)
 	case row.Source == 3:
 		out.Kind = "provider_operation"
 		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderIntentID(row.ID), Kind: row.Kind,

@@ -57,11 +57,11 @@ type CanceledIntent struct {
 const cancelBatch = 500
 
 // Cancel supersedes the merchant's intents the filter names that are not
-// executing and never reached their provider, each recording who and why as
-// its reason. An intent in flight, unknown or past a submission fence is left
-// and reported. A destructive action whose last live effect it
-// cancels finishes with what its other effects did. A later producer of the
-// same intent may queue it again.
+// executing and never reached their provider, each recording who canceled it
+// and why (canceled_*, which a revive keeps, and its reason). An intent in
+// flight, unknown or past a submission fence is left and reported. A
+// destructive action whose last live effect it cancels finishes with what its
+// other effects did. A later producer of the same intent may queue it again.
 func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
 	var out CancelResult
 	mid, err := merchant.Require(ctx)
@@ -118,7 +118,7 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 				}
 			}
 		} else if len(ids) > 0 {
-			canceled, err := s.cancelPage(ctx, mid.UUID(), ids, note)
+			canceled, err := s.cancelPage(ctx, mid.UUID(), ids, note, canceler, reason)
 			if err != nil {
 				return out, err
 			}
@@ -160,11 +160,11 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 
 // cancelPage cancels ids in one transaction with the destructive actions
 // they end.
-func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string) ([]gen.BillingProviderIntent, error) {
+func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingProviderIntent, error) {
 	var canceled []gen.BillingProviderIntent
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, MerchantID: mid, Ids: ids})
+		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids})
 		if err != nil {
 			return fmt.Errorf("intents: cancel: %w", err)
 		}
