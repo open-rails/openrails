@@ -44,7 +44,9 @@ type BillingBalanceTransaction struct {
 	SourceID  string
 	Invoker   *string
 	Resource  *string
-	CreatedAt time.Time
+	// When the movement happened on the clock of the write that made it, as payments and owed items are dated: revenue and balances are read at it. created_at is when it was stored.
+	OccurredAt time.Time
+	CreatedAt  time.Time
 }
 
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.

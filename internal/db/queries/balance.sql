@@ -7,11 +7,12 @@
 -- row, whatever the caller's lock order.
 INSERT INTO billing.balance_transactions (
     merchant_id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id,
-    operation, source, source_id, invoker, resource
+    operation, source, source_id, invoker, resource, occurred_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(type)::text,
     sqlc.narg(lot_id)::uuid, sqlc.arg(amount)::bigint, sqlc.arg(owed)::bigint, sqlc.narg(invoice_id)::uuid, sqlc.narg(payment_id)::uuid,
-    sqlc.arg(operation)::text, sqlc.arg(source)::text, sqlc.arg(source_id)::text, sqlc.narg(invoker)::text, sqlc.narg(resource)::text
+    sqlc.arg(operation)::text, sqlc.arg(source)::text, sqlc.arg(source_id)::text, sqlc.narg(invoker)::text, sqlc.narg(resource)::text,
+    sqlc.arg(occurred_at)::timestamptz
 )
 ON CONFLICT DO NOTHING
 RETURNING *;
@@ -54,10 +55,11 @@ SELECT * FROM billing.balances
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: DrawCreditLot :execrows
--- Takes units from a lot a movement drew; never below zero (the CHECK).
+-- Takes units from a lot a movement drew; never below zero (the CHECK). It
+-- empties when the movement happened.
 UPDATE billing.credit_lots
 SET units_remaining = units_remaining - sqlc.arg(units)::bigint,
-    emptied_at = CASE WHEN units_remaining = sqlc.arg(units)::bigint THEN now() ELSE emptied_at END
+    emptied_at = CASE WHEN units_remaining = sqlc.arg(units)::bigint THEN sqlc.arg(at)::timestamptz ELSE emptied_at END
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid;
 
 -- name: ListBalanceTransactionsByCustomer :many

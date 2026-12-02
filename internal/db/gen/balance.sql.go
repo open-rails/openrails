@@ -64,21 +64,24 @@ func (q *Queries) CustomerEverFunded(ctx context.Context, arg CustomerEverFunded
 const drawCreditLot = `-- name: DrawCreditLot :execrows
 UPDATE billing.credit_lots
 SET units_remaining = units_remaining - $1::bigint,
-    emptied_at = CASE WHEN units_remaining = $1::bigint THEN now() ELSE emptied_at END
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND customer_id = $4::uuid
+    emptied_at = CASE WHEN units_remaining = $1::bigint THEN $2::timestamptz ELSE emptied_at END
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND customer_id = $5::uuid
 `
 
 type DrawCreditLotParams struct {
 	Units      int64
+	At         time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
 }
 
-// Takes units from a lot a movement drew; never below zero (the CHECK).
+// Takes units from a lot a movement drew; never below zero (the CHECK). It
+// empties when the movement happened.
 func (q *Queries) DrawCreditLot(ctx context.Context, arg DrawCreditLotParams) (int64, error) {
 	result, err := q.db.Exec(ctx, drawCreditLot,
 		arg.Units,
+		arg.At,
 		arg.MerchantID,
 		arg.ID,
 		arg.CustomerID,
@@ -137,7 +140,7 @@ func (q *Queries) GetBalanceRow(ctx context.Context, arg GetBalanceRowParams) (B
 }
 
 const getBalanceTransactionAtKey = `-- name: GetBalanceTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND operation = $4::text
   AND source = $5::text AND source_id = $6::text
@@ -184,13 +187,14 @@ func (q *Queries) GetBalanceTransactionAtKey(ctx context.Context, arg GetBalance
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
+		&i.OccurredAt,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
 const getLatestBalanceTransactionAtKey = `-- name: GetLatestBalanceTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND type = $4::text
   AND operation = $5::text AND source = $6::text AND source_id = $7::text
@@ -238,6 +242,7 @@ func (q *Queries) GetLatestBalanceTransactionAtKey(ctx context.Context, arg GetL
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
+		&i.OccurredAt,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -266,14 +271,15 @@ const insertBalanceTransaction = `-- name: InsertBalanceTransaction :one
 
 INSERT INTO billing.balance_transactions (
     merchant_id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id,
-    operation, source, source_id, invoker, resource
+    operation, source, source_id, invoker, resource, occurred_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $5::uuid, $6::bigint, $7::bigint, $8::uuid, $9::uuid,
-    $10::text, $11::text, $12::text, $13::text, $14::text
+    $10::text, $11::text, $12::text, $13::text, $14::text,
+    $15::timestamptz
 )
 ON CONFLICT DO NOTHING
-RETURNING merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at
+RETURNING merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at
 `
 
 type InsertBalanceTransactionParams struct {
@@ -291,6 +297,7 @@ type InsertBalanceTransactionParams struct {
 	SourceID   string
 	Invoker    *string
 	Resource   *string
+	OccurredAt time.Time
 }
 
 // Customers' balances: balances (one row per customer and currency) and the
@@ -314,6 +321,7 @@ func (q *Queries) InsertBalanceTransaction(ctx context.Context, arg InsertBalanc
 		arg.SourceID,
 		arg.Invoker,
 		arg.Resource,
+		arg.OccurredAt,
 	)
 	var i BillingBalanceTransaction
 	err := row.Scan(
@@ -332,6 +340,7 @@ func (q *Queries) InsertBalanceTransaction(ctx context.Context, arg InsertBalanc
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
+		&i.OccurredAt,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -391,7 +400,7 @@ func (q *Queries) ListBalanceDrifts(ctx context.Context, merchantID uuid.UUID) (
 }
 
 const listBalanceTransactionsAtSource = `-- name: ListBalanceTransactionsAtSource :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND source = $3::text
 ORDER BY created_at, id
 `
@@ -429,6 +438,7 @@ func (q *Queries) ListBalanceTransactionsAtSource(ctx context.Context, arg ListB
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
+			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -442,7 +452,7 @@ func (q *Queries) ListBalanceTransactionsAtSource(ctx context.Context, arg ListB
 }
 
 const listBalanceTransactionsByCustomer = `-- name: ListBalanceTransactionsByCustomer :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text
   AND ($4::timestamptz IS NULL
@@ -493,6 +503,7 @@ func (q *Queries) ListBalanceTransactionsByCustomer(ctx context.Context, arg Lis
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
+			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -506,7 +517,7 @@ func (q *Queries) ListBalanceTransactionsByCustomer(ctx context.Context, arg Lis
 }
 
 const listBalanceTransactionsByIDs = `-- name: ListBalanceTransactionsByIDs :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND customer_id = $3::uuid
 ORDER BY created_at DESC, id DESC
@@ -544,6 +555,7 @@ func (q *Queries) ListBalanceTransactionsByIDs(ctx context.Context, arg ListBala
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
+			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -639,7 +651,7 @@ func (q *Queries) ListLotUnitScales(ctx context.Context, arg ListLotUnitScalesPa
 }
 
 const listPaymentBalanceTransactions = `-- name: ListPaymentBalanceTransactions :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
 ORDER BY created_at, id
 `
@@ -676,6 +688,7 @@ func (q *Queries) ListPaymentBalanceTransactions(ctx context.Context, arg ListPa
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
+			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
