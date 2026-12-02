@@ -24,7 +24,7 @@ import (
 func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []*models.Subscription, prices map[uuid.UUID]*models.Price) (map[uuid.UUID]*billing.SubscriptionDunning, error) {
 	out := map[uuid.UUID]*billing.SubscriptionDunning{}
 	var ids []uuid.UUID
-	var dues []time.Time
+	var dues, starts []time.Time
 	for _, sub := range subs {
 		if sub == nil || (sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
 			continue
@@ -35,7 +35,13 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 		}
 		out[sub.ID] = view
 		if sub.CurrentPeriodEndsAt != nil {
-			ids, dues = append(ids, sub.ID), append(dues, sub.CurrentPeriodEndsAt.UTC())
+			// A resumed case counts from its first own attempt: the
+			// provider's declines before it spend none of the case.
+			due, start := sub.CurrentPeriodEndsAt.UTC(), time.Time{}
+			if sub.ResumedAt != nil {
+				start = CaseStart(sub, due)
+			}
+			ids, dues, starts = append(ids, sub.ID), append(dues, due), append(starts, start)
 		}
 	}
 	if len(out) == 0 {
@@ -65,7 +71,7 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := d.Gen(ctx).ListRenewalDeclines(ctx, gen.ListRenewalDeclinesParams{MerchantID: mid.UUID(), SubscriptionIds: ids, DueAts: dues, RowLimit: int32(len(ids))}) // #nosec G115 -- ids is at most one page (MaxPageLimit)
+	rows, err := d.Gen(ctx).ListRenewalDeclines(ctx, gen.ListRenewalDeclinesParams{MerchantID: mid.UUID(), SubscriptionIds: ids, DueAts: dues, CaseStarts: starts, RowLimit: int32(len(ids))}) // #nosec G115 -- ids is at most one page (MaxPageLimit)
 	if err != nil {
 		return nil, err
 	}

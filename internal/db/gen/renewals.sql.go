@@ -40,22 +40,23 @@ func (q *Queries) GetAttemptInvoice(ctx context.Context, arg GetAttemptInvoicePa
 
 const listRenewalDeclines = `-- name: ListRenewalDeclines :many
 SELECT k.subscription_id::uuid AS subscription_id, d.declines, d.reason
-FROM unnest($1::uuid[], $2::timestamptz[]) AS k(subscription_id, due_at)
+FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS k(subscription_id, due_at, case_start)
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines,
            (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
     FROM billing.payment_attempts pa
-    WHERE pa.merchant_id = $3::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
-      AND pa.outcome <> 'approved'
+    WHERE pa.merchant_id = $4::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
+      AND pa.attempted_at >= k.case_start AND pa.outcome <> 'approved'
       AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 WHERE d.declines > 0
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListRenewalDeclinesParams struct {
 	SubscriptionIds []uuid.UUID
 	DueAts          []time.Time
+	CaseStarts      []time.Time
 	MerchantID      uuid.UUID
 	RowLimit        int32
 }
@@ -66,13 +67,14 @@ type ListRenewalDeclinesRow struct {
 	Reason         string
 }
 
-// Each named subscription's declines of its renewal due then, excluding
-// engine NMI merchant refusals: how many, and the latest one's reason. One row
-// per subscription bounds row_limit.
+// Each named subscription's declines of its renewal due then, attempted from
+// its case's start on, excluding engine NMI merchant refusals: how many, and
+// the latest one's reason. One row per subscription bounds row_limit.
 func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclinesParams) ([]ListRenewalDeclinesRow, error) {
 	rows, err := q.db.Query(ctx, listRenewalDeclines,
 		arg.SubscriptionIds,
 		arg.DueAts,
+		arg.CaseStarts,
 		arg.MerchantID,
 		arg.RowLimit,
 	)
