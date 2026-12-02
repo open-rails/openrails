@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -62,6 +63,7 @@ type viewing struct {
 	usage  *storeUsage
 	defs   []limits.Definition
 	tiered map[string]bool
+	levels map[uuid.UUID][]billing.EffectiveTrustLevel
 	meters map[string]limits.Meter
 	builds map[viewKey]*viewBuild
 	order  []viewKey
@@ -128,6 +130,18 @@ func (v *viewing) answer() error {
 	}
 	if err := v.usage.prefetch(ctx, keys); err != nil {
 		return err
+	}
+	if len(v.tiered) > 0 {
+		// A named-meter limit a tier grants binds the tier in any currency.
+		var customers []uuid.UUID
+		for _, k := range keys {
+			if !slices.Contains(customers, k.customer) {
+				customers = append(customers, k.customer)
+			}
+		}
+		if v.levels, err = v.money.CustomersTrustLevels(ctx, customers); err != nil {
+			return err
+		}
 	}
 	if err := v.loadRates(keys); err != nil {
 		return err
@@ -266,10 +280,21 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Held: capacity.Unposted(), Remaining: available,
 			DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
-	// A tier grant binds the tier in the request's currency, and a rated-spend
-	// limit's the tier in its own.
+	// A tier grant of a named-meter limit binds the customer's tier in any
+	// currency, of a rated-spend limit the tier in the limit's own.
 	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
-	tiers := []string{tier.TrustLevel}
+	tiers := []string{merchantconfig.DefaultTrustLevel}
+	if !slices.Contains(tiers, tier.TrustLevel) {
+		tiers = append(tiers, tier.TrustLevel)
+	}
+	for _, level := range v.levels[k.customer] {
+		if _, ok := currencyTiers[string(level.Currency)]; !ok {
+			currencyTiers[string(level.Currency)] = level.TrustLevel
+		}
+		if !slices.Contains(tiers, level.TrustLevel) {
+			tiers = append(tiers, level.TrustLevel)
+		}
+	}
 	var eligible []limits.Definition
 	for _, def := range v.defs {
 		if def.Restriction() {
@@ -291,7 +316,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	}
 	if len(eligible) > 0 {
 		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, RequestCurrency: k.currency, Now: r.now, ExceptLease: &r.lease.ID,
+			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptLease: &r.lease.ID,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}

@@ -150,7 +150,7 @@ CREATE TABLE billing.merchant_config_changes (
     occurred_at timestamptz NOT NULL DEFAULT now(),
     actor text NOT NULL CHECK (octet_length(actor) <= 4200 AND (actor ~ '^(staff|customer):.' OR actor ~ '^provider:[a-z][a-z0-9_]{0,31}$' OR actor IN ('system', 'file', 'vault'))),
     source text NOT NULL CHECK (source IN ('api', 'customer', 'console', 'catalog_apply', 'cli', 'reload', 'job', 'intent', 'webhook', 'provider_read')),
-    object_type text NOT NULL CHECK (object_type IN ('product', 'price', 'meter', 'limit', 'merchant', 'messages', 'psp', 'custodian', 'controls')),
+    object_type text NOT NULL CHECK (object_type IN ('product', 'price', 'meter', 'limit', 'grant', 'merchant', 'messages', 'psp', 'custodian', 'controls')),
     object_id text NOT NULL CHECK (octet_length(object_id) BETWEEN 1 AND 512),
     action text NOT NULL CHECK (action IN ('create', 'update', 'archive', 'unarchive', 'delete', 'key_add', 'key_remove', 'key_rename', 'move')),
     changes jsonb NOT NULL CHECK (jsonb_typeof(changes) = 'object' AND jsonb_typeof(changes->'version') = 'number' AND octet_length(changes::text) <= 262144),

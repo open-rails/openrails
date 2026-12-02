@@ -300,7 +300,9 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 }
 
 // ReleaseConsumption gives a consumption's units back: they count no
-// more. Releasing it again answers it as released.
+// more. Releasing it again answers it as released. The release commits on
+// its own; the customer's lines are then read best effort, nil when they
+// cannot be (an event store out of reach must not undo a release).
 func (s *Service) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	if id.IsZero() {
 		return nil, apperr.Invalidf("id is required").WithParam("id")
@@ -314,29 +316,39 @@ func (s *Service) ReleaseConsumption(ctx context.Context, id billing.Consumption
 	if err != nil {
 		return nil, err
 	}
-	var out *billing.Consumption
+	var rows []gen.GetConsumptionRow
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		rows, err := q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
+		found, err := q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
+		if len(found) == 0 {
 			return apperr.New(http.StatusNotFound, billing.CodeConsumptionNotFound, "no consumption has this id").WithParam("id")
 		}
-		customer := rows[0].CustomerID
-		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {
+		if err := lockCustomer(ctx, q, mid.UUID(), found[0].CustomerID); err != nil {
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
 		if _, err := q.ReleaseConsumption(ctx, gen.ReleaseConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID(), ReleasedAt: now}); err != nil {
 			return err
 		}
-		released := &now
-		if rows[0].ReleasedAt != nil {
-			released = ptrTime(rows[0].ReleasedAt.UTC())
-		}
-		reader, err := s.exactReader(ctx, tx, q, mid.UUID(), customer, now)
+		// Read under the lock: a release that won a race keeps its instant.
+		rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	r := rows[0]
+	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(r.CustomerID), Meter: r.MeterKey, Quantity: r.Units, ConsumedAt: ptrTime(r.CreatedAt.UTC())}
+	if r.ReleasedAt != nil {
+		out.ReleasedAt = ptrTime(r.ReleasedAt.UTC())
+	}
+	database := s.rt.DB
+	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		q := database.Gen(ctx)
+		reader, err := s.limitReader(ctx, database, q, mid.UUID(), r.CustomerID, s.now())
 		if err != nil {
 			return err
 		}
@@ -344,22 +356,19 @@ func (s *Service) ReleaseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
-		out, err = consumption(ctx, reader, defs, billing.CustomerID(customer), rows[0].MeterKey, id.UUID(), rows[0].Units, rows[0].CreatedAt, released)
+		out.Limits, err = meterLines(ctx, reader, defs, r.MeterKey)
+		if err != nil {
+			out.Limits = nil
+		}
 		return err
 	})
-	return out, err
+	return out, nil
 }
 
 // consumption answers a recorded consumption with the customer's lines on
 // its meter now.
 func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, meter string, id uuid.UUID, quantity int64, consumedAt time.Time, releasedAt *time.Time) (*billing.Consumption, error) {
-	var counting []limits.Definition
-	for _, def := range defs {
-		if def.Meter == meter {
-			counting = append(counting, def)
-		}
-	}
-	lines, err := reader.Lines(ctx, counting)
+	lines, err := meterLines(ctx, reader, defs, meter)
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +377,17 @@ func consumption(ctx context.Context, reader limits.Customer, defs []limits.Defi
 		out.ReleasedAt = ptrTime(releasedAt.UTC())
 	}
 	return out, nil
+}
+
+// meterLines are the customer's lines on a meter.
+func meterLines(ctx context.Context, reader limits.Customer, defs []limits.Definition, meter string) ([]billing.CustomerLimit, error) {
+	var counting []limits.Definition
+	for _, def := range defs {
+		if def.Meter == meter {
+			counting = append(counting, def)
+		}
+	}
+	return reader.Lines(ctx, counting)
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

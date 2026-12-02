@@ -737,7 +737,8 @@ func (c *Client) Consume(ctx context.Context, idempotencyKey string, params bill
 
 // ReleaseConsumption gives a consumption's units back when the action it
 // admitted failed: they count no more. Releasing it again answers it
-// released.
+// released. The release commits whatever happens next: its Limits are null
+// when the lines cannot be read.
 func (c *Client) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	var out billing.Consumption
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/release", args: []string{id.String()}}, &out); err != nil {

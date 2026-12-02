@@ -3,6 +3,7 @@ package limits
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,17 @@ type Claim struct {
 	Ungranted bool
 	// Stored: a first-use window has its start stored (Windows sets it).
 	Stored bool
+	// Members are the keys of the limit's group, which count its usage
+	// alike; nil is Key alone.
+	Members []string
+}
+
+// keys are the claim's group's keys.
+func (c Claim) keys() []string {
+	if len(c.Members) == 0 {
+		return []string{c.Key}
+	}
+	return c.Members
 }
 
 // Standing holds the capacity, settled usage and live holds of a limit window.
@@ -108,14 +120,18 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		from = RollingFrom(c.Reset.WindowSeconds, h.Now)
 	}
 	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.Reset.Kind == catalog.ResetRolling
-	held, err := h.Held(ctx, c.Key, current)
-	if err != nil {
-		return s, err
+	// A gate reports a take on the one line it decided it on: the group's
+	// reports are each its own.
+	for _, key := range c.keys() {
+		held, err := h.Held(ctx, key, current)
+		if err != nil {
+			return s, err
+		}
+		s.Held = addSat(s.Held, held)
 	}
-	s.Held = held
 	switch c.Reset.Kind {
 	case catalog.ResetRolling:
-		buckets, err := h.Units(ctx, c.Key, from, h.Now)
+		buckets, err := h.groupUnits(ctx, c, from, h.Now)
 		if err != nil {
 			return s, err
 		}
@@ -123,14 +139,14 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 			s.Settled = addSat(s.Settled, b.Units)
 		}
 	case catalog.ResetRate:
-		buckets, err := h.Units(ctx, c.Key, RateFrom(c.Reset.WindowSeconds, h.Now), h.Now)
+		buckets, err := h.groupUnits(ctx, c, RateFrom(c.Reset.WindowSeconds, h.Now), h.Now)
 		if err != nil {
 			return s, err
 		}
 		s.Settled = RateLevelOf(buckets, c.Capacity, c.Reset.WindowSeconds, h.Now)
 	default:
 		if !c.Opens {
-			units, err := h.Units(ctx, c.Key, w.StartsAt, w.StartsAt)
+			units, err := h.groupUnits(ctx, c, w.StartsAt, w.StartsAt)
 			if err != nil {
 				return s, err
 			}
@@ -140,6 +156,33 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		}
 	}
 	return s, nil
+}
+
+// groupUnits is what usage took of a claim's group in each window (or
+// bucket) starting within [from, to]: the most any member counted, so a
+// member declared mid-window reads what its group used.
+func (h Holder) groupUnits(ctx context.Context, c Claim, from, to time.Time) ([]eventstore.LimitRow, error) {
+	keys := c.keys()
+	if len(keys) == 1 {
+		return h.Units(ctx, keys[0], from, to)
+	}
+	most := map[int64]eventstore.LimitRow{}
+	for _, key := range keys {
+		rows, err := h.Units(ctx, key, from, to)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			at := r.WindowStartsAt.UnixNano()
+			if prior, ok := most[at]; !ok || r.Units > prior.Units {
+				r.Key = c.Key
+				most[at] = r
+			}
+		}
+	}
+	out := slices.Collect(maps.Values(most))
+	slices.SortFunc(out, func(a, b eventstore.LimitRow) int { return a.WindowStartsAt.Compare(b.WindowStartsAt) })
+	return out, nil
 }
 
 // Units is what usage took of one limit in its windows (or buckets) that
@@ -211,7 +254,7 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	case catalog.ResetRate:
 		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, c.Reset.WindowSeconds, h.Now)
 	case catalog.ResetRolling:
-		if at := h.rollingResetsAt(ctx, c.Key, c.Reset); at != nil {
+		if at := h.rollingResetsAt(ctx, c); at != nil {
 			return at
 		}
 		return ptr(c.Window.StartsAt.Add(BucketWidth(c.Reset.WindowSeconds) + time.Duration(c.Reset.WindowSeconds)*time.Second))
@@ -221,8 +264,9 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 
 // rollingResetsAt is when a rolling limit's oldest bucket with usage leaves
 // its window; nil when none has usage.
-func (h Holder) rollingResetsAt(ctx context.Context, key string, reset catalog.LimitReset) *time.Time {
-	buckets, err := h.Units(ctx, key, RollingFrom(reset.WindowSeconds, h.Now), h.Now)
+func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
+	reset := c.Reset
+	buckets, err := h.groupUnits(ctx, c, RollingFrom(reset.WindowSeconds, h.Now), h.Now)
 	if err != nil {
 		return nil
 	}

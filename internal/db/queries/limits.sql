@@ -175,3 +175,10 @@ SELECT EXISTS (
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND meter_key = sqlc.arg(meter_key)::text
       AND kind = 'metered' AND NOT archived AND deleted_at IS NULL
 );
+
+-- Whether a declared meter reads the event type.
+-- name: EventTypeMetered :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.catalog_meters
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND COALESCE(NULLIF(event_type, ''), key) = sqlc.arg(event_type)::text
+);

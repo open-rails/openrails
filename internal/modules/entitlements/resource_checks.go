@@ -189,20 +189,28 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		}
 		return 0
 	})
-	// A key both granted and a product's keeps the product's seats.
-	rows = slices.CompactFunc(rows, func(a, b Held) bool {
-		if a.Customer != b.Customer || a.Key != b.Key {
-			return false
-		}
-		if b.Seats != nil && (a.Seats == nil || *b.Seats > *a.Seats) {
-			a.Seats = b.Seats
-		}
-		return true
-	})
+	rows = foldHeld(rows)
 	if len(rows) > q.Limit {
 		return rows[:q.Limit], true, nil
 	}
 	return rows, false, nil
+}
+
+// foldHeld makes sorted rows of one customer and key one row with the most
+// seats: a key both granted and a product's.
+func foldHeld(rows []Held) []Held {
+	out := make([]Held, 0, len(rows))
+	for _, h := range rows {
+		n := len(out)
+		if n == 0 || out[n-1].Customer != h.Customer || out[n-1].Key != h.Key {
+			out = append(out, h)
+			continue
+		}
+		if h.Seats != nil && (out[n-1].Seats == nil || *h.Seats > *out[n-1].Seats) {
+			out[n-1].Seats = h.Seats
+		}
+	}
+	return out
 }
 
 // ValidateCheck refuses an entitlement check before it reads anything.

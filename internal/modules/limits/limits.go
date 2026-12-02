@@ -113,20 +113,21 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // ExceptLease leaves one lease's in-flight report out of what it reads as
 // held. Exact reads the store with Pending, the customer's usage awaiting
 // delivery under the caller's lock, instead of refusing while it waits.
+// Tiers are the customer's trust tiers in every currency, the default
+// always; CurrencyTiers each currency's.
 type Customer struct {
-	Q               *gen.Queries
-	Events          *eventstore.Store
-	Loaded          []eventstore.LimitRow
-	Exact           bool
-	Pending         []eventstore.LimitRow
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	Tiers           []string
-	CurrencyTiers   map[string]string
-	RequestCurrency string
-	Period          PeriodFunc
-	Now             time.Time
-	ExceptLease     *uuid.UUID
+	Q             *gen.Queries
+	Events        *eventstore.Store
+	Loaded        []eventstore.LimitRow
+	Exact         bool
+	Pending       []eventstore.LimitRow
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Tiers         []string
+	CurrencyTiers map[string]string
+	Period        PeriodFunc
+	Now           time.Time
+	ExceptLease   *uuid.UUID
 }
 
 // group is where a limit's line is chosen: the limits on one named meter
@@ -188,7 +189,8 @@ type grants struct {
 
 // grants reads which of defs the customer holds now: granted every
 // customer, by a live window's product, or by its tier (a rated-spend limit
-// the tier in its own currency, another the request currency's).
+// the tier in its own currency, a named-meter limit, which has none, its
+// tier in any).
 func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error) {
 	out := grants{held: map[string]bool{}, lines: map[string]bool{}}
 	if len(defs) == 0 {
@@ -226,18 +228,14 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 	return out, nil
 }
 
-// tierHolds reports a tier grant of def the customer's tier meets: the
-// tier in def's currency for rated spend, else in the request's currency;
-// any of Tiers without one.
+// tierHolds reports a tier grant of def the customer's tier meets: for
+// rated spend the tier in def's currency; for a named meter any of Tiers,
+// which the read already selected.
 func (c Customer) tierHolds(def Definition, tier string) bool {
-	if c.CurrencyTiers == nil {
+	if !def.Restriction() || c.CurrencyTiers == nil {
 		return true
 	}
-	currency := c.RequestCurrency
-	if def.Restriction() {
-		currency = def.Unit
-	}
-	return currency == "" || cmp.Or(c.CurrencyTiers[currency], merchantconfig.DefaultTrustLevel) == tier
+	return cmp.Or(c.CurrencyTiers[def.Unit], merchantconfig.DefaultTrustLevel) == tier
 }
 
 // Held are the limits granted the customer now, lines or not.
@@ -426,7 +424,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 		line.Remaining = base
 		return line, nil
 	}
-	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun}
+	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun, Members: keysOf(members)}
 	h := c.holder()
 	s, err := h.standing(ctx, claim)
 	if err != nil {
@@ -436,7 +434,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 	switch def.Reset.Kind {
 	case catalog.ResetRolling:
 		line.WindowStartsAt = ptr(RollingFrom(def.Reset.WindowSeconds, c.Now))
-		line.ResetsAt = h.rollingResetsAt(ctx, def.Key, def.Reset)
+		line.ResetsAt = h.rollingResetsAt(ctx, claim)
 	case catalog.ResetRate:
 		line.ResetsAt = RateRefilledAt(line.Used, base, def.Reset.WindowSeconds, c.Now)
 	case catalog.ResetLifetime:
@@ -484,7 +482,7 @@ func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[st
 			if err != nil {
 				return nil, err
 			}
-			claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun}
+			claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun, Members: keysOf(members[gk])}
 			if !w.Open {
 				claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
 			}
@@ -574,7 +572,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 				capacity = def.Capacity
 			}
 			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Opens: opens, Capacity: capacity,
-				Overrun: def.Overrun, Ungranted: !granted, Stored: stored}
+				Overrun: def.Overrun, Ungranted: !granted, Stored: stored, Members: keysOf(group)}
 		}
 	}
 	return out, nil

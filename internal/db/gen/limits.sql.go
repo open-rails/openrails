@@ -66,6 +66,26 @@ func (q *Queries) EnsureLimitWindow(ctx context.Context, arg EnsureLimitWindowPa
 	return err
 }
 
+const eventTypeMetered = `-- name: EventTypeMetered :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.catalog_meters
+    WHERE merchant_id = $1::uuid AND COALESCE(NULLIF(event_type, ''), key) = $2::text
+)
+`
+
+type EventTypeMeteredParams struct {
+	MerchantID uuid.UUID
+	EventType  string
+}
+
+// Whether a declared meter reads the event type.
+func (q *Queries) EventTypeMetered(ctx context.Context, arg EventTypeMeteredParams) (bool, error) {
+	row := q.db.QueryRow(ctx, eventTypeMetered, arg.MerchantID, arg.EventType)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getCatalogLimit = `-- name: GetCatalogLimit :one
 SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
        l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at

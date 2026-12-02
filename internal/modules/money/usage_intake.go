@@ -290,7 +290,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		if meters, err = limits.Meters(ctx, q, merchantID); err != nil {
 			return nil, err
 		}
-		if err := b.readLimitTiers(ctx, q, defs, accounts, customers); err != nil {
+		if err := b.readLimitTiers(ctx, q, defs, customers); err != nil {
 			return nil, err
 		}
 	}
@@ -302,7 +302,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 			if _, ok := granted[a.customer]; ok {
 				continue
 			}
-			if granted[a.customer], err = b.reader(q, a.customer, now, "").Held(ctx, defs); err != nil {
+			if granted[a.customer], err = b.reader(q, a.customer, now).Held(ctx, defs); err != nil {
 				return nil, err
 			}
 		}
@@ -332,67 +332,46 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 }
 
 // reader reads one customer's limits at at, its tiers as the batch read
-// them; currency selects the tier a named limit's tier grant binds.
-func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time, currency string) limits.Customer {
+// them.
+func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time) limits.Customer {
 	currencyTiers := b.tiers[customer]
 	if currencyTiers == nil {
 		currencyTiers = map[string]string{}
 	}
 	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
 	return limits.Customer{Q: q, Events: b.settled.store, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, CurrencyTiers: currencyTiers, RequestCurrency: currency}
+		Tiers: tiers, CurrencyTiers: currencyTiers}
 }
 
-// readLimitTiers reads the persisted currency tiers once for the batch, for
-// the limits a trust tier's grant names. Rated-spend quotas select the tier
-// in their own metered currency.
-func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID) error {
+// readLimitTiers reads the batch's customers' trust tiers in every currency
+// once, when a trust tier's grant names a declared limit: a named-meter
+// limit binds a tier in any currency, a rated-spend one the tier in its own.
+func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, customers []uuid.UUID) error {
+	b.tiers = map[uuid.UUID]map[string]string{}
 	keys, err := q.ListTierGrantedKeys(ctx, b.merchant)
+	if err != nil || len(customers) == 0 || !slices.ContainsFunc(defs, func(def limits.Definition) bool { return slices.Contains(keys, def.Key) }) {
+		return err
+	}
+	rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: b.merchant, CustomerIds: customers,
+		RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
 	if err != nil {
 		return err
 	}
-	scoped := map[string][]uuid.UUID{}
-	rated := map[string]bool{}
-	named := false
-	for _, def := range defs {
-		if !slices.Contains(keys, def.Key) {
+	for _, row := range rows {
+		tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
+		if errors.Is(err, merchantconfig.ErrTierPending) {
+			// Admission refuses a customer whose first tier is pending, so
+			// what it reports was admitted under the default tier: it
+			// counts there, and the rest of the batch settles.
 			continue
 		}
-		if def.Restriction() {
-			scoped[def.Unit], rated[def.Unit] = customers, true
-		} else {
-			named = true
-		}
-	}
-	if named {
-		for _, a := range accounts {
-			if !rated[a.currency] && moneyutil.ValidateCurrency(a.currency) == nil {
-				scoped[a.currency] = append(scoped[a.currency], a.customer)
-			}
-		}
-	}
-	b.tiers = map[uuid.UUID]map[string]string{}
-	for _, currency := range slices.Sorted(maps.Keys(scoped)) {
-		rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: b.merchant, CustomerIds: scoped[currency], Currency: currency})
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
-			if errors.Is(err, merchantconfig.ErrTierPending) {
-				// Admission refuses a customer whose first tier is pending, so
-				// what it reports was admitted under the default tier: it
-				// counts there, and the rest of the batch settles.
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if b.tiers[row.CustomerID] == nil {
-				b.tiers[row.CustomerID] = map[string]string{}
-			}
-			b.tiers[row.CustomerID][currency] = tier
+		if b.tiers[row.CustomerID] == nil {
+			b.tiers[row.CustomerID] = map[string]string{}
 		}
+		b.tiers[row.CustomerID][row.Currency] = tier
 	}
 	return nil
 }
@@ -766,7 +745,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		current, ok := windows[k]
 		if !ok {
 			var err error
-			reader := b.reader(q, customer, readAt, it.Currency)
+			reader := b.reader(q, customer, readAt)
 			reader.Period = func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
 			}

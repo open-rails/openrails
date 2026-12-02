@@ -7851,7 +7851,7 @@
           "app"
         ],
         "operationId": "ReleaseConsumption",
-        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released.",
+        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released. The release commits whatever happens next: its Limits are null when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",
@@ -11311,6 +11311,7 @@
               "enum": [
                 "controls",
                 "custodian",
+                "grant",
                 "limit",
                 "merchant",
                 "messages",
@@ -23122,6 +23123,7 @@
             "enum": [
               "controls",
               "custodian",
+              "grant",
               "limit",
               "merchant",
               "messages",
