@@ -49,6 +49,13 @@ UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_
 FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
+-- name: MarkCustomerTiersDue :exec
+-- A writer that cannot evaluate the active rules keeps each account's last
+-- tier and leaves it due now.
+UPDATE billing.customer_tiers t SET next_tier_at = sqlc.arg(at)::timestamptz
+FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
+WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
+
 -- name: ListTierProjectionAccounts :many
 SELECT customer_id, currency FROM billing.customer_tiers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid

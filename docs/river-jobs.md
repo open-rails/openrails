@@ -1,6 +1,6 @@
 # OpenRails River jobs
 
-OpenRails registers 29 core River job kinds. Seven have recurring schedules.
+OpenRails registers 30 core River job kinds. Seven have recurring schedules.
 A kind identifies the worker that handles a job, and
 a queue controls which workers can take it. A shared River fleet can also
 contain AuthKit or host application jobs. [Worker registrations](../internal/app/river_register.go) ·
@@ -49,6 +49,7 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) �
 | `openrails.import` | `psp_import` | A person starts a PSP's roster import, links its records again, or applies it | Pulls the PSP's roster and history into staging read-only, links the staged records to customers, or lands the linked ones through the merchant's book. [Worker](../internal/river/jobs_import.go) · [Import steps](../internal/pspimport/importer.go) · [Relink](../internal/pspimport/link.go) |
 | `openrails.stored_card_refresh` | `billing` | The hourly scan finds a card due for an updater check, or a charge declines because the card expired or was reissued | Asks the vault's account updater for one card's latest details and applies replacement or closure effects. [Worker](../internal/river/jobs_stored_card_refresh.go) · [Decline trigger](../internal/modules/subscriptions/lifecycle_service.go) |
 | `openrails.subscription_converge` | `billing` | Stripe or NMI subscription-state webhooks, or release of a parked subscription | Coalesces wakes, fetches current provider state, and updates the local subscription and its effects. [Worker](../internal/river/jobs_subscription_converge.go) · [Coalescing](../internal/wakejobs/wakejobs.go) · [Park release](../internal/modules/parking/parking.go) |
+| `openrails.tier_refresh` | `billing` | A payment written by a replica whose trust rules are not the active ones commits a job in the same transaction, one per merchant while queued | Evaluates the merchant's due earned tiers under the active rules, a page per transaction; a replica serving other rules fails it and River retries it. [Worker](../internal/river/jobs_tier_refresh.go) · [Refresh](../internal/modules/merchantconfig/earned_tiers.go) |
 | `openrails.usage_erasure` | `billing` | A customer's directory user is deleted (SCIM), in that transaction | Under the customer's lock, clears the invoker and metadata of the customer's usage events in the event store (usage history names no invoker); quantities and what posted stay, and a retry after a partial run converges. [Worker](../internal/river/jobs_usage_erasure.go) · [Erasure](../internal/eventstore/erase.go) |
 | `openrails.usage_invoices` | `billing` | Usage crosses a billing threshold or an hourly usage scan needs another page | Bills due usage accounts into invoices and queues their due collections as provider operations. [Worker](../internal/river/jobs_usage_invoices.go) · [Threshold trigger](../internal/modules/money/account_usage_billing.go) |
 

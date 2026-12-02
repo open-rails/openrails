@@ -3,14 +3,20 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	riverhelpers "github.com/open-rails/helpers/river"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 )
@@ -273,6 +279,48 @@ func TestTrustTiers(t *testing.T) {
 		require.True(t, usage().Usage.Delinquent, "delinquent once the tier's grace ends")
 	})
 
+	t.Run("OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch", func(t *testing.T) {
+		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		meterForCapture(t, s.a.world)
+		s.buy(t, "last-1")
+		s.buy(t, "last-2")
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
+
+		// Another replica publishes a $5 builder; this one still serves $15.
+		replica := tierReplica(t, s.a.world, usdTier("builder", 5_000_000, 0))
+		s.buy(t, "last-3")
+		s.buyAs(t, s.a.bobToken, "first-bob")
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 30_000_000)
+		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		require.Positive(t, tierRefreshesQueued(t, s.a.world), "a refresh waits")
+
+		// Bob's first tier is pending: his view alone is refused.
+		out := syncLease(t, s.a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{
+			{CustomerID: alice(s), Invoker: alice(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
+			{CustomerID: bob(s), Invoker: bob(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
+		}})
+		requireTierView(t, out, 0, alice(s), "builder", billing.TrustLevelRule, 50_000_000)
+		require.Nil(t, out.LimitSets[1])
+		require.Len(t, out.RefusedViews, 1)
+		require.Equal(t, 1, out.RefusedViews[0].Index)
+		require.Equal(t, http.StatusServiceUnavailable, out.RefusedViews[0].Status)
+		// One batch of both customers' usage settles both.
+		usage := func(c billing.CustomerID, id string) billing.LeaseUsage {
+			return billing.LeaseUsage{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", SourceID: id}
+		}
+		settleUsage(t, s.a.alpha, newLease(), numbered(1, usage(alice(s), "alice-work"), usage(bob(s), "bob-work"))...)
+
+		// A replica serving the active rules takes the refresh at once.
+		startReplicaFleet(t, s.a.world, replica)
+		require.Eventually(t, func() bool {
+			c, err := s.a.alpha.GetCustomer(t.Context(), bob(s))
+			return err == nil && len(c.TrustLevels) > 0 && c.TrustLevels[0].TrustLevel == "builder"
+		}, 20*time.Second, 50*time.Millisecond, "bob is evaluated under the $5 rules")
+		requireTrust(t, s, bob(s), "builder", billing.TrustLevelRule, 10_000_000)
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 30_000_000)
+	})
+
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
 		bound := func(tiers ...billing.TrustTier) billing.MerchantDeclaration {
 			m := billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Tiered", MerchantSettings: billing.MerchantSettings{
@@ -342,4 +390,44 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, customer, freeTier, billing.TrustLevelDefault, 5_000_000)
 
 	})
+}
+
+// tierReplica is another engine on w's database whose merchant alpha
+// declares tiers: loading them publishes them while w's engine still serves
+// its own.
+func tierReplica(t *testing.T, w *world, tiers ...billing.TrustTier) *openrails.Engine {
+	t.Helper()
+	cfg := w.cfg
+	cfg.Merchants = append([]billing.MerchantDeclaration(nil), w.cfg.Merchants...)
+	m := cfgMerchant(cfg, "alpha")
+	m.TrustTiers = tiers
+	setCfgMerchant(&cfg, "alpha", m)
+	engine, err := openrails.New(t.Context(), cfg, w.deps)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
+	return engine
+}
+
+// startReplicaFleet runs engine's jobs on a fleet of its own.
+func startReplicaFleet(t *testing.T, w *world, engine *openrails.Engine) {
+	t.Helper()
+	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Logger: w.deps.Logger,
+		Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, engine.RiverJobs())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fleet.StopAndCancel(ctx))
+	})
+	require.NoError(t, engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, fleet.Start(t.Context()))
+}
+
+// tierRefreshesQueued is how many tier refreshes wait to run.
+func tierRefreshesQueued(t *testing.T, w *world) int {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
+		" WHERE kind = 'openrails.tier_refresh' AND state IN ('available', 'pending', 'retryable', 'scheduled')").Scan(&n))
+	return n
 }

@@ -764,9 +764,14 @@ func isolated(err error) bool {
 	return !errors.As(err, &pg) && !errors.Is(err, eventstore.ErrUnavailable) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, pgx.ErrTxClosed)
 }
 
-// Details is an item or view refusal on the wire.
+// Details is an item or view refusal on the wire. A view is refused alone
+// with a server status too, such as a tier awaiting its first evaluation.
 func Details(err error) (int, billing.ErrorDetails) {
-	if coded, ok := asCoded(err); ok {
+	coded, ok := asCoded(err)
+	if !ok {
+		ok = errors.As(err, &coded)
+	}
+	if ok {
 		d := billing.ErrorDetails{Type: api.TypeForCode(coded.Status, coded.Code), Code: coded.Code, Message: coded.Message, Metadata: coded.Metadata}
 		if coded.Message == "" {
 			d.Message = err.Error()

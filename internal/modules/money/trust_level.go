@@ -73,6 +73,9 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 	}
 	for _, r := range rows {
 		tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
+		if errors.Is(err, merchantconfig.ErrTierPending) {
+			tier, err = merchantconfig.DefaultTrustLevel, nil // Shown at the default until its first evaluation.
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -93,13 +96,18 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 	return out, nil
 }
 
-// trustTier reads the stored tier that sets a customer's credit line.
+// trustTier reads the stored tier that sets a customer's credit line. One
+// whose first tier is pending has the default tier's line until it is known.
 func trustTier(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (string, error) {
 	rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customer}, Currency: currency})
 	if err != nil || len(rows) == 0 {
 		return merchantconfig.DefaultTrustLevel, err
 	}
-	return merchantconfig.EffectiveTier(rows[0].ExplicitTier, rows[0].EarnedTier, rows[0].TierWaiting)
+	tier, err := merchantconfig.EffectiveTier(rows[0].ExplicitTier, rows[0].EarnedTier, rows[0].TierWaiting)
+	if errors.Is(err, merchantconfig.ErrTierPending) {
+		return merchantconfig.DefaultTrustLevel, nil
+	}
+	return tier, err
 }
 
 // merchantSettings are the merchant's validated settings; none bound is the

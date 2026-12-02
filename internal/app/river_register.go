@@ -120,6 +120,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.DisputeMonitorWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute monitor worker: %w", err)
 	}
+	// A merchant's earned tiers a write left due, refreshed at once.
+	if err := addWorker(workers, &riverjobs.TierRefreshWorker{DB: r.DB, Clock: clock}); err != nil {
+		return fmt.Errorf("add tier refresh worker: %w", err)
+	}
 	// What a chargeback or fraud report calls for, once the gates admit it.
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)

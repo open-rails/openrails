@@ -263,6 +263,25 @@ func (q *Queries) LockTierRulesForWrite(ctx context.Context, merchantID uuid.UUI
 	return err
 }
 
+const markCustomerTiersDue = `-- name: MarkCustomerTiersDue :exec
+UPDATE billing.customer_tiers t SET next_tier_at = $1::timestamptz
+FROM jsonb_to_recordset($3::jsonb) AS p(customer_id uuid, currency text)
+WHERE t.merchant_id = $2::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
+`
+
+type MarkCustomerTiersDueParams struct {
+	At         time.Time
+	MerchantID uuid.UUID
+	Accounts   []byte
+}
+
+// A writer that cannot evaluate the active rules keeps each account's last
+// tier and leaves it due now.
+func (q *Queries) MarkCustomerTiersDue(ctx context.Context, arg MarkCustomerTiersDueParams) error {
+	_, err := q.db.Exec(ctx, markCustomerTiersDue, arg.At, arg.MerchantID, arg.Accounts)
+	return err
+}
+
 const setCustomerEarnedTiers = `-- name: SetCustomerEarnedTiers :exec
 UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at
 FROM jsonb_to_recordset($2::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)

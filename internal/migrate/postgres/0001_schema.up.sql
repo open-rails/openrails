@@ -2478,8 +2478,8 @@ CREATE TABLE billing.customer_tiers (
     CONSTRAINT customer_tiers_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
 COMMENT ON TABLE billing.customer_tiers IS 'The resolved earned trust tier and next evaluation per customer and currency.';
-COMMENT ON COLUMN billing.customer_tiers.earned_tier IS 'Computed from the active merchant rules. NULL while waiting for a configuration refresh.';
-COMMENT ON COLUMN billing.customer_tiers.next_tier_at IS 'The next age threshold or required configuration refresh.';
+COMMENT ON COLUMN billing.customer_tiers.earned_tier IS 'The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.';
+COMMENT ON COLUMN billing.customer_tiers.next_tier_at IS 'The next age threshold, or when a refresh fell due.';
 CREATE INDEX customer_tiers_next_tier_idx ON billing.customer_tiers (merchant_id, next_tier_at) WHERE next_tier_at IS NOT NULL;
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey

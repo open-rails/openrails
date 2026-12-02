@@ -364,6 +364,12 @@ func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs [
 		}
 		for _, row := range rows {
 			tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
+			if errors.Is(err, merchantconfig.ErrTierPending) {
+				// Admission refuses a customer whose first tier is pending, so
+				// what it reports was admitted under the default tier: it
+				// counts there, and the rest of the batch settles.
+				continue
+			}
 			if err != nil {
 				return err
 			}

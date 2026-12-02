@@ -1894,6 +1894,7 @@
     ],
     "internal/modules/merchantconfig": [
       "type TierAccount struct {\n\tCustomerID uuid.UUID `json:\"customer_id\"`\n\tCurrency   string    `json:\"currency\"`\n}",
+      "type TierRefreshArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitempty\" river:\"unique\"`\n}",
       "type TrustRule struct {\n\tTier          string `json:\"tier\"`\n\tNetPaidAmount int64  `json:\"net_paid_amount\"`\n\tDays          int    `json:\"days\"`\n}",
       "type earnedTierRow struct {\n\tCustomerID uuid.UUID  `json:\"customer_id\"`\n\tCurrency   string     `json:\"currency\"`\n\tTier       *string    `json:\"tier\"`\n\tNextAt     *time.Time `json:\"next_at\"`\n}"
     ],
@@ -4005,10 +4006,13 @@
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
       "failures": "github.com/open-rails/openrails/internal/failures",
+      "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "hex": "encoding/hex",
       "http": "net/http",
       "json": "encoding/json",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
       "sha256": "crypto/sha256",
       "slices": "slices",
       "time": "time",

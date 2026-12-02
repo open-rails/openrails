@@ -2227,6 +2227,9 @@
     "OR-J23-S50": [
       "TestTrustTiers/OR-J23-S50/the-credit-line-and-delinquency-grace-follow-the-computed-tiers-policy"
     ],
+    "OR-J23-S54": [
+      "TestTrustTiers/OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch"
+    ],
     "OR-J24-S37": [
       "TestLeaseSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"
     ],

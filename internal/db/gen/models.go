@@ -180,9 +180,9 @@ type BillingCustomerTier struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// Computed from the active merchant rules. NULL while waiting for a configuration refresh.
+	// The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.
 	EarnedTier *string
-	// The next age threshold or required configuration refresh.
+	// The next age threshold, or when a refresh fell due.
 	NextTierAt *time.Time
 }
 

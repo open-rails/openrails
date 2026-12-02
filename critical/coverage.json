@@ -1698,6 +1698,11 @@
       "name": "A customer's credit line and delinquency grace follow the billing policy of its computed trust tier, money the merchant recorded counting as paid"
     },
     {
+      "id": "OR-J23-S54",
+      "journey": "J23",
+      "name": "A payment recorded by a replica still serving older trust rules keeps the customer's last tier and queues its refresh; a customer whose first tier is pending has its view refused alone while one batch settles both customers' usage; a replica serving the active rules refreshes both at once"
+    },
+    {
       "id": "OR-J29-S07",
       "journey": "J29",
       "name": "One merchant's failed background pass fails its job after the other merchants finish"

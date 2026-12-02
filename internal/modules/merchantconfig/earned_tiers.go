@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -22,16 +25,22 @@ import (
 
 var errTierRulesChanged = errors.New("merchant trust rules changed during refresh")
 
-// EffectiveTier resolves an account's stored tier.
-func EffectiveTier(explicit, earned *string, waiting bool) (string, error) {
+// ErrTierPending is an account whose first tier waits for a replica that can
+// evaluate the active rules: it has no last tier to serve.
+var ErrTierPending = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer trust tier is awaiting its first evaluation")
+
+// EffectiveTier resolves an account's stored tier: its explicit tier, else
+// its last earned tier, which serves while a refresh is due. pending is an
+// account never evaluated (ErrTierPending).
+func EffectiveTier(explicit, earned *string, pending bool) (string, error) {
 	if explicit != nil && *explicit != "" {
 		return *explicit, nil
 	}
 	if earned != nil {
 		return *earned, nil
 	}
-	if waiting {
-		return "", apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer trust tier is awaiting refresh")
+	if pending {
+		return "", ErrTierPending
 	}
 	return DefaultTrustLevel, nil
 }
@@ -75,7 +84,8 @@ type TierUpdate struct {
 }
 
 // PrepareTierUpdate orders rule publication with tier evaluation. A writer
-// serving old rules leaves the affected tier pending for the due scan.
+// serving other rules than the active ones keeps the last tiers and queues
+// their refresh.
 func PrepareTierUpdate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time) (TierUpdate, error) {
 	u := TierUpdate{q: q, merchant: merchant, now: now}
 	var settings Settings
@@ -156,8 +166,21 @@ func (u TierUpdate) Refresh(ctx context.Context, accounts []TierAccount) error {
 }
 
 func (u TierUpdate) evaluate(ctx context.Context, accounts []TierAccount) error {
+	if len(accounts) == 0 {
+		return nil
+	}
+	if u.settings == nil {
+		raw, err := json.Marshal(accounts)
+		if err != nil {
+			return err
+		}
+		if err := u.q.MarkCustomerTiersDue(ctx, gen.MarkCustomerTiersDueParams{MerchantID: u.merchant, Accounts: raw, At: u.now}); err != nil {
+			return err
+		}
+		return QueueTierRefresh(ctx, u.q, u.merchant)
+	}
 	var inputs map[TierAccount]TierPaymentInputs
-	if u.settings != nil && len(u.settings.TrustRules) > 0 {
+	if len(u.settings.TrustRules) > 0 {
 		var err error
 		inputs, err = PaymentTierInputs(ctx, u.q, u.merchant, accounts)
 		if err != nil {
@@ -180,20 +203,11 @@ type earnedTierRow struct {
 }
 
 func (u TierUpdate) project(customer uuid.UUID, currency string, paid int64, first *time.Time) earnedTierRow {
-	out := earnedTierRow{CustomerID: customer, Currency: currency}
-	if u.settings == nil {
-		out.NextAt = &u.now
-	} else {
-		tier, next := u.settings.earnedTier(currency, paid, first, u.now)
-		out.Tier, out.NextAt = &tier, next
-	}
-	return out
+	tier, next := u.settings.earnedTier(currency, paid, first, u.now)
+	return earnedTierRow{CustomerID: customer, Currency: currency, Tier: &tier, NextAt: next}
 }
 
 func (u TierUpdate) write(ctx context.Context, tiers []earnedTierRow) error {
-	if len(tiers) == 0 {
-		return nil
-	}
 	raw, err := json.Marshal(tiers)
 	if err != nil {
 		return err
@@ -244,8 +258,8 @@ func (s Settings) PublishTierRules(ctx context.Context, q *gen.Queries, merchant
 	return q.ActivateTierRules(ctx, gen.ActivateTierRulesParams{MerchantID: merchant, Revision: revision, Digest: digest})
 }
 
-// RefreshDueTiers handles earned-tier age thresholds and rows marked pending
-// by replicas that were still serving the previous rules.
+// RefreshDueTiers is the billing pass's refresh of every merchant with a
+// tier due: an age threshold, or a write a replica could not evaluate.
 func RefreshDueTiers(ctx context.Context, d *db.DB, now time.Time) error {
 	failed := failures.New("refresh earned tiers")
 	args := gen.ListDueTierMerchantsParams{At: now, RowLimit: tierPage}
@@ -256,7 +270,7 @@ func RefreshDueTiers(ctx context.Context, d *db.DB, now time.Time) error {
 		}
 		for _, id := range merchants {
 			failed.Add(id.String(), d.RunInMerchantScope(ctx, billing.MerchantID(id), "earned tier refresh", func(ctx context.Context) error {
-				return refreshMerchantTiers(ctx, d, id, now)
+				return RefreshMerchantTiers(ctx, d, id, now)
 			}))
 			args.AfterMerchant = id
 		}
@@ -266,7 +280,10 @@ func RefreshDueTiers(ctx context.Context, d *db.DB, now time.Time) error {
 	}
 }
 
-func refreshMerchantTiers(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) error {
+// RefreshMerchantTiers evaluates the merchant's due tiers under the active
+// rules, a page per transaction. A replica serving other rules refuses it
+// (errTierRulesChanged), so one that serves them takes it.
+func RefreshMerchantTiers(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) error {
 	for {
 		var count int
 		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -293,4 +310,60 @@ func refreshMerchantTiers(ctx context.Context, d *db.DB, merchant uuid.UUID, now
 			return err
 		}
 	}
+}
+
+// TierRefreshKind refreshes one merchant's due tiers as soon as a write
+// leaves one due, rather than at the billing pass.
+const TierRefreshKind = "openrails.tier_refresh"
+
+// TierRefreshArgs names one merchant. After is the job already running when
+// the write committed: it may have read before it, so this one reads again.
+type TierRefreshArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	After      int64     `json:"after,omitempty" river:"unique"`
+}
+
+func (TierRefreshArgs) Kind() string { return TierRefreshKind }
+
+// tierRefreshWaiting leaves out completed, so a finished job never absorbs
+// the next write.
+var tierRefreshWaiting = []rivertype.JobState{
+	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+	rivertype.JobStateRunning, rivertype.JobStateScheduled,
+}
+
+// InsertOpts coalesce the writes on one merchant into one refresh.
+func (TierRefreshArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", Priority: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: tierRefreshWaiting}}
+}
+
+// QueueTierRefresh commits a refresh of the merchant's tiers with q's
+// transaction, bringing a waiting one forward. Without a River producer the
+// billing pass takes them.
+func QueueTierRefresh(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
+	args := TierRefreshArgs{MerchantID: merchant}
+	opts := args.InsertOpts()
+	for range 4 {
+		res, err := db.InsertRiverJobWith(ctx, q, args, &opts)
+		if errors.Is(err, db.ErrNoRiverProducer) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("queue tier refresh: %w", err)
+		}
+		if res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
+			return nil
+		}
+		switch res.Job.State {
+		case rivertype.JobStateRunning:
+			args.After = res.Job.ID
+			continue
+		case rivertype.JobStateRetryable, rivertype.JobStateScheduled:
+			if _, err := db.RetryRiverJobWith(ctx, q, res.Job.ID); err != nil && !errors.Is(err, rivertype.ErrNotFound) {
+				return fmt.Errorf("queue tier refresh: %w", err)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("queue tier refresh: jobs already running for merchant %s", merchant)
 }

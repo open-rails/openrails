@@ -262,6 +262,9 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	accounts := make([]account, 0, len(inputs))
 	for _, in := range inputs {
 		tier, err := merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+		if errors.Is(err, merchantconfig.ErrTierPending) {
+			continue // Its terms are read once its tier is.
+		}
 		if err != nil {
 			return err
 		}

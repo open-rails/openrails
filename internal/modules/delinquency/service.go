@@ -113,6 +113,9 @@ func announceInvoiceChange(ctx context.Context, d *db.DB, s merchantconfig.Setti
 		return fmt.Errorf("lock delinquency customer: %w", err)
 	}
 	a, err := load(ctx, q, after.MerchantID, s, Key{after.CustomerID, after.Currency}, now)
+	if errors.Is(err, merchantconfig.ErrTierPending) {
+		return nil // The pass announces it once its tier is known.
+	}
 	if err != nil {
 		return err
 	}
@@ -212,6 +215,9 @@ func Pass(ctx context.Context, d *db.DB, now time.Time) error {
 				return err
 			}
 			a, err := load(ctx, q, mid.UUID(), s, Key{c.CustomerID, c.Currency}, now)
+			if errors.Is(err, merchantconfig.ErrTierPending) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
