@@ -94,7 +94,7 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 			ctx = billingauth.BindIdentity(r.Request.Context(), identity)
 			// The original Verified/Identity remain intact. The trusted mapping
 			// separately proves that this person acts as the billing customer.
-			r.Request = r.Request.WithContext(customerscope.Bind(ctx, binding.MerchantID, binding.CustomerID, binding.CustomerID.String(), true))
+			r.Request = r.Request.WithContext(customerscope.Bind(ctx, binding.MerchantID, binding.CustomerID, binding.CustomerID.String(), true, r.ClientIP()))
 			next(r)
 		}
 	}

@@ -132,6 +132,7 @@ func (c *NMIClient) runClassicSale(ctx context.Context, params SaleParams, curre
 		values.Set("orderid", params.OrderID)
 	}
 	params.StoredCredential.ApplyToForm(values)
+	ApplyCustomerAddress(ctx, values, params.StoredCredential)
 	SettleOnlyInFull(values)
 
 	response, err := c.sendDirectRequest(ctx, values)

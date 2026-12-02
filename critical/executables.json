@@ -3699,6 +3699,9 @@
     "OR-J12-S82": [
       "TestMerchantCardRemoval/OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it"
     ],
+    "OR-J12-S83": [
+      "TestCustomerAddress/OR-J12-S83/a-customers-own-card-payment-reaches-nmi-with-its-address-and-a-renewal-without"
+    ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
     ],

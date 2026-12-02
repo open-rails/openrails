@@ -75,7 +75,7 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 	if c == nil || c.Client == nil || c.SecurityKey == "" || c.Destination == "" {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, errors.New("HyperSwitch NMI charge transport is not configured"))
 	}
-	form, err := saleForm(req, c.SecurityKey)
+	form, err := saleForm(ctx, req, c.SecurityKey)
 	if err != nil {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 	}
@@ -125,7 +125,7 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 	return result, nil, nil
 }
 
-func saleForm(req charge.Request, key provider.Secret) (map[string]provider.Secret, error) {
+func saleForm(ctx context.Context, req charge.Request, key provider.Secret) (map[string]provider.Secret, error) {
 	if req.AmountMinor <= 0 || req.OrderRef == "" || len(req.OrderRef) > 50 || strings.TrimSpace(req.OrderRef) != req.OrderRef {
 		return nil, errors.New("HyperSwitch charge requires a positive amount and exact operation reference")
 	}
@@ -151,6 +151,7 @@ func saleForm(req charge.Request, key provider.Secret) (map[string]provider.Secr
 		fields.Set("order_description", req.Description)
 	}
 	sc.ApplyToForm(fields)
+	nmi.ApplyCustomerAddress(ctx, fields, sc)
 	nmi.SettleOnlyInFull(fields)
 	form := make(map[string]provider.Secret, len(fields))
 	for key, values := range fields {
