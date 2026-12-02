@@ -23,9 +23,10 @@ import (
 
 // subFact is one declared subscription that passed its checks.
 type subFact struct {
-	d     DeclaredSubscription
-	psp   uuid.UUID
-	price *gen.BillingPrice
+	d            DeclaredSubscription
+	psp          uuid.UUID
+	price        *gen.BillingPrice
+	recordSource string
 	// product is what it grants: its price's, or the one named.
 	product uuid.UUID
 }
@@ -46,10 +47,11 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	if err != nil || len(facts) == 0 {
 		return err
 	}
+	facts, aliases := l.groupSubscriptions(facts)
 	sources := make([]string, 0, len(facts))
 	lookup := gen.ListSubscriptionsByPSPSubIDsParams{MerchantID: l.merchant}
 	for _, f := range facts {
-		sources = append(sources, f.d.SourceID)
+		sources = append(sources, f.recordSource)
 		if f.d.RailSubscriptionID != "" {
 			lookup.PspIds, lookup.Rails, lookup.Refs = append(lookup.PspIds, f.psp), append(lookup.Rails, string(f.d.Rail)), append(lookup.Refs, f.d.RailSubscriptionID)
 		}
@@ -119,13 +121,25 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	endFacts := map[uuid.UUID]subFact{}
 	for _, f := range facts {
 		key := f.key()
-		rec, recorded := records[f.d.SourceID]
-		if f.d.RailTransactionID != "" && recorded && rec.ObjectID != nil {
+		rec, recorded := records[f.recordSource]
+		if f.d.RailTransactionID != "" {
+			if !recorded || rec.ObjectID == nil {
+				l.refuseSubscription(f, billing.ImportReasonInvalid, "verify the provider subscription id before applying this subscription")
+				continue
+			}
+			if rec.PspID == nil || *rec.PspID != f.psp {
+				l.refuseSubscription(f, billing.ImportReasonSourceMoved, "this source already belongs to another payment provider account")
+				continue
+			}
 			key = rec.ObjectID.String()
 		}
 		sub, exists := held[key]
 		if exists {
 			byID[sub.ID] = sub
+		}
+		if recorded && rec.AppliedAsOf != nil && rec.AppliedAsOf.After(l.book.AsOf) {
+			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
+			continue
 		}
 		if recorded && rec.State == stateUnresolved && rec.Reason != nil {
 			if l.unresolved == nil {
@@ -141,10 +155,10 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 		}
 		switch {
-		case recorded && rec.ObjectID != nil && (!exists || *rec.ObjectID != sub.ID):
-			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonSourceMoved, fmt.Sprintf("it landed as subscription %s; it now names another provider subscription", billing.SubscriptionID(*rec.ObjectID)))
+		case f.d.RailTransactionID != "" && (!exists || sub.RailSubscriptionID == nil && models.DerefStr(rec.ProviderRef) != f.d.RailTransactionID):
+			l.refuseSubscription(f, billing.ImportReasonSourceMoved, fmt.Sprintf("it landed as subscription %s; it now names another provider subscription", billing.SubscriptionID(*rec.ObjectID)))
 		case exists && sub.CustomerID != f.d.Customer.UUID():
-			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonForeignCustomer, "another customer holds the provider subscription")
+			l.refuseSubscription(f, billing.ImportReasonForeignCustomer, "another customer holds the provider subscription")
 		case !exists:
 			row := newLandRow(len(fresh), f)
 			fresh = append(fresh, row)
@@ -178,12 +192,78 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
 		return err
 	}
-	return l.fillCancels(ctx, fills, endFacts, byID)
+	if err := l.fillCancels(ctx, fills, endFacts, byID); err != nil {
+		return err
+	}
+	for source, group := range aliases {
+		if code, ok := l.res.Reasons[source]; ok {
+			for _, alias := range group {
+				l.res.Reasons[alias] = code
+			}
+		}
+		if slices.Contains(l.res.Blocked, source) {
+			l.res.Blocked = append(l.res.Blocked, group...)
+		} else {
+			l.res.Skipped = append(l.res.Skipped, group...)
+		}
+	}
+	return nil
 }
 
 // key is where a held row of the fact is found: its provider subscription.
 func (f subFact) key() string {
 	return subscriptionKey(f.psp, string(f.d.Rail), f.d.RailSubscriptionID)
+}
+
+// groupSubscriptions accepts equivalent declarations once. A conflicting set
+// is refused as a whole so input order cannot choose a subscription's owner.
+func (l *landing) groupSubscriptions(facts []subFact) ([]subFact, map[string][]string) {
+	var out []subFact
+	groups := make(map[string][]subFact, len(facts))
+	for _, f := range facts {
+		if f.d.RailSubscriptionID == "" {
+			out = append(out, f)
+			continue
+		}
+		groups[f.recordSource] = append(groups[f.recordSource], f)
+	}
+	aliases := map[string][]string{}
+	for _, group := range groups {
+		slices.SortFunc(group, func(a, b subFact) int { return strings.Compare(a.d.SourceID, b.d.SourceID) })
+		first := group[0]
+		if slices.ContainsFunc(group[1:], func(f subFact) bool {
+			return first.d.Customer != f.d.Customer || first.d.Price != f.d.Price ||
+				first.product != f.product || !sameDeclaredEnd(first.d.End, f.d.End)
+		}) {
+			for _, f := range group {
+				l.refuseSubscription(f, billing.ImportReasonInvalid, "conflicting declarations for the same provider subscription")
+			}
+			continue
+		}
+		out = append(out, first)
+		for _, alias := range group[1:] {
+			aliases[first.d.SourceID] = append(aliases[first.d.SourceID], alias.d.SourceID)
+		}
+	}
+	return out, aliases
+}
+
+func sameDeclaredEnd(a, b *billing.DeclaredEnd) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if !a.At.Equal(b.At) || a.CancelType != b.CancelType || a.Feedback != b.Feedback {
+		return false
+	}
+	if a.CanceledAt == nil || b.CanceledAt == nil {
+		return a.CanceledAt == b.CanceledAt
+	}
+	return a.CanceledAt.Equal(*b.CanceledAt)
+}
+
+func (l *landing) refuseSubscription(f subFact, code billing.ImportReason, detail string) {
+	l.blocked(recordSubscription, f.d.SourceID, code, detail)
+	l.records[len(l.records)-1].recordSource = f.recordSource
 }
 
 // checkSubscriptions refuses each row the book cannot land, with its reason,
@@ -193,22 +273,30 @@ func (l *landing) checkSubscriptions(ctx context.Context) ([]subFact, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{}
+	for _, s := range l.book.Subscriptions {
+		seen[s.SourceID]++
+	}
 	var out []subFact
 	for _, s := range l.book.Subscriptions {
 		if reason := validSource(s.SourceID); reason != "" {
 			return nil, fmt.Errorf("%w: subscriptions: %s", ErrInvalidDeclaredInput, reason)
 		}
-		if seen[s.SourceID] {
-			l.blocked(recordSubscription, s.SourceID, billing.ImportReasonInvalid, "source_id is repeated in the book")
+		if seen[s.SourceID] != 1 {
+			if seen[s.SourceID] > 1 {
+				l.blocked(recordSubscription, s.SourceID, billing.ImportReasonInvalid, "source_id is repeated in the book")
+				seen[s.SourceID] = 0
+			}
 			continue
 		}
-		seen[s.SourceID] = true
 		psp, err := l.psps.resolve(s.PSP, string(s.Rail), "subscription "+s.SourceID)
 		if err != nil {
 			return nil, err
 		}
-		f := subFact{d: s, psp: psp}
+		f := subFact{d: s, psp: psp, recordSource: s.SourceID}
+		if s.RailSubscriptionID != "" {
+			f.recordSource = psp.String() + ":" + rails.SubscriptionKey(strings.ToLower(string(s.Rail)), s.RailSubscriptionID)
+		}
 		code, why := billing.ImportReasonInvalid, ""
 		switch {
 		case s.Customer.IsZero():
@@ -243,7 +331,7 @@ func (l *landing) checkSubscriptions(ctx context.Context) ([]subFact, error) {
 			code, why = billing.ImportReasonInvalid, invalidEnd(s.End, l.book.AsOf)
 		}
 		if why != "" {
-			l.blocked(recordSubscription, s.SourceID, code, why)
+			l.refuseSubscription(f, code, why)
 			continue
 		}
 		out = append(out, f)
@@ -286,8 +374,8 @@ func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note strin
 		// A row a read could not settle stays unresolved until one does.
 		state = stateRead
 	}
-	return outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: ref,
-		customer: sub.CustomerID, object: sub.ID, state: state, reason: note}
+	return outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: ref,
+		customer: sub.CustomerID, object: sub.ID, state: state, reason: note, observedAt: &l.book.AsOf}
 }
 
 // liveAtProvider is a book's end of a subscription OpenRails holds live: it
@@ -393,12 +481,12 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	for _, s := range inserted {
 		landed[s.ID] = true
 	}
-	var dated, ccbill, pending []uuid.UUID
+	var dated, ccbill []uuid.UUID
 	var kept []member
 	for _, r := range rows {
 		f := facts[r.ID]
 		if !landed[r.ID] {
-			l.blocked(recordSubscription, f.d.SourceID, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
+			l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
 			continue
 		}
 		if r.Status == string(models.StatusCanceled) {
@@ -409,30 +497,18 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		} else {
 			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
 		}
-		if r.RailSubscriptionID == nil {
-			// Named by a charge: it holds its access while a read finds its
-			// schedule.
-			pending = append(pending, r.ID)
-			l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailTransactionID,
-				customer: r.CustomerID, object: r.ID, state: stateAwaitingSchedule})
-			continue
-		}
 		if r.Rail == string(models.RailCCBill) && !slices.Contains(ccbill, r.PspID) {
 			ccbill = append(ccbill, r.PspID)
 		}
 		l.reads = append(l.reads, r.ID)
-		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: f.d.RailSubscriptionID,
-			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead})
+		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailSubscriptionID,
+			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead, observedAt: &l.book.AsOf})
 	}
 	if err := l.keepAccess(ctx, kept); err != nil {
 		return err
 	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
 	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
-		return err
-	}
-	// A charge's schedule is found by a read of its provider.
-	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, pending, l.now); err != nil {
 		return err
 	}
 	if len(dated) == 0 {

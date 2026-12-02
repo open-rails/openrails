@@ -199,15 +199,6 @@ FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(refs)::
 JOIN billing.subscriptions sub ON sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
     AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL;
 
--- name: ListRespelledSubscriptions :many
--- The rows naming these provider ids by identity but spelled otherwise: ref
--- as given, spelled as stored.
-SELECT r.ref::text AS ref, s.rail_subscription_id::text AS spelled
-FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(refs)::text[]) AS r(psp_id, rail, ref)
-JOIN billing.subscriptions s ON s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = r.psp_id AND s.rail = r.rail
-    AND s.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND s.deleted_at IS NULL
-WHERE s.rail_subscription_id <> r.ref;
-
 -- name: RespellSubscription :many
 -- The provider's spelling of the row's provider id wins: a webhook naming it
 -- by identity rewrites it. No row: already so spelled.
