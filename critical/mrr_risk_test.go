@@ -351,8 +351,8 @@ func TestMRRRisk(t *testing.T) {
 		// Stripe renews it; the hourly retry's read verifies it.
 		old.RenewSubscription(remote, true)
 		a.clock.Advance(time.Hour + time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the read's renewal verifies it")

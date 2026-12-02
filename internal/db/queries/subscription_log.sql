@@ -51,13 +51,17 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscri
 -- name: TrackSubscriptionUnverified :execrows
 -- An unverified subscription awaits its verification read from when it
 -- became unverified; a second write keeps that.
-INSERT INTO billing.subscription_verifications (merchant_id, subscription_id, unverified_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(unverified_at)::timestamptz)
-ON CONFLICT (merchant_id, subscription_id) DO NOTHING;
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
+SELECT s.merchant_id, s.id, s.psp_id, 'unverified', sqlc.arg(unverified_at)::timestamptz, sqlc.arg(unverified_at)::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
+  AND s.rail IN ('nmi', 'stripe', 'ccbill')
+ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING;
 
 -- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.subscription_verifications
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid;
+DELETE FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reason = 'unverified';
 
 -- name: ReleaseOwnershipClaims :exec
 -- Holders that ended no longer hold their product or tier group.

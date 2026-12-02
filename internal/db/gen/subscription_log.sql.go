@@ -31,8 +31,8 @@ func (q *Queries) DropPendingImportEnd(ctx context.Context, arg DropPendingImpor
 }
 
 const forgetSubscriptionUnverified = `-- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.subscription_verifications
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+DELETE FROM billing.psp_reads
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND reason = 'unverified'
 `
 
 type ForgetSubscriptionUnverifiedParams struct {
@@ -565,21 +565,25 @@ func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg Rever
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows
-INSERT INTO billing.subscription_verifications (merchant_id, subscription_id, unverified_at)
-VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, subscription_id) DO NOTHING
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
+SELECT s.merchant_id, s.id, s.psp_id, 'unverified', $1::timestamptz, $1::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
+  AND s.rail IN ('nmi', 'stripe', 'ccbill')
+ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING
 `
 
 type TrackSubscriptionUnverifiedParams struct {
+	UnverifiedAt   time.Time
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
-	UnverifiedAt   time.Time
 }
 
 // An unverified subscription awaits its verification read from when it
 // became unverified; a second write keeps that.
 func (q *Queries) TrackSubscriptionUnverified(ctx context.Context, arg TrackSubscriptionUnverifiedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, trackSubscriptionUnverified, arg.MerchantID, arg.SubscriptionID, arg.UnverifiedAt)
+	result, err := q.db.Exec(ctx, trackSubscriptionUnverified, arg.UnverifiedAt, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}

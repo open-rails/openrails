@@ -448,6 +448,11 @@
       "name": "Unverified subscription is read with its own PSP and a sibling account's absence cancels nothing"
     },
     {
+      "id": "OR-J15-S123",
+      "journey": "J15",
+      "name": "An off-schedule NMI sale is attributed by either reader first"
+    },
+    {
       "id": "OR-J15-S07",
       "journey": "J15",
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"
