@@ -969,14 +969,14 @@ openrails prune list --merchant <name>
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, processor fees, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, processor fees, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
 | `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
-| `collection_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
+| `collection_attempts`; `checkout_sessions`, `checkout_session_lines` | attempts that never reached a provider 90 days after `expires_at`; expired checkout sessions with no payment and no attempt, 397 days after `expired_at` |
 | `parked_provider_subscriptions` | 90 days after release |
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |

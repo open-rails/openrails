@@ -79,7 +79,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
-| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, void, canceled or expired. |
+| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid or void. |
 | `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |
 | `lease_not_found` | 404 | `invalid_request_error` | No lease of the merchant has this id, which is older than the replay horizon; start a new lease. |

@@ -408,7 +408,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
 	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
-	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
+	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid or void."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
 	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
 	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},
