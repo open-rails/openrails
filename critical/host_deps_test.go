@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,46 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S103/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once", func(t *testing.T) {
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		dsn := os.Getenv("OPENRAILS_CRITICAL_DSN")
+		require.NotEmpty(t, dsn)
+		for _, c := range []struct {
+			name string
+			code string
+			says string
+		}{
+			{"wrong-password", "28P01", "password authentication failed"},
+			{"missing-database", "3D000", "does not exist"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				u, err := url.Parse(dsn)
+				require.NoError(t, err)
+				if c.name == "wrong-password" {
+					u.User = url.UserPassword(u.User.Username(), "critical-wrong-password")
+				} else {
+					u.Path = "/openrails_critical_missing"
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				command := exec.CommandContext(ctx, binary, "run-worker")
+				command.Dir = t.TempDir()
+				command.Env = []string{
+					"DATABASE_URL=" + u.String(),
+					"PUBLIC_URL=http://localhost:3053",
+					"VAULT_SECRETS_PATH=" + t.TempDir(),
+				}
+				out, err := command.CombinedOutput()
+				require.NoError(t, ctx.Err(), "boot must fail within 20 seconds: %s", out)
+				var exited *exec.ExitError
+				require.ErrorAs(t, err, &exited, "%s", out)
+				require.NotZero(t, exited.ExitCode())
+				require.Contains(t, string(out), c.says)
+				require.Contains(t, string(out), c.code)
+			})
+		}
+	})
 	t.Run("OR-J04-S101/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {
 		w := newWorld(t)
 		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
