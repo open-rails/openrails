@@ -279,7 +279,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invalid_settlement_status_request: { status: 400, type: "invalid_request_error", meaning: "A settlement status read needs a customer and a price." },
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
-  invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid, void, canceled or expired." },
+  invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid or void." },
   invoice_not_voidable: { status: 409, type: "invalid_request_error", meaning: "An open merchant invoice can be voided while its payment is idle or awaiting the customer." },
   invoker_scoped_principal: { status: 403, type: "authorization_error", meaning: "An invoker-scoped credential spends a customer's balance but may not manage the account." },
   lease_not_found: { status: 404, type: "invalid_request_error", meaning: "No lease of the merchant has this id, which is older than the replay horizon; start a new lease." },

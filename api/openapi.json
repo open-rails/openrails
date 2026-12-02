@@ -34002,7 +34002,7 @@
     "invoice_not_payable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The invoice takes no payment: it is paid, void, canceled or expired."
+      "meaning": "The invoice takes no payment: it is paid or void."
     },
     "invoice_not_voidable": {
       "status": 409,

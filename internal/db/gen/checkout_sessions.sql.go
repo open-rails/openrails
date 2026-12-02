@@ -1057,12 +1057,10 @@ const releaseLapsedPurchaseClaims = `-- name: ReleaseLapsedPurchaseClaims :exec
 DELETE FROM billing.ownership_claims c
 WHERE c.merchant_id = $1::uuid AND c.customer_id = $2::uuid
   AND c.claim_key = ANY($3::text[])
-  AND (
-    c.holder_type = 'checkout_session' AND EXISTS (
-        SELECT 1 FROM billing.checkout_sessions s
-        WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
-          AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz)
-    )
+  AND c.holder_type = 'checkout_session' AND EXISTS (
+    SELECT 1 FROM billing.checkout_sessions s
+    WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
+      AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz)
 )
 `
 
