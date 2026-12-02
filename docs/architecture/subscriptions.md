@@ -12,7 +12,7 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
 - **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`life.unverified.unresolved`).
 - **Paid agreement**: the paid terms of the current period; a renewal's only
   source of price, seats and cadence.
-- **Scheduled change** (`scheduled_changes`): the one change awaiting renewal: a plan or seat change, or a price migration's move (`source` `migration`).
+- **Scheduled change** (`scheduled_changes`): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
 - **Engine renewal grace** (`EngineRenewalGrace`): access past the boundary
   while the renewal decides, `min(24h, max(2h, period/10))`.
 

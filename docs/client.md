@@ -606,7 +606,9 @@ return nil
 - **Changes.** An upgrade or more seats charge now (the new price less unused
   credit); a downgrade or fewer seats apply at period end as its
   `scheduled_change`. Another change while one is scheduled is
-  `409 subscription_change_already_scheduled`. An NMI schedule keeps its billing
+  `409 subscription_change_already_scheduled`. A price migration's move reads
+  as the `scheduled_change` (`source` `migration`) while none is pending and
+  waits while one is. An NMI schedule keeps its billing
   date, so only a price of the same cycle qualifies
   (`409 subscription_change_cadence_unsupported`), and a named NMI plan needs a
   linked plan on the target (`409 subscription_change_requires_linked_plan`).
