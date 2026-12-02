@@ -119,6 +119,7 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
       window.billing.payCheckoutSession(id, {
         payment: { token },
         expectedTotal: "29970000",
+        reusable: true,
         idempotencyKey: "sdk-oneoff",
       }),
     { id: facts.session.id, token: entered.token }
