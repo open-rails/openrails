@@ -102,12 +102,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
       attribution_content, attribution_referrer, attribution_affiliate) > 0;
 
--- name: GetOpenInvoiceByLines :one
--- The customer's open invoice of these lines, expired or not.
-SELECT id, expires_at FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND lines_digest = sqlc.arg(lines_digest)::bytea AND status = 'open' AND payment_status <> 'processing';
-
 -- name: CreateRenewalInvoice :execrows
 -- A renewal's invoice, once per subscription and period: zero rows when it
 -- exists. It names the checkout that bought its subscription.
@@ -291,12 +285,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- An invoice expires at its expires_at, however late the pass closes it.
 UPDATE billing.invoices
 SET status = sqlc.arg(status)::text, payment_status = 'requires_payment_method',
-    canceled_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN sqlc.arg(now)::timestamptz ELSE canceled_at END,
     expired_at = CASE WHEN sqlc.arg(status)::text = 'expired' THEN LEAST(COALESCE(expires_at, sqlc.arg(now)::timestamptz), sqlc.arg(now)::timestamptz) ELSE expired_at END,
     voided_at = CASE WHEN sqlc.arg(status)::text = 'void' THEN sqlc.arg(now)::timestamptz ELSE voided_at END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND sqlc.arg(status)::text IN ('canceled', 'expired', 'void');
+  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND sqlc.arg(status)::text IN ('expired', 'void');
 
 -- name: ListInvoiceExpiryMerchants :many
 -- The expiry's work queue: merchants with a live invoice or a collection attempt

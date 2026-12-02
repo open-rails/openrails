@@ -231,21 +231,6 @@ var money = func() []string {
 	return out
 }()
 
-// checkoutFacts stamps a new checkout with what its request and its
-// customer's history at now say, under the customer lock its creation holds.
-func checkoutFacts(ctx context.Context, q *gen.Queries, params *gen.CreateInvoiceParams, facts CheckoutFacts, now time.Time) error {
-	kind, number, err := CheckoutCustomerHistory(ctx, q, params.MerchantID, params.CustomerID, now)
-	if err != nil {
-		return err
-	}
-	a := facts.Attribution
-	params.CustomerType, params.PurchaseNumber = &kind, &number
-	params.IpCountry, params.Language = optional(Country(facts.IPCountry)), optional(language(facts.Language))
-	params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
-	params.AttributionTerm, params.AttributionContent, params.AttributionReferrer, params.AttributionAffiliate = a.Term, a.Content, a.Referrer, a.Affiliate
-	return nil
-}
-
 // CheckoutCustomerHistory is the classification and purchase number used for
 // a newly frozen purchase. The caller holds the customer's lock.
 func CheckoutCustomerHistory(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (string, int32, error) {

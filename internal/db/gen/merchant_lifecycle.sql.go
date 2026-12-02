@@ -11,6 +11,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearAbandonedCheckoutPaymentMethods = `-- name: ClearAbandonedCheckoutPaymentMethods :exec
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL
+WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL
+`
+
+// An abandoned session keeps its funnel history without pinning a card that
+// could no longer be charged through it.
+func (q *Queries) ClearAbandonedCheckoutPaymentMethods(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearAbandonedCheckoutPaymentMethods, merchantID)
+	return err
+}
+
 const countMerchantRowsCollectionAttempts = `-- name: CountMerchantRowsCollectionAttempts :one
 SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1
 `
