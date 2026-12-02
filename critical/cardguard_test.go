@@ -132,7 +132,8 @@ func TestCardGuard(t *testing.T) {
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, pan)}, "billing_details."+field)
 			refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
 		}
-		for _, field := range []string{"name", "email", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
+		// An Amex number behind a + is no phone number, in the phone too.
+		for _, field := range []string{"name", "email", "phone", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			const plusPAN = "+378282246310005"
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
@@ -210,8 +211,8 @@ func TestCardGuard(t *testing.T) {
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
-			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+378282246310005"), Address: legit.Address}})
-		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved: %s", raw)
+			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+4915112345678"), Address: legit.Address}})
+		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved, Luhn-valid or not: %s", raw)
 		refused(http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), billing.UpdatePaymentMethodParams{BillingDetails: &billing.BillingDetails{Phone: ptr("4111 1111 1111 1111")}}, "billing_details.phone")
 		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{BillingDetails: legit})
 		passed(status, raw)
