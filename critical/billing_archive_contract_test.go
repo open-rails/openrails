@@ -526,19 +526,18 @@ func TestBillingArchive(t *testing.T) {
 		advanceTo(target, pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		recheckAt := pullAt.Add(24 * time.Hour)
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
 		require.Eventually(t, func() bool {
 			var reason string
-			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", recheckAt).Scan(&reason)
+			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by = 'merchant.readonly'").Scan(&reason)
 			return err == nil && strings.Contains(reason, "writes are readonly")
-		}, 20*time.Second, 20*time.Millisecond, "the due pull waits for the restored merchant's writes, not a retry")
+		}, 20*time.Second, 20*time.Millisecond, "the due pull waits on the restored merchant's writes, not a retry")
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
 		armedAt := pullAt.Add(5 * time.Minute)
 		advanceTo(target, armedAt)
-		// Raising the writes wakes the pull, held with no timer but its recheck:
-		// the workers stopped, it runs once they start.
+		// Raising the writes releases the pull: the workers stopped, it runs
+		// once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		// A restored merchant's rebills are held as a new one's: they wait for their own release.
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")

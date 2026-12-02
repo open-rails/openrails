@@ -348,7 +348,7 @@ var referenceChecks = []rowCheck{
 	// unit, and the line's amount as what was paid for it.
 	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_lots.payment_id
-    AND p.status='succeeded' AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
+    AND p.reversal_kind IS NULL AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
         AND l.product_id=credit_lots.product_id AND l.credit_grant IS NOT NULL
         AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
@@ -400,7 +400,7 @@ var referenceChecks = []rowCheck{
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
-	 AND a.currency=balance_transactions.currency AND a.status='succeeded'))`},
+	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},

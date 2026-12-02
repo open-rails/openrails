@@ -64,7 +64,7 @@ func TestPriceKeyEdits(t *testing.T) {
 		require.NotEmpty(t, versions.Items)
 		now := versions.Items[0].Revision
 		require.Greater(t, now, read)
-		require.EqualValues(t, now, failure.Metadata["revision"], "the refusal names the key's revision")
+		require.EqualValues(t, now, whole(t, failure.Metadata["revision"]), "the refusal names the key's revision")
 		live := 0
 		for _, v := range versions.Items {
 			require.Equal(t, now, v.Revision, "every version reads its key's revision")
@@ -112,7 +112,7 @@ func TestPriceKeyEdits(t *testing.T) {
 
 		_, err = a.alphaRemote.UpdatePrice(ctx, old.ID, billing.UpdatePriceParams{Archived: catalog.Value(false), ExpectedRevision: &read})
 		failure := requireCode(t, err, billing.CodeRevisionMismatch)
-		require.EqualValues(t, moved.Revision, failure.Metadata["revision"])
+		require.EqualValues(t, moved.Revision, whole(t, failure.Metadata["revision"]))
 		kept, err := a.alphaRemote.GetPrice(ctx, old.ID)
 		require.NoError(t, err)
 		require.True(t, kept.Archived)
