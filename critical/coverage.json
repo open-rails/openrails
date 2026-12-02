@@ -5863,6 +5863,11 @@
       "name": "A history or transactions read that records NMI's renewal of a live imported schedule, charged at the end of its paid period, renews it as a verification read does: its period advances a weekly cycle from that end to cover the charge, its access covers the renewed period and its next renewal is due when that ends (renewals_due). A second read of the history and of the same transactions changes nothing, and a charge NMI shows late, dated before the period's end, is the member's payment and renews nothing; nothing is charged"
     },
     {
+      "id": "OR-J60-S43",
+      "journey": "J60",
+      "name": "One run reads a PSP at a time: while a psp_reads run holds the PSP's NMI read of a schedule's record, another run of the PSP's job that begins, even one whose job was queued before it, snoozes rather than reading beside it, and NMI is asked for the record once; once NMI answers, the first run reads the schedule"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"

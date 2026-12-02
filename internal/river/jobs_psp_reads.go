@@ -35,15 +35,16 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if pspJobs(ctx, job.JobRow, true, rivertype.JobStateRunning) || readingPSP(ctx, job.JobRow, reconcile.KindPSPCatchUp) {
-		// One run reads a PSP at a time: a later one (Again), or one the
-		// PSP's catch-up is reading beside, waits.
+	if readingPSP(ctx, job.JobRow, reconcile.KindPSPReads, reconcile.KindPSPCatchUp) {
+		// One run reads a PSP at a time: a run that began while another run
+		// of the job, or the PSP's catch-up, was reading waits, whichever
+		// job was queued first.
 		return river.JobSnooze(time.Second)
 	}
 	// A run queued Again, its reads done, leaves the PSP's waiting job
 	// to sleep for it: one job per PSP waits.
 	sleep := func(wait time.Duration) error {
-		if job.Args.Again && pspJobs(ctx, job.JobRow, false, rivertype.JobStateAvailable, rivertype.JobStatePending,
+		if job.Args.Again && pspJobs(ctx, job.JobRow, rivertype.JobStateAvailable, rivertype.JobStatePending,
 			rivertype.JobStateRetryable, rivertype.JobStateScheduled) {
 			return nil
 		}
@@ -75,29 +76,25 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 }
 
 // pspJobs reports another job of job's kind for its merchant and PSP in
-// states: only an earlier one when earlier.
-func pspJobs(ctx context.Context, job *rivertype.JobRow, earlier bool, states ...rivertype.JobState) bool {
-	where := "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id"
-	if earlier {
-		where = "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id < @id"
-	}
-	return pspJobOf(ctx, job, job.Kind, where, nil, states...)
+// states.
+func pspJobs(ctx context.Context, job *rivertype.JobRow, states ...rivertype.JobState) bool {
+	return pspJobOf(ctx, job, []string{job.Kind}, "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id", nil, states...)
 }
 
-// readingPSP reports a running job of kind, the PSP's other reader, that
-// began before job: the later of the two waits, so a PSP's rows are never
-// read twice at once.
-func readingPSP(ctx context.Context, job *rivertype.JobRow, kind string) bool {
+// readingPSP reports a running job of kinds for job's PSP whose run began
+// before job's: the later run waits, so a PSP's rows are never read twice at
+// once. The run that began first reads, not the job queued first.
+func readingPSP(ctx context.Context, job *rivertype.JobRow, kinds ...string) bool {
 	if job.AttemptedAt == nil {
 		return false
 	}
 	where := "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND (attempted_at < @attempted_at OR (attempted_at = @attempted_at AND id < @id))"
-	return pspJobOf(ctx, job, kind, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
+	return pspJobOf(ctx, job, kinds, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
 }
 
-// pspJobOf reports a job of kind for job's merchant and PSP in states that
+// pspJobOf reports a job of kinds for job's merchant and PSP in states that
 // where (with job's merchant_id, psp_id and id, and extra) selects.
-func pspJobOf(ctx context.Context, job *rivertype.JobRow, kind, where string, extra river.NamedArgs, states ...rivertype.JobState) bool {
+func pspJobOf(ctx context.Context, job *rivertype.JobRow, kinds []string, where string, extra river.NamedArgs, states ...rivertype.JobState) bool {
 	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 	if err != nil {
 		return false
@@ -111,6 +108,6 @@ func pspJobOf(ctx context.Context, job *rivertype.JobRow, kind, where string, ex
 	}
 	named := river.NamedArgs{"merchant_id": args.MerchantID, "psp_id": args.PSPID, "id": job.ID}
 	maps.Copy(named, extra)
-	found, err := client.JobList(ctx, river.NewJobListParams().Kinds(kind).States(states...).Where(where, named).First(1))
+	found, err := client.JobList(ctx, river.NewJobListParams().Kinds(kinds...).States(states...).Where(where, named).First(1))
 	return err == nil && len(found.Jobs) > 0
 }

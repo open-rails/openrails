@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // What OpenRails reads of an import's NMI schedules is queued and read in
@@ -597,6 +599,13 @@ func TestDailyTransactionsRead(t *testing.T) {
 	})
 }
 
+// recordOf matches NMI's v5 read of schedule's own record.
+func recordOf(schedule string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/subscriptions/"+schedule)
+	}
+}
+
 // A read waiting out NMI's rate-limit backoff in process ends with its job's
 // context: the fleet stops within its timeout and the read stays due.
 func TestReadShutdown(t *testing.T) {
@@ -605,20 +614,19 @@ func TestReadShutdown(t *testing.T) {
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))
 		c.p.core.AddScheduleSale(m.schedule, start)
+		// The fleet runs before the book lands, the PSP's catch-up done: the
+		// book's run is the PSP's one reads job.
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+
+		// NMI answers the schedule's record with a 429 naming 25 seconds,
+		// within the read wait: the read waits it out in process.
+		c.p.core.TooManyRequests(recordOf(m.schedule), 1, 25*time.Second)
+		mark := len(c.p.core.Arrivals())
 		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
 			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
-
-		// NMI answers the schedule's record with a 429 naming 25 seconds,
-		// within the read wait: the read waits it out in process.
-		record := func(r *http.Request) bool {
-			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/subscriptions/"+m.schedule)
-		}
-		c.p.core.TooManyRequests(record, 1, 25*time.Second)
-		mark := len(c.p.core.Arrivals())
-		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			return slices.ContainsFunc(c.p.core.Arrivals()[mark:], func(a nmimock.Arrival) bool { return a.Fault })
 		}, time.Minute, 20*time.Millisecond, "the reads job asks NMI for the schedule's record")
@@ -633,5 +641,56 @@ func TestReadShutdown(t *testing.T) {
 		require.NoError(t, fleet.StopAndCancel(stop), "the held read ends with its job's context, long before the backoff does")
 		require.Nil(t, c.stored(t, m).Read, "nothing was read")
 		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reason = 'import' AND attempts = 0 AND last_error IS NULL", id), "a shutdown is no failed read: the row stays due")
+	})
+}
+
+// One run reads a PSP at a time: a run of its reads job that begins while
+// another reads waits for it, though its job was queued first.
+func TestOneReadsRun(t *testing.T) {
+	t.Run("OR-J60-S43/a-reads-run-that-begins-while-another-reads-the-psp-waits-for-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+		// A run queued again, with no other waiting, sleeps as the PSP's job
+		// until a later row is due.
+		asleep, err := fleet.Insert(t.Context(), reconcile.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
+			&river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
+		require.NoError(t, err)
+
+		// The book's run, queued after it, asks NMI for the schedule's record,
+		// which NMI holds.
+		held := c.p.core.Hold(recordOf(m.schedule), nmimock.HoldRequest)
+		t.Cleanup(held.Release)
+		mark := len(c.p.core.Arrivals())
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		select {
+		case <-held.Arrived():
+		case <-time.After(time.Minute):
+			t.Fatal("the book's run asks NMI for the schedule's record")
+		}
+
+		// The sleeping run wakes while the book's run reads: it waits.
+		_, err = fleet.JobRetry(t.Context(), asleep.Job.ID)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			job, err := fleet.JobGet(t.Context(), asleep.Job.ID)
+			var meta struct {
+				Snoozes int64 `json:"snoozes"`
+			}
+			return err == nil && json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes > 0
+		}, 30*time.Second, 20*time.Millisecond, "the run that begins while another reads waits for it")
+		records := 0
+		for _, a := range c.p.core.Arrivals()[mark:] {
+			if a.Method == http.MethodGet && strings.HasSuffix(a.Path, "/subscriptions/"+m.schedule) {
+				records++
+			}
+		}
+		require.Equal(t, 1, records, "NMI is asked for the record by the run reading alone")
+
+		held.Release()
+		require.Eventually(t, func() bool { return c.stored(t, m).Read != nil }, time.Minute, 50*time.Millisecond, "the book's run reads the schedule")
 	})
 }
