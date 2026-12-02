@@ -67,7 +67,10 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 			return fmt.Errorf("project destructive finding: %w", err)
 		}
 		if !strings.HasPrefix(hold.ScopeKey, "email:") {
-			args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt}}
+			args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{
+				ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt,
+				ActorIssuer: hold.TriggerActor.Issuer, ActorID: hold.TriggerActor.ID, Credential: hold.TriggerActor.Credential,
+			}}
 			if _, err = r.DB.InsertRiverJobTx(ctx, tx, args, nil); err != nil {
 				return fmt.Errorf("queue destructive incident alert: %w", err)
 			}

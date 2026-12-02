@@ -125,6 +125,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	ctx = pinIntentAddress(ctx, intent)
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(intent, "execution"))
 
+	ctx = WithChargeAdmissions(ctx, r.Admissions)
 	ctx, handler, hold := r.gates(ctx, intent, r.Config, r.Destructive)
 	switch hold.Kind {
 	case HoldAdmission, HoldHandler, HoldRelevance, HoldDestructive:
@@ -745,6 +746,7 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	h := r.Registry.Lookup(in.IntentType)
 	out := Ambiguous("no verifier registered")
 	logger := r.Log.With("intent_id", in.ID)
+	ctx = WithChargeAdmissions(ctx, r.Admissions)
 	verifyCtx, stop := r.renewClaimWhile(ctx, logger, in)
 	defer stop()
 	if h != nil {
