@@ -52,6 +52,9 @@
     "OR-J03-S07": [
       "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
     ],
+    "OR-J03-S08": [
+      "TestHostedBrowser/OR-J03-S08/the-payment-page-binds-the-frame-to-its-checkout"
+    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
