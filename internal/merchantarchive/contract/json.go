@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -41,6 +42,13 @@ var acceptedRenewalJSON = object(map[string]jsonRule{
 	"period_start": textValue, "period_end": textValue, "access_duration_hours": nullable(integerValue), "provider_access_default": booleanValue,
 	"scheduled_change_id": uuidValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
 })
+
+var refundPayloadJSON = object(map[string]jsonRule{"original_payment_id": uuidValue, "reservation_id": uuidValue, "amount_cents": integerValue, "currency": textValue,
+	"reason": textValue, "refund_reason": refundReasonValue, "revoke_access": booleanValue, "provider_target": textValue, "provider_transaction_id": textValue})
+var refundEvidenceJSON = nullable(object(map[string]jsonRule{"provider_refund_id": textValue, "refund_status": textValue, "recovered_receipt": booleanValue, "verified_existing": booleanValue,
+	"destructive_no_effect": booleanValue, "status_code": integerValue, "response_code": integerValue, "failure_reason": textValue, "operator_resolution": operatorResolutionJSON}))
+
+func refundReasonValue(v any) bool { s, ok := v.(string); return ok && billing.RefundReason(s).Valid() }
 
 // mandateJSON is the mandate lineage an operation cites; it is not card data.
 var mandateJSON = object(map[string]jsonRule{"id": uuidValue, "kind": textValue, "initial_transaction_id": textValue, "network_transaction_id": textValue, "transaction_link_id": textValue})
@@ -483,8 +491,14 @@ var jsonRules = map[string]jsonRule{
 		"payer": textValue, "subscriber_wallet": textValue, "subscription_pda": textValue, "plan_owner": textValue, "treasury": textValue,
 	})),
 	"provider_intents.solana_pull.payload": object(map[string]jsonRule{"subscription_pda": textValue, "row_id": uuidValue, "next_pull_at": textValue}),
-	"provider_intents.payload":             nullable(object(map[string]jsonRule{"original_payment_id": textValue, "reservation_id": textValue, "amount_cents": integerValue, "currency": textValue, "reason": textValue, "revoke_access": booleanValue, "provider_target": textValue, "provider_transaction_id": textValue})),
-	"provider_intents.result_evidence":     nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue})),
+	"provider_intents.payload":             nullable(emptyObject),
+	// A refund's accepted terms and how it ended: settled, or released with
+	// nothing refunded. A slimmed tombstone keeps no evidence.
+	"provider_intents.nmi_refund.payload":            refundPayloadJSON,
+	"provider_intents.stripe_refund.payload":         refundPayloadJSON,
+	"provider_intents.nmi_refund.result_evidence":    refundEvidenceJSON,
+	"provider_intents.stripe_refund.result_evidence": refundEvidenceJSON,
+	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue})),
 	// A Solana plan change's frozen agreement, and how its chain outcome ended.
 	"provider_intents.solana_tier_change.payload": object(map[string]jsonRule{
 		"reference": textValue, "last_valid_block_height": unsignedValue, "old_subscription_id": uuidValue, "customer_id": uuidValue, "old_period_ends_at": nullable(textValue),
