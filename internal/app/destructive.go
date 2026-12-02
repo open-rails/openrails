@@ -78,7 +78,8 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
 		}
 		if _, err := findings.CloseWith(ctx, q, hold.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: by, Reason: reason})
+			// A person's reset closes it as theirs; the breaker's release as enforced.
+			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: by, Reason: reason, ByPerson: hold.ClearedBy != nil})
 		}); err != nil {
 			return err
 		}

@@ -68,6 +68,12 @@ func (c *claimWorld) count(t *testing.T, table, where string, args ...any) int {
 	return n
 }
 
+// openRecords counts a finding's open records, in a query of operator_findings.
+func (c *claimWorld) openRecords() string {
+	return "(SELECT count(*) FROM " + pgx.Identifier{c.a.schema, "operator_finding_records"}.Sanitize() +
+		" r WHERE r.merchant_id = operator_findings.merchant_id AND r.finding_id = operator_findings.id AND r.cleared_at IS NULL)::int"
+}
+
 // subscription is one book row on the member's schedule.
 func (c *claimWorld) subscription(m claimed, source string, end *billing.DeclaredEnd) billing.DeclaredSubscription {
 	return billing.DeclaredSubscription{SourceID: source, Customer: m.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: m.schedule, End: end}
@@ -410,7 +416,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book ends nothing a read holds live")
 		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider' AND subject_count = 1"))
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider' AND "+c.openRecords()+" = 1"))
 		require.Equal(t, "moved to another site", *c.stored(t, left).Feedback)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
@@ -493,9 +499,9 @@ func TestImportBook(t *testing.T) {
 			Count          int
 		}
 		open := func() []finding {
-			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, CASE WHEN finding_type = 'import.reads.awaiting' THEN (evidence->>'awaiting_read')::int ELSE subject_count END FROM "+
+			rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type, severity, CASE WHEN finding_type = 'import.reads.awaiting' THEN (evidence->>'awaiting_read')::int ELSE "+c.openRecords()+" END FROM "+
 				pgx.Identifier{c.a.schema, "operator_findings"}.Sanitize()+
-				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND status IN ('reconcile_required', 'requires_review') ORDER BY finding_type", c.a.alpha.MerchantID().UUID())
+				" WHERE merchant_id = $1 AND finding_type LIKE 'import.%' AND resolved_at IS NULL ORDER BY finding_type", c.a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
 			out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (finding, error) {
 				var f finding
@@ -525,7 +531,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err)
 		c.post(t, book)
 		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "the cause closes once a read places its members: %v", open())
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND status = 'fixed' AND subject_count = 0"))
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND "+findingStatusSQL+" = 'fixed' AND "+c.openRecords()+" = 0"))
 		for _, m := range unmapped {
 			require.Equal(t, "nmi-monthly", priceKeyOf(t, c, m))
 		}
@@ -700,7 +706,7 @@ func TestImportBook(t *testing.T) {
 			require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"), "unverified keeps access: %s", source)
 			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
 		}
-		require.Equal(t, 2, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND subject_count = 1"), "one finding per cause")
+		require.Equal(t, 2, c.count(t, "operator_findings", "finding_type = 'import.subscription.unreadable' AND "+c.openRecords()+" = 1"), "one finding per cause")
 		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'pull.subscription.provider_absent'"))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})

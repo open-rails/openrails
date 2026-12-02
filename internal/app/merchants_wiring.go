@@ -372,13 +372,12 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 					return err
 				}
 			}
-			findingType := kind.findingType
-			listed, err := q.ListReconciliationFindings(ctx, gen.ListReconciliationFindingsParams{MerchantID: id.UUID(), FindingType: &findingType, PageLimit: 1000})
+			listed, err := q.ListOpenFindingsOfType(ctx, gen.ListOpenFindingsOfTypeParams{MerchantID: id.UUID(), FindingType: kind.findingType, RowLimit: 1000})
 			if err != nil {
 				return err
 			}
 			for _, f := range listed {
-				if _, open := kind.open[f.CauseKey]; open || f.ResolvedAt != nil {
+				if _, open := kind.open[f.CauseKey]; open {
 					continue
 				}
 				if _, err := findings.ResolveConfig(ctx, q, id.UUID(), kind.findingType, f.CauseKey); err != nil {

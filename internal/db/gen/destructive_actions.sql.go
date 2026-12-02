@@ -898,12 +898,13 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 }
 
 const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.operator_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=$1::timestamptz,resolved_by=$2::text,operator_notes=$3::text,updated_at=$1::timestamptz
-WHERE merchant_id=$4::uuid AND finding_type='life.destructive.hold' AND cause_key=$5::text AND status IN ('requires_review','reconcile_required')
+UPDATE billing.operator_findings SET resolution=CASE WHEN $1::boolean THEN 'admin_fixed' ELSE 'enforced' END,resolved_at=$2::timestamptz,resolved_by=$3::text,operator_notes=$4::text,updated_at=$2::timestamptz
+WHERE merchant_id=$5::uuid AND finding_type='life.destructive.hold' AND cause_key=$6::text AND resolved_at IS NULL
 RETURNING id
 `
 
 type ResolveDestructiveHoldFindingParams struct {
+	ByPerson   bool
 	Now        time.Time
 	Actor      string
 	Reason     string
@@ -913,6 +914,7 @@ type ResolveDestructiveHoldFindingParams struct {
 
 func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, resolveDestructiveHoldFinding,
+		arg.ByPerson,
 		arg.Now,
 		arg.Actor,
 		arg.Reason,

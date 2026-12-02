@@ -740,7 +740,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.Equal(t, 1, mail.count("undeclared_account"), "days of passes alert it no more")
 		var open int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
-			" WHERE finding_type = 'consistency.merchant_config.undeclared_account' AND status = 'requires_review' AND resolved_at IS NULL").Scan(&open))
+			" WHERE finding_type = 'consistency.merchant_config.undeclared_account' AND requires_review AND resolved_at IS NULL").Scan(&open))
 		require.Equal(t, 1, open, "the finding stays open in the review queue")
 	})
 	t.Run("OR-J06-S64/a-finding-alert-whose-delivery-fails-is-delivered-on-retry-once", func(t *testing.T) {

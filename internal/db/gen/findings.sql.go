@@ -17,8 +17,8 @@ UPDATE billing.operator_findings
    SET acknowledged_episode = episode, acknowledged_at = $1::timestamptz, acknowledged_by = $2::text,
        updated_at = $1::timestamptz
  WHERE merchant_id = $3::uuid AND id = ANY($4::uuid[])
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key
+   AND resolved_at IS NULL
+RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by
 `
 
 type AcknowledgeFindingsParams struct {
@@ -52,9 +52,8 @@ func (q *Queries) AcknowledgeFindings(ctx context.Context, arg AcknowledgeFindin
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -71,11 +70,9 @@ func (q *Queries) AcknowledgeFindings(ctx context.Context, arg AcknowledgeFindin
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -85,7 +82,6 @@ func (q *Queries) AcknowledgeFindings(ctx context.Context, arg AcknowledgeFindin
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -101,7 +97,7 @@ const attributeFindingClose = `-- name: AttributeFindingClose :exec
 UPDATE billing.operator_findings
    SET resolution = 'admin_fixed', resolved_by = $1::text, operator_notes = $2::text
  WHERE merchant_id = $3::uuid AND id = ANY($4::uuid[])
-   AND status = 'fixed' AND resolution = 'auto_vanished' AND resolved_at = now()
+   AND resolution = 'auto_vanished' AND resolved_at = now()
 `
 
 type AttributeFindingCloseParams struct {
@@ -324,7 +320,7 @@ const countFindingsNeedingAttention = `-- name: CountFindingsNeedingAttention :o
 SELECT count(*)::bigint AS total,
        count(*) FILTER (WHERE f.severity IN ('critical', 'high'))::bigint AS urgent
 FROM billing.operator_findings f
-WHERE f.merchant_id = $1::uuid AND f.status = 'requires_review'
+WHERE f.merchant_id = $1::uuid AND f.resolved_at IS NULL AND f.requires_review
   AND f.finding_type = ANY($2::text[])
   AND f.acknowledged_episode IS DISTINCT FROM f.episode
   AND NOT COALESCE(f.snoozed_until > $3::timestamptz AND f.snoozed_episode = f.episode
@@ -430,7 +426,7 @@ const getFindingGroupAlertSeverity = `-- name: GetFindingGroupAlertSeverity :one
 SELECT COALESCE((SELECT notified_severity FROM billing.operator_findings
     WHERE merchant_id = $1::uuid AND finding_type = $2::text
       AND psp_id IS NOT DISTINCT FROM $3::uuid AND id <> $4::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND notified_episode = episode
+      AND resolved_at IS NULL AND notified_episode = episode
     ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low'], notified_severity)
     LIMIT 1), '')::text AS severity
 `
@@ -563,12 +559,17 @@ func (q *Queries) ListDueFindingAlerts(ctx context.Context, arg ListDueFindingAl
 }
 
 const listFindingQueue = `-- name: ListFindingQueue :many
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings f
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings f
 WHERE f.merchant_id = $1::uuid
   AND f.finding_type = ANY($2::text[])
-  AND (CASE
-         WHEN $3::text IS NULL THEN f.status IN ('reconcile_required', 'requires_review')
-         ELSE f.status = $3::text
+  AND (CASE COALESCE($3::text, 'open')
+         WHEN 'open' THEN f.resolved_at IS NULL
+         WHEN 'requires_review' THEN f.resolved_at IS NULL AND f.requires_review
+         WHEN 'reconcile_required' THEN f.resolved_at IS NULL AND NOT f.requires_review
+         WHEN 'auto_fixed' THEN f.resolution = 'enforced'
+         WHEN 'ignored' THEN f.resolution IN ('dismissed', 'foreign')
+         WHEN 'fixed' THEN f.resolution NOT IN ('enforced', 'dismissed', 'foreign')
+         ELSE false
        END)
   AND ($4::text IS NULL OR f.severity = $4::text)
   AND ($5::uuid IS NULL OR f.psp_id = $5::uuid)
@@ -600,7 +601,9 @@ type ListFindingQueueParams struct {
 
 // The operator work list: open findings of the given types (a class's)
 // unless a status is named, snoozed ones only when asked, most severe first,
-// then oldest; keyset-paged.
+// then oldest; keyset-paged. A status is read from the finding's open state
+// and resolution (findings.Status); each branch names the column its index
+// holds, so a plan for a known status uses it.
 func (q *Queries) ListFindingQueue(ctx context.Context, arg ListFindingQueueParams) ([]BillingOperatorFinding, error) {
 	rows, err := q.db.Query(ctx, listFindingQueue,
 		arg.MerchantID,
@@ -630,9 +633,8 @@ func (q *Queries) ListFindingQueue(ctx context.Context, arg ListFindingQueuePara
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -649,11 +651,9 @@ func (q *Queries) ListFindingQueue(ctx context.Context, arg ListFindingQueuePara
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -663,7 +663,6 @@ func (q *Queries) ListFindingQueue(ctx context.Context, arg ListFindingQueuePara
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -825,7 +824,7 @@ func (q *Queries) ListFindingSubjectsToClear(ctx context.Context, arg ListFindin
 const listOpenFindingGroup = `-- name: ListOpenFindingGroup :many
 SELECT cause_key, count(*) OVER ()::bigint AS total FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NOT DISTINCT FROM $3::uuid AND status IN ('reconcile_required', 'requires_review')
+  AND psp_id IS NOT DISTINCT FROM $3::uuid AND resolved_at IS NULL
 ORDER BY id = $4::uuid DESC, opened_at, id
 LIMIT $5::int
 `
@@ -985,7 +984,7 @@ func (q *Queries) ListSettledImportRecords(ctx context.Context, merchantID uuid.
 }
 
 const lockDueFindingAlert = `-- name: LockDueFindingAlert :one
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND alert_pending_at <= now() - make_interval(secs => $3::double precision)
 FOR UPDATE SKIP LOCKED
@@ -1008,9 +1007,8 @@ func (q *Queries) LockDueFindingAlert(ctx context.Context, arg LockDueFindingAle
 		&i.PspID,
 		&i.CauseKey,
 		&i.Severity,
-		&i.Status,
+		&i.RequiresReview,
 		&i.RecommendedAction,
-		&i.FirstSeenRun,
 		&i.LastSeenRun,
 		&i.LastSeenAt,
 		&i.ResolvedAt,
@@ -1027,11 +1025,9 @@ func (q *Queries) LockDueFindingAlert(ctx context.Context, arg LockDueFindingAle
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
 		&i.ImportID,
-		&i.DismissedAt,
 		&i.Episode,
 		&i.OpenedAt,
 		&i.PreviousResolvedAt,
-		&i.SubjectCount,
 		&i.AlertPendingAt,
 		&i.NotifiedEpisode,
 		&i.AcknowledgedEpisode,
@@ -1041,7 +1037,6 @@ func (q *Queries) LockDueFindingAlert(ctx context.Context, arg LockDueFindingAle
 		&i.SnoozedEpisode,
 		&i.SnoozedSeverity,
 		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }
@@ -1061,8 +1056,9 @@ type LockFindingsParams struct {
 
 // Findings are incidents: one row per cause, keyed by (merchant, finding_type,
 // psp_id, cause_key), the records it affects in operator_finding_records, and an
-// episode per opening. internal/findings raises, clears and resolves them,
-// keeps subject_count and closes a finding with its last record.
+// episode per opening. A finding is open while resolved_at is NULL; its count
+// and latest record are read from its records. internal/findings raises,
+// clears and resolves them and closes a finding with its last record.
 // Locks findings in id order, before any of their records.
 func (q *Queries) LockFindings(ctx context.Context, arg LockFindingsParams) error {
 	_, err := q.db.Exec(ctx, lockFindings, arg.MerchantID, arg.FindingIds)
@@ -1104,39 +1100,12 @@ func (q *Queries) LockObservationFindings(ctx context.Context, arg LockObservati
 	return err
 }
 
-const recountFindingSubjects = `-- name: RecountFindingSubjects :exec
-UPDATE billing.operator_findings f
-   SET subject_count = c.n,
-       status = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-       resolution = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-       resolved_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-       alert_pending_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
-       updated_at = now()
-  FROM (SELECT i.id, (SELECT count(*) FROM billing.operator_finding_records s
-                       WHERE s.merchant_id = $1::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL)::int AS n
-          FROM unnest($2::uuid[]) AS i (id)) c
- WHERE f.merchant_id = $1::uuid AND f.id = c.id AND f.subject_count <> c.n
-`
-
-type RecountFindingSubjectsParams struct {
-	MerchantID uuid.UUID
-	FindingIds []uuid.UUID
-}
-
-// Sets each finding's open-record count from its records. The caller holds
-// findings' row locks, taken in id order before touching records, so this
-// snapshot sees every committed record write; an open finding at zero closes.
-func (q *Queries) RecountFindingSubjects(ctx context.Context, arg RecountFindingSubjectsParams) error {
-	_, err := q.db.Exec(ctx, recountFindingSubjects, arg.MerchantID, arg.FindingIds)
-	return err
-}
-
 const resolveFindingCause = `-- name: ResolveFindingCause :many
 UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), alert_pending_at = NULL, updated_at = now()
+   SET resolution = 'auto_vanished', resolved_at = now(), alert_pending_at = NULL, updated_at = now()
  WHERE merchant_id = $1::uuid AND finding_type = $2::text
    AND psp_id IS NOT DISTINCT FROM $3::uuid AND cause_key = $4::text
-   AND status IN ('reconcile_required', 'requires_review')
+   AND resolved_at IS NULL
 RETURNING id
 `
 
@@ -1187,7 +1156,7 @@ WITH seen AS (
 UPDATE billing.operator_findings f SET last_seen_at = GREATEST(f.last_seen_at, now())
 FROM seen
 WHERE f.merchant_id = $1::uuid AND f.id = seen.finding_id
-RETURNING f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.status, f.recommended_action, f.first_seen_run, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.dismissed_at, f.episode, f.opened_at, f.previous_resolved_at, f.subject_count, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by, f.last_subject_key
+RETURNING f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.requires_review, f.recommended_action, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.episode, f.opened_at, f.previous_resolved_at, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by
 `
 
 type SeeDismissedFindingSubjectParams struct {
@@ -1224,9 +1193,8 @@ func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismiss
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -1243,11 +1211,9 @@ func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismiss
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -1257,7 +1223,6 @@ func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismiss
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1305,29 +1270,29 @@ func (q *Queries) SettleFindingAlert(ctx context.Context, arg SettleFindingAlert
 	return err
 }
 
-const shiftFindingSubjectCounts = `-- name: ShiftFindingSubjectCounts :exec
+const settleFindings = `-- name: SettleFindings :exec
 UPDATE billing.operator_findings f
-   SET subject_count = f.subject_count + d.delta,
-       status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-       resolution = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-       resolved_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-       alert_pending_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
+   SET resolution = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN 'auto_vanished' ELSE f.resolution END,
+       resolved_at = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN now() ELSE f.resolved_at END,
+       alert_pending_at = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN NULL ELSE f.alert_pending_at END,
        updated_at = now()
-  FROM unnest($2::uuid[], $3::int[]) AS d (finding_id, delta)
- WHERE f.merchant_id = $1::uuid AND f.id = d.finding_id AND d.delta <> 0
+  FROM (SELECT i.id, EXISTS (SELECT 1 FROM billing.operator_finding_records s
+                WHERE s.merchant_id = $1::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL) AS held
+          FROM unnest($2::uuid[]) AS i (id)) c
+ WHERE f.merchant_id = $1::uuid AND f.id = c.id
 `
 
-type ShiftFindingSubjectCountsParams struct {
+type SettleFindingsParams struct {
 	MerchantID uuid.UUID
 	FindingIds []uuid.UUID
-	Deltas     []int32
 }
 
-// Moves each finding's open-record count by its delta; an open finding whose
-// count reaches zero closes (auto_vanished). The caller already holds all
-// affected finding locks, taken in id order before touching records.
-func (q *Queries) ShiftFindingSubjectCounts(ctx context.Context, arg ShiftFindingSubjectCountsParams) error {
-	_, err := q.db.Exec(ctx, shiftFindingSubjectCounts, arg.MerchantID, arg.FindingIds, arg.Deltas)
+// The findings whose records a statement just raised or cleared are touched,
+// and an open one with no open record left closes (auto_vanished). The
+// caller holds their locks, taken in id order before touching records, so
+// this snapshot sees every committed record write.
+func (q *Queries) SettleFindings(ctx context.Context, arg SettleFindingsParams) error {
+	_, err := q.db.Exec(ctx, settleFindings, arg.MerchantID, arg.FindingIds)
 	return err
 }
 
@@ -1337,8 +1302,8 @@ UPDATE billing.operator_findings
        snoozed_by = $2::text,
        updated_at = $3::timestamptz
  WHERE merchant_id = $4::uuid AND id = ANY($5::uuid[])
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key
+   AND resolved_at IS NULL
+RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by
 `
 
 type SnoozeFindingsParams struct {
@@ -1376,9 +1341,8 @@ func (q *Queries) SnoozeFindings(ctx context.Context, arg SnoozeFindingsParams) 
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -1395,11 +1359,9 @@ func (q *Queries) SnoozeFindings(ctx context.Context, arg SnoozeFindingsParams) 
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -1409,8 +1371,55 @@ func (q *Queries) SnoozeFindings(ctx context.Context, arg SnoozeFindingsParams) 
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tallyFindingRecords = `-- name: TallyFindingRecords :many
+SELECT i.id AS finding_id,
+    (SELECT count(*) FROM billing.operator_finding_records s
+      WHERE s.merchant_id = $1::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL)::bigint AS open_records,
+    COALESCE(
+      (SELECT s.subject_key FROM billing.operator_finding_records s
+        WHERE s.merchant_id = $1::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL
+        ORDER BY s.last_seen_at DESC, s.subject_key LIMIT 1),
+      (SELECT s.subject_key FROM billing.operator_finding_records s
+        WHERE s.merchant_id = $1::uuid AND s.finding_id = i.id
+        ORDER BY s.last_seen_at DESC, s.subject_key LIMIT 1),
+      '')::text AS last_subject_key
+FROM unnest($2::uuid[]) AS i (id)
+`
+
+type TallyFindingRecordsParams struct {
+	MerchantID uuid.UUID
+	FindingIds []uuid.UUID
+}
+
+type TallyFindingRecordsRow struct {
+	FindingID      *uuid.UUID
+	OpenRecords    int64
+	LastSubjectKey string
+}
+
+// What each finding's records say now: how many are open, and the record it
+// holds open last seen, else the one last seen.
+func (q *Queries) TallyFindingRecords(ctx context.Context, arg TallyFindingRecordsParams) ([]TallyFindingRecordsRow, error) {
+	rows, err := q.db.Query(ctx, tallyFindingRecords, arg.MerchantID, arg.FindingIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TallyFindingRecordsRow
+	for rows.Next() {
+		var i TallyFindingRecordsRow
+		if err := rows.Scan(&i.FindingID, &i.OpenRecords, &i.LastSubjectKey); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1443,7 +1452,7 @@ type UpsertFindingSubjectParams struct {
 
 // Records one affected record of a finding, open or cleared as its finding
 // is. A record seen again is open again. The caller locks all affected findings
-// in id order before touching records, then recounts (RecountFindingSubjects).
+// in id order before touching records, then settles them (SettleFindings).
 func (q *Queries) UpsertFindingSubject(ctx context.Context, arg UpsertFindingSubjectParams) error {
 	_, err := q.db.Exec(ctx, upsertFindingSubject,
 		arg.MerchantID,
@@ -1458,105 +1467,101 @@ func (q *Queries) UpsertFindingSubject(ctx context.Context, arg UpsertFindingSub
 
 const upsertReconciliationFinding = `-- name: UpsertReconciliationFinding :one
 INSERT INTO billing.operator_findings AS f (
-    merchant_id, finding_type, cause_key, last_subject_key, severity, status,
+    merchant_id, finding_type, cause_key, severity, requires_review,
     recommended_action, evidence, resolved_at, resolution,
-    first_seen_run, last_seen_run, psp_id, rail, change, source, evidence_digest, import_id, alert_pending_at
+    last_seen_run, psp_id, rail, change, source, evidence_digest, import_id, alert_pending_at
 ) VALUES (
-    $1::uuid, $2::text, $3::text, $4::text,
-    $5::text, $6::text, $7::text,
-    $8::jsonb,
-    CASE WHEN $6::text = 'auto_fixed' THEN now() END,
-    CASE WHEN $6::text = 'auto_fixed' THEN 'enforced' END,
-    $9::uuid, $9::uuid, $10::uuid,
+    $1::uuid, $2::text, $3::text,
+    $4::text, $5::text = 'requires_review', $6::text,
+    $7::jsonb,
+    CASE WHEN $5::text = 'auto_fixed' THEN now() END,
+    CASE WHEN $5::text = 'auto_fixed' THEN 'enforced' END,
+    $8::uuid, $9::uuid,
     -- A finding on a PSP carries its rail (the psps FK checks they agree).
-    (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = $1::uuid AND p.id = $10::uuid),
-    $11::jsonb, $12::text, $13::text, $14::uuid,
-    CASE WHEN $6::text = 'requires_review' THEN now() END
+    (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = $1::uuid AND p.id = $9::uuid),
+    $10::jsonb, $11::text, $12::text, $13::uuid,
+    CASE WHEN $5::text = 'requires_review' THEN now() END
 )
 ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
     import_id = COALESCE(EXCLUDED.import_id, f.import_id),
     -- An open aggregate keeps the gravest severity of its episode.
     severity = CASE
-        WHEN f.status IN ('reconcile_required', 'requires_review') AND $15::boolean
+        WHEN f.resolved_at IS NULL AND $14::boolean
              AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) < array_position(ARRAY['critical', 'high', 'medium', 'low'], EXCLUDED.severity) THEN f.severity
         ELSE EXCLUDED.severity
     END,
-    status = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.status
-        WHEN f.status IN ('reconcile_required', 'requires_review') AND $15::boolean
-            THEN CASE WHEN EXCLUDED.status = 'requires_review' THEN 'requires_review' ELSE f.status END
-        ELSE EXCLUDED.status
+    requires_review = CASE
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.requires_review
+        WHEN f.resolved_at IS NULL AND $14::boolean THEN f.requires_review OR EXCLUDED.requires_review
+        ELSE EXCLUDED.requires_review
     END,
     recommended_action = EXCLUDED.recommended_action,
     evidence = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence
         ELSE EXCLUDED.evidence
     END,
     change = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.change
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.change
         ELSE EXCLUDED.change
     END,
     evidence_digest = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence_digest
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence_digest
         ELSE EXCLUDED.evidence_digest
     END,
     source = COALESCE(EXCLUDED.source, f.source),
     -- Seen as repaired: a closed finding, or one of one subject, closes as
     -- enforced; an open aggregate stays open.
     resolved_at = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_at
-        WHEN EXCLUDED.status = 'auto_fixed' AND NOT (f.status IN ('reconcile_required', 'requires_review') AND $15::boolean) THEN now()
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_at
+        WHEN $5::text = 'auto_fixed' AND NOT (f.resolved_at IS NULL AND $14::boolean) THEN now()
     END,
     resolution = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolution
-        WHEN EXCLUDED.status = 'auto_fixed' AND NOT (f.status IN ('reconcile_required', 'requires_review') AND $15::boolean) THEN 'enforced'
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolution
+        WHEN $5::text = 'auto_fixed' AND NOT (f.resolved_at IS NULL AND $14::boolean) THEN 'enforced'
     END,
     -- The previous resolver and approval run belong to the episode they closed.
     resolved_by = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_by
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_by
     END,
     approval_run_id = NULL,
     -- A closed finding seen open again is a new episode: unacknowledged,
     -- unalerted, its alert pending.
     episode = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review', 'ignored') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.episode + 1
-        WHEN f.status = 'ignored' AND NOT (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.episode + 1
+        WHEN f.resolved_at IS NOT NULL AND $5::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN f.episode + 1
         ELSE f.episode
     END,
     opened_at = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review', 'ignored') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN now()
-        WHEN f.status = 'ignored' AND NOT (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN now()
+        WHEN f.resolved_at IS NOT NULL AND $5::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN now()
         ELSE f.opened_at
     END,
     previous_resolved_at = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review') AND NOT (f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign'))
-             AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.resolved_at
+        WHEN f.resolved_at IS NOT NULL AND $5::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN f.resolved_at
         ELSE f.previous_resolved_at
     END,
     -- An episode alerts when it opens needing a person, when it comes to need
     -- one before it alerted, and again when it grows graver than it alerted.
     alert_pending_at = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.alert_pending_at
-        WHEN EXCLUDED.status <> 'requires_review' THEN f.alert_pending_at
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review') THEN now()
-        WHEN f.status = 'reconcile_required' AND f.notified_episode IS DISTINCT FROM f.episode THEN COALESCE(f.alert_pending_at, now())
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.alert_pending_at
+        WHEN $5::text <> 'requires_review' THEN f.alert_pending_at
+        WHEN f.resolved_at IS NOT NULL THEN now()
+        WHEN NOT f.requires_review AND f.notified_episode IS DISTINCT FROM f.episode THEN COALESCE(f.alert_pending_at, now())
         WHEN f.notified_episode = f.episode
              AND array_position(ARRAY['critical', 'high', 'medium', 'low'], EXCLUDED.severity) < array_position(ARRAY['critical', 'high', 'medium', 'low'], COALESCE(f.notified_severity, 'low')) THEN COALESCE(f.alert_pending_at, now())
         ELSE f.alert_pending_at
     END,
-    last_subject_key = EXCLUDED.last_subject_key,
     last_seen_run = COALESCE(EXCLUDED.last_seen_run, f.last_seen_run),
     last_seen_at = now(),
     updated_at = now()
-WHERE NOT ($16::boolean AND f.import_id IS NOT NULL)
-RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key
+RETURNING id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by
 `
 
 type UpsertReconciliationFindingParams struct {
 	MerchantID        uuid.UUID
 	FindingType       string
 	CauseKey          string
-	SubjectKey        string
 	Severity          string
 	Status            string
 	RecommendedAction *string
@@ -1568,24 +1573,21 @@ type UpsertReconciliationFindingParams struct {
 	EvidenceDigest    *string
 	ImportID          *uuid.UUID
 	Aggregate         bool
-	DeferToPull       bool
 }
 
 // Opens, or observes again, the finding of a cause. A closed finding opens a
 // new episode whose alert is pending (the sweep sends it after the digest
-// window);
-// a dismissed or foreign proposal stays so while its evidence is unchanged.
-// An aggregate finding keeps the gravest status of its episode, so one record
-// repaired as it was seen never closes the others; a finding of one subject
-// takes the status it is seen with.
-// A finding an import raised is the import's: a writer naming none leaves it
-// (defer_to_pull), and gets no row back.
+// window); a dismissed or foreign proposal stays so while its evidence is
+// unchanged (muted below). An aggregate finding keeps the gravest severity of
+// its episode and needs a person once any record did, so one record repaired
+// as it was seen never closes the others; a finding of one subject takes what
+// it is seen with. status is requires_review, reconcile_required or auto_fixed
+// (repaired as it was seen).
 func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertReconciliationFindingParams) (BillingOperatorFinding, error) {
 	row := q.db.QueryRow(ctx, upsertReconciliationFinding,
 		arg.MerchantID,
 		arg.FindingType,
 		arg.CauseKey,
-		arg.SubjectKey,
 		arg.Severity,
 		arg.Status,
 		arg.RecommendedAction,
@@ -1597,7 +1599,6 @@ func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertRec
 		arg.EvidenceDigest,
 		arg.ImportID,
 		arg.Aggregate,
-		arg.DeferToPull,
 	)
 	var i BillingOperatorFinding
 	err := row.Scan(
@@ -1608,9 +1609,8 @@ func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertRec
 		&i.PspID,
 		&i.CauseKey,
 		&i.Severity,
-		&i.Status,
+		&i.RequiresReview,
 		&i.RecommendedAction,
-		&i.FirstSeenRun,
 		&i.LastSeenRun,
 		&i.LastSeenAt,
 		&i.ResolvedAt,
@@ -1627,11 +1627,9 @@ func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertRec
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
 		&i.ImportID,
-		&i.DismissedAt,
 		&i.Episode,
 		&i.OpenedAt,
 		&i.PreviousResolvedAt,
-		&i.SubjectCount,
 		&i.AlertPendingAt,
 		&i.NotifiedEpisode,
 		&i.AcknowledgedEpisode,
@@ -1641,7 +1639,6 @@ func (q *Queries) UpsertReconciliationFinding(ctx context.Context, arg UpsertRec
 		&i.SnoozedEpisode,
 		&i.SnoozedSeverity,
 		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }

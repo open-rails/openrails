@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -120,7 +121,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		if err != nil {
 			return err
 		}
-		if !open(row.Status) {
+		if !findings.Open(row) {
 			result.Outcome = billing.ProposalAlreadyResolved
 			return nil
 		}

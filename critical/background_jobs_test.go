@@ -431,8 +431,8 @@ func TestBackgroundJobs(t *testing.T) {
 		// past its retention.
 		_, err := w.pool.Exec(t.Context(), `WITH m AS (INSERT INTO `+pgx.Identifier{w.schema, "merchants"}.Sanitize()+` (slug, status)
 			SELECT 'retention-' || g, 'active' FROM generate_series(1, 201) g RETURNING id)
-			INSERT INTO `+findings+` (merchant_id, finding_type, cause_key, severity, status, resolution, resolved_at, last_seen_at)
-			SELECT id, 'consistency.retention_fixture', 'old', 'low', 'fixed', 'admin_fixed', now() - interval '400 days', now() - interval '400 days' FROM m`)
+			INSERT INTO `+findings+` (merchant_id, finding_type, cause_key, severity, requires_review, resolution, resolved_at, last_seen_at)
+			SELECT id, 'consistency.retention_fixture', 'old', 'low', false, 'admin_fixed', now() - interval '400 days', now() - interval '400 days' FROM m`)
 		require.NoError(t, err)
 		expired := func() int {
 			var n int

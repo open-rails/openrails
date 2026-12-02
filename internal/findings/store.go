@@ -14,17 +14,46 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// Open statuses: a finding that needs a person, or that OpenRails is
-// repairing. Every other status is closed.
+// Statuses: open, a finding needs a person or OpenRails is repairing it;
+// closed, it was repaired as seen (auto_fixed), a dismissed or foreign
+// proposal (ignored), or otherwise fixed. A finding stores no status: it is
+// open while unresolved, and closed as its resolution says.
 const (
 	StatusRequiresReview    = "requires_review"
 	StatusReconcileRequired = "reconcile_required"
 	StatusAutoFixed         = "auto_fixed"
+	StatusFixed             = "fixed"
+	StatusIgnored           = "ignored"
 )
 
 // IsOpen reports whether a finding status is open.
 func IsOpen(status string) bool {
 	return status == StatusRequiresReview || status == StatusReconcileRequired
+}
+
+// Open reports whether f's episode is open.
+func Open(f gen.BillingOperatorFinding) bool { return f.ResolvedAt == nil }
+
+// NeedsPerson reports whether f is open and needs a person.
+func NeedsPerson(f gen.BillingOperatorFinding) bool { return f.ResolvedAt == nil && f.RequiresReview }
+
+// Status is f's status, read from its open state and resolution.
+func Status(f gen.BillingOperatorFinding) string {
+	switch {
+	case NeedsPerson(f):
+		return StatusRequiresReview
+	case Open(f):
+		return StatusReconcileRequired
+	case f.Resolution == nil:
+		return StatusFixed
+	}
+	switch *f.Resolution {
+	case "enforced":
+		return StatusAutoFixed
+	case "dismissed", "foreign":
+		return StatusIgnored
+	}
+	return StatusFixed
 }
 
 // Observation is one record a cause affects, seen now: the finding it raises
@@ -54,9 +83,6 @@ type Observation struct {
 	Source         *string
 	EvidenceDigest *string
 	ImportID       *uuid.UUID
-	// DeferToPull leaves a finding an import raised alone: Raise then answers
-	// pgx.ErrNoRows.
-	DeferToPull bool
 }
 
 // Raise opens, or observes again, the finding o's cause stands for and
@@ -104,9 +130,9 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 		return dismissed[0], nil
 	}
 	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
-		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, SubjectKey: subject, Severity: severity, Status: status,
+		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, Severity: severity, Status: status,
 		RecommendedAction: o.RecommendedAction, Evidence: o.Evidence, RunID: o.RunID, PspID: o.PspID, Change: o.Change,
-		Source: o.Source, EvidenceDigest: o.EvidenceDigest, ImportID: o.ImportID, DeferToPull: o.DeferToPull,
+		Source: o.Source, EvidenceDigest: o.EvidenceDigest, ImportID: o.ImportID,
 		Aggregate: spec.Cause != CauseSubject,
 	})
 	if err != nil {
@@ -114,7 +140,7 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 	}
 	// A record repaired as it was seen is cleared; any other is open exactly
 	// while its finding is (a dismissed proposal seen again stays dismissed).
-	cleared := status == StatusAutoFixed || !IsOpen(row.Status)
+	cleared := status == StatusAutoFixed || !Open(row)
 	if cleared {
 		rows, err := q.ClearFindingSubjectOf(ctx, gen.ClearFindingSubjectOfParams{MerchantID: row.MerchantID, FindingID: row.ID, SubjectKey: subject})
 		if err != nil {
@@ -131,11 +157,12 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 	if err != nil {
 		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
 	}
-	// Every writer locks findings before records, so this recount is exact.
-	if err := q.RecountFindingSubjects(ctx, gen.RecountFindingSubjectsParams{MerchantID: row.MerchantID, FindingIds: []uuid.UUID{row.ID}}); err != nil {
-		return row, fmt.Errorf("count %s subjects: %w", o.FindingType, err)
+	// Every writer locks findings before records, so this settles exactly: a
+	// record repaired as it was seen may have been the open aggregate's last.
+	if err := q.SettleFindings(ctx, gen.SettleFindingsParams{MerchantID: row.MerchantID, FindingIds: []uuid.UUID{row.ID}}); err != nil {
+		return row, fmt.Errorf("settle %s finding: %w", o.FindingType, err)
 	}
-	if spec.Cause != CauseType && spec.Cause != CauseSubject && IsOpen(row.Status) {
+	if spec.Cause != CauseType && spec.Cause != CauseSubject && Open(row) {
 		// A record has one named cause: it leaves the type's other findings.
 		moved, err := q.ClearFindingSubjectElsewhere(ctx, gen.ClearFindingSubjectElsewhereParams{MerchantID: row.MerchantID,
 			FindingType: row.FindingType, SubjectKey: subject, FindingID: row.ID})
@@ -150,29 +177,20 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 }
 
 // SubjectsCleared settles records a statement just cleared (each row moved
-// from open to cleared): every finding's open count drops by its records, an
-// open finding whose last record cleared closes (auto_vanished), and a parked
-// Stripe fee read whose unread record a person cleared is read
-// again. Every writer that clears records calls it in the same transaction.
+// from open to cleared): an open finding with no open record left closes
+// (auto_vanished), and a parked Stripe fee read whose unread record a person
+// cleared is read again. Every writer that clears records calls it in the
+// same transaction.
 func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	deltas := map[uuid.UUID]int32{}
+	ids := make([]uuid.UUID, 0, len(rows))
 	for _, r := range rows {
-		deltas[r.FindingID]--
+		ids = append(ids, r.FindingID)
 	}
-	ids := make([]uuid.UUID, 0, len(deltas))
-	for id := range deltas {
-		ids = append(ids, id)
-	}
-	ids = sortedUnique(ids)
-	shift := make([]int32, len(ids))
-	for i, id := range ids {
-		shift[i] = deltas[id]
-	}
-	if err := q.ShiftFindingSubjectCounts(ctx, gen.ShiftFindingSubjectCountsParams{MerchantID: merchantID, FindingIds: ids, Deltas: shift}); err != nil {
-		return fmt.Errorf("count cleared finding subjects: %w", err)
+	if err := q.SettleFindings(ctx, gen.SettleFindingsParams{MerchantID: merchantID, FindingIds: sortedUnique(ids)}); err != nil {
+		return fmt.Errorf("settle cleared findings: %w", err)
 	}
 	return requeueReads(ctx, q, merchantID, rows)
 }

@@ -154,11 +154,9 @@ type Finding struct {
 	Apply *ApplyAction `json:"-"`
 
 	// Change is the proposal approving the finding applies; nil when only
-	// dismissing resolves it. Source is what raised a pull.* finding, and
-	// ImportID the import that did.
-	Change   *Change
-	Source   billing.ProposalSource
-	ImportID uuid.UUID
+	// dismissing resolves it. Source is what raised a pull.* finding.
+	Change *Change
+	Source billing.ProposalSource
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a

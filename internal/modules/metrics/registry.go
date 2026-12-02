@@ -965,12 +965,12 @@ var families = map[Family]familySpec{
 		From: `billing.operator_findings f`,
 		// Open at t: seen by t and unresolved then. A finding that reopened
 		// counts from its first sighting.
-		BaseWhere: `f.created_at <= edge.bucket AND ((f.resolved_at IS NULL AND f.status IN ('requires_review','reconcile_required')) OR f.resolved_at > edge.bucket)`,
+		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
 		DimExprs: map[string]string{
 			"finding_type":   `f.finding_type`,
 			"finding_group":  findingGroup,
 			"severity":       `f.severity`,
-			"finding_status": `CASE WHEN f.status IN ('reconcile_required','auto_fixed') THEN 'reconcile_required' ELSE 'requires_review' END`,
+			"finding_status": `CASE WHEN f.resolved_at IS NULL AND f.requires_review OR f.resolved_at IS NOT NULL AND f.resolution <> 'enforced' THEN 'requires_review' ELSE 'reconcile_required' END`,
 		},
 	},
 }

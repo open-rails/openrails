@@ -818,7 +818,7 @@ func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivi
 const listOpenThresholdFindings = `-- name: ListOpenThresholdFindings :many
 SELECT cause_key FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 ORDER BY cause_key
 `
 
@@ -1046,7 +1046,7 @@ const pSPHasOpenThresholdFinding = `-- name: PSPHasOpenThresholdFinding :one
 SELECT EXISTS (
     SELECT 1 FROM billing.operator_findings
     WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND cause_key LIKE '%:' || $3::text
+      AND resolved_at IS NULL AND cause_key LIKE '%:' || $3::text
 )::boolean
 `
 

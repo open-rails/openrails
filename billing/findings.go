@@ -27,9 +27,9 @@ func (id *FindingID) UnmarshalText(b []byte) error {
 	return err
 }
 
-// FindingStatus is where a finding stands: open (reconcile_required,
-// requires_review) or resolved (auto_fixed, fixed, and ignored for a
-// dismissed proposal).
+// FindingStatus is where a finding stands, read from its episode and
+// resolution: open (reconcile_required, requires_review) or resolved
+// (auto_fixed, fixed, and ignored for a dismissed or foreign proposal).
 type FindingStatus string
 
 // FindingClass is what a finding is to an operator: an issue needs a person
@@ -74,12 +74,12 @@ type Finding struct {
 	// CauseKey names the cause within the type and PSP: empty for one
 	// finding per type and PSP.
 	CauseKey string `json:"cause_key"`
-	// SubjectKey is the record the finding last saw; ListFindingSubjects
-	// pages them all.
+	// SubjectKey is the record it holds open last seen, else the one last
+	// seen; ListFindingSubjects pages them all.
 	SubjectKey string        `json:"subject_key"`
 	Severity   string        `json:"severity"`
 	Status     FindingStatus `json:"status"`
-	// SubjectCount is how many records the cause affects now.
+	// SubjectCount is how many of its records are open now.
 	SubjectCount int64 `json:"subject_count"`
 	// Episode counts the finding's openings; OpenedAt is when this one
 	// opened. NotifiedAt is when it alerted; AcknowledgedAt/By a person's

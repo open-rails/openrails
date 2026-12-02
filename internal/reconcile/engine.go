@@ -629,7 +629,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		}
 		rep.FindingsByType[string(f.Type)]++
 		rep.FindingsBySeverity[string(f.Severity)]++
-		if rec.FirstSeenRun != nil && *rec.FirstSeenRun == runID {
+		if rec.New() {
 			rep.NewFindings++
 		} else {
 			rep.UpdatedFindings++

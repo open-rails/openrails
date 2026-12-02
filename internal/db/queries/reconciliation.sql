@@ -8,43 +8,33 @@
 SELECT * FROM billing.operator_findings
 WHERE id = $1 AND merchant_id = billing.current_merchant_id();
 
--- name: ListReconciliationFindings :many
+-- name: ListOpenFindingsOfType :many
 SELECT * FROM billing.operator_findings
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-  AND (sqlc.narg(provider)::text IS NULL OR COALESCE(NULLIF(rail,''),evidence->>'provider') = sqlc.narg(provider)::text)
-  AND (sqlc.narg(finding_type)::text IS NULL OR finding_type = sqlc.narg(finding_type)::text)
-  AND (NOT sqlc.arg(only_review_queue)::boolean OR status = 'requires_review')
-ORDER BY last_seen_at DESC, id
-LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
-
--- name: GetPSPFindingByIdentity :one
-SELECT * FROM billing.operator_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text AND resolved_at IS NULL
+ORDER BY cause_key, id
+LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListActionablePullFindingsForPSP :many
 SELECT * FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND finding_type LIKE 'pull.%' AND status IN ('reconcile_required', 'requires_review', 'ignored')
+  AND finding_type LIKE 'pull.%' AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 ORDER BY finding_type, cause_key;
 
 -- Findings of the given state-roster types absent from the just-completed run
--- covering their PSP vanished on their own. Batched by row_limit.
+-- covering their PSP vanished on their own, a dismissed one too. Batched by
+-- row_limit.
 -- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
 WHERE ctid IN (
     SELECT f.ctid FROM billing.operator_findings f
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
       AND f.psp_id = sqlc.arg(psp_id)::uuid
-      AND f.status IN ('reconcile_required', 'requires_review', 'ignored')
+      AND (f.resolved_at IS NULL OR f.resolution IN ('dismissed', 'foreign'))
       AND f.last_seen_run IS DISTINCT FROM sqlc.arg(run_id)
       AND f.finding_type = ANY (sqlc.arg(finding_types)::text[])
-      -- A proposal a pull raised vanishes only on a later pull.
-      AND (sqlc.arg(include_pulled)::boolean OR f.import_id IS NULL)
     LIMIT sqlc.arg(row_limit)::int
 )
 RETURNING id;
@@ -68,21 +58,20 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: MarkReconciliationFindingVanished :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored')
+WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
+  AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 RETURNING id;
 
 -- name: MarkReconciliationFindingAutoFixed :many
 UPDATE billing.operator_findings
-SET status = 'auto_fixed',
-    resolution = 'enforced',
+SET resolution = 'enforced',
     evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true),
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review')
+WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND resolved_at IS NULL
 RETURNING id;
 
 -- name: ListReconciliationFindingsByIDs :many
@@ -99,8 +88,7 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- resolved finding is a handler-level 409.
 -- name: AdminResolveReconciliationFinding :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'admin_fixed',
+SET resolution = 'admin_fixed',
     operator_notes = sqlc.narg(operator_notes),
     resolved_by = sqlc.arg(resolved_by),
     evidence = CASE
@@ -111,7 +99,7 @@ SET status = 'fixed',
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 RETURNING id;
 
 -- Partial failure: append the execution error to operator_notes; the finding
@@ -125,7 +113,7 @@ SET operator_notes = CASE
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review');
+  AND resolved_at IS NULL;
 
 -- Proposals: the pull.* plane, approved or dismissed by internal/proposals
 -- only. Each id is locked and resolved in its own transaction.
@@ -180,14 +168,12 @@ FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ResolveProposal :many
--- approved and superseded close as fixed, dismissed and foreign as ignored (a
--- dismissed proposal is raised again only on other evidence). The execution or
--- the reason is recorded under evidence.resolution. from_dismissed also admits
--- a dismissed finding (only foreign resolves one).
+-- Closes a proposal: approved, superseded, dismissed or foreign (a dismissed
+-- proposal is raised again only on other evidence, a foreign one never). The
+-- execution or the reason is recorded under evidence.resolution.
+-- from_dismissed also admits a dismissed finding (only foreign resolves one).
 UPDATE billing.operator_findings
-SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') THEN 'ignored' ELSE 'fixed' END,
-    resolution = sqlc.arg(resolution)::text,
-    dismissed_at = CASE WHEN sqlc.arg(resolution)::text = 'dismissed' THEN sqlc.arg(now)::timestamptz ELSE dismissed_at END,
+SET resolution = sqlc.arg(resolution)::text,
     operator_notes = sqlc.narg(operator_notes),
     resolved_by = sqlc.narg(resolved_by),
     approval_run_id = sqlc.narg(approval_run_id)::uuid,
@@ -199,20 +185,24 @@ SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') TH
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND finding_type LIKE 'pull.%'
-  AND (status IN ('reconcile_required', 'requires_review')
-       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'))
+  AND (resolved_at IS NULL OR (sqlc.arg(from_dismissed)::boolean AND resolution = 'dismissed'))
 RETURNING id;
 
 -- name: ListProposals :many
 -- Open pull.* findings unless a status is named, most severe first, then
--- oldest; keyset-paged.
+-- oldest; keyset-paged. The status reads as ListFindingQueue's.
 SELECT f.*
 FROM billing.operator_findings f
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
   AND f.finding_type LIKE 'pull.%'
-  AND (CASE
-         WHEN sqlc.narg(status)::text IS NULL THEN f.status IN ('reconcile_required', 'requires_review')
-         ELSE f.status = sqlc.narg(status)::text
+  AND (CASE COALESCE(sqlc.narg(status)::text, 'open')
+         WHEN 'open' THEN f.resolved_at IS NULL
+         WHEN 'requires_review' THEN f.resolved_at IS NULL AND f.requires_review
+         WHEN 'reconcile_required' THEN f.resolved_at IS NULL AND NOT f.requires_review
+         WHEN 'auto_fixed' THEN f.resolution = 'enforced'
+         WHEN 'ignored' THEN f.resolution IN ('dismissed', 'foreign')
+         WHEN 'fixed' THEN f.resolution NOT IN ('enforced', 'dismissed', 'foreign')
+         ELSE false
        END)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(kind)::text IS NULL OR f.change->>'kind' = sqlc.narg(kind)::text)
@@ -323,7 +313,7 @@ SELECT f.id FROM billing.operator_findings f
 JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
-  AND f.finding_type = 'pull.charge.unconfirmed' AND f.status IN ('reconcile_required', 'requires_review')
+  AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
               WHERE l.merchant_id = f.merchant_id AND l.psp_id = f.psp_id AND l.transaction_key = ltrim(f.cause_key, '0')
                 AND l.subscription_key = s.rail_subscription_key);
@@ -633,7 +623,7 @@ SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant_id)::uuid
   AND (EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = m.id AND a.attempted_at > sqlc.arg(active_since)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.operator_findings f WHERE f.merchant_id = m.id AND f.finding_type = ANY(sqlc.arg(finding_types)::text[])
-               AND f.status IN ('reconcile_required', 'requires_review'))
+               AND f.resolved_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_before)::timestamptz)
@@ -739,7 +729,7 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT id, substr(cause_key, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'pull.bill.unresolved' AND psp_id = sqlc.arg(psp_id)::uuid
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
   AND evidence->>'subscription_id' = ANY(sqlc.arg(subscription_ids)::text[])
 ORDER BY cause_key
 LIMIT sqlc.arg(row_limit)::int;

@@ -5,7 +5,7 @@
 -- Closes the open configuration finding of a merchant once its cause is gone
 -- (a configuration finding's subject is its cause).
 UPDATE billing.operator_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
+SET resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND cause_key = sqlc.arg(subject_key)::text AND psp_id IS NULL AND resolved_at IS NULL
 RETURNING id;
