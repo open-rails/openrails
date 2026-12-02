@@ -197,6 +197,7 @@
       "func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error)",
       "func NewGate(c *Client, deps GateDeps) (*Gate, error)",
       "func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error)",
+      "func Notifications(publisher notify.Publisher, merchant billing.MerchantID, issuers ...string) *NotificationChannel",
       "func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error)",
       "func WithRiverClient(fleet *river.Client[pgx.Tx]) StartOption",
       "type AssertionKey struct {\n\tIssuer string\n\n\tKeyID string\n\n\tSigner crypto.Signer\n\n\tTokenURL string\n}",
@@ -237,8 +238,7 @@
     ],
     "adapters/authkit": [
       "func BindMerchant(ctx context.Context, pool *pgxpool.Pool, database billing.DatabaseConfig, client *native.Client, binding billing.MerchantBinding) error",
-      "func MerchantGroups(client *native.Client) billing.MerchantGroupReader",
-      "func Notifications(sink notify.Publisher, merchant billing.MerchantID, issuers ...string) *openrails.NotificationChannel"
+      "func MerchantGroups(client *native.Client) billing.MerchantGroupReader"
     ],
     "adapters/fiber": [
       "const RouteNamePrefix = \"openrails.\"",
@@ -2174,14 +2174,6 @@
       "pgxpool": "github.com/jackc/pgx/v5/pgxpool",
       "v5": "github.com/jackc/pgx/v5"
     },
-    "adapters/authkit/notifications.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "context": "context",
-      "fmt": "fmt",
-      "notify": "github.com/open-rails/authkit/notify",
-      "openrails": "github.com/open-rails/openrails",
-      "slices": "slices"
-    },
     "adapters/fiber/fiber.go": {
       "adaptor": "github.com/gofiber/fiber/v3/middleware/adaptor",
       "context": "context",
@@ -2639,7 +2631,7 @@
       "engine": "github.com/open-rails/openrails/internal/engine",
       "fs": "io/fs",
       "http": "net/http",
-      "notify": "github.com/open-rails/authkit/notify",
+      "notify": "github.com/open-rails/user-intelligence/notify",
       "pgxpool": "github.com/jackc/pgx/v5/pgxpool",
       "slog": "log/slog",
       "userinfo": "github.com/open-rails/authkit/userinfo",
@@ -2776,7 +2768,7 @@
     "internal/config/deps.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
-      "notify": "github.com/open-rails/authkit/notify"
+      "notify": "github.com/open-rails/user-intelligence/notify"
     },
     "internal/contract/model.go": {
       "ast": "go/ast",
@@ -5666,6 +5658,13 @@
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions"
+    },
+    "notifications.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "context": "context",
+      "fmt": "fmt",
+      "notify": "github.com/open-rails/user-intelligence/notify",
+      "slices": "slices"
     },
     "openrailstest/auth.go": {
       "authtest": "github.com/open-rails/authkit/auth/authtest",

@@ -1002,8 +1002,7 @@ and `destructive.hold_cleared`, among others. Customer notices
   retry decision and a `recovery_action` you map to a page. Re-read before
   acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- Embedded, `Deps.Notifications` publishes selected notices to an AuthKit
-  account inbox in the billing transaction ([embedded.md](embedded.md)).
+- Embedded, `Deps.Notifications` publishes selected notices to the host's inbox (User Intelligence) in the billing transaction ([embedded.md](embedded.md#account-inbox)).
 
 ## Customer messages
 
