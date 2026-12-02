@@ -3,12 +3,15 @@
 package critical_test
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 // readOf is how far the PSP keyed key is read at its provider.
@@ -23,6 +26,12 @@ func readOf(t *testing.T, c *claimWorld, key string) billing.ProviderRead {
 	}
 	t.Fatalf("no provider read of %s", key)
 	return billing.ProviderRead{}
+}
+
+// recurringReportByID is NMI's recurring report of named schedules, a
+// decision read's first request.
+func recurringReportByID(r *http.Request) bool {
+	return !strings.Contains(r.URL.Path, "/subscriptions/") && scheduleReadByID(r)
 }
 
 func TestProviderImports(t *testing.T) {
@@ -41,6 +50,10 @@ func TestProviderImports(t *testing.T) {
 		require.NotNil(t, nmi.CatchUp.NextAt)
 		require.Nil(t, nmi.DailyRead.Through, "the daily read has not begun")
 
+		// The catch-up after the import's reads reads both rows by NMI's
+		// recurring report; it is held there so a Read now lands meanwhile.
+		catchUp := c.p.core.Hold(recurringReportByID, nmimock.HoldRequest)
+		t.Cleanup(catchUp.Release)
 		c.readAll(t, one, two)
 		nmi = readOf(t, c, "nmi")
 		require.Equal(t, int64(2), nmi.CatchUp.Read)
@@ -50,13 +63,21 @@ func TestProviderImports(t *testing.T) {
 		require.Eventually(t, func() bool { return readOf(t, c, "nmi").DailyRead.Through != nil }, 2*time.Minute, 100*time.Millisecond,
 			"the history read marks where the daily read begins")
 
-		// Read now: the named customer's subscription is read again, the
-		// other's is not.
+		select {
+		case <-catchUp.Arrived():
+		case <-time.After(time.Minute):
+			t.Fatal("the catch-up reads the imported rows")
+		}
+
+		// Read now while the catch-up reads: its decision read answers no
+		// person's read, so the named customer's subscription is read again
+		// after it, the other's is not.
 		first, second := *c.stored(t, one).Read, *c.stored(t, two).Read
 		c.a.clock.Advance(time.Minute)
 		queued, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
 		require.NoError(t, err)
 		require.Equal(t, 1, queued.Subscriptions)
+		catchUp.Release()
 		require.Eventually(t, func() bool {
 			read := c.stored(t, one).Read
 			return read != nil && read.After(first)

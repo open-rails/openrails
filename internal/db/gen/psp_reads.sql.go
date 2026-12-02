@@ -14,20 +14,24 @@ import (
 
 const completeOtherPSPReads = `-- name: CompleteOtherPSPReads :exec
 DELETE FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[]) AND (reason <> 'unverified' OR NOT EXISTS (
-    SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
-      AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL
-))
+WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[]) AND CASE
+    WHEN reason = 'unverified' THEN NOT EXISTS (
+        SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
+          AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL)
+    ELSE $3::boolean END
 `
 
 type CompleteOtherPSPReadsParams struct {
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
+	Full       bool
 }
 
-// A read that leaves verification open still settles its import or request.
+// What a read settled: a full read every reason but a verification still open,
+// a decision read only a verification it closed. An import's or a person's
+// read waits for its full read.
 func (q *Queries) CompleteOtherPSPReads(ctx context.Context, arg CompleteOtherPSPReadsParams) error {
-	_, err := q.db.Exec(ctx, completeOtherPSPReads, arg.MerchantID, arg.Ids)
+	_, err := q.db.Exec(ctx, completeOtherPSPReads, arg.MerchantID, arg.Ids, arg.Full)
 	return err
 }
 
@@ -35,6 +39,7 @@ const deferPSPReads = `-- name: DeferPSPReads :exec
 UPDATE billing.psp_reads
 SET due_at = $1::timestamptz, attempts = attempts + 1, last_read_at = $2::timestamptz, last_error = $3::text, updated_at = now()
 WHERE merchant_id = $4::uuid AND subscription_id = ANY($5::uuid[])
+  AND ($6::boolean OR reason = 'unverified')
 `
 
 type DeferPSPReadsParams struct {
@@ -43,9 +48,11 @@ type DeferPSPReadsParams struct {
 	LastError  *string
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
+	Full       bool
 }
 
-// The subscriptions whose read was failed or inconclusive, due again at due_at.
+// The subscriptions whose read was failed or inconclusive, due again at due_at:
+// every reason after a full read, only the verification after a decision read.
 func (q *Queries) DeferPSPReads(ctx context.Context, arg DeferPSPReadsParams) error {
 	_, err := q.db.Exec(ctx, deferPSPReads,
 		arg.DueAt,
@@ -53,6 +60,7 @@ func (q *Queries) DeferPSPReads(ctx context.Context, arg DeferPSPReadsParams) er
 		arg.LastError,
 		arg.MerchantID,
 		arg.Ids,
+		arg.Full,
 	)
 	return err
 }
