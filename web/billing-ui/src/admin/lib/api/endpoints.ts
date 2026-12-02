@@ -114,7 +114,8 @@ export interface SubscriptionFilters {
 
 // Payments are listed newest first.
 export interface PaymentFilters {
-  // ids is a comma-separated list of payment ids.
+  // ids reads the payments of these ids, comma-separated, and takes no other
+  // filter or page.
   ids?: string
   customer_id?: string
   subscription_id?: string

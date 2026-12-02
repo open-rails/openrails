@@ -313,6 +313,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load payments" },
       }),
+    // The payments of ids in one request: ids take no page or filter.
+    paymentsByIds: (ids: string[]) =>
+      queryOptions({
+        queryKey: [...queryKeys.payments(), "ids", ids],
+        queryFn: ({ signal }) =>
+          listPayments({ ids: ids.join(",") }, {}, signal),
+        enabled: ids.length > 0,
+        meta: { errorAction: "Load payments" },
+      }),
     payment: (id: string) =>
       queryOptions({
         queryKey: queryKeys.payment(id),

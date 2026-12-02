@@ -39,8 +39,8 @@ var checkoutOutcomes = []string{"paid_first_try", "paid_after_failure", "lost", 
 // attempts (first purchases and cards added) in [lo, hi) and not after asOf,
 // each with its UTC day, its card (the holder's fingerprint where one is
 // recorded, else the BIN or brand and last four) and its product (its
-// subscription's, its price's, else its invoice's first line's); and tested,
-// each account and UTC day a signal marks.
+// subscription's, its price's, else the first line of its invoice or checkout
+// session); and tested, each account and UTC day a signal marks.
 func cardAttempts(m, lo, hi, asOf string) string {
 	return fmt.Sprintf(`WITH ca AS MATERIALIZED (
   SELECT a.id, a.merchant_id, a.customer_id, a.kind, a.attempted_at AS at, a.outcome = 'approved' AS ok,
