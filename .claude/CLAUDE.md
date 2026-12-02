@@ -106,7 +106,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Wire: lists are `{data, next_cursor}` (cursor only); DELETE answers 204; nulls are
   present; times are RFC 3339 UTC; unknown request fields are refused; error codes
   come from the registry (`billing.ErrorCodes()`); IDs are prefixed (`psp_`, `in_`, …).
-- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the SCIM copy on the customer row) and emails customers their billing messages (`internal/modules/messages`, through `Deps.Email`); the merchant's `messages` document turns each event type on or off. In-app notices go to User Intelligence's inbox (`Deps.Notifications`, built by `openrails.Notifications` from a `user-intelligence/notify.Publisher`); OpenRails keeps no inbox, and AuthKit has none. Removing customer email is the owner's call, never a side effect of other work.
+- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the SCIM copy on the customer row) and emails customers their billing messages (`internal/modules/messages`, through `Deps.Email`); the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `user-intelligence/notify.Publisher`) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. Removing customer email is the owner's call, never a side effect of other work.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
@@ -158,6 +158,12 @@ through `host-four`; these are placeholders, not customer or repository names.
   credentials under `psps.<key>.secrets`. Merchant configuration is that file (read-only)
   or, with `vault.kv_mount`, Vault: one document per object
   (`<scope_prefix>/merchants/<merchant-id>/psps/<key>`); never Postgres.
+- Loaded configuration (the server file, the manifest, merchant documents) warns about and
+  ignores unknown or retired keys, with a finding naming them; a near-miss of a real key is
+  refused ("did you mean"), the document keeping its previous revision. Operator actions
+  (catalog apply, the CLI configuration update) and HTTP bodies refuse unknown fields.
+- Every saved card has one custodian; a PSP's own vault is a custodian bound to that PSP.
+  `charge.MayCharge` decides which PSPs may charge a card, before any provider call.
 - Each rail names its account in its own terms (joined with `-` into the internal
   account its id and webhook path use):
   - **NMI** — `gateway_id`, the dashboard **"Gateway ID"**, which IS the merchant account
@@ -214,11 +220,15 @@ through `host-four`; these are placeholders, not customer or repository names.
   every one against PostgreSQL.
 - Every table has a retention class (`internal/retention`: permanent, rows, state),
   stated in its table comment; the `retention` package doc lists the periods.
-- External writes are `provider_intents` and their write-ahead `operation_log`; per-PSP state is
-  `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices` row (`in_`)
-  with its `invoice_lines` (`il_`), provider-run renewals included (`billing.Invoice`'s doc);
-  an `invoice_attempts` row (`iat_`) is a provider attempt; a host
-  charges its own metered price with a `running_charges` row.
+- An external write is a `provider_intents` row, its whole record: what was sent and where,
+  who asked, approved or canceled it, its claim (committed before the call) and outcome.
+  Per-PSP state is `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices`
+  row (`in_`) with its `invoice_lines` (`il_`), provider-run renewals included; a renewal's
+  tries are its `payment_attempts` (`renewal_due_at`); a host charges its own metered price
+  with a `running_charges` row.
+- A provider fact OpenRails cannot place (an unmapped price, an unlinked customer, an unknown
+  charge or subscription) is a record under its cause's finding; fixing the cause places it.
+  Nothing acts on an unplaced fact.
 - A `payments` row is money that moved: a charge is written in the transaction that learns it
   settled, never before its provider call, and has no status; a reversal's status is `pending`,
   `succeeded` or `failed`. Trying to charge and declines are attempts (`collection_attempts`,
