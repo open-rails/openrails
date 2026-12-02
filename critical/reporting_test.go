@@ -221,11 +221,9 @@ func consolidatedMeasures(t *testing.T) {
 	require.Len(t, read.Refunds, 2, "the chargeback and the won dispute are recorded")
 	recovered := m.decline(t, "j53-recovered")
 	pay := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: 100_000_000, Reusable: ptr(true)}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+recovered.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "j53-recovered-pay"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+recovered.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "j53-recovered-pay"})
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-	paid, err := a.alpha.GetInvoice(t.Context(), recovered)
-	require.NoError(t, err)
-	require.Equal(t, billing.InvoicePaid, paid.Status)
+	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
 	m.decline(t, "j53-failed")
 
 	from := a.clock.Now().Add(-time.Hour)
@@ -296,9 +294,9 @@ func consolidatedMeasures(t *testing.T) {
 	require.Equal(t, "unknown_filter_dimension", refusals["filters.attempt_kind"]["code"])
 }
 
-// decline posts an invoice the issuer declines; the 402 names the invoice it
-// left open.
-func (m *mixedSale) decline(t *testing.T, key string) billing.InvoiceID {
+// decline posts a checkout the issuer declines; the 402 names the checkout
+// session it left open.
+func (m *mixedSale) decline(t *testing.T, key string) billing.CheckoutSessionID {
 	t.Helper()
 	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}}
@@ -308,8 +306,9 @@ func (m *mixedSale) decline(t *testing.T, key string) billing.InvoiceID {
 		Error billing.ErrorDetails `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &refused))
-	require.NotNil(t, refused.Error.Invoice, string(raw))
-	return refused.Error.Invoice.ID
+	require.NotNil(t, refused.Error.CheckoutSession, string(raw))
+	require.Equal(t, billing.CheckoutSessionOpen, refused.Error.CheckoutSession.Status)
+	return refused.Error.CheckoutSession.ID
 }
 
 // Alpha sells a membership by card; beta has nothing yet.

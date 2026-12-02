@@ -2490,7 +2490,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
+      "name": "A card number in any field of a card save or checkout payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",
@@ -2975,7 +2975,7 @@
     {
       "id": "OR-J37-S70",
       "journey": "J37",
-      "name": "A transfer landing after its invoice's expiry, before any expiry pass, is held for review as session_closed"
+      "name": "A transfer landing after its checkout session expired, before any expiry pass, for a product granted meanwhile is held on the session for review and delivers nothing"
     },
     {
       "id": "OR-J09-S70",
@@ -4765,7 +4765,7 @@
     {
       "id": "OR-J47-S07",
       "journey": "J47",
-      "name": "Checkout attribution is normalized and bounded, a bad field dropped without refusing the sale, kept first, and the referrer keeps only its host"
+      "name": "Checkout attribution from the customer or the merchant is normalized and bounded, a bad field (a card number too) dropped without refusing the sale, kept first, and the referrer keeps only its host"
     },
     {
       "id": "OR-J47-S09",

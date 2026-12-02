@@ -94,7 +94,7 @@ func TestCardGuard(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
-		invoice := func(payment billing.PaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
+		checkout := func(payment billing.PaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
 			return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
 		}
 		const pan = "4111 1111 1111 1111"
@@ -130,13 +130,13 @@ func TestCardGuard(t *testing.T) {
 		for _, field := range []string{"name", "email", "phone", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, pan)}, "billing_details."+field)
-			refused("/v1/me/invoices", invoice(billing.PaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
+			refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
 		}
 		for _, field := range []string{"name", "email", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			const plusPAN = "+378282246310005"
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
-			refused("/v1/me/invoices", invoice(billing.PaymentParams{Token: token, BillingDetails: holding(field, plusPAN)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-invoice-" + field})
+			refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{Token: token, BillingDetails: holding(field, plusPAN)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-invoice-" + field})
 		}
 		for _, table := range []string{"provider_intents", "idempotency_keys"} {
 			var count int
@@ -144,8 +144,8 @@ func TestCardGuard(t *testing.T) {
 			require.Zero(t, count, table)
 		}
 		refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: "4111111111111111"}, "token")
-		refused("/v1/me/invoices", invoice(billing.PaymentParams{ReturnURL: alphaSite + "/return?card=4111111111111111"}, nil), "payment.return_url", map[string]string{"Idempotency-Key": "firewall-return-url"})
-		refused("/v1/me/invoices", invoice(billing.PaymentParams{TokenSymbol: pan}, nil), "payment.token_symbol", map[string]string{"Idempotency-Key": "firewall-token-symbol"})
+		refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{ReturnURL: alphaSite + "/return?card=4111111111111111"}, nil), "payment.return_url", map[string]string{"Idempotency-Key": "firewall-return-url"})
+		refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{TokenSymbol: pan}, nil), "payment.token_symbol", map[string]string{"Idempotency-Key": "firewall-token-symbol"})
 
 		require.Len(t, journal.core.Calls(), calls, "nothing reached NMI")
 		require.Empty(t, journal.core.Vaults())

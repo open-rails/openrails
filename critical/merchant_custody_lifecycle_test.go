@@ -375,23 +375,29 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			vendor.mu.Unlock()
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
-			invoice := paidCheckoutInvoice(t, a, raw)
+			pending := readCheckout(t, raw)
+			require.Equal(t, billing.CheckoutSessionOpen, pending.Status, "the lost reply leaves the sale unconfirmed")
+			require.Equal(t, billing.PaymentIntentProcessing, pending.Payment.Status)
 			journal.money(t, 1, 2300)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
-			require.Equal(t, 201, status, string(raw))
-			var recovered billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &recovered))
-			require.Equal(t, invoice.ID, recovered.ID)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, pending.ID, readCheckout(t, raw).ID)
 			journal.money(t, 1, 2300)
 			// Replay preserves the original answer while the ordinary operation
 			// worker verifies the lost gateway reply from its independent receipt.
 			a.clock.Advance(2 * time.Minute)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			var settled *billing.CheckoutSession
 			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-				return err == nil && current.Status == billing.InvoicePaid
+				var err error
+				settled, err = a.alpha.GetCheckoutSession(t.Context(), pending.ID)
+				return err == nil && settled.Status == billing.CheckoutSessionComplete
 			}, 15*time.Second, 20*time.Millisecond, "lost proxy response is recovered through exact gateway evidence")
+			require.NotNil(t, settled.InvoiceID)
+			invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+			require.NoError(t, err)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			journal.money(t, 1, 2300)
 			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: method.CustomerID})
 			require.NoError(t, err)

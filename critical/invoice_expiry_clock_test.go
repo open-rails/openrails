@@ -88,10 +88,10 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, "solana_pay", waiting.Payment.NextAction.Type)
 		prepared := s.walletPayable(t, "/v1/checkout-sessions/"+waiting.ID.String()+"/solana-pay")
 		s.clock.Advance(11 * time.Minute)
-		// At the cutoff the old claim can be reused without the expiry pass.
-		// The merchant's new bill keeps this late transfer from fulfilling the purchase.
-		bill := billFor(t, s.authorityWorld, "claim-before-late-transfer", price.ID)
-		require.Equal(t, billing.InvoiceOpen, bill.Status)
+		// Past the cutoff, before the expiry pass, the merchant grants the
+		// product: the late transfer finds it owned and fulfils nothing.
+		_, err = s.alpha.CreateProductAccess(t.Context(), "grant-before-late-transfer", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
 		require.NoError(t, err)
@@ -119,9 +119,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, *expired.Payment.PaymentID, payments.Items[0].ID)
 		require.Equal(t, &expired.ID, payments.Items[0].CheckoutSessionID)
 		require.Nil(t, payments.Items[0].InvoiceID, "the late payment is held on the expired session")
-		access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"chain:paid"}})
-		require.NoError(t, err)
-		require.False(t, access.Entitlements["chain:paid"])
+		require.Equal(t, 1, windows(t, s.authorityWorld, product.ID), "the grant alone: the late transfer delivered nothing")
 		events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, events.Events)

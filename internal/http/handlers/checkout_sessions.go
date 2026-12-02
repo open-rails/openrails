@@ -99,7 +99,13 @@ func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
 
 func CreateMyCheckoutSession(r *httprequest.Request) {
 	var p billing.CreateMyCheckoutSessionParams
-	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+	if !r.BindJSON(&p) {
+		return
+	}
+	// Attribution drops a card number field by field; it never refuses a sale.
+	scanned := p
+	scanned.Attribution = nil
+	if refuseCardNumber(r, scanned) {
 		return
 	}
 	if p.PayURL != nil && !signedInPerson(r) {
@@ -130,7 +136,13 @@ func CreateMyCheckoutSession(r *httprequest.Request) {
 
 func CreateMerchantCheckoutSession(r *httprequest.Request) {
 	var p billing.CreateCheckoutSessionParams
-	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+	if !r.BindJSON(&p) {
+		return
+	}
+	// Attribution drops a card number field by field; it never refuses a sale.
+	scanned := p
+	scanned.Attribution = nil
+	if refuseCardNumber(r, scanned) {
 		return
 	}
 	key := invoiceKey(r)
