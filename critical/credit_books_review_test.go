@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -55,6 +56,10 @@ func TestCreditBooksEdges(t *testing.T) {
 		require.EqualValues(t, 25_000_000, cashMoved(t, w, refund.ID.UUID().String()))
 		require.EqualValues(t, 55_000_000, lotMatchesLedger(t, w, later).RemainingAmount)
 		balance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
+		require.Equal(t, map[string]int64{"usage_revenue": 50_000_000, "refunds": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
+			"the spent pack's refund is contra; the later pack is untouched")
+		require.EqualValues(t, 50_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+		require.EqualValues(t, 100_000_000, creditsSoldIn(t, a.alpha, window(w), "USD"))
 		booksAudited(t, w)
 	})
 }
@@ -184,6 +189,8 @@ func restoresCreditBooks(t *testing.T) {
 		require.Equal(t, [2]int64{sd, sr}, [2]int64{td, tr}, "lot %s keeps its money", lot)
 	}
 	require.Contains(t, hostCLI(t, target, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, client, window(w), "USD"), "the restore reads the same revenue")
 }
 
 // Reversing a paid pack never reopens usage its buyer already repaid.
@@ -199,6 +206,7 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	require.Empty(t, lotLegs(t, w, lot, "usage_reopened"))
 	require.Zero(t, glBalance(t, w, "usage_receivable"))
 	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.EqualValues(t, -10_000_000, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "the consumed credit's money is contra")
 
 	dispute["status"] = "won"
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_dp_owed_again_won", "charge.dispute.closed", dispute)
@@ -207,6 +215,9 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	require.Zero(t, glBalance(t, w, "usage_receivable"))
 	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$11 accrued, repaid by 11 credits worth $10")
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	booksAudited(t, w)
 }
 
@@ -244,6 +255,10 @@ func partialRecoveriesEndExact(t *testing.T) {
 			require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 			require.Zero(t, glBalance(t, w, "usage_receivable"))
 			require.Zero(t, glBalance(t, w, "chargebacks"))
+			require.EqualValues(t, 10_000_000, netRevenueIn(t, s.a.alpha, window(w), "USD"), "11 credits' worth earned, the chargeback's contra given back")
+			require.Zero(t, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"])
+			require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
+			require.Zero(t, held(t, s.a.alpha, "usage_receivable", "USD", window(w)))
 			booksAudited(t, w)
 		})
 	}
@@ -316,6 +331,8 @@ func piecedAndUnitRefunds(t *testing.T) {
 		require.Zero(t, glBalance(t, w, "refunds"), "the excess came back against the first piece's contra")
 		require.Zero(t, glBalance(t, w, "cash_clearing"))
 		balance(t, s.a.alpha, s.customer, 0, 0, 0)
+		require.Empty(t, revenueIn(t, s.a.alpha, window(w), "USD"), "an unspent pack refunded in pieces earns nothing")
+		require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 		booksAudited(t, w)
 	})
 	// A lot of a merchant's own unit, 400 GOLD bought for $20 as #1379 sells
@@ -344,6 +361,9 @@ func piecedAndUnitRefunds(t *testing.T) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credits_posted FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id=$1 AND book='units' AND currency='GOLD' AND account_type='units_removed'",
 			w.alpha.MerchantID().UUID()).Scan(&refunded))
 		require.EqualValues(t, 200, refunded)
+		require.Equal(t, map[string]int64{"usage_revenue": 5_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"))
+		require.EqualValues(t, 5_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "100 GOLD left at $0.05")
+		require.EqualValues(t, 100, held(t, s.a.alpha, "customer_units", "GOLD", window(w)))
 		booksAudited(t, w)
 	})
 }
@@ -456,4 +476,10 @@ func packsMoveByArchive(t *testing.T) {
 		require.NoError(t, err)
 	}
 	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)
+	for _, c := range []*openrails.Client{a.alpha, client} {
+		require.EqualValues(t, 100_000_000, creditsSoldIn(t, c, window(w), "USD"))
+		require.EqualValues(t, 100_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)))
+		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", "USD", window(w)))
+		require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, "USD"))
+	}
 }

@@ -60,6 +60,8 @@ func TestRevenueRecognition(t *testing.T) {
 		var june int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(credits), 0) FROM "+booksTable(a.world, "ledger_daily")+" WHERE merchant_id=$1 AND book='general' AND account_type='subscription_revenue' AND bucket_at < $2", a.alpha.MerchantID().UUID(), july).Scan(&june))
 		require.EqualValues(t, 5_166_666, june, "June's revenue is June's")
+		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 5_166_666}, revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
+		require.EqualValues(t, 4_833_334, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "July's share is deferred as June ends")
 
 		// The period's end earns the rest.
 		end := start.AddDate(0, 1, 0)
@@ -71,6 +73,9 @@ func TestRevenueRecognition(t *testing.T) {
 		done := scheduleOfLine(t, a.world, line)
 		require.EqualValues(t, 10_000_000, done.Recognized)
 		require.Nil(t, done.Next)
+		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 5_166_666, "2026-07|subscription_revenue": 4_833_334},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-07-31", "USD"))
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-07-31"))
 	})
 
 	t.Run("OR-J41-S02/an-annual-calendar-plan-recognises-a-twelfth-a-month-and-a-zone-boundary-follows-dst", func(t *testing.T) {
@@ -95,6 +100,9 @@ func TestRevenueRecognition(t *testing.T) {
 		after := scheduleOfLine(t, a.world, line)
 		require.EqualValues(t, 20_000_000, after.Recognized)
 		require.Equal(t, ptr(time.Date(2024, time.April, 1, 0, 0, 0, 0, time.UTC)), after.Next)
+		require.Equal(t, map[string]int64{"2024-01|subscription_revenue": 10_000_000, "2024-02|subscription_revenue": 10_000_000},
+			revenueByMonth(t, a.alpha, time.UTC, "2024-01-01", "2024-02-29", "USD"), "a twelfth a month, leap February included")
+		require.EqualValues(t, 100_000_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2024-02-29"))
 
 		// In New York the April boundary is midnight EDT, an hour before the
 		// period bought at midnight EST ends.
@@ -131,6 +139,9 @@ func TestRevenueRecognition(t *testing.T) {
 		days, err := pgx.CollectRows(rows, pgx.RowToStructByPos[day])
 		require.NoError(t, err)
 		require.Equal(t, []day{{"2026-03-31", 9_986_559}, {"2026-04-01", 13_441}}, days)
+		require.Equal(t, map[string]int64{"2026-03|subscription_revenue": 9_986_559, "2026-04|subscription_revenue": 13_441},
+			revenueByMonth(t, n.alpha, ny, "2026-03-01", "2026-04-30", "USD"), "New York's months")
+		require.EqualValues(t, 13_441, heldAsDayEnds(t, n.alpha, "deferred_revenue", "USD", "2026-03-31"))
 	})
 
 	t.Run("OR-J41-S03/lifetime-access-at-once-a-pass-ratable-and-seats-funded-per-seat", func(t *testing.T) {
@@ -176,6 +187,9 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, []glRow{recognized(ps.ID, pline, "recognition", june, june.Add(-time.Microsecond), 6_475_000)}, recognitions(t, a.world, ps.ID))
 		require.Equal(t, []glRow{recognized(ss.ID, sline, "recognition", june, june.Add(-time.Microsecond), 8_633_333)}, recognitions(t, a.world, ss.ID))
 		require.Equal(t, []glRow{recognized(ls.ID, lline, "recognition", ls.Starts, ls.Starts, 25_000_000)}, recognitions(t, a.world, ls.ID), "lifetime access earns nothing more")
+		require.Equal(t, map[string]int64{"2026-05|one_time_revenue": 31_475_000, "2026-05|subscription_revenue": 8_633_333},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-05-01", "2026-05-31", "USD"), "lifetime whole, the pass and the seats 518 of 720 hours")
+		require.EqualValues(t, 5_891_667, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-05-31"), "the pass's 2.525 and the seats' 3.366667")
 	})
 
 	t.Run("OR-J41-S04/provider-bills-book-cash-to-their-psp-and-non-cash-to-revenue-adjustments", func(t *testing.T) {
@@ -263,6 +277,8 @@ func TestRevenueRecognition(t *testing.T) {
 			require.Equal(t, r.currency, currency, "each PSP clears in its own currency")
 		}
 		require.EqualValues(t, 1_000_000, unappliedCash(t, w, "USD"), "the tax waits")
+		applied := instants(now.Add(-time.Hour), now.Add(time.Hour))
+		require.EqualValues(t, -3_000_000, revenueIn(t, w.alpha, applied, "USD")["revenue_adjustments"], "the Stripe balance's non-cash settlement")
 		findings, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.adjustment.unapplied"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
@@ -324,6 +340,7 @@ func TestRevenueRecognition(t *testing.T) {
 		passAt(t, a, fleet, end.Add(30*time.Minute))
 		require.Equal(t, []glRow{recognized(adjustment.ID, adjustment.InvoiceLine, "recognition", end, end.Add(-time.Microsecond), 10_000_000)}, recognitions(t, a.world, adjustment.ID))
 		require.Equal(t, []glRow{recognized(first.ID, first.InvoiceLine, "recognition", end, end.Add(-time.Microsecond), 10_000_000)}, recognitions(t, a.world, first.ID))
+		require.Equal(t, map[string]int64{"2026-08|subscription_revenue": 20_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-08-01", "2026-08-31", "USD"))
 	})
 
 	t.Run("OR-J41-S06/an-idle-pass-locks-no-schedule-and-a-replayed-boundary-posts-once", func(t *testing.T) {
@@ -409,6 +426,8 @@ func TestRevenueRecognition(t *testing.T) {
 		require.EqualValues(t, 10_000_000, unappliedCash(t, a.world, "USD"))
 		audit := "id:" + a.alpha.MerchantID().String()
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", audit), "Ledger integrity OK")
+		require.Equal(t, map[string]int64{"one_time_revenue": 40_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+			"the remitted sale and the provider's sale once: the second capture is applied to nothing")
 
 		// A payment's applications never exceed what it brought.
 		first := customer.UUID()
@@ -453,6 +472,8 @@ func TestRevenueRecognition(t *testing.T) {
 		done := scheduleOfLine(t, a.world, sched.InvoiceLine)
 		require.EqualValues(t, 10_000_000, done.Recognized)
 		require.Nil(t, done.Next)
+		require.Equal(t, map[string]int64{"2026-09|subscription_revenue": 10_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-09-01", "2026-09-30", "USD"))
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-09-10"))
 	})
 
 	t.Run("OR-J41-S09/a-usage-invoices-payment-books-its-cash-and-applies-it-to-the-receivable", func(t *testing.T) {
@@ -490,6 +511,8 @@ func TestRevenueRecognition(t *testing.T) {
 				}, glFor(t, a.world, "payment", payment.String()), "the money is booked once and applied to the receivable, to no line")
 				require.Empty(t, invoiceSchedules(t, a.world, invoice.ID.UUID()))
 				require.Zero(t, unappliedCash(t, a.world, "USD"), "it settles the usage receivable")
+				require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "revenue as the usage accrued, once")
+				require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)), "collected")
 				require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 			})
 		}
@@ -531,6 +554,8 @@ func TestRevenueRecognition(t *testing.T) {
 		earned := recognized(sched.ID, line, "recognition", revoked, revoked.Add(-time.Microsecond), 1_500_000)
 		forfeited := recognized(sched.ID, line, "termination", revoked, revoked.Add(-time.Microsecond), 7_500_000)
 		require.Equal(t, []glRow{earned, forfeited}, recognitions(t, a.world, sched.ID))
+		require.Equal(t, map[string]int64{"2026-05|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-05-01", "2026-05-31", "USD"),
+			"five days earned and the rest forfeited at the revocation")
 
 		// The revocation undone: the forfeit is taken back. Then a flapping
 		// provider ends it again at the same instant and undoes that too: each
@@ -715,6 +740,8 @@ func TestRevenueRecognition(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, from.Add(time.Hour))
 		require.Equal(t, []glRow{recognized(sched.ID, sched.InvoiceLine, "termination", from, from.Add(-time.Microsecond), 9_000_000)}, recognitions(t, a.world, sched.ID))
+		require.Equal(t, map[string]int64{"2026-07|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-07-01", "2026-07-31", "USD"),
+			"forfeited whole at its start; the tax is no revenue")
 	})
 
 	t.Run("OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding", func(t *testing.T) {
@@ -810,6 +837,9 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Nil(t, sched.Next)
 		require.Equal(t, []glRow{{Type: "revenue_recognized", Operation: "termination", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + now.Format(time.RFC3339Nano) + "#0",
 			Debit: "deferred_revenue", Amount: 10_000_000, At: now, InvoiceLine: &sched.InvoiceLine, Schedule: &sched.ID}}, recognitions(t, w, sched.ID))
+		require.Equal(t, map[string]int64{"2026-08|subscription_revenue": 10_000_000}, revenueByMonth(t, w.alpha, time.UTC, "2026-08-01", "2026-08-31", "USD"),
+			"a charge that serves nothing is earned at payment")
+		require.Zero(t, heldAsDayEnds(t, w.alpha, "deferred_revenue", "USD", "2026-08-03"))
 		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1, "and the charge is a person's to refund")

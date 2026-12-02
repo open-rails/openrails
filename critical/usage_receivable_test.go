@@ -34,6 +34,8 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{30_000_000, 30_000_000}, booksTotal(t, w, "general", "unapplied_cash"), "the card's cash is applied to the receivable")
 			require.Equal(t, [2]int64{0, 30_000_000}, booksTotal(t, w, "general", "cash_clearing"))
 			owedIsReceivable(t, a, customer, 0)
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			receivableAudited(t, w, false)
 		})
 		t.Run("remittance", func(t *testing.T) {
@@ -49,6 +51,8 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{0, 30_000_000}, booksTotal(t, w, "general", "external_receipts"))
 			require.Zero(t, glBalance(t, w, "unapplied_cash"))
 			require.EqualValues(t, 30_000_000, glBalance(t, w, "usage_revenue"))
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			receivableAudited(t, w, false)
 		})
 	})
@@ -62,6 +66,8 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{0, 30_000_000}, booksTotal(t, w, "general", "revenue_adjustments"), "the waiver takes the revenue back")
 			require.EqualValues(t, 30_000_000, glBalance(t, w, "usage_revenue"))
 			require.Zero(t, glBalance(t, w, "allowance_doubtful"))
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "revenue_adjustments": -30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			receivableAudited(t, w, false)
 		})
 		t.Run("uncollectible-then-collected", func(t *testing.T) {
@@ -80,6 +86,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, [2]int64{30_000_000, 30_000_000}, booksTotal(t, w, "general", "allowance_doubtful"))
 			require.Equal(t, [2]int64{30_000_000, 30_000_000}, booksTotal(t, w, "general", "bad_debt"))
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "collected, no bad debt stands")
 			receivableAudited(t, w, false)
 		})
 		t.Run("uncollectible-then-waived", func(t *testing.T) {
@@ -93,6 +100,9 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{30_000_000, 30_000_000}, booksTotal(t, w, "general", "allowance_doubtful"), "the allowance is written off")
 			require.Equal(t, [2]int64{0, 30_000_000}, booksTotal(t, w, "general", "bad_debt"), "the expense stands")
 			require.Equal(t, [2]int64{0, 0}, booksTotal(t, w, "general", "revenue_adjustments"))
+			// Net only: the books keep the loss as bad debt, which they drop.
+			require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "accrued, then given up")
+			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			receivableAudited(t, w, false)
 		})
 	})
@@ -130,6 +140,7 @@ func TestUsageReceivable(t *testing.T) {
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Zero(t, glBalance(t, w, "allowance_doubtful"))
+			require.EqualValues(t, 6_321_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$14.321 accrued; the gift's $5 and the $3 waived are none of it")
 			receivableAudited(t, w, false)
 		})
 		t.Run("charged-back", func(t *testing.T) {
@@ -149,6 +160,7 @@ func TestUsageReceivable(t *testing.T) {
 				return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoiceComplete && rows.Items[1].Status == billing.InvoiceComplete
 			}, 15*time.Second, 20*time.Millisecond, "the reopened debt is billed and collected")
 			owedIsReceivable(t, a, customer, 0)
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "a reopened debt is no new revenue")
 			receivableAudited(t, w, false)
 		})
 		t.Run("terms-withdrawn", func(t *testing.T) {
@@ -260,6 +272,8 @@ func TestUsageReceivable(t *testing.T) {
 		findings, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: "books.dispute.customer_credit"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
+		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
+		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 		receivableAudited(t, w, false)
 	})
 	t.Run("OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled", func(t *testing.T) {
@@ -277,6 +291,7 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{0, 15_000_000}, booksTotal(t, w, "general", "refunds"), "the refunds are the usage's contra revenue")
 			require.Zero(t, glBalance(t, w, "unapplied_cash"))
 			require.Equal(t, billing.InvoiceComplete, oneUsageInvoice(t, a, customer).Status)
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -15_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			receivableAudited(t, w, false)
 		})
 		t.Run("refund-then-chargeback", func(t *testing.T) {
@@ -296,6 +311,8 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, [2]int64{0, 5_000_000}, booksTotal(t, w, "general", "refunds"))
 			require.Equal(t, [2]int64{0, 9_000}, booksTotal(t, w, "general", "chargebacks"))
 			require.Zero(t, glBalance(t, w, "unapplied_cash"))
+			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000, "chargebacks": -9_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			require.EqualValues(t, 9_321_000, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			receivableAudited(t, w, false)
 		})
 		t.Run("refund-chargeback-then-won", func(t *testing.T) {
@@ -319,6 +336,7 @@ func TestUsageReceivable(t *testing.T) {
 			findings, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: "books.dispute.customer_credit"})
 			require.NoError(t, err)
 			require.Empty(t, findings.Items, "the customer is owed no credit")
+			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			receivableAudited(t, w, false)
 		})
 		t.Run("refund-reserved-then-chargeback-then-won", func(t *testing.T) {

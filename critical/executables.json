@@ -1990,6 +1990,9 @@
     "OR-J53-S14": [
       "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before"
     ],
+    "OR-J53-S15": [
+      "TestRevenueReport/OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-owed-and-fees"
+    ],
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
     ],

@@ -189,6 +189,8 @@ func packReleasesAtItsRate(t *testing.T) {
 	_, released = lotMoney(t, w, lot)
 	require.EqualValues(t, 10_000_000, released, "11 credits release exactly $10")
 	require.EqualValues(t, 10_000_000, glBalance(t, w, "usage_revenue"))
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"))
+	require.EqualValues(t, 40_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "44 credits at $50/55")
 
 	// 43 more, then the last: it releases what rounding left, one micro
 	// more than the first.
@@ -200,6 +202,11 @@ func packReleasesAtItsRate(t *testing.T) {
 	require.EqualValues(t, 50_000_000, glBalance(t, w, "usage_revenue"))
 	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 	balance(t, s.a.alpha, s.customer, 0, 0, 0)
+	require.Equal(t, map[string]int64{"usage_revenue": 50_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "the whole price, the last credit carrying the remainder")
+	require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -55_000_000},
+		balanceMoves(t, s.a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 
@@ -229,6 +236,11 @@ func creditBreakage(t *testing.T) {
 	deferred, released := lotMoney(t, w, short)
 	require.Equal(t, deferred, released)
 	require.EqualValues(t, 9_090_910, glBalance(t, w, "breakage_revenue"))
+	require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, window(w), "USD"),
+		"one credit spent at the rate, the ten lapsed are breakage; the gift breaks nothing")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 16_000_000, billing.BalanceTransactionSpend: -1_000_000,
+		billing.BalanceTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 
 	booksAudited(t, w)
 }
@@ -273,6 +285,11 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	require.EqualValues(t, 16_000_000, glBalance(t, w, "usage_revenue"), "$14 accrued and the gift's $2 grossed up")
 	require.EqualValues(t, -6_000_000, glBalance(t, w, "promotional_credit"))
 	require.EqualValues(t, 40_000_000, glBalance(t, w, "deferred_revenue_credit"))
+	// Net only: the gift's spend grossed up and given back nets to nothing,
+	// and the gross-up is not kept after the books.
+	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$14 accrued less the gift's $3 and the bonus credit's $1 that repaid it")
+	require.EqualValues(t, 40_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	booksAudited(t, w)
 }
 
@@ -297,6 +314,9 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.Equal(t, 1, units, "the withdrawn credits go to units_removed")
 	require.EqualValues(t, [2]int64{27_500_000, 0}, booksTotal(t, w, "units", "units_removed"))
 
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "the refund took deferred money only")
+	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "16.5 credits left are worth $15")
+
 	// The rest is spent: 16.5 credits release the $15 left.
 	s.spend(t, 16_500_000, "the-rest")
 	require.Equal(t, []int64{10_000_000, 15_000_000}, lotLegs(t, w, lot, "credit_released"))
@@ -311,6 +331,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.EqualValues(t, -25_000_000, glBalance(t, w, "chargebacks"))
 	deferred, released := lotMoney(t, w, lot)
 	require.Equal(t, deferred, released)
+	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000, "chargebacks": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 
 	// Winning the dispute restores the contra-revenue. The unit entries stay.
 	dispute["status"] = "won"
@@ -322,5 +343,9 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.EqualValues(t, 25_000_000, glBalance(t, w, "usage_revenue"))
 	require.EqualValues(t, [2]int64{27_500_000, 0}, booksTotal(t, w, "units", "units_removed"))
 	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -27_500_000,
+		billing.BalanceTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }

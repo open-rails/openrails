@@ -3623,6 +3623,11 @@
       "name": "Alice, Bob, Carol and Erin subscribe monthly before the three months ending at last month's start; Erin cancels before them, Alice three days in, Bob renews three times and Carol's renewal is lost; Dave cancels five days before the range: renewals_due counts Bob's and Dave's renewals, scheduled_renewal_loss Dave's, expected_cancel_rate is Alice of three (Erin's cancel, scheduled as the months began, in no rate), expected_involuntary_rate Carol of three, expected_rebill_rate 3/4, and expected_renewal_revenue Bob's renewal kept at the cancel rate to it and paid at 3/4; the rate columns and the forecast name those months, and the overview's forecast reads the same"
     },
     {
+      "id": "OR-J53-S15",
+      "journey": "J53",
+      "name": "A merchant keeping its books in New York over June and July 2026: an annual calendar plan and a lifetime purchase partly refunded, usage owed and repaid by a gift, a credit pack spent, lapsed and charged back with a second pack drawn, a monthly plan, and Stripe's fees: June's and July's recognised revenue by account, deferred revenue as each month ends, credits sold, breakage, the chargeback's contra, what is owed and the fees, through public reads"
+    },
+    {
       "id": "OR-J53-S16",
       "journey": "J53",
       "name": "Five customers on two NMI accounts: in a month two cancel and one moves from one account to the other in one movement; voluntary churn by PSP is each account's own, the move churn on neither, under a PSP filter and by month too, while the overall rate is two customers of five"

@@ -121,6 +121,11 @@ func subscriptionsOnBothBases(t *testing.T) {
 		}
 	}
 	require.EqualValues(t, 4_750_000, balances[from.UTC().Format(time.RFC3339)+"|deferred_revenue"])
+	// The months not yet over hold what is deferred now: nothing is
+	// recognised ahead of the clock.
+	require.EqualValues(t, 4_750_000, balances[july.UTC().Format(time.RFC3339)+"|deferred_revenue"])
+	require.EqualValues(t, 4_750_000, balances[to.UTC().Format(time.RFC3339)+"|deferred_revenue"])
+	require.EqualValues(t, 4_750_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "as New York's June ends")
 	now := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"},
 		Filters: map[string][]string{"account": {"deferred_revenue"}, "currency": {"USD"}}}))
 	require.EqualValues(t, 4_750_000, whole(t, now["balance"]))
@@ -156,6 +161,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 			"recognized_revenue", "account", "transfer_type")
 		require.Equal(t, map[string]int64{"usage_revenue|credit_released": 909_090, "breakage_revenue|credit_breakage": 9_090_910}, revenue,
 			"the credit spent is usage revenue, the ten lapsed breakage")
+		require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, span, "USD"))
 		require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, glFlows(t, w, "", time.UTC, bought.Add(-time.Hour), end, incomeAccounts()...))
 		require.Equal(t, map[string]int64{"USD": 10_000_000}, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, Range: span}), "currency", "credits_sold"),
 			"credits sold is the pack's price")
@@ -189,6 +195,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		require.Equal(t, map[string]int64{"usage_revenue|usage_accrued": 30_000_000},
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue"}, By: []string{"account", "transfer_type"}, Range: span}),
 				"recognized_revenue", "account", "transfer_type"), "usage owed is revenue as it accrues")
+		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, span, "USD"))
 		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000},
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"}, Range: span}), "cash", "account"),
 			"and cash once collected")

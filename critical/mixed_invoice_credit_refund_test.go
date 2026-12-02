@@ -177,7 +177,11 @@ func mixedPendingRefund(t *testing.T) {
 	require.Equal(t, []int64{8_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
 	require.Equal(t, []int64{2_000_000}, lotLegs(t, a.world, lot, "refund_recognized"))
 	require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
-
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 31_000_000, billing.BalanceTransactionSpend: -5_000_000,
+		billing.BalanceTransactionRefund: -25_000_000}, balanceMoves(t, a.alpha, m.customer, "USD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "usage_revenue": 2_000_000, "refunds": -2_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+		"five credits spent at the pack's rate, then refunded with the rest")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 }
 
 func mixedRefusedRefund(t *testing.T) {
@@ -212,6 +216,8 @@ func mixedRefusedRefund(t *testing.T) {
 	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
 	require.EqualValues(t, 10_000_000, glBalance(t, a.world, "deferred_revenue_credit"))
 	require.Empty(t, balanceFacts(t, a.world, m.customer, "balance.depleted"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.EqualValues(t, 10_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "a refused refund moved nothing")
 
 	meterForCapture(t, a.world)
 	a.clock.Advance(time.Second)
@@ -273,6 +279,10 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	}
 	require.EqualValues(t, 10_000_000, breakage)
 	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
+	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the lapsed pack; its sale was a year back")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionExpire: -25_000_000},
+		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedArrearsRefusedRefund(t *testing.T) {
@@ -326,6 +336,8 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	require.EqualValues(t, 25_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionExpire: -25_000_000},
+		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedRefundExcessAcrossLapse(t *testing.T) {
@@ -405,6 +417,10 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	require.ElementsMatch(t, []int64{6_000_000, 4_000_000}, lotLegs(t, a.world, lot, "refund_recognized"))
 	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "credit_breakage"))
 	require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+		"the pack lapsed whole, then both refunds settled against it; its sale was a year back")
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7, billing.BalanceTransactionExpire: -7},
+		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedArrearsRefundExcess(t *testing.T) {
@@ -473,6 +489,8 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	require.EqualValues(t, 3, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7, billing.BalanceTransactionRefund: -4, billing.BalanceTransactionExpire: -3},
+		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedReversals(t *testing.T) {
@@ -497,6 +515,8 @@ func mixedReversals(t *testing.T) {
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
 		deferred, released := lotMoney(t, a.world, lot)
 		require.Equal(t, deferred, released)
+		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	})
 
 	t.Run("credit-line-first-then-the-rest", func(t *testing.T) {
@@ -513,6 +533,8 @@ func mixedReversals(t *testing.T) {
 		charge, err := a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 		require.EqualValues(t, 100_000_000, charge.AmountRefunded)
+		require.Equal(t, map[string]int64{"one_time_revenue": 180_000_000, "refunds": -180_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "both sales so far")
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	})
 
 	t.Run("chargeback-then-won-dispute", func(t *testing.T) {
@@ -540,6 +562,9 @@ func mixedReversals(t *testing.T) {
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"), "the credit line’s recovered cash is recorded")
 		deferred, released := lotMoney(t, a.world, lot)
 		require.Zero(t, deferred-released)
+		require.Equal(t, map[string]int64{"one_time_revenue": 270_000_000, "refunds": -180_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+			"the won chargeback's contra came back; the credit line's cash stays unapplied")
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	})
 }
 
@@ -578,4 +603,8 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	deferred, released := lotMoney(t, a.world, lot)
 	require.Zero(t, deferred-released)
 	require.EqualValues(t, 10_000_000, unappliedCash(t, a.world, "USD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionRefund: -25_000_000},
+		balanceMoves(t, a.alpha, m.customer, "USD"))
 }

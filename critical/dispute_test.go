@@ -1336,6 +1336,10 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.EqualValues(t, 1_000_000, after.AvailableAmount)
 	require.Zero(t, after.PendingAmount)
 	require.Zero(t, after.OwedAmount)
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 18_000_000, billing.BalanceTransactionSpend: -7_000_000,
+		billing.BalanceTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.EqualValues(t, 4_000_000, revenueIn(t, a.alpha, window(w), "USD")["breakage_revenue"], "B's money for the credits it covered")
+	require.EqualValues(t, 1_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's last credit")
 	booksAudited(t, w)
 }
 
@@ -1375,6 +1379,8 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, after.BalanceAmount)
 	require.Zero(t, after.OwedAmount)
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 20_000_000, billing.BalanceTransactionSpend: -7_000_000,
+		billing.BalanceTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 

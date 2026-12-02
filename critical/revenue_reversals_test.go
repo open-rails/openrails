@@ -69,6 +69,9 @@ func TestRevenueReversals(t *testing.T) {
 		}, recognitions(t, a.world, sched.ID))
 		require.Zero(t, unappliedCash(t, a.world, "USD"))
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 6_866_666, "2026-06|refunds": -866_666},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "earned at 10.00 to the refund, the contra, then the lower price's rest")
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
 	})
 
 	t.Run("OR-J41-S19/a-full-refund-that-revokes-access-takes-unrecognised-revenue-first", func(t *testing.T) {
@@ -98,6 +101,9 @@ func TestRevenueReversals(t *testing.T) {
 		require.Zero(t, done.Funded)
 		require.Zero(t, done.Recognized)
 		require.Nil(t, done.Next, "nothing is left to forfeit")
+		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 1_500_000, "2026-06|refunds": -1_500_000},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "the five days earned, then refunded: a refund at the end's instant comes before its forfeit")
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -152,6 +158,8 @@ func TestRevenueReversals(t *testing.T) {
 		require.EqualValues(t, 10_000_000, restored.Funded)
 		require.EqualValues(t, 10_000_000, restored.Recognized)
 		require.Nil(t, restored.Next)
+		require.Equal(t, map[string]int64{"2026-05|subscription_revenue": 10_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-05-01", "2026-05-31", "USD"),
+			"the won dispute gives the contra back to chargebacks and earns the rest: the ended membership whole")
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -220,6 +228,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, []glRow{{Type: "cash_returned", Operation: "refund", Source: "payment", SourceID: refund.ID.String(), Debit: "unapplied_cash", Credit: "cash_clearing", Amount: 10_000_000, At: now}},
 			glFor(t, a.world, "payment", refund.ID.String()))
 		require.Zero(t, unappliedCash(t, a.world, "USD"))
+		require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the duplicate's refund is no contra")
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -302,6 +311,9 @@ func TestRevenueReversals(t *testing.T) {
 		funds, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 29_000_000, funds.OwedAmount)
+		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+			"the refund is contra; the chargeback reopens the owed, no contra")
+		require.EqualValues(t, 29_000_000, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
 	})
 
 	t.Run("OR-J41-S25/refunds-in-pieces-each-reduce-the-price-from-where-the-last-left-it", func(t *testing.T) {
@@ -335,6 +347,11 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, revenueSchedule{Method: "ratable", Account: "subscription_revenue", Funded: 4_000_000, Recognized: 1_333_333, Starts: start, Ends: end, Through: second, Next: &end},
 			scheduleOfLine(t, a.world, line).terms())
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+
+		// The period's end earns the rest of 4.00: June holds the whole price.
+		passAt(t, a, startFleet(t, a.world), end.Add(time.Hour))
+		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 5_533_333, "2026-06|refunds": -1_533_333},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
 	})
 
 	t.Run("OR-J41-S26/a-refund-of-a-two-line-bill-takes-each-line-pro-rata", func(t *testing.T) {
@@ -361,6 +378,11 @@ func TestRevenueReversals(t *testing.T) {
 		require.EqualValues(t, 8_000_000, scheduleOfLine(t, a.world, planLine).Funded)
 		require.EqualValues(t, 16_000_000, scheduleOfLine(t, a.world, kitLine).Funded)
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+
+		// The plan's end earns the rest of its 8.00.
+		passAt(t, a, startFleet(t, a.world), start.AddDate(0, 1, 0).Add(time.Hour))
+		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 8_433_333, "2026-06|one_time_revenue": 20_000_000, "2026-06|refunds": -4_433_333},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
 	})
 
 	t.Run("OR-J41-S27/a-mixed-credit-invoices-reversals-move-each-dollar-once", func(t *testing.T) {
@@ -405,6 +427,9 @@ func TestRevenueReversals(t *testing.T) {
 				require.EqualValues(t, rv.Amount, moved, "the recovery, once")
 			}
 		}
+		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+			"the credit line's 10.00 was deferred, not revenue; the won chargeback nets to nothing")
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -490,6 +515,10 @@ func TestRevenueReversals(t *testing.T) {
 			require.Equal(t, settled, leg.At, "%+v", leg)
 		}
 		require.EqualValues(t, 40_000_000, cashMoved(t, a.world, refund))
+		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+		require.Equal(t, map[string]int64{"refunds": -30_000_000}, revenueIn(t, a.alpha, instants(settled.Add(-15*time.Minute), settled.Add(15*time.Minute)), "USD"),
+			"the toolkit's contra is dated when the refund settled")
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	})
 
 	t.Run("OR-J41-S30/a-timed-line-refunded-before-its-access-is-not-unscheduled", func(t *testing.T) {
@@ -518,6 +547,7 @@ func TestRevenueReversals(t *testing.T) {
 		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.line.unapplied"})
 		require.NoError(t, err)
 		require.Empty(t, found.Items)
+		require.Empty(t, revenueIn(t, a.alpha, window(a.world), "USD"), "a line that served nothing earned nothing")
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 
@@ -549,6 +579,9 @@ func TestRevenueReversals(t *testing.T) {
 			balance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
 			require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
 			require.EqualValues(t, 90_000_000, cashMoved(t, a.world, r.String()), "90 moved for 90")
+			require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+				"the chargeback took the credit line's deferral; the refund the toolkit")
+			require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the compensation is a gift")
 			booksAudited(t, a.world)
 		})
 		// The same in a merchant's own unit: 400 GOLD bought for $20 with a
@@ -600,6 +633,8 @@ func TestRevenueReversals(t *testing.T) {
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 			require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 			require.EqualValues(t, 30_000_000, cashMoved(t, a.world, r.String()), "30 moved for 30")
+			require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+			require.EqualValues(t, 20_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the later pack's price, in dollars")
 			booksAudited(t, a.world)
 		})
 	})
@@ -689,6 +724,8 @@ func TestRevenueReversals(t *testing.T) {
 		require.EqualValues(t, 6_000_000, reduced.Funded)
 		require.EqualValues(t, 6_000_000, reduced.Recognized)
 		require.EqualValues(t, 4_500_000, forfeited(t, a.world, sched.ID))
+		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 9_000_000, "2026-06|refunds": -3_000_000},
+			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "a refund after the forfeit is contra")
 
 		// The revocation undone (no product path undoes one): it reinstates
 		// what is left of the forfeit, 4.50, not the 5.00 above what was
@@ -739,6 +776,8 @@ func TestRevenueReversals(t *testing.T) {
 		require.Len(t, posted, 1)
 		require.Equal(t, "unapplied_cash", posted[0].Credit)
 		require.EqualValues(t, 5_000_000, cashMoved(t, a.world, recovery.String()))
+		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the chargebacks took the credit line, never revenue")
+		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 		booksAudited(t, a.world)
 	})
 
@@ -780,6 +819,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Len(t, scheduled, 1, "the item's: the pack's line is its lot's")
 		require.EqualValues(t, 80_000_000, scheduled[0].Funded)
 		require.EqualValues(t, 10_000_000, unappliedCash(t, a.world, "USD"), "the pack's 10.00 waits for its lot")
+		require.Equal(t, map[string]int64{"one_time_revenue": 80_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the discount is the item's alone")
 	})
 
 	t.Run("OR-J41-S37/an-unbooked-unit-packs-refund-withdraws-its-units-and-books-its-cash-against-the-payment", func(t *testing.T) {

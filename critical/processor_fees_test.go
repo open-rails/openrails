@@ -31,6 +31,7 @@ func TestProcessorFees(t *testing.T) {
 		require.Zero(t, m.p.core.Reads("/v1/payouts/po_ignored"))
 		require.Equal(t, 1, feeTransfers(t, w, mid, "processor_fee"))
 		require.Equal(t, [2]int64{590_000, 10_000_000}, feeTotal(t, w, mid, "cash_clearing", "USD"))
+		require.EqualValues(t, -590_000, feesIn(t, m.a.alpha, window(w), "USD"), "the charge's fee, as cash reads it")
 		var removed bool
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_regclass($1) IS NULL AND to_regclass($2) IS NULL",
 			booksTable(w, "bank_accounts"), booksTable(w, "stripe_payout_reads")).Scan(&removed))
@@ -51,6 +52,7 @@ func TestProcessorFees(t *testing.T) {
 		require.Equal(t, 1, feeTransfers(t, w, mid, "processor_fee"))
 		require.Zero(t, queuedFeeReads(t, w, mid))
 		require.Zero(t, cashSideWarnings(t, w, mid))
+		require.EqualValues(t, -590_000, feesIn(t, m.a.alpha, window(w), "USD"))
 
 		// Its balance transaction read again posts nothing new.
 		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "stripe_fee_reads")+" (merchant_id, psp_id, ref, kind, due_at)"+
@@ -70,6 +72,7 @@ func TestProcessorFees(t *testing.T) {
 		require.Equal(t, 2, m.p.core.Reads("/v1/disputes/dp_fees"), "a dispute whose status changes is read again")
 		require.Equal(t, 1, feeTransfers(t, w, mid, "chargeback_fee"))
 		require.Equal(t, [2]int64{0, 15_000_000}, feeTotal(t, w, mid, "chargeback_fees", "USD"))
+		require.EqualValues(t, -15_590_000, feesIn(t, m.a.alpha, window(w), "USD"), "the charge's fee and the dispute's, once each")
 
 		// A notice that changes nothing keeps a failing read's count; the
 		// dispute won reads it afresh, and Stripe's returned fee posts back.
@@ -92,6 +95,7 @@ func TestProcessorFees(t *testing.T) {
 		require.Equal(t, 2, feeTransfers(t, w, mid, "chargeback_fee"))
 		require.Zero(t, queuedFeeReads(t, w, mid))
 		require.Zero(t, cashSideWarnings(t, w, mid))
+		require.EqualValues(t, -590_000, feesIn(t, m.a.alpha, window(w), "USD"), "the dispute's fee returned")
 
 		// A charge in euros settles in the account's pounds: its fee posts in
 		// pounds, on the settled amount (20.00 EUR at 0.8 is 16.00 GBP; 2.9%
@@ -155,6 +159,9 @@ func TestProcessorFees(t *testing.T) {
 		require.Equal(t, [2]int64{150_000, 760_000}, feeTotal(t, w, mid, "processor_fees", "GBP"))
 		require.Equal(t, 3, feeTransfers(t, w, mid, "processor_fee"))
 		require.Zero(t, queuedFeeReads(t, w, mid))
+		require.EqualValues(t, -610_000, feesIn(t, m.a.alpha, window(w), "GBP"), "the euro charge's fee in pounds, less what the refund returned")
+		require.EqualValues(t, -590_000, feesIn(t, m.a.alpha, window(w), "USD"))
+		require.Zero(t, feesIn(t, m.a.alpha, window(w), "EUR"))
 
 		// The pound fees sit in a cash clearing that took no pounds in: the
 		// only side warning, never a failure.
@@ -202,6 +209,7 @@ func TestProcessorFees(t *testing.T) {
 		require.Equal(t, 2, feeTransfers(t, w, mid, "chargeback_fee"))
 		require.Zero(t, m.p.core.Reads("/v1/refunds/dp_rdr_fees"))
 		require.Zero(t, queuedFeeReads(t, w, mid))
+		require.EqualValues(t, -590_000, feesIn(t, m.a.alpha, window(w), "USD"), "the charge's fee; the dispute's came back")
 	})
 }
 
