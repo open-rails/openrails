@@ -25,6 +25,9 @@ func storeFamily(f Family) bool { return f == FamUsage || f == FamUsageCharged }
 // usageCharges are the charges a priced history row counts in.
 var usageCharges = []string{"charged", "forgiven"}
 
+// usageReadTimeout bounds metrics reads of the event store.
+const usageReadTimeout = 10 * time.Second
+
 // usagePart is one outcome's share of a usage row: its events (event rows
 // only), what it charged and what grace forgave.
 type usagePart struct {
@@ -66,11 +69,13 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	svc := money.NewMoneyService(s.db)
 	var rows []eventstore.UsageBucket
 	var err error
+	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
 	if plan.byInvoker() {
-		rows, err = svc.UsageEvents(ctx, eventstore.HistoryFilter{From: plan.From, To: plan.To, Zone: plan.zone()})
+		rows, err = svc.UsageEvents(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To, Zone: plan.zone()})
 	} else {
-		rows, err = svc.UsageHistory(ctx, eventstore.HistoryFilter{From: plan.From, To: plan.To})
+		rows, err = svc.UsageHistory(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To})
 	}
+	cancel()
 	if err != nil {
 		return err
 	}

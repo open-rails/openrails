@@ -5,11 +5,14 @@ package critical_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -21,7 +24,98 @@ import (
 // one product.
 func TestProductPicker(t *testing.T) {
 	t.Run("OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone", twoProducts)
+	t.Run("OR-J53-S43/a-clickhouse-out-of-reach-or-hung-fails-only-the-pages-usage-lines", pageWithoutUsageStore)
 }
+
+func pageWithoutUsageStore(t *testing.T) {
+	var down *downConn
+	var hung *hungConn
+	a, p := newPaymentWorld(t, func(w *world) {
+		w.clock.Advance(-7 * 24 * time.Hour)
+		down = &downConn{Conn: w.deps.ClickHouse}
+		hung = &hungConn{Conn: down}
+		w.deps.ClickHouse = hung
+	})
+	t.Cleanup(func() {
+		down.down.Store(false)
+		hung.hung.Store(false)
+	})
+	price := mrrPlan(t, a.alpha, "s43-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	buyAs(t, a, p, a.aliceToken, price, 10_000_000, "s43-monthly")
+	a.clock.Advance(time.Hour)
+
+	month := &billing.MetricsRange{Last: "30d"}
+	body := billing.QueryMetricsBatchParams{Page: &billing.MetricsPage{Range: *month}, Queries: []billing.MetricsBatchQuery{
+		{ID: "mrr", Query: billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"currency"}, Range: month}},
+		{ID: "usage_charged", Query: billing.QueryMetricsParams{Measures: []string{"usage_charged"}, Range: month}},
+	}}
+	client := *a.server.Client()
+	client.Timeout = 0
+	for _, hanging := range []bool{false, true} {
+		down.down.Store(!hanging)
+		hung.hung.Store(hanging)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		status, raw, err := a.doWith(ctx, &client, http.MethodPost, "/v1/metrics/batch", a.alphaKey.Secret, body)
+		cancel()
+		require.NoError(t, err, "hanging=%t", hanging)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var answers []billing.MetricsBatchAnswer
+		lines := bufio.NewScanner(bytes.NewReader(raw))
+		for lines.Scan() {
+			var line billing.MetricsBatchAnswer
+			require.NoError(t, json.Unmarshal(lines.Bytes(), &line))
+			answers = append(answers, line)
+		}
+		require.NoError(t, lines.Err())
+		require.Len(t, answers, 3, string(raw))
+		require.NotNil(t, answers[0].Page)
+		require.Len(t, answers[0].Page.Currencies, 1)
+		require.EqualValues(t, "USD", answers[0].Page.Currencies[0])
+		require.NotNil(t, answers[0].Page.Currency)
+		require.EqualValues(t, "USD", *answers[0].Page.Currency)
+		byID := map[string]billing.MetricsBatchAnswer{}
+		for _, answer := range answers[1:] {
+			require.NotNil(t, answer.ID)
+			byID[*answer.ID] = answer
+		}
+		require.Len(t, byID, 2)
+		require.Nil(t, byID["mrr"].Error)
+		require.Nil(t, byID["usage_charged"].Result)
+		require.NotNil(t, byID["usage_charged"].Error)
+		require.Equal(t, billing.CodeServiceUnavailable, byID["usage_charged"].Error.Code)
+		out := pageAnswer{Answers: map[string]pageQueryAnswer{"mrr": {Result: byID["mrr"].Result}}}
+		require.EqualValues(t, 10_000_000, out.cell(t, "mrr", map[string]string{"currency": "USD"}, "mrr"))
+	}
+}
+
+// hungConn holds ClickHouse reads until their context ends while hung is set.
+type hungConn struct {
+	driver.Conn
+	hung atomic.Bool
+}
+
+func (c *hungConn) Query(ctx context.Context, query string, args ...any) (driver.Rows, error) {
+	if c.hung.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return c.Conn.Query(ctx, query, args...)
+}
+
+func (c *hungConn) QueryRow(ctx context.Context, query string, args ...any) driver.Row {
+	if c.hung.Load() {
+		<-ctx.Done()
+		return hungRow{err: ctx.Err()}
+	}
+	return c.Conn.QueryRow(ctx, query, args...)
+}
+
+type hungRow struct{ err error }
+
+func (r hungRow) Err() error           { return r.err }
+func (r hungRow) Scan(...any) error    { return r.err }
+func (r hungRow) ScanStruct(any) error { return r.err }
 
 // Comics is a product; plans is a tier group of basic and premium. Alice
 // holds comics and basic, Bob premium. The page lists comics and plans once,
