@@ -310,7 +310,7 @@ func (s *solanaWorld) advance(t *testing.T, d time.Duration) {
 	s.wakePoller(t)
 }
 
-func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
+func (s *solanaWorld) solanaPrice(t *testing.T, recurring bool) billing.PriceID {
 	t.Helper()
 	ownership := catalog.OwnershipConsumable
 	if recurring {
@@ -325,7 +325,13 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	}
 	price, err := s.alpha.CreatePrice(t.Context(), priceInput)
 	require.NoError(t, err)
-	bill := billFor(t, s.authorityWorld, "solana-invoice", price.ID)
+	return price.ID
+}
+
+func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
+	t.Helper()
+	price := s.solanaPrice(t, recurring)
+	bill := billFor(t, s.authorityWorld, "solana-invoice", price)
 	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", s.aliceToken,
 		billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{TokenSymbol: "USDC"}, ExpectedTotal: bill.Total},
 		map[string]string{"Idempotency-Key": "solana-invoice"})
@@ -525,6 +531,42 @@ func TestSolanaContracts(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("OR-J08-S83/the-solana-poller-enrolls-the-membership-from-a-finalized-checkout-payment", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		price := s.solanaPrice(t, true)
+		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+			Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"},
+		}, map[string]string{"Idempotency-Key": "solana-membership-checkout"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Nil(t, session.InvoiceID)
+		tx := s.walletPayable(t, "/v1/checkout-sessions/"+session.ID.String()+"/solana-pay")
+		sig, err := s.node.Land(tx, s.clock.Now())
+		require.NoError(t, err)
+		startFleet(t, s.world)
+		path := "/v1/me/checkout-sessions/" + session.ID.String()
+		var settled billing.CheckoutSession
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
+			return err == nil && status == http.StatusOK && json.Unmarshal(raw, &settled) == nil && settled.Status == billing.CheckoutSessionComplete
+		}, 20*time.Second, 100*time.Millisecond, "the poller settles the purchase without a browser confirmation")
+		require.NotNil(t, settled.InvoiceID)
+		bill, err := s.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, bill.Status)
+		require.Equal(t, &session.ID, bill.CheckoutSessionID)
+		require.NotNil(t, bill.Lines[0].SubscriptionID)
+		sub, err := s.alpha.GetSubscription(t.Context(), *bill.Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, sub.Status)
+		payment, err := s.alpha.GetPayment(t.Context(), *bill.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, sig.String(), payment.TransactionID)
 	})
 
 	t.Run("OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages", func(t *testing.T) {

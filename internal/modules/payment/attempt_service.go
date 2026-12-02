@@ -663,7 +663,7 @@ func (s *CollectionAttemptService) buildSolanaSubscribeTransaction(ctx context.C
 	}, nil
 }
 
-// ConfirmSolanaSubscribeSession enrolls an invoice's Solana subscription from a
+// ConfirmSolanaSubscribeSession enrolls a payable's Solana subscription from a
 // confirmed transaction the reference poller found carrying the attempt's
 // reference. Anyone can put a public reference in a transaction, so the
 // signature only names a candidate: enrollment verifies it is the attempt's
@@ -678,7 +678,7 @@ func (s *CollectionAttemptService) ConfirmSolanaSubscribeSession(ctx context.Con
 	if attempt.Status == models.CollectionAttemptStatusSucceeded {
 		return nil
 	}
-	if attempt.InvoiceID == nil || !solanaSubscribes(attempt) {
+	if !solanaSubscribes(attempt) {
 		return fmt.Errorf("%w: attempt %s subscribes to nothing", ErrCollectionAttemptValidation, attemptID)
 	}
 	if strings.TrimSpace(signature) == "" {

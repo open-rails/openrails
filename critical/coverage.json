@@ -5138,6 +5138,11 @@
       "name": "The customer invoice surface reads, pays and confirms issued bills after customer invoice creation, preview and cancellation go away"
     },
     {
+      "id": "OR-J08-S83",
+      "journey": "J08",
+      "name": "The Solana poller verifies a checkout's finalized first payment and issues its paid invoice and subscription"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"
