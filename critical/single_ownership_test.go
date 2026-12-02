@@ -26,10 +26,15 @@ import (
 // settlement delivers what is still free and refunds the rest.
 
 // ownershipWorld is a Stripe payment world whose purchases are not rate
-// limited, with Stripe's webhooks and the intent workers running.
+// limited, with Stripe's webhooks and the intent workers running. Its clock
+// starts two days back, so a payment after a scenario's advance is never in
+// the database's future.
 func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 	t.Helper()
-	a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
+	a, p := newPaymentWorld(t, func(w *world) {
+		w.clock.Advance(-2 * 24 * time.Hour)
+		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+	})
 	passlessFleet(t, a.world)
 	p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 	return a, p
@@ -152,7 +157,7 @@ func lateFinding(t *testing.T, a *authorityWorld, kind string, payment billing.P
 	found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
 	require.NoError(t, err)
 	require.Len(t, found.Items, 1)
-	require.Equal(t, payment.String(), found.Items[0].SubjectKey)
+	require.Equal(t, payment.UUID().String(), found.Items[0].SubjectKey)
 	return found.Items[0]
 }
 

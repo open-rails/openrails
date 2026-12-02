@@ -21,6 +21,18 @@
     },
     {
       "method": "GET",
+      "path": "/v1/admin/checkout-sessions",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/checkout-sessions/{id}",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
       "path": "/v1/admin/credit-grants",
       "auth": "merchant",
       "feature": ""
@@ -274,6 +286,24 @@
     {
       "method": "POST",
       "path": "/v1/app/consumptions/{id}/release",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/checkout-sessions",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/checkout-sessions/preview",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/checkout-sessions/{id}/expire",
       "auth": "application",
       "feature": ""
     },
@@ -585,6 +615,54 @@
     },
     {
       "method": "GET",
+      "path": "/v1/me/checkout-sessions",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions/preview",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/me/checkout-sessions/{id}",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions/{id}/confirm",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions/{id}/expire",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions/{id}/pay",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/me/checkout-sessions/{id}/pay-url-failure",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "GET",
       "path": "/v1/me/config",
       "auth": "customer",
       "feature": ""
@@ -620,26 +698,8 @@
       "feature": ""
     },
     {
-      "method": "POST",
-      "path": "/v1/me/invoices",
-      "auth": "customer",
-      "feature": ""
-    },
-    {
-      "method": "POST",
-      "path": "/v1/me/invoices/preview",
-      "auth": "customer",
-      "feature": ""
-    },
-    {
       "method": "GET",
       "path": "/v1/me/invoices/{id}",
-      "auth": "customer",
-      "feature": ""
-    },
-    {
-      "method": "POST",
-      "path": "/v1/me/invoices/{id}/cancel",
       "auth": "customer",
       "feature": ""
     },
@@ -1046,6 +1106,18 @@
       "feature": "solana"
     },
     {
+      "method": "GET",
+      "path": "/v1/checkout-sessions/{id}/solana-pay",
+      "auth": "public",
+      "feature": "solana"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/checkout-sessions/{id}/solana-pay",
+      "auth": "public",
+      "feature": "solana"
+    },
+    {
       "method": "POST",
       "path": "/v1/webhooks/{rail}/{account_id}",
       "auth": "provider_signature",
@@ -1078,6 +1150,18 @@
     {
       "method": "GET",
       "path": "/v1/me/invoices/{id}/collection-attempt",
+      "auth": "customer",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/checkout-sessions/{id}/collection-attempt",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/me/checkout-sessions/{id}/collection-attempt",
       "auth": "customer",
       "feature": ""
     }
