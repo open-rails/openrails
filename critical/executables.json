@@ -3802,6 +3802,9 @@
     "OR-J53-S44": [
       "TestRevenueReport/OR-J53-S44/a-month-that-has-not-started-is-refused"
     ],
+    "OR-J53-S45": [
+      "TestReporting/OR-J53-S45/a-dashboard-save-validates-in-the-merchants-accounting-zone"
+    ],
     "OR-J04-S98": [
       "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
     ],
