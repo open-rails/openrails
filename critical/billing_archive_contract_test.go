@@ -325,6 +325,63 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"billing_restore"}, kinds)
 	})
+	t.Run("OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session", func(t *testing.T) {
+		// A stalled hosted page completes after the customer bought the book
+		// on another device: its money is held on the expired session, which
+		// no invoice pays, and refunded.
+		a, p := ownershipWorld(t)
+		_, book := soleProduct(t, a, "held-book", 5_000_000, nil, nil)
+		stalled := newCheckout(t, a, "phone", book)
+		page := startHosted(t, a, stalled, "phone-pay")
+		a.clock.Advance(16 * time.Minute)
+		buyNow(t, a, p, "laptop", 5_000_000, book)
+		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
+		require.NoError(t, err)
+		held, err := a.alpha.GetCheckoutSession(t.Context(), stalled.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionExpired, held.Status)
+		require.Nil(t, held.InvoiceID)
+		require.NotNil(t, held.Payment.PaymentID)
+		awaitStripeRefunds(t, p, 500)
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		inFlight := "SELECT (SELECT count(*) FROM " + table("provider_intents") + " WHERE status NOT IN ('succeeded','failed_terminal','expired','superseded'))" +
+			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
+			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
+			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
+		require.Eventually(t, func() bool {
+			var n int64
+			return a.pool.QueryRow(t.Context(), inFlight).Scan(&n) == nil && n == 0
+		}, 20*time.Second, 50*time.Millisecond, "the refund and its operation finish")
+		payment, err := a.alpha.GetPayment(t.Context(), *held.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, &stalled.ID, payment.CheckoutSessionID)
+		require.Nil(t, payment.InvoiceID)
+		require.Equal(t, billing.PaymentRefunded, payment.Status)
+		require.Len(t, payment.Refunds, 1)
+
+		// The book exports and restores with the held payment, its refund
+		// and the session they name.
+		archive := archiveBytes(t, a.alpha)
+		_, client := archiveTarget(t, a.world)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		restored, err := client.GetCheckoutSession(t.Context(), stalled.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionExpired, restored.Status)
+		require.Nil(t, restored.InvoiceID)
+		require.Equal(t, held.Payment.PaymentID, restored.Payment.PaymentID)
+		require.Equal(t, held.Lines, restored.Lines)
+		kept, err := client.GetPayment(t.Context(), payment.ID)
+		require.NoError(t, err)
+		require.Equal(t, &stalled.ID, kept.CheckoutSessionID)
+		require.Nil(t, kept.InvoiceID)
+		require.Equal(t, payment.Amount, kept.Amount)
+		require.Equal(t, payment.Status, kept.Status)
+		require.Equal(t, payment.AmountRefunded, kept.AmountRefunded)
+		require.Len(t, kept.Refunds, 1)
+		require.Equal(t, payment.Refunds[0].ID, kept.Refunds[0].ID)
+		require.Equal(t, &stalled.ID, kept.Refunds[0].CheckoutSessionID)
+	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		input := saleInput(t, source, provider)

@@ -45,12 +45,6 @@ func ValidateValues(p Profile, values []*string) error {
 			return err
 		}
 	}
-	if p.Name == "payments" {
-		invoice := value(p, values, "invoice_id")
-		if invoice == nil || strings.TrimSpace(*invoice) == "" {
-			return fmt.Errorf("payments without invoice identity are incompatible with this archive contract; historical invoices are not reconstructed")
-		}
-	}
 	if p.Name == "prices" {
 		publicID := value(p, values, "public_id")
 		if publicID == nil {

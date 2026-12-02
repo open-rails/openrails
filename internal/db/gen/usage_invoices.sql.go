@@ -878,7 +878,7 @@ const listUsagePaymentReversals = `-- name: ListUsagePaymentReversals :many
 SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
-ORDER BY created_at, id
+ORDER BY created_at, reversal_kind = 'dispute_reversal', id
 `
 
 type ListUsagePaymentReversalsParams struct {
@@ -887,7 +887,8 @@ type ListUsagePaymentReversalsParams struct {
 }
 
 // A usage invoice payment's settled reversals (refunds, chargebacks and won
-// disputes), in the order they were stored.
+// disputes), in the order they were stored; at one instant a won dispute
+// follows the chargebacks it may recover.
 func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePaymentReversalsParams) ([]BillingPayment, error) {
 	rows, err := q.db.Query(ctx, listUsagePaymentReversals, arg.MerchantID, arg.PaymentID)
 	if err != nil {

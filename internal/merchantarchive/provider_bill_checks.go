@@ -13,12 +13,6 @@ import (
 // match the financial fields admission compares, while preserving both texts
 // and the provider's separately accepted service-period evidence.
 var providerBillReferenceChecks = []rowCheck{
-	{"payments", `invoice_id IS NULL OR NOT EXISTS (
- SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payments.invoice_id
- AND o.customer_id=payments.customer_id AND o.currency=payments.currency)
- OR (refunded_payment_id IS NOT NULL AND NOT EXISTS (
- SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payments.refunded_payment_id
- AND p.customer_id=payments.customer_id AND p.invoice_id=payments.invoice_id AND p.currency=payments.currency))`},
 	{"invoices", `(collection_owner<>'engine' AND psp_id IS NULL)
  OR (payment_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM billing.payments p
  WHERE p.merchant_id=$1 AND p.id=invoices.payment_id AND p.invoice_id=invoices.id

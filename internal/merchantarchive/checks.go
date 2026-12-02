@@ -343,6 +343,26 @@ var referenceChecks = []rowCheck{
 	{"invoices", `origin = 'checkout' AND NOT EXISTS (
   SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id=$1 AND cs.id=invoices.checkout_session_id
     AND cs.customer_id=invoices.customer_id AND cs.invoice_id=invoices.id AND cs.status='complete')`},
+	// An expired session that money reached late names the payment it holds.
+	{"checkout_sessions", `status = 'expired' AND payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=checkout_sessions.payment_id
+    AND p.customer_id=checkout_sessions.customer_id AND p.checkout_session_id=checkout_sessions.id
+    AND p.currency=checkout_sessions.currency AND p.reversal_kind IS NULL)`},
+	// A payment and its reversals belong to one payable, in its currency: an
+	// invoice, or the expired session holding money that came late.
+	{"payments", `num_nonnulls(invoice_id, checkout_session_id) <> 1
+ OR (invoice_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payments.invoice_id
+    AND o.customer_id=payments.customer_id AND o.currency=payments.currency))
+ OR (checkout_session_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id=$1 AND cs.id=payments.checkout_session_id
+    AND cs.customer_id=payments.customer_id AND cs.currency=payments.currency
+    AND cs.status='expired' AND cs.payment_id IS NOT NULL))
+ OR (refunded_payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payments.refunded_payment_id
+    AND p.customer_id=payments.customer_id AND p.currency=payments.currency
+    AND p.invoice_id IS NOT DISTINCT FROM payments.invoice_id
+    AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))`},
 
 	// A paid lot keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
