@@ -3,6 +3,8 @@ package entitlements
 import (
 	"bytes"
 	"context"
+	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -12,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -149,6 +153,15 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
+		granted, err := s.grantedKeys(ctx, gq, mid.UUID(), customers, keys, q.Prefix, before)
+		if err != nil {
+			return err
+		}
+		for customer, held := range granted {
+			for _, key := range held {
+				rows = append(rows, Held{Customer: customer, Key: key})
+			}
+		}
 		if keys != nil {
 			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
 				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at, RowLimit: int32(len(customers) * len(keys)), // #nosec G115 -- both are bounded by MaxBatchItems
@@ -180,10 +193,86 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		}
 		return 0
 	})
+	rows = foldHeld(rows)
 	if len(rows) > q.Limit {
 		return rows[:q.Limit], true, nil
 	}
 	return rows, false, nil
+}
+
+// grantedKeys are the keys catalog_grants give each customer: every
+// customer's, and its trust tiers' in any currency (the default always).
+// keys narrows to exact keys, low and before (” none) to a prefix's range.
+func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, keys []string, low, before string) (map[uuid.UUID][]string, error) {
+	tiers := make(map[uuid.UUID][]string, len(customers))
+	for _, c := range customers {
+		tiers[c] = []string{"", merchantconfig.DefaultTrustLevel}
+	}
+	tiered, err := q.ListTierGrantedKeys(ctx, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if len(tiered) > 0 {
+		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+		if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
+			return nil, err
+		}
+		rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: merchantID, CustomerIds: customers,
+			RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			tier, _, err := settings.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+			switch {
+			case errors.Is(err, merchantconfig.ErrTierPending):
+			case err != nil:
+				return nil, err
+			case !slices.Contains(tiers[r.CustomerID], tier):
+				tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+			}
+		}
+	}
+	var all []string
+	for _, held := range tiers {
+		for _, t := range held {
+			if !slices.Contains(all, t) {
+				all = append(all, t)
+			}
+		}
+	}
+	rows, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: merchantID, Tiers: all, Keys: append([]string{}, keys...), LowKey: low, BeforeKey: before})
+	if err != nil {
+		return nil, err
+	}
+	byTier := map[string][]string{}
+	for _, r := range rows {
+		byTier[r.Tier] = append(byTier[r.Tier], r.Entitlement)
+	}
+	out := make(map[uuid.UUID][]string, len(customers))
+	for c, held := range tiers {
+		for _, t := range held {
+			out[c] = append(out[c], byTier[t]...)
+		}
+	}
+	return out, nil
+}
+
+// foldHeld makes sorted rows of one customer and key one row with the most
+// seats: a key both granted and a product's.
+func foldHeld(rows []Held) []Held {
+	out := make([]Held, 0, len(rows))
+	for _, h := range rows {
+		n := len(out)
+		if n == 0 || out[n-1].Customer != h.Customer || out[n-1].Key != h.Key {
+			out = append(out, h)
+			continue
+		}
+		if h.Seats != nil && (out[n-1].Seats == nil || *h.Seats > *out[n-1].Seats) {
+			out[n-1].Seats = h.Seats
+		}
+	}
+	return out
 }
 
 // ValidateCheck refuses an entitlement check before it reads anything.
@@ -300,7 +389,12 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 				out.ValidUntil = &boundary
 			}
 		}
-		return nil
+		// A granted key has no scheduled end.
+		granted, err := s.grantedKeys(ctx, q, mid.UUID(), []uuid.UUID{customer}, keys, "", "")
+		for _, key := range granted[customer] {
+			out.Entitlements[key] = true
+		}
+		return err
 	})
 }
 

@@ -91,6 +91,12 @@ FROM (
         AND lw.source_id IS NULL AND lw.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
+    (SELECT DISTINCT cs.merchant_id AS mid
+       FROM billing.consumptions cs
+      WHERE (sqlc.narg(after)::uuid IS NULL OR cs.merchant_id > sqlc.narg(after)::uuid)
+        AND cs.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
+      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
+    UNION
     (SELECT DISTINCT le.merchant_id AS mid
        FROM billing.leases le
       WHERE (sqlc.narg(after)::uuid IS NULL OR le.merchant_id > sqlc.narg(after)::uuid)
@@ -224,6 +230,18 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
     FROM billing.limit_windows e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.source_id IS NULL AND e.window_ends_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.window_ends_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- A consumption's row stopped counting before cutoff.
+-- name: DeleteConsumptionsBefore :execrows
+DELETE FROM billing.consumptions c
+WHERE (c.merchant_id, c.id, c.limit_key) IN (
+    SELECT e.merchant_id, e.id, e.limit_key
+    FROM billing.consumptions e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.window_ends_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.window_ends_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED

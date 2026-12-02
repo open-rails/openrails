@@ -21,19 +21,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// usageCatalog declares everything that needs the event store.
+// usageCatalog declares a meter and a limit, which need no event store, and
+// a metered price, which does.
 const usageCatalog = `schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 limits:
   daily:
-    product: basic
     capacity: '100'
     meter: tokens
     unit: tokens
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
   basic:
+    entitlements: [daily]
     display_name: Basic
     prices:
       tokens:
@@ -92,8 +93,8 @@ func noStoreRefusals(t *testing.T) {
 		_, err := client.ApplyCatalog(ctx, document)
 		failure := requireNoStore(t, err)
 		require.NotNil(t, failure.Param)
-		require.Equal(t, "meters.tokens", *failure.Param)
-		require.Equal(t, []any{"meters.tokens", "limits.daily", "products.basic.prices.tokens"}, failure.Metadata["paths"])
+		require.Equal(t, "products.basic.prices.tokens", *failure.Param)
+		require.Equal(t, []any{"products.basic.prices.tokens"}, failure.Metadata["paths"], "only the metered price needs the store")
 	}
 	meters, err := a.alpha.ListMeters(ctx, billing.PageRequest{})
 	require.NoError(t, err)
@@ -104,20 +105,13 @@ func noStoreRefusals(t *testing.T) {
 	require.NoError(t, err, "products and prices need no event store")
 
 	// Every event-store route answers 409 once its caller is authenticated,
-	// in process and over HTTP alike.
-	_, err = a.alpha.SetMeter(ctx, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "tokens", Aggregation: catalog.AggregationSum})
-	requireNoStore(t, err)
-	_, err = a.alphaRemote.SetLimit(ctx, "daily", billing.SetLimitParams{Unit: "tokens"})
-	requireNoStore(t, err)
+	// in process and over HTTP alike. Meters and limits need no store
+	// (OR-J23-S67).
 	_, err = a.alpha.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 	_, err = a.alphaRemote.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-	_, err = a.alpha.ListCustomerLimits(ctx, billing.CustomerLimitListParams{CustomerID: customer})
-	requireNoStore(t, err)
-	_, err = a.alphaRemote.ResetCustomerLimit(ctx, customer, billing.ResetCustomerLimitParams{Limit: "daily", SourceID: "no-store", Reason: "support ticket"})
-	requireNoStore(t, err)
-	for _, path := range []string{"/v1/me/usage?currency=USD", "/v1/me/limits"} {
+	for _, path := range []string{"/v1/me/usage?currency=USD"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)
 		require.Equal(t, http.StatusUnauthorized, status, "authentication comes first: %s", raw)
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)

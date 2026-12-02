@@ -267,6 +267,18 @@
     },
     {
       "method": "POST",
+      "path": "/v1/app/consumptions",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/consumptions/{id}/release",
+      "auth": "application",
+      "feature": ""
+    },
+    {
+      "method": "POST",
       "path": "/v1/app/invoices",
       "auth": "application",
       "feature": ""

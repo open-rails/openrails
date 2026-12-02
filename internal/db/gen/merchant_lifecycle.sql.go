@@ -35,6 +35,17 @@ func (q *Queries) CountMerchantRowsCollectionAttempts(ctx context.Context, merch
 	return count, err
 }
 
+const countMerchantRowsConsumptions = `-- name: CountMerchantRowsConsumptions :one
+SELECT count(*) FROM billing.consumptions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsConsumptions, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
@@ -223,6 +234,15 @@ DELETE FROM billing.collection_attempts WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsCollectionAttempts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
+DELETE FROM billing.consumptions WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsConsumptions, merchantID)
 	return err
 }
 

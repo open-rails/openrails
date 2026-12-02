@@ -347,10 +347,17 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 	return v
 }
 
-// pricing prices "work"; every other event type has no card or count.
+// pricing prices "work" (with money); "elsewhere" is priced in another
+// currency; every other event type is unpriced.
 func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
 	p := billing.ViewPricing{Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
-	if eventType != "work" {
+	switch eventType {
+	case "work":
+		p.Unpriced = !f.money
+	case "elsewhere":
+		return p
+	default:
+		p.Unpriced = true
 		return p
 	}
 	for k := range f.limits {
@@ -1237,24 +1244,35 @@ func TestGateCloseCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 	})
 }
 
-func TestGateRefusesUnpricedEvents(t *testing.T) {
+func TestGateAdmitsUnpricedEventsAtZero(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{})
-	f.money, f.balance = true, 1_000_000
+	f.money, f.balance = true, -1000
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
 		defer closeGate(t, g)
 		customer := billing.CustomerID(uuid.New())
-		warm(t, g, customer)
+		// The balance is spent: a priced request is refused it, and one no
+		// metered price prices costs nothing and spends no balance.
+		priced, err := g.Admit(t.Context(), work(customer, "priced", 1))
+		if err != nil || priced.Allowed() || priced.Refusal().DenyCode != billing.DenyInsufficientBalance {
+			t.Fatalf("a priced request past the balance: %v %+v", err, priced)
+		}
 		p := work(customer, "unpriced", 1)
 		p.Usage.EventType = "unpriced"
-		// The first request learns the event type's pricing; no card prices
-		// it, so every one is refused usage_not_priced.
 		for i := range 3 {
 			p.RequestID = fmt.Sprintf("unpriced-%d", i)
-			if _, err := g.Admit(t.Context(), p); !hasCode(err, billing.CodeUsageNotPriced) {
-				t.Fatalf("request %d of an event type no card prices: %v", i, err)
+			tk := mustAdmit(t, g, p)
+			if err := tk.Capture(t.Context(), capture(1)); err != nil {
+				t.Fatalf("capture %d: %v", i, err)
 			}
+		}
+		flush(t, g)
+		// One priced only in another currency is refused usage_not_priced.
+		p = work(customer, "elsewhere", 1)
+		p.Usage.EventType = "elsewhere"
+		if _, err := g.Admit(t.Context(), p); !hasCode(err, billing.CodeUsageNotPriced) {
+			t.Fatalf("an event type priced in another currency: %v", err)
 		}
 	})
 }

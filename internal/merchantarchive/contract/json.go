@@ -282,7 +282,7 @@ var rateJSON = object(map[string]jsonRule{
 
 // pinnedRateCardJSON is a rate card as an admission pins it.
 var pinnedRateCardJSON = object(map[string]jsonRule{"price_id": textValue, "currency": textValue, "meter_key": textValue, "event_type": textValue, "value_property": textValue, "aggregation": textValue,
-	"group_by": dictionary(textValue), "filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "price": rateJSON})
+	"group_by": dictionary(textValue), "filter": dictionary(array(textValue)), "included": integerValue, "price": rateJSON})
 
 var collectedReceiptJSON = object(map[string]jsonRule{
 	"stripe_engine": object(map[string]jsonRule{"one_time": booleanValue, "customer_initiated": booleanValue, "refunded_amount_minor": moneyStringValue, "refunded": booleanValue, "disputed": booleanValue, "payment_intent_id": textValue, "charge_id": textValue, "customer_ref": textValue, "method_ref": textValue, "amount_minor": moneyStringValue, "currency": textValue, "merchant_id": uuidValue, "psp_id": uuidValue, "customer_id": uuidValue, "operation_id": uuidValue, "initial": booleanValue, "renewal_terms_sha256": sha256Value}),
@@ -317,7 +317,7 @@ var jsonRules = map[string]jsonRule{
 	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
 	"prices.provider_snapshot":                          providerPriceSnapshotJSON,
 	"prices.customer_amount":                            nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
-	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "allowance": object(map[string]jsonRule{"included": integerValue}), "pricing": rateJSON})),
+	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "included": integerValue, "pricing": rateJSON})),
 	"prices.quantity":                                   nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
 	"provider_intents.nmi_vault_delete.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),

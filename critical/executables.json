@@ -552,7 +552,7 @@
       "TestUsageLimits/OR-J23-S07/limits-declare-apply-and-refuse-invalid-terms"
     ],
     "OR-J23-S08": [
-      "TestUsageLimits/OR-J23-S08/live-products-each-give-their-own-allowance"
+      "TestUsageLimits/OR-J23-S08/the-largest-grant-on-a-meter-and-window-is-the-line-and-losing-the-product-ends-it"
     ],
     "OR-J23-S09": [
       "TestUsageLimits/OR-J23-S09/customer-settings-cannot-replace-the-product-allowance"
@@ -1568,6 +1568,9 @@
     "OR-J27-S22": [
       "TestPublicEntitlements/OR-J27-S22/a-products-keys-follow-it-through-every-window"
     ],
+    "OR-J27-S23": [
+      "TestPublicEntitlements/OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier"
+    ],
     "OR-J27-S20": [
       "TestBillingPass/OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window"
     ],
@@ -2334,6 +2337,30 @@
     ],
     "OR-J23-S55": [
       "TestTrustTiers/OR-J23-S55/publishing-trust-rules-locks-no-tier-and-a-refresh-recomputes-them"
+    ],
+    "OR-J23-S60": [
+      "TestAllowances/OR-J23-S60/every-customer-holds-the-default-allowance-and-a-second-vote-is-refused-until-monday"
+    ],
+    "OR-J23-S61": [
+      "TestAllowances/OR-J23-S61/a-products-larger-grant-replaces-the-default-and-both-read-one-used-count"
+    ],
+    "OR-J23-S62": [
+      "TestAllowances/OR-J23-S62/a-weekly-allowance-resets-at-monday-midnight-utc"
+    ],
+    "OR-J23-S63": [
+      "TestAllowances/OR-J23-S63/forty-concurrent-votes-take-exactly-ten"
+    ],
+    "OR-J23-S64": [
+      "TestAllowances/OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption"
+    ],
+    "OR-J23-S65": [
+      "TestAllowances/OR-J23-S65/unpriced-usage-is-admitted-at-zero-and-billed-nothing-and-a-priced-meter-is-not-consumed"
+    ],
+    "OR-J23-S66": [
+      "TestAllowances/OR-J23-S66/restrictions-stack-and-a-meters-windows-both-bind"
+    ],
+    "OR-J23-S67": [
+      "TestAllowances/OR-J23-S67/allowances-need-no-event-store"
     ],
     "OR-J24-S37": [
       "TestLeaseSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"

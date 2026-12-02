@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,14 @@ func catalogHistory(before, after catalogState, revisions map[catalogObject]int6
 	var out []history.Entry
 	for _, obj := range objects {
 		b, a := before[obj], after[obj]
+		if obj.kind == billing.CatalogObjectGrant {
+			keys, err := grantKeyHistory(obj, b, a, revisions)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, keys...)
+			continue
+		}
 		entry := history.Entry{ObjectType: billing.LogObjectType(obj.kind), ObjectID: obj.key, Action: billing.LogActionUpdate}
 		if obj.kind == billing.CatalogObjectPrice {
 			entry.ObjectID = history.PriceObjectID(obj.key, obj.priceKey)
@@ -153,43 +162,25 @@ func historyValue(state *catalogObjectState, field string) json.RawMessage {
 	return state.fields[field]
 }
 
-// catalogKeyHistory is a product's key changes: each rename the mutation
-// made, then the keys added and removed.
-func catalogKeyHistory(obj catalogObject, before, after *catalogObjectState, revision *int64, renames []catalogKeyRename) ([]history.Entry, error) {
-	if obj.kind != billing.CatalogObjectProduct {
-		return nil, nil
-	}
-	held := func(state *catalogObjectState) (map[string]bool, error) {
-		out := map[string]bool{}
-		if state == nil {
-			return out, nil
-		}
-		var keys []string
-		if err := json.Unmarshal(state.fields["entitlements"], &keys); err != nil {
-			return nil, err
-		}
-		for _, k := range keys {
-			out[k] = true
-		}
+// heldKeys are the keys a product or grant state names.
+func heldKeys(state *catalogObjectState) (map[string]bool, error) {
+	out := map[string]bool{}
+	if state == nil {
 		return out, nil
 	}
-	was, err := held(before)
-	if err != nil {
+	var keys []string
+	if err := json.Unmarshal(state.fields["entitlements"], &keys); err != nil {
 		return nil, err
 	}
-	is, err := held(after)
-	if err != nil {
-		return nil, err
+	for _, k := range keys {
+		out[k] = true
 	}
-	var out []history.Entry
-	for _, r := range renames {
-		if r.product == obj.key && was[r.from] && !is[r.from] && is[r.to] && !was[r.to] {
-			out = append(out, history.KeyRenamed(obj.key, revision, r.from, r.to))
-			delete(was, r.from)
-			delete(is, r.to)
-		}
-	}
-	var added, removed []string
+	return out, nil
+}
+
+// addedRemoved are the keys is holds that was did not, and the reverse, in
+// byte order.
+func addedRemoved(was, is map[string]bool) (added, removed []string) {
 	for k := range is {
 		if !was[k] {
 			added = append(added, k)
@@ -202,6 +193,63 @@ func catalogKeyHistory(obj catalogObject, before, after *catalogObjectState, rev
 	}
 	slices.Sort(added)
 	slices.Sort(removed)
+	return added, removed
+}
+
+// grantKeyHistory is a grant's keys removed and added, an entry each: never
+// the whole list, which may outgrow an entry.
+func grantKeyHistory(obj catalogObject, before, after *catalogObjectState, revisions map[catalogObject]int64) ([]history.Entry, error) {
+	was, err := heldKeys(before)
+	if err != nil {
+		return nil, err
+	}
+	is, err := heldKeys(after)
+	if err != nil {
+		return nil, err
+	}
+	var revision *int64
+	if after != nil {
+		r := after.revision
+		if stepped, ok := revisions[obj]; ok {
+			r = stepped
+		}
+		revision = &r
+	}
+	added, removed := addedRemoved(was, is)
+	var out []history.Entry
+	for action, keys := range map[billing.LogAction][]string{billing.LogActionKeyRemove: removed, billing.LogActionKeyAdd: added} {
+		if len(keys) > 0 {
+			out = append(out, history.Entry{ObjectType: billing.LogObjectGrant, ObjectID: history.GrantObjectID(obj.key), Action: action,
+				Changes: history.Keys{Version: history.Version, Revision: revision, Keys: keys}})
+		}
+	}
+	slices.SortFunc(out, func(x, y history.Entry) int { return strings.Compare(string(y.Action), string(x.Action)) })
+	return out, nil
+}
+
+// catalogKeyHistory is a product's key changes: each rename the mutation
+// made, then the keys added and removed.
+func catalogKeyHistory(obj catalogObject, before, after *catalogObjectState, revision *int64, renames []catalogKeyRename) ([]history.Entry, error) {
+	if obj.kind != billing.CatalogObjectProduct {
+		return nil, nil
+	}
+	was, err := heldKeys(before)
+	if err != nil {
+		return nil, err
+	}
+	is, err := heldKeys(after)
+	if err != nil {
+		return nil, err
+	}
+	var out []history.Entry
+	for _, r := range renames {
+		if r.product == obj.key && was[r.from] && !is[r.from] && is[r.to] && !was[r.to] {
+			out = append(out, history.KeyRenamed(obj.key, revision, r.from, r.to))
+			delete(was, r.from)
+			delete(is, r.to)
+		}
+	}
+	added, removed := addedRemoved(was, is)
 	if len(removed) > 0 {
 		out = append(out, history.KeysRemoved(obj.key, revision, removed))
 	}

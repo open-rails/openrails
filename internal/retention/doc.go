@@ -22,7 +22,8 @@
 // 90 days after completion; idempotency_keys and
 // solana_pay_references at expiry (after the 7-day watch); limit_windows a day after
 // window_ends_at, a staff reset 61 days after it started (usage settled after a
-// window ended counts toward none); leases with their usage holds 61 days
+// window ended counts toward none); consumptions a day after window_ends_at;
+// leases with their usage holds 61 days
 // after the last sync; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
 // run_leases 30 days after they expire.

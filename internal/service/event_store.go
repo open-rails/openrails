@@ -11,10 +11,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// Without the event store a catalog declares no meter, limit, product limit
-// or metered price, and settings keep nothing only usage reads: spend windows and
-// failed-usage grace and cutoffs. Clearing them is allowed; what is stored
-// stays dormant.
+// Without the event store a catalog declares no metered price, and settings
+// keep nothing only usage reads: spend windows and failed-usage grace and
+// cutoffs. Clearing them is allowed; what is stored stays dormant. Meters and
+// limits need no store: consumptions count in PostgreSQL.
 
 // refuseUsageCatalog refuses a document declaring what needs the event store.
 func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
@@ -22,12 +22,6 @@ func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
 		return nil
 	}
 	var paths []string
-	for _, key := range slices.Sorted(maps.Keys(app.Meters)) {
-		paths = append(paths, "meters."+key)
-	}
-	for _, key := range slices.Sorted(maps.Keys(app.Limits)) {
-		paths = append(paths, "limits."+key)
-	}
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
 		p := app.Products[key]
 		for _, priceKey := range slices.Sorted(maps.Keys(p.Prices)) {
@@ -36,7 +30,7 @@ func (s *Service) refuseUsageCatalog(app catalogwire.Application) error {
 			}
 		}
 	}
-	return s.eventStoreRefusal("meters, limits and metered prices", paths)
+	return s.eventStoreRefusal("metered prices", paths)
 }
 
 // refuseUsageSettings refuses settings only usage reads.

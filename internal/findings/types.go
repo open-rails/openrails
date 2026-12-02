@@ -18,7 +18,7 @@ var registry = []Spec{
 
 	// Consistency of OpenRails' own records and configuration.
 	{Type: "consistency.dangling_billing_policy", Label: "Billing policy names nothing", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "consistency.dormant_usage", Label: "Usage catalog without an event store", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
+	{Type: "consistency.dormant_usage", Label: "Metered prices without an event store", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "consistency.duplicate_gateway_account", Label: "Two PSPs share one gateway account", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "consistency.duplicate.ownership", Label: "Customer holds a product twice", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "consistency.duplicate.provider_charge", Label: "Bill charged more than its total", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},

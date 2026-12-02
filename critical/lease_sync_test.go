@@ -61,13 +61,12 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
-    product: plan
     capacity: '1000'
     meter: work
     unit: units
     reset: {kind: lifetime}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [quota]}
 `
 
 // quotaHold is a usage hold of amount on the customer's quota.

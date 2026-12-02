@@ -69,6 +69,9 @@ const (
 	LogObjectPrice LogObjectType = "price"
 	LogObjectMeter LogObjectType = "meter"
 	LogObjectLimit LogObjectType = "limit"
+	// LogObjectGrant is the keys granted without a product: its object id is
+	// default (every customer) or tier:<tier>.
+	LogObjectGrant LogObjectType = "grant"
 	// LogObjectMerchant is the merchant document: its object id is the
 	// merchant's id.
 	LogObjectMerchant LogObjectType = "merchant"

@@ -366,3 +366,56 @@ func (q *Queries) ListEntitlementSources(ctx context.Context, arg ListEntitlemen
 	}
 	return items, nil
 }
+
+const listGrantKeys = `-- name: ListGrantKeys :many
+SELECT g.tier, k.key::text AS entitlement
+FROM billing.catalog_grants g
+CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
+WHERE g.merchant_id = $1::uuid AND g.tier = ANY($2::text[])
+  AND (cardinality($3::text[]) = 0 OR k.key = ANY($3::text[]))
+  AND k.key COLLATE "C" >= $4::text
+  AND ($5::text = '' OR k.key COLLATE "C" < $5::text)
+ORDER BY 1, 2
+`
+
+type ListGrantKeysParams struct {
+	MerchantID uuid.UUID
+	Tiers      []string
+	Keys       []string
+	LowKey     string
+	BeforeKey  string
+}
+
+type ListGrantKeysRow struct {
+	Tier        string
+	Entitlement string
+}
+
+// The keys catalog_grants give tiers (” every customer's). keys narrows to
+// exact keys when not empty; low_key and before_key (” none) to a prefix's
+// range.
+func (q *Queries) ListGrantKeys(ctx context.Context, arg ListGrantKeysParams) ([]ListGrantKeysRow, error) {
+	rows, err := q.db.Query(ctx, listGrantKeys,
+		arg.MerchantID,
+		arg.Tiers,
+		arg.Keys,
+		arg.LowKey,
+		arg.BeforeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGrantKeysRow
+	for rows.Next() {
+		var i ListGrantKeysRow
+		if err := rows.Scan(&i.Tier, &i.Entitlement); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

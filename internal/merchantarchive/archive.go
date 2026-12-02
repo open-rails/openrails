@@ -457,5 +457,9 @@ func exportWhere(table string) string {
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at > now() OR t.source_id IS NOT NULL)"
 	}
+	// Consumptions that still count, or replay.
+	if table == "consumptions" {
+		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+	}
 	return where
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 )
@@ -114,12 +113,12 @@ func (o Overrun) Validate() error {
 	return nil
 }
 
-// ApplyLimit declares a metered allowance granted by a product or a customer
-// tier. A currency limit uses the rated-spend meter.
+// ApplyLimit declares a metered limit: what it counts, its capacity and
+// window. A customer holds it while granted its key (default_entitlements,
+// tier_entitlements, a product's entitlements). A currency limit uses the
+// rated-spend meter.
 type ApplyLimit struct {
 	ExpectedRevision *int64            `json:"expected_revision,omitempty"`
-	Product          Field[string]     `json:"product,omitzero"`
-	Tier             Field[string]     `json:"tier,omitzero"`
 	Meter            Field[string]     `json:"meter,omitzero"`
 	Unit             Field[string]     `json:"unit,omitzero"`
 	Capacity         Field[Capacity]   `json:"capacity,omitzero"`
@@ -158,7 +157,7 @@ func (l ApplyLimit) validate() error {
 	if err := validateApplicationFields(l); err != nil {
 		return err
 	}
-	if l.Product.Null || l.Tier.Null || l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
+	if l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
 		return fmt.Errorf("nonnullable field is null")
 	}
 	if l.Unit.Set {
@@ -174,18 +173,6 @@ func (l ApplyLimit) validate() error {
 	if l.Overrun.Set {
 		if err := l.Overrun.Value.Validate(); err != nil {
 			return err
-		}
-	}
-	if l.Product.Set && l.Tier.Set {
-		return fmt.Errorf("a limit requires exactly one of product or tier")
-	}
-	if l.Product.Set && l.Product.Value == "" {
-		return fmt.Errorf("product is required")
-	}
-	if l.Tier.Set {
-		name := strings.TrimSpace(l.Tier.Value)
-		if name == "" || len(name) > 64 {
-			return fmt.Errorf("tier must contain 1 to 64 bytes")
 		}
 	}
 	if l.Capacity.Set && l.Capacity.Value < 0 {

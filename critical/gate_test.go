@@ -29,19 +29,17 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
   daily:
-    product: plan
     capacity: '60'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [hourly, daily]}
   metered:
     display_name: Metered
     prices:
@@ -60,21 +58,19 @@ meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   session:
-    product: pro
     capacity: '1000'
     meter: input-tokens
     unit: usage_units
     reset: {kind: session, window_seconds: 8}
     overrun: admit_while_positive
   weekly:
-    product: pro
     capacity: '1500'
     meter: input-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
 products:
-  pro: {display_name: Pro}
+  pro: {display_name: Pro, entitlements: [session, weekly]}
   chat:
     display_name: Chat
     prices:
@@ -92,13 +88,12 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   tick:
-    product: plan
     capacity: '5'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 10, anchor: subscription}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [tick]}
   metered:
     display_name: Metered
     prices:

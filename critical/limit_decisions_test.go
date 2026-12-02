@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,21 +22,19 @@ meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   five_hour:
-    product: pro
     capacity: '1000'
     meter: input-tokens
     unit: usage_units
     reset: {kind: session, window_seconds: 18000}
     overrun: admit_while_positive
   weekly:
-    product: pro
     capacity: '1500'
     meter: input-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
 products:
-  pro: {display_name: Pro}
+  pro: {display_name: Pro, entitlements: [five_hour, weekly]}
   chat:
     display_name: Chat
     prices:
@@ -54,13 +53,12 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [quota]}
   metered:
     display_name: Metered
     prices:
@@ -79,13 +77,12 @@ meters:
   output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   tokens:
-    product: pro
     capacity: '100'
     meter: input-tokens
     unit: usage_units
     reset: {kind: lifetime}
 products:
-  pro: {display_name: Pro}
+  pro: {display_name: Pro, entitlements: [tokens]}
   chat:
     display_name: Chat
     prices:
@@ -179,9 +176,38 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 func setTierSpendLimit(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.LimitReset) {
 	t.Helper()
 	_, err := client.SetLimit(t.Context(), key, billing.SetLimitParams{
-		Tier: tier, Meter: catalog.RatedSpendMeter, Unit: unit, Capacity: capacity, Reset: reset,
+		Meter: catalog.RatedSpendMeter, Unit: unit, Capacity: capacity, Reset: reset,
 	})
 	require.NoError(t, err)
+	grantTierKeys(t, client, tier, key)
+}
+
+// grantTierKeys grants keys to a trust tier's customers, beside the keys the
+// tier holds already.
+func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...string) {
+	t.Helper()
+	doc, err := client.GetCatalogDocument(t.Context())
+	require.NoError(t, err)
+	granted := append(slices.Clone(doc.TierEntitlements[tier]), keys...)
+	slices.Sort(granted)
+	receipt, err := client.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
+	require.NoError(t, err)
+	require.Empty(t, receipt.Conflicts)
+}
+
+// grantDefaultKeys grants keys to every customer, beside the keys every
+// customer holds already.
+func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
+	t.Helper()
+	doc, err := client.GetCatalogDocument(t.Context())
+	require.NoError(t, err)
+	granted := append(slices.Clone(doc.DefaultEntitlements.Value), keys...)
+	slices.Sort(granted)
+	receipt, err := client.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value(slices.Compact(granted))})
+	require.NoError(t, err)
+	require.Empty(t, receipt.Conflicts)
 }
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
@@ -460,20 +486,23 @@ func TestLimitDecisions(t *testing.T) {
 		}})
 		require.NoError(t, err)
 		setCustomerTier(t, w, customer, "EUR", "gold")
-		for _, tier := range []string{"free", "gold"} {
+		for tier, capacity := range map[string]int64{"free": 10, "gold": 20} {
 			_, err := w.alpha.SetLimit(t.Context(), "requests-"+tier, billing.SetLimitParams{
-				Tier: tier, Meter: "euro-compute", Unit: "requests", Capacity: 10,
+				Meter: "euro-compute", Unit: "requests", Capacity: capacity,
 				Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600},
 			})
 			require.NoError(t, err)
+			grantTierKeys(t, w.alpha, tier, "requests-"+tier)
 		}
 		euro := usageInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
 		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "dollar", 5), euro)...)
 		require.EqualValues(t, 100_000_000, customerLimit(t, w.alpha, customer, "hourly").Used,
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
+		// The EUR tier's grant counts the request; both tiers' limits on the
+		// meter and window count it alike, and the larger is the line.
 		require.EqualValues(t, 4, customerLimit(t, w.alpha, customer, "requests-gold").Used)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "requests-free").Used)
+		require.NotContains(t, limitKeys(mustLimits(t, w.alpha, customer)), "requests-free")
 		more := reservation(customer, "over", 1)
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"

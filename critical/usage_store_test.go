@@ -526,43 +526,37 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   fixed:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
   session:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: session, window_seconds: 3600}
   rolling:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 600}
   rate:
-    product: plan
     capacity: '600'
     meter: work
     unit: units
     reset: {kind: rate, window_seconds: 600}
   period:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: billing_period}
   ever:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: lifetime}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [fixed, session, rolling, rate, period, ever]}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*90)

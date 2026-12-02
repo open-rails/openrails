@@ -40,7 +40,7 @@ var catalogRoutes = []Route{
 		Cache:     billing.ReadMeters,
 		Doc:       "GetMeter reads one meter and the identity of its current metered price.",
 		Responses: []Reply{{200, billing.Meter{}}}, Errors: codes(meterErrors...), Handler: h(handlers.GetMeter)},
-	{Method: PUT, Path: "/v1/catalog/meters/{key}", EventStore: true, Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetMeter", Level: LevelUpdate,
+	{Method: PUT, Path: "/v1/catalog/meters/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetMeter", Level: LevelUpdate,
 		Args: []any{""},
 		Doc: "SetMeter creates or edits the measurement definition under key. A meter with recorded usage " +
 			"keeps its definition (billing.ErrConflict, code meter_in_use).",

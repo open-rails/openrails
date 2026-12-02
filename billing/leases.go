@@ -231,10 +231,13 @@ type LimitSet struct {
 
 // ViewPricing is how a gate costs a request of EventType in Currency: how
 // each named-unit limit counts it, and the metered prices in force with
-// their price bounds. The server prices settlement exactly.
+// their price bounds. Unpriced is an event type no metered price prices in
+// any currency: it costs nothing and spends no balance or rated-spend limit.
+// The server prices settlement exactly.
 type ViewPricing struct {
 	Currency      catalog.Currency   `json:"currency"`
 	EventType     string             `json:"event_type"`
+	Unpriced      bool               `json:"unpriced"`
 	Counts        []ViewCount        `json:"counts"`
 	MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
 	PriceBounds   []PriceBound       `json:"price_bounds"`
@@ -261,7 +264,7 @@ type ViewMeteredPrice struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	GroupBy       map[string]string   `json:"group_by"`
 	Filter        map[string][]string `json:"filter"`
-	Allowance     *catalog.Allowance  `json:"allowance"`
+	Included      int64               `json:"included"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 

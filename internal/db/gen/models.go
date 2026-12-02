@@ -79,12 +79,22 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
-// A metered usage limit granted by a product or an effective customer tier.
+// Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
+type BillingCatalogGrant struct {
+	MerchantID uuid.UUID
+	// The trust tier granted; '' grants every customer, one with no customers row included.
+	Tier string
+	// The keys granted, in byte order.
+	Entitlements []string
+	Revision     int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// A metered limit: what it counts, its capacity and window. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
 type BillingCatalogLimit struct {
 	MerchantID uuid.UUID
 	Key        string
-	ProductID  *uuid.UUID
-	Tier       *string
 	// NULL represents the built-in rated-spend meter.
 	MeterKey      *string
 	Unit          string
@@ -206,6 +216,26 @@ type BillingCollectionAttempt struct {
 	DeletedAt         *time.Time
 	InvoiceID         *uuid.UUID
 	CheckoutSessionID *uuid.UUID
+}
+
+// Units an exact Consume took of a customer's limits: one row per limit counting it, sharing the consumption's id. Retention: rows are deleted a day after window_ends_at; a lifetime limit's go with the customer.
+type BillingConsumption struct {
+	MerchantID uuid.UUID
+	// The consumption; csm_ on the wire.
+	ID         uuid.UUID
+	LimitKey   string
+	CustomerID uuid.UUID
+	MeterKey   string
+	Units      int64
+	// The Idempotency-Key that took it: a retry with it for the customer replays it.
+	IdempotencyKey string
+	// The window the units count in: a rolling or rate limit's bucket.
+	WindowStartsAt time.Time
+	// When the row stops counting: its window's end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.
+	WindowEndsAt *time.Time
+	// When the host gave the units back: a released row counts nothing.
+	ReleasedAt *time.Time
+	CreatedAt  time.Time
 }
 
 // Credit lots: prepaid money or units added to a customer's balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by balance_transactions naming it. Retention: permanent, never pruned.
@@ -641,7 +671,7 @@ type BillingLease struct {
 	Receipts []byte
 }
 
-// Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
+// Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
 type BillingLimitWindow struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -1713,7 +1743,7 @@ type BillingSubscription struct {
 	ProviderReadAt *time.Time
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID

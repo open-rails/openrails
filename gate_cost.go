@@ -27,6 +27,7 @@ type moneyCard struct {
 // the server.
 type pricing struct {
 	currency string
+	unpriced bool
 	units    map[string]limits.Definition
 	meters   map[string]limits.Meter
 	money    []moneyCard
@@ -34,7 +35,7 @@ type pricing struct {
 }
 
 func newPricing(v billing.ViewPricing) *pricing {
-	p := &pricing{currency: normalizeCurrency(string(v.Currency)), units: map[string]limits.Definition{}, meters: map[string]limits.Meter{},
+	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]limits.Definition{}, meters: map[string]limits.Meter{},
 		bounds: map[boundKey]billing.PriceBound{}}
 	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, groupBy map[string]string) limits.Meter {
 		m := limits.Meter{Key: key, EventType: eventType, ValueProperty: limits.PropertyKey(valueProperty), Aggregation: aggregation, GroupBy: groupBy}
@@ -89,8 +90,26 @@ func usageRequest(u billing.LeaseUsage) request {
 	return request{usage: &limits.Usage{EventType: u.EventType, Dimensions: u.Dimensions, Metadata: u.Metadata}, stated: u.Amount}
 }
 
-// errUnpriced: no rate card in force prices the request's event type, or
-// none bounds the price of its cell.
+// free reports a request of an event type no metered price prices: it costs
+// nothing and spends no money limit.
+func (p *pricing) free(r request) bool { return r.usage != nil && p != nil && p.unpriced }
+
+// unmetered is a set and its lines less the money limits: the balance and
+// rated spend.
+func unmetered(set *billing.LimitSet, lines []*lineState) (*billing.LimitSet, []*lineState) {
+	out := *set
+	out.Limits = []string{}
+	kept := []*lineState{}
+	for i, l := range lines {
+		if l.key != catalog.BalanceLimit && l.meter != catalog.RatedSpendMeter {
+			out.Limits, kept = append(out.Limits, set.Limits[i]), append(kept, l)
+		}
+	}
+	return &out, kept
+}
+
+// errUnpriced: a metered price prices the request's event type, but none in
+// its currency, or none bounds the price of its cell.
 var errUnpriced = &billing.StatusError{Status: http.StatusUnprocessableEntity, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest,
 	Code: billing.CodeUsageNotPriced, Message: "no rate card prices the request's usage"}}
 
@@ -139,6 +158,9 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 func (p *pricing) moneyCost(r request) (int64, error) {
 	if r.usage == nil {
 		return r.amount, nil
+	}
+	if p != nil && p.unpriced {
+		return 0, nil
 	}
 	if p == nil || len(p.money) == 0 {
 		return 0, errUnpriced

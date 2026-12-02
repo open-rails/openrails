@@ -1,5 +1,4 @@
 import type {
-  Allowance,
   Meter,
   MeteredPrice,
   Price,
@@ -141,9 +140,9 @@ export function meteredPriceFormValues(
   const card = price?.metered
   const pricing = card?.pricing
   const matrix = pricing?.per_unit?.matrix
-  const allowance = card?.allowance
+  const included = card?.included
   const allowanceMode: AllowanceMode =
-    allowance?.included !== undefined ? "included" : "none"
+    included !== undefined ? "included" : "none"
   const currency = price ? (price.currency ?? "") : "USD"
   return {
     productId: price?.product_id ?? "",
@@ -178,7 +177,7 @@ export function meteredPriceFormValues(
       value: values.join(", "),
     })),
     allowanceMode,
-    allowanceIncluded: integerToInput(allowance?.included),
+    allowanceIncluded: integerToInput(included),
   }
 }
 
@@ -205,15 +204,15 @@ export function buildMeteredPriceRequest(
   }
 
   const price = buildPrice(values, currency)
-  const allowance =
-    values.model === "dynamic" ? undefined : buildAllowance(values)
+  const included =
+    values.model === "dynamic" ? undefined : buildIncluded(values)
   return {
     product_id: values.productId,
     currency: currency || undefined,
     terms: {
       filter: filterRowsToMap(values.filters),
       pricing: price,
-      ...(allowance ? { allowance } : {}),
+      ...(included !== undefined ? { included } : {}),
     },
   }
 }
@@ -385,15 +384,13 @@ function buildPrice(
   }
 }
 
-function buildAllowance(values: MeteredPriceFormValues): Allowance | undefined {
+function buildIncluded(values: MeteredPriceFormValues): number | undefined {
   if (values.allowanceMode === "none") return undefined
-  return {
-    included: optionalWhole(
-      values.allowanceIncluded,
-      "Included allowance",
-      "allowance-included"
-    ),
-  }
+  return optionalWhole(
+    values.allowanceIncluded,
+    "Included allowance",
+    "allowance-included"
+  )
 }
 
 function rowsToMap(rows: KeyValueRow[], name: string): Record<string, string> {

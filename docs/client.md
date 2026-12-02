@@ -401,7 +401,7 @@ products:
           billing_interval: 365 days
 ```
 
-Products, prices, meters and limits are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `required_entitlements` must already be held to buy (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself; `credit_grant` makes a product top up a balance. A price's `amount` is `9.99 USD`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A price with a trial is not sold in an invoice today.
+Products, prices, meters and limits are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer and `tier_entitlements` to each trust tier's customers, product or not, and a key naming a limit grants it ([limits](#limits-and-the-gate)); `required_entitlements` must already be held to buy (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself; `credit_grant` makes a product top up a balance. A price's `amount` is `9.99 USD`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A price with a trial is not sold in an invoice today.
 
 ```go guide:catalog-apply
 products, err := catalog.ReadFile(path)
@@ -427,7 +427,7 @@ A stale declaration appears in the receipt's `Conflicts` with the expected and c
 
 Omitted objects and fields stay unchanged. To retire a product or price, set `archived: true` with its current revision. `DeleteProduct` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one. `expected_revision` refers to the price key's revision. The `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 
-`entitlement_replacements` renames or removes entitlement keys across products in one operation. It uses the exported `expected_catalog_revision` and runs before product declarations. A stale revision skips the entire replacement while independent declarations remain eligible.
+`default_entitlements` and `tier_entitlements` replace the list they name; changing a stored list takes `expected_catalog_revision`, else the receipt reports a `grant` conflict. `entitlement_replacements` renames or removes entitlement keys across products in one operation. It uses the exported `expected_catalog_revision` and runs before product declarations. A stale revision skips the entire replacement while independent declarations remain eligible.
 
 | Method | Use it to |
 |---|---|
@@ -440,7 +440,7 @@ Omitted objects and fields stay unchanged. To retire a product or price, set `ar
 | `CreatePrice`, `UpdatePrice` | edit prices; `ProductData` creates the product in the same call |
 | `CreateProviderPrice` | link a provider's own price (an NMI plan, a Stripe price, a CCBill FlexForm) read-only |
 | `ListMeters`, `GetMeter`, `SetMeter` | meter definitions and the IDs of their current metered prices |
-| `ListLimits`, `GetLimit`, `SetLimit` | usage limits ([limits](#limits-and-the-gate)) |
+| `ListLimits`, `GetLimit`, `SetLimit` | metered limits ([limits](#limits-and-the-gate)) |
 | `PreviewPriceMigration`, `CreatePriceMigration`, `ListPriceMigrations`, `GetPriceMigration`, `CancelPriceMigration` | move existing subscribers to another price at their next renewal |
 
 ```go guide:create-price
@@ -639,20 +639,18 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
-    product: starter
     capacity: '1000'
     meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
     overrun: admit_while_positive
   monthly:
-    product: starter
     capacity: '100000'
     meter: work
     unit: units
     reset: {kind: billing_period}
 products:
-  starter: {display_name: Starter}
+  starter: {display_name: Starter, entitlements: [hourly, monthly]} # its holders hold the limits
   usage:
     display_name: Usage
     prices:
@@ -703,12 +701,7 @@ return err
 
 ## Entitlements and access
 
-An entitlement is a plain string a product grants. A customer holds a key during
-each window of a product that grants it now; nothing stores a customer's keys.
-Editing a product's keys changes every holder at once, past and present: a key
-added later counts from the start of each holder's window, and a removed key is
-gone from every read. Staff grant products, never keys: a key with no
-product for sale gets a product with no live price.
+An entitlement is a plain string a product grants. A customer holds a key during each window of a product that grants it now, and always holds the keys the catalog grants every customer (`default_entitlements`) or its trust tier (`tier_entitlements`); nothing stores a customer's keys. Editing a product's keys changes every holder at once, past and present: a key added later counts from the start of each holder's window, and a removed key is gone from every read. Staff grant products, never keys: a key with no product for sale gets a product with no live price. A key that names a limit is metered ([limits](#limits-and-the-gate)).
 
 | Method | Use it to |
 |---|---|
@@ -750,17 +743,56 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 ## Limits and the Gate
 
-The catalog declares a product allowance once under `limits`, with `product`, `meter`, `capacity` and `reset`. A named-unit allowance counts its meter's quantity. Its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency allowance names a currency in `unit` and counts the rated amount. Each allowance has a merchant-unique key. Customers with several unrelated products see their respective allowances, and the highest live product tier in a tier group sets that group's allowances.
+A limit under `limits` is what it counts and how much: `meter`, `capacity` and `reset`. A named-unit limit counts its meter's quantity; its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency limit names a currency in `unit`, the `rated-spend` meter, and counts the rated amount. Who holds a limit is an entitlement key: a limit's key granted every customer (`default_entitlements`), a trust tier (`tier_entitlements`) or a product's holders (its `entitlements`). A meter needs no price.
 
-`reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+On each meter and reset the customer's line is the largest limit it holds, the lowest key on a tie; limits on one meter with different windows all bind; every rated-spend limit it holds applies. The limits on one meter and reset count usage alike, so a customer who upgrades or downgrades reads what it already used. A customer holding no limit on a meter some limit counts is refused `allowance_not_granted`. `ListCustomerLimits` answers each line with its `meter`.
 
-`ResetCustomerLimit` restarts the customer's calendar week or month of a limit now: usage admitted from then counts in the new window until the calendar window ends. Live usage holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
+```yaml guide:allowance-catalog
+schema_version: 1
+meters:
+  translation-votes: {aggregation: count}
+default_entitlements: [votes-free] # every customer, signed up or not
+limits:
+  votes-free: {meter: translation-votes, capacity: '1', reset: {kind: week}}
+  votes-premium: {meter: translation-votes, capacity: '10', reset: {kind: week}}
+products:
+  premium:
+    display_name: Premium
+    entitlements: [votes-premium] # the larger grant on the meter wins
+```
+
+Every customer gets one vote a week, and `premium` holders ten. `Consume` decides an action rare enough to take one at a time exactly: it locks the customer, reads every window whole (other consumptions, settled and pending usage, gates' usage holds), and takes `Quantity` units (1 when zero) or refuses. A refusal is the answer's `Refusal`, and takes nothing. Release the consumption if the action fails; a retry with the same `Idempotency-Key` for the customer answers the same consumption. A meter a metered price prices is `409 meter_priced`: report its usage through a Gate.
+
+```go guide:allowance-consume
+vote, err := bill.Consume(ctx, idempotencyKey, billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
+if err != nil {
+	return err
+}
+if vote.Refusal != nil {
+	return errNoVotesLeft(vote.Refusal.ResetsAt) // limit_reached until the line resets, or allowance_not_granted
+}
+if err := castVote(ctx, customer, gallery); err != nil {
+	_, _ = bill.ReleaseConsumption(ctx, vote.ID)
+	return err
+}
+for _, line := range vote.Limits { // the customer's line on the meter, after this vote
+	if line.Meter == "translation-votes" {
+		showVotesLeft(line.Remaining, line.ResetsAt)
+	}
+}
+return nil
+```
+
+`reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar limits count usage before a grant, so a customer who gains a larger limit sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+
+`ResetCustomerLimit` restarts the customer's calendar week or month of a limit, and of the limits that count with it, now: usage admitted from then counts in the new window until the calendar window ends. Live usage holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
 
 Refusals are verdicts, not errors:
 
 | Deny code | Means |
 |---|---|
 | `limit_reached` | the limit is spent until `resets_at` |
+| `allowance_not_granted` | the customer holds no limit on a meter a limit counts |
 | `insufficient_balance`, `insufficient_credit`, `outstanding_cap_reached` | the built-in `balance` limit: prepaid balance, credit line, unpaid arrears |
 | `delinquent_unpaid_invoice` | an unpaid usage bill past grace |
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
@@ -829,9 +861,11 @@ gate with its own lease.
 | Method | Use it to |
 |---|---|
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
-| `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the limit keeps the product allowance |
+| `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the customer keeps its grants |
+| `Consume` | take units of a meter exactly, with an `Idempotency-Key`; answers the customer's lines on the meter, or a `Refusal` |
+| `ReleaseConsumption` | give a consumption's units back when the action failed |
 
-**Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Admit, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
+**Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
 **Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
 
@@ -852,12 +886,12 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
   - name: tier-2
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
-For a $100 monthly cap on the free tier, declare `tier: free`, `meter: rated-spend`, `unit: USD`, `capacity: "100000000"`, and `reset: {kind: month}` under a limit key in the catalog.
+For a $100 monthly cap on the free tier, declare a limit with `meter: rated-spend`, `unit: USD`, `capacity: "100000000"` and `reset: {kind: month}`, and grant its key in `tier_entitlements: {free: [...]}`.
 
 
 ## Usage and running charges
 
-Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and lease syncs, `GET /v1/me/usage`, customer limits and their adjustments, meter and limit edits and usage metrics answer `409 event_store_required` (`billing.ErrEventStoreRequired`); running charges and usage invoices still work.
+Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and lease syncs (and so the gate), `GET /v1/me/usage`, usage metrics and metered prices answer `409 event_store_required` (`billing.ErrEventStoreRequired`); meters, limits, grants, `Consume`, customer limits and their resets, running charges and usage invoices still work.
 
 `SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the rated-spend limits of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
@@ -1212,7 +1246,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
   `403 captcha_required`: solve and send `X-Captcha-Token`.
 - `409 idempotency_key_in_use`, `payment_in_progress`: the original is still
   running. `provider_outcome_unknown`: read before retrying.
-- `409 event_store_required` (`billing.ErrEventStoreRequired`): the deployment has no event store, so usage is off ([usage](#usage-and-running-charges)); `param` and `metadata.paths` name what a refused document or setting declared. Retrying does not help.
+- `409 event_store_required` (`billing.ErrEventStoreRequired`): the deployment has no event store, so usage reporting, the gate and metered prices are off ([usage](#usage-and-running-charges)); `param` and `metadata.paths` name what a refused document or setting declared. Retrying does not help.
 - `429` with `Retry-After`: by default the customer routes allow 10 purchases, 20 subscription writes and 40 payment-method writes a minute; never retry purchases in a loop. `429 card_attempts_blocked`: too many recent declines.
 
 ## Idempotency

@@ -18,11 +18,11 @@ func List(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.L
 	params := gen.ListChangeLogParams{MerchantID: merchantID}
 	switch p.ObjectType {
 	case "":
-	case billing.LogObjectProduct, billing.LogObjectPrice, billing.LogObjectMeter, billing.LogObjectLimit,
+	case billing.LogObjectProduct, billing.LogObjectPrice, billing.LogObjectMeter, billing.LogObjectLimit, billing.LogObjectGrant,
 		billing.LogObjectMerchant, billing.LogObjectMessages, billing.LogObjectPSP, billing.LogObjectCustodian, billing.LogObjectControls:
 		params.ObjectType = new(string(p.ObjectType))
 	default:
-		return out, apperr.Invalidf("object_type is product, price, meter, limit, merchant, messages, psp, custodian or controls").WithParam("object_type")
+		return out, apperr.Invalidf("object_type is product, price, meter, limit, grant, merchant, messages, psp, custodian or controls").WithParam("object_type")
 	}
 	if id := strings.TrimSpace(p.ObjectID); id != "" {
 		if params.ObjectType == nil {

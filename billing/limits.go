@@ -3,30 +3,29 @@ package billing
 import (
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Limit is a metered usage allowance and window granted by a product or a customer tier.
+// Limit is a metered limit: what it counts, its capacity and window. A
+// customer holds it while granted its key, as every customer, a trust tier
+// or a product's entitlements grant keys.
 type Limit struct {
-	Key        string             `json:"key"`
-	ProductID  *ProductID         `json:"product_id,omitempty"`
-	ProductKey string             `json:"product,omitempty"`
-	Tier       string             `json:"tier,omitempty"`
-	Meter      string             `json:"meter"`
-	Unit       string             `json:"unit"`
-	Capacity   int64              `json:"capacity,string"`
-	Reset      catalog.LimitReset `json:"reset"`
-	Overrun    catalog.Overrun    `json:"overrun"`
-	Revision   int64              `json:"revision"`
-	CreatedAt  time.Time          `json:"created_at"`
-	UpdatedAt  time.Time          `json:"updated_at"`
+	Key       string             `json:"key"`
+	Meter     string             `json:"meter"`
+	Unit      string             `json:"unit"`
+	Capacity  int64              `json:"capacity,string"`
+	Reset     catalog.LimitReset `json:"reset"`
+	Overrun   catalog.Overrun    `json:"overrun"`
+	Revision  int64              `json:"revision"`
+	CreatedAt time.Time          `json:"created_at"`
+	UpdatedAt time.Time          `json:"updated_at"`
 }
 
-// SetLimitParams declares an allowance for a product or a tier. Meter names
-// a catalog meter or rated-spend. Overrun defaults to require_estimate.
+// SetLimitParams declares a limit. Meter names a catalog meter or
+// rated-spend. Overrun defaults to require_estimate.
 type SetLimitParams struct {
-	Product          string             `json:"product,omitempty"`
-	Tier             string             `json:"tier,omitempty"`
 	Meter            string             `json:"meter"`
 	Unit             string             `json:"unit,omitempty"`
 	Capacity         int64              `json:"capacity,string"`
@@ -41,8 +40,10 @@ type CustomerLimitListParams struct {
 }
 
 // CustomerLimit is where one customer stands on one limit in its current
-// window. Capacity is the catalog allowance, Used is settled usage and
-// Held is what live gates' usage holds claim.
+// window: on each named meter and reset, the limit with the largest capacity
+// it holds, and each rated-spend limit it holds. Capacity is the limit's,
+// Used is settled usage and consumptions and Held is what live gates' usage
+// holds claim.
 // Remaining is Capacity - Used - Held and may be negative. A window not yet
 // opened (a session or first-use window before its first use), a rate limit
 // and a lifetime limit have no WindowStartsAt; ResetsAt is null when nothing
@@ -50,6 +51,7 @@ type CustomerLimitListParams struct {
 type CustomerLimit struct {
 	CustomerID     CustomerID `json:"customer_id"`
 	Limit          string     `json:"limit"`
+	Meter          string     `json:"meter"`
 	Unit           string     `json:"unit"`
 	Capacity       int64      `json:"capacity,string"`
 	Used           int64      `json:"used,string"`
@@ -91,6 +93,9 @@ const (
 	// DenyFailureRateLimited: a delegated invoker's wasted spend passed its
 	// cutoff.
 	DenyFailureRateLimited DenyCode = "failure_rate_limited"
+	// DenyAllowanceNotGranted: the customer holds no limit on a meter a
+	// limit counts.
+	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"
 )
 
 // Refusal is why a request was not admitted: the deny code, the limit it
@@ -100,4 +105,52 @@ type Refusal struct {
 	Limit             *string    `json:"limit"`
 	ResetsAt          *time.Time `json:"resets_at"`
 	RetryAfterSeconds *int64     `json:"retry_after_seconds"`
+}
+
+// ConsumptionID names one exact consumption: csm_ on the wire.
+type ConsumptionID uuid.UUID
+
+const consumptionIDPrefix = "csm_"
+
+func ParseConsumptionID(s string) (ConsumptionID, error) {
+	u, err := parsePrefixedID("consumption", consumptionIDPrefix, s)
+	return ConsumptionID(u), err
+}
+func (id ConsumptionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id ConsumptionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id ConsumptionID) String() string  { return formatPrefixedID(consumptionIDPrefix, uuid.UUID(id)) }
+func (id ConsumptionID) MarshalText() ([]byte, error) {
+	return []byte(id.String()), nil
+}
+func (id *ConsumptionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseConsumptionID(string(text))
+	*id = parsed
+	return err
+}
+
+// ConsumeParams takes Quantity units (1 when zero) of a named meter from the
+// customer's limits on it, exactly: for an action rare enough to decide one
+// at a time, such as a vote. A meter a metered price prices is refused
+// (CodeMeterPriced): its usage goes through a Gate.
+type ConsumeParams struct {
+	CustomerID CustomerID `json:"customer_id"`
+	Meter      string     `json:"meter"`
+	Quantity   int64      `json:"quantity,string"`
+}
+
+// Consumption is one exact consumption, or its refusal: Refusal is
+// limit_reached (a line it does not fit, with its reset) or
+// allowance_not_granted (no line on the meter), and then ID is empty and
+// nothing was taken. Limits are the customer's lines on the meter after it,
+// or as they refused it; a release answers null when it could not read them
+// (the release stands).
+type Consumption struct {
+	ID         ConsumptionID   `json:"id"`
+	CustomerID CustomerID      `json:"customer_id"`
+	Meter      string          `json:"meter"`
+	Quantity   int64           `json:"quantity,string"`
+	Limits     []CustomerLimit `json:"limits"`
+	Refusal    *Refusal        `json:"refusal"`
+	ConsumedAt *time.Time      `json:"consumed_at"`
+	ReleasedAt *time.Time      `json:"released_at"`
 }

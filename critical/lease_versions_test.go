@@ -31,14 +31,13 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
-    product: plan
     capacity: '10'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [quota]}
   metered:
     display_name: Metered
     prices:
@@ -56,13 +55,12 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   burst:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: session, window_seconds: 20}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [burst]}
   metered:
     display_name: Metered
     prices:
@@ -81,13 +79,13 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   minute:
-    product: metered
     capacity: '0'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 60, anchor: subscription}
 products:
   metered:
+    entitlements: [minute]
     display_name: Metered
     prices:
       work:
@@ -106,37 +104,32 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
   weekly:
-    product: plan
     capacity: '500'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 604800, anchor: subscription}
   recent:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
   visit:
-    product: plan
     capacity: '100'
     meter: work
     unit: units
     reset: {kind: session, window_seconds: 3600}
   ever:
-    product: plan
     capacity: '1000'
     meter: work
     unit: units
     reset: {kind: lifetime}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [quota, weekly, recent, visit, ever]}
   metered:
     display_name: Metered
     prices:
@@ -153,17 +146,17 @@ const everyKindPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  quota: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
-  tiles: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
-  visit: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: session, window_seconds: 3600}}
-  recent: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: rolling, window_seconds: 3600}}
-  pace: {product: plan, capacity: '600', meter: work, unit: units, reset: {kind: rate, window_seconds: 600}}
-  period: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: billing_period}}
-  ever: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: lifetime}}
-  week: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: week}}
-  month: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: month}}
+  quota: {capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
+  tiles: {capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+  visit: {capacity: '100', meter: work, unit: units, reset: {kind: session, window_seconds: 3600}}
+  recent: {capacity: '100', meter: work, unit: units, reset: {kind: rolling, window_seconds: 3600}}
+  pace: {capacity: '600', meter: work, unit: units, reset: {kind: rate, window_seconds: 600}}
+  period: {capacity: '100', meter: work, unit: units, reset: {kind: billing_period}}
+  ever: {capacity: '100', meter: work, unit: units, reset: {kind: lifetime}}
+  week: {capacity: '100', meter: work, unit: units, reset: {kind: week}}
+  month: {capacity: '100', meter: work, unit: units, reset: {kind: month}}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [quota, tiles, visit, recent, pace, period, ever, week, month]}
 `
 
 // nextWeekday is noon of the next given weekday after the clock's day.
@@ -837,19 +830,17 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   ever:
-    product: plan
     capacity: '1000'
     meter: work
     unit: requests
     reset: {kind: lifetime}
   monthly:
-    product: plan
     capacity: '100'
     meter: work
     unit: requests
     reset: {kind: month}
 products:
-  plan: {display_name: Plan}
+  plan: {display_name: Plan, entitlements: [ever, monthly]}
   metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
 `)
 		customer := billing.CustomerID(uuid.New())
