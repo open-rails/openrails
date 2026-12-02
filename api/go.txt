@@ -4002,6 +4002,7 @@ pkg openrails/billing, type RenewalListParams struct, SubscriptionID Subscriptio
 pkg openrails/billing, type RenewalListParams struct, embedded PageRequest
 pkg openrails/billing, type ResetCustomerLimitParams struct
 pkg openrails/billing, type ResetCustomerLimitParams struct, Limit string `json:"limit"`
+pkg openrails/billing, type ResetCustomerLimitParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type ResetCustomerLimitParams struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type ResolveFindingParams struct
 pkg openrails/billing, type ResolveFindingParams struct, Notes string `json:"notes"`

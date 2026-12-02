@@ -771,7 +771,7 @@ The catalog declares a product allowance once under `limits`, with `product`, `m
 
 `reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
 
-`ResetCustomerLimit` starts a new counting boundary for the remaining calendar week or month. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another.
+`ResetCustomerLimit` restarts the customer's calendar week or month of a limit now: usage admitted from then counts in the new window until the calendar window ends. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
 
 Refusals are verdicts, not errors:
 
@@ -851,7 +851,7 @@ gate with its own lease.
 | Method | Use it to |
 |---|---|
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
-| `ResetCustomerLimit` | start a new counting boundary in the current calendar week or month; the limit keeps the product allowance |
+| `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the limit keeps the product allowance |
 
 **Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Hold, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
 

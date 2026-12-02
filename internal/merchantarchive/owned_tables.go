@@ -33,7 +33,6 @@ var ownedTables = []string{
 	"ledger_transfers",
 	"ledger_type_totals",
 	"ledger_units",
-	"limit_resets",
 	"limit_windows",
 	"maintenance_runs",
 	"mandates",

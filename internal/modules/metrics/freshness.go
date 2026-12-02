@@ -386,7 +386,7 @@ func fromPSPs(m *Measure) bool {
 			continue
 		}
 		switch leaf.Family {
-		case FamUsage, FamUsageCharged, FamLimitsReached, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
+		case FamUsage, FamUsageCharged, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
 			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
 		default:
 			return true

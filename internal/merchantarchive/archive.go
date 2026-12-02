@@ -462,10 +462,9 @@ func exportQuery(p contract.Profile) string {
 
 func exportWhere(table string) string {
 	where := "t.merchant_id=$1"
-	// Windows still open, and the end-less ones of lifetime and rate
-	// limits, carry their usage and staff adjustments to the destination.
+	// Open first-use windows, and staff resets within their replay horizon.
 	if table == "limit_windows" {
-		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+		where += " AND (t.window_ends_at > now() OR t.source_id IS NOT NULL)"
 	}
 	// An interrupted bulk verification is the source's read in progress; the
 	// destination verifies again.

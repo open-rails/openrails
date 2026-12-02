@@ -73,7 +73,7 @@ type viewing struct {
 // each currency and event type named with its pricing, after the sync
 // committed. A request it cannot answer (malformed, out of the credential's
 // scope, or one whose customer's view or policy fails to resolve) is refused
-// alone. A window found at capacity is recorded after the snapshot.
+// alone.
 func (r *syncRun) views(ctx context.Context) error {
 	if len(r.p.Views) == 0 {
 		return nil
@@ -85,8 +85,7 @@ func (r *syncRun) views(ctx context.Context) error {
 		code := money.NormalizeCurrency(string(vp.Currency))
 		r.viewable[code] = currencies.Supported(ctx, code)
 	}
-	var reached []reachedWindow
-	err := r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The snapshot is taken here, before any event store read.
 		if _, err := gen.New(tx).SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
 			return err
@@ -95,23 +94,8 @@ func (r *syncRun) views(ctx context.Context) error {
 		v := &viewing{run: r, ctx: ctx, q: gen.New(tx), money: r.Money.WithDatabase(d),
 			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
 		v.usage = &storeUsage{v: v, store: r.DB.EventStore()}
-		if err := v.answer(); err != nil {
-			return err
-		}
-		reached = v.usage.reached
-		return nil
+		return v.answer()
 	})
-	if err != nil {
-		return err
-	}
-	q := r.DB.Gen(ctx)
-	for _, w := range reached {
-		h := limits.Holder{Q: q, MerchantID: r.merchant, CustomerID: w.customer, Now: r.now}
-		if err := h.Reach(ctx, w.claim, w.standing, nil); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (v *viewing) answer() error {
@@ -308,7 +292,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		}
 		for _, def := range eligible {
 			c, ok := claims[def.Key]
-			if !ok || c.Ungranted {
+			if !ok {
 				continue
 			}
 			next, err := reader.Next(ctx, def, c.Window)

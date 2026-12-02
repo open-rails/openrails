@@ -87,59 +87,68 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
 ORDER BY anchor_at
 LIMIT 1;
 
--- Each limit's newest window of the customer.
+-- Each limit's newest window start of the customer: a first-use window's,
+-- or a staff reset's.
 -- name: ListLatestLimitWindows :many
-SELECT DISTINCT ON (limit_key) limit_key, window_starts_at, window_ends_at, reached_at, updated_at
+SELECT DISTINCT ON (limit_key) limit_key, window_starts_at, window_ends_at
 FROM billing.limit_windows
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
 ORDER BY limit_key, window_starts_at DESC;
 
 -- name: GetLimitWindow :one
-SELECT limit_key, window_starts_at, window_ends_at, reached_at, updated_at
+SELECT limit_key, window_starts_at, window_ends_at
 FROM billing.limit_windows
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz;
 
+-- The start of a first-use window usage opens.
 -- name: EnsureLimitWindow :exec
-INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, capacity, created_at, updated_at)
+INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, created_at)
 VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(limit_key)::text,
-    sqlc.arg(window_starts_at)::timestamptz, sqlc.narg(window_ends_at)::timestamptz, sqlc.arg(capacity)::bigint,
-    sqlc.arg(as_of)::timestamptz, sqlc.arg(as_of)::timestamptz
+    sqlc.arg(window_starts_at)::timestamptz, sqlc.arg(window_ends_at)::timestamptz, sqlc.arg(as_of)::timestamptz
 )
 ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO NOTHING;
 
--- The first time a read found a window's usage and holds at its capacity,
--- and the capacity then.
--- name: ReachLimitWindow :exec
-UPDATE billing.limit_windows
-SET capacity = sqlc.arg(capacity)::bigint, reached_at = sqlc.arg(reached_at)::timestamptz, updated_at = sqlc.arg(reached_at)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
-  AND reached_at IS NULL;
-
--- name: GetLimitReset :one
-SELECT limit_key FROM billing.limit_resets
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND source_id = sqlc.arg(source_id)::text AND reset_at >= sqlc.arg(since)::timestamptz;
-
--- A source id past the replay horizon names a new reset.
--- name: RecordLimitReset :exec
-INSERT INTO billing.limit_resets (merchant_id, customer_id, source_id, limit_key, reset_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(source_id)::text,
-    sqlc.arg(limit_key)::text, sqlc.arg(reset_at)::timestamptz)
-ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, reset_at = EXCLUDED.reset_at;
-
--- name: LatestCalendarLimitReset :one
-SELECT reset_at FROM billing.limit_resets
+-- The customer's latest window start of a limit in (after, at]: a staff
+-- reset inside a calendar window.
+-- name: LatestLimitWindowStart :one
+SELECT window_starts_at FROM billing.limit_windows
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND limit_key = sqlc.arg(limit_key)::text
-  AND reset_at > sqlc.arg(calendar_start)::timestamptz AND reset_at <= sqlc.arg(at)::timestamptz
-ORDER BY reset_at DESC
+  AND window_starts_at > sqlc.arg(after)::timestamptz AND window_starts_at <= sqlc.arg(at)::timestamptz
+ORDER BY window_starts_at DESC
 LIMIT 1;
 
--- name: ListCalendarLimitResets :many
-SELECT customer_id, limit_key, reset_at AS window_starts_at FROM billing.limit_resets
+-- name: GetLimitReset :one
+SELECT limit_key FROM billing.limit_windows
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND source_id = sqlc.arg(source_id)::text;
+
+-- A staff reset: the customer's calendar window restarts at window_starts_at.
+-- name: RecordLimitReset :exec
+INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, source_id, created_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(limit_key)::text,
+    sqlc.arg(window_starts_at)::timestamptz, sqlc.arg(window_ends_at)::timestamptz, sqlc.arg(source_id)::text,
+    sqlc.arg(window_starts_at)::timestamptz)
+ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO NOTHING;
+
+-- name: ListLimitResets :many
+SELECT customer_id, limit_key, window_starts_at FROM billing.limit_windows
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND reset_at >= sqlc.arg(since)::timestamptz
-ORDER BY reset_at DESC;
+  AND source_id IS NOT NULL AND window_starts_at >= sqlc.arg(since)::timestamptz
+ORDER BY window_starts_at DESC;
+
+-- For each product limit, how long the customer held its product, among
+-- access that started by at: a lapsed grant's limits count usage in the
+-- windows it reached. Indefinite: access with no end, not revoked (its row
+-- reads its start in held_until).
+-- name: ListLimitGrantEnds :many
+SELECT l.key AS limit_key,
+       bool_or(pa.ends_at IS NULL AND pa.revoked_at IS NULL)::boolean AS indefinite,
+       MAX(COALESCE(LEAST(pa.ends_at, pa.revoked_at), pa.starts_at))::timestamptz AS held_until
+FROM billing.product_access pa
+JOIN billing.catalog_limits l ON l.merchant_id = pa.merchant_id AND l.product_id = pa.product_id
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
+GROUP BY l.key;

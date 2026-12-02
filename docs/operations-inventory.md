@@ -193,7 +193,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
 | [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_lots`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
-| [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_limits`, `limit_resets`, `limit_windows` |
+| [limits.sql](../internal/db/queries/limits.sql) | 3 | `catalog_limits`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
@@ -240,7 +240,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `operator_finding_records`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `operator_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 14 | `invoice_attempts`, `leases`, `limit_resets`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `operator_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 14 | `invoice_attempts`, `leases`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `operator_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 4 | `revenue_schedules` |
 | [reversals.sql](../internal/db/queries/reversals.sql) | 2 | `operator_finding_records`, `revenue_schedules` |
 | [run_leases.sql](../internal/db/queries/run_leases.sql) | 2 | `run_leases` |
@@ -267,7 +267,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
 - `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`
-- `ledger_type_totals`, `ledger_units`, `limit_resets`, `limit_windows`, `maintenance_runs`, `mandates`
+- `ledger_type_totals`, `ledger_units`, `limit_windows`, `maintenance_runs`, `mandates`
 - `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
 - `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`

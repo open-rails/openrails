@@ -732,9 +732,11 @@ func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams
 	return &out, nil
 }
 
-// ResetCustomerLimit starts a new counting boundary for the rest of the
-// customer's calendar week or month. Live holds remain. A repeated SourceID
-// returns the current standing without resetting again.
+// ResetCustomerLimit restarts the customer's current calendar week or month
+// of a limit now: usage admitted from then counts in the new window. Live
+// holds remain. A repeated SourceID returns the current standing without
+// resetting again. params.Reason is why; the staff action audit records it
+// with who asked.
 func (c *Client) ResetCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.ResetCustomerLimitParams) (*billing.CustomerLimit, error) {
 	var out billing.CustomerLimit
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-resets", args: []string{customerID.String()}, body: params}, &out); err != nil {
