@@ -26,6 +26,7 @@ var excludedTables = map[string]string{
 	"eventlog_streams":             "deployment cursor identity; never import source cursors",
 	"destructive_actions":          "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"destructive_holds":            "deployment incident authority and clears; never imported or reset by merchant restore",
+	"external_write_admissions":    "deployment breaker spend; never imported or reset by merchant restore",
 	"notification_issue_revisions": "account-notification ordering transferred explicitly, not financial history",
 	"merchants":                    "destination identity is explicitly provisioned",
 	"merchant_slug_aliases":        "former names are directory identity, not billing history",
@@ -34,25 +35,24 @@ var excludedTables = map[string]string{
 	"book_identity":                "the deployment's database and event store identity",
 	"merchant_controls":            "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
 	"psp_sync_state":               "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
-	"usage_deliveries":              "outstanding event-store delivery: an archive requires a complete usage snapshot",
-	"usage_streams":                 "live usage writers can still report; gates start new streams at the destination",
-	"payment_attempts":              "decline analytics, kept 25 months; money is payments and provider_intents",
-	"rebill_cycles":                 "rebill analytics: expected rebills, derived from subscriptions",
-	"idempotency_keys":              "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
-	"dashboard_configs":             "presentation",
-	"customer_contacts":             "a copy of the merchant's directory; the directory provisions the destination again",
-	"customer_messages":             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
-	"provisioning_tokens":           "credentials; the destination mints its own",
-	"carts":                         "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
-	"operation_log":                 "the source deployment's record of the provider operations it ran: operator evidence, never moved",
-	"operator_findings":             "operator observations",
-	"operator_finding_records":      "operator observations: the records a finding affects",
-	"destructive_run_before_images": "unsupported byte-exact undo history; any rows refused",
-	"subscription_verifications":    "derived: re-detected from unverified subscriptions",
-	"stored_card_checks":            "derived: re-planned from subscriptions",
-	"psp_reads":                     "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
-	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
-	"solana_pay_receipts":           "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
+	"usage_deliveries":           "outstanding event-store delivery: an archive requires a complete usage snapshot",
+	"usage_streams":              "live usage writers can still report; gates start new streams at the destination",
+	"payment_attempts":           "decline analytics, kept 25 months; money is payments and provider_intents",
+	"rebill_cycles":              "rebill analytics: expected rebills, derived from subscriptions",
+	"idempotency_keys":           "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
+	"dashboard_configs":          "presentation",
+	"customer_contacts":          "a copy of the merchant's directory; the directory provisions the destination again",
+	"customer_messages":          "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
+	"provisioning_tokens":        "credentials; the destination mints its own",
+	"carts":                      "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
+	"operation_log":              "the source deployment's record of the provider operations it ran: operator evidence, never moved",
+	"operator_findings":          "operator observations",
+	"operator_finding_records":   "operator observations: the records a finding affects",
+	"subscription_verifications": "derived: re-detected from unverified subscriptions",
+	"stored_card_checks":         "derived: re-planned from subscriptions",
+	"psp_reads":                  "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
+	"solana_pay_references":      "transient Solana Pay watch state; pending references refuse the archive",
+	"solana_pay_receipts":        "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
@@ -68,40 +68,40 @@ var excludedTables = map[string]string{
 // Explicit exclusions cover only these reviewed columns. A later column is
 // unclassified even on a diagnostic table and must receive a new decision.
 var excludedColumns = map[string]string{
-	"eventlog_events":               "merchant_id position id source event_type version occurred_at recorded_at subject_type subject_id data erased_at",
-	"eventlog_streams":              "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
-	"destructive_actions":           "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
-	"destructive_holds":             "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
-	"book_identity":                 "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
-	"merchant_controls":             "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
-	"run_leases":                    "key holder expires_at claimed_at",
-	"solana_crankers":               "name public_key pinned_at",
-	"merchants":                     "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at",
-	"merchant_slug_aliases":         "slug merchant_id expires_at created_at",
-	"psp_sync_state":                "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
-	"webhook_health_daily":          "merchant_id psp_id custodian_id day_at rejected drift",
-	"usage_deliveries":              "merchant_id id lease_id customer_ids events created_at",
-	"usage_streams":                 "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
-	"payment_attempts":              "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
-	"rebill_cycles":                 "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
-	"idempotency_keys":              "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
-	"carts":                         "merchant_id customer_id lines last_changed_at created_at",
-	"dashboard_configs":             "merchant_id layout updated_at updated_by",
-	"customer_contacts":             "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
-	"customer_messages":             "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
-	"provisioning_tokens":           "merchant_id id name declared token_sha256 last_used_at created_at",
-	"notification_issue_revisions":  "merchant_id customer_id issue_key revision withdrawn source_event",
-	"operation_log":                 "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
-	"subscription_verifications":    "merchant_id subscription_id unverified_at reads last_read_at last_error",
-	"stored_card_checks":            "merchant_id payment_method_id due_at",
-	"psp_reads":                     "merchant_id subscription_id psp_id reason due_at attempts last_error created_at updated_at",
-	"imports":                       "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
-	"import_records":                "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end created_at updated_at",
-	"solana_pay_references":         "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
-	"solana_pay_receipts":           "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
-	"operator_findings":             "id merchant_id finding_type rail psp_id cause_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id dismissed_at episode opened_at previous_resolved_at subject_count alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by last_subject_key",
-	"operator_finding_records":      "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
-	"destructive_run_before_images": "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
+	"eventlog_events":              "merchant_id position id source event_type version occurred_at recorded_at subject_type subject_id data erased_at",
+	"eventlog_streams":             "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
+	"destructive_actions":          "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
+	"destructive_holds":            "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
+	"external_write_admissions":    "merchant_id class operation_key kind target admitted_at admission_sequence",
+	"book_identity":                "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
+	"merchant_controls":            "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
+	"run_leases":                   "key holder expires_at claimed_at",
+	"solana_crankers":              "name public_key pinned_at",
+	"merchants":                    "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at",
+	"merchant_slug_aliases":        "slug merchant_id expires_at created_at",
+	"psp_sync_state":               "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
+	"webhook_health_daily":         "merchant_id psp_id custodian_id day_at rejected drift",
+	"usage_deliveries":             "merchant_id id lease_id customer_ids events created_at",
+	"usage_streams":                "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
+	"payment_attempts":             "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
+	"rebill_cycles":                "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
+	"idempotency_keys":             "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
+	"carts":                        "merchant_id customer_id lines last_changed_at created_at",
+	"dashboard_configs":            "merchant_id layout updated_at updated_by",
+	"customer_contacts":            "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
+	"customer_messages":            "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
+	"provisioning_tokens":          "merchant_id id name declared token_sha256 last_used_at created_at",
+	"notification_issue_revisions": "merchant_id customer_id issue_key revision withdrawn source_event",
+	"operation_log":                "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
+	"subscription_verifications":   "merchant_id subscription_id unverified_at reads last_read_at last_error",
+	"stored_card_checks":           "merchant_id payment_method_id due_at",
+	"psp_reads":                    "merchant_id subscription_id psp_id reason due_at attempts last_error created_at updated_at",
+	"imports":                      "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
+	"import_records":               "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end created_at updated_at",
+	"solana_pay_references":        "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
+	"solana_pay_receipts":          "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
+	"operator_findings":            "id merchant_id finding_type rail psp_id cause_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id dismissed_at episode opened_at previous_resolved_at subject_count alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by last_subject_key",
+	"operator_finding_records":     "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
 	"customer_paid_totals":          "merchant_id customer_id currency net_paid_amount first_paid_at",
@@ -138,7 +138,7 @@ var omittedColumns = map[string]string{
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
-	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by admitted_at",
+	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by originator_issuer originator_id",
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
@@ -301,7 +301,6 @@ type rowCheck struct{ table, predicate string }
 
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
-	{"destructive_run_before_images", "true"},
 	{"invoice_attempts", "status NOT IN ('succeeded','failed','expired','canceled')"},
 	// A request still running under a live claim has an outcome the archive
 	// would miss; settled, failed and lapsed claims are not moved (#1099).
@@ -323,7 +322,7 @@ var preflightChecks = []rowCheck{
 }
 
 func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
-	if err := destructiveArchiveBarrier(ctx, tx, id, nil); err != nil {
+	if err := destructiveArchiveBarrier(ctx, tx, id, false); err != nil {
 		return err
 	}
 	for _, c := range preflightChecks {
@@ -527,17 +526,12 @@ func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) boo
 		row.PaymentStatus != nil && *row.PaymentStatus == "succeeded" && row.LedgerMatches && row.LedgerAmount != nil && *row.LedgerAmount == p.Amount
 }
 
-// archiveUndoWindow is how long a restore waits after a prune or approval
-// run that can still be undone.
-const archiveUndoWindow = 24 * time.Hour
-
 // destructiveArchiveBarrier refuses moving a merchant's book while a
 // destructive action may still take effect or an incident it would escape is
 // open; deployment admission and hold history never travel with it. A restore
-// (undoSince set) also waits for a run that can still be undone and ran after
-// undoSince.
-func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID, undoSince *time.Time) error {
-	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, gen.DestructiveArchiveBarrierParams{MerchantID: id.UUID(), UndoSince: undoSince})
+// also waits for a prune or approval that can still write changes.
+func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID, restoring bool) error {
+	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, gen.DestructiveArchiveBarrierParams{MerchantID: id.UUID(), Restoring: restoring})
 	if err != nil {
 		return err
 	}

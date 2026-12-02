@@ -174,7 +174,7 @@ type DeleteLeasesBeforeParams struct {
 	RowLimit   int32
 }
 
-// A lease goes with its holds.
+// Expire the usage stream cursor and its replay receipts.
 func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteLeasesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {

@@ -236,7 +236,7 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A lease goes with its holds.
+-- Expire the usage stream cursor and its replay receipts.
 -- name: DeleteLeasesBefore :execrows
 DELETE FROM billing.usage_streams l
 WHERE (l.merchant_id, l.id) IN (

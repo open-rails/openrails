@@ -2117,6 +2117,7 @@ pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"t
 pkg openrails/billing, type DenyCode string
 pkg openrails/billing, type DestructiveHold struct
 pkg openrails/billing, type DestructiveHold struct, Action string `json:"action"`
+pkg openrails/billing, type DestructiveHold struct, Activity string `json:"activity"`
 pkg openrails/billing, type DestructiveHold struct, Ceiling int64 `json:"ceiling"`
 pkg openrails/billing, type DestructiveHold struct, ClearedAt *time.Time `json:"cleared_at"`
 pkg openrails/billing, type DestructiveHold struct, EndsAt *time.Time `json:"ends_at"`

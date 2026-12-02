@@ -300,7 +300,7 @@ A merchant renames at most every 72 hours, and a former name forwards and stays 
 | `rate_limits.subscribe.requests_per_minute` | `20` | a customer's subscription changes |
 | `rate_limits.webhook.requests_per_minute` | `1200` | provider callbacks |
 | `captcha.provider`, `captcha.site_key`, `captcha.secret_key` | `turnstile` | both keys set turn captcha on; `turnstile`, `recaptcha-v3` or `hcaptcha` |
-A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Every destructive action, a customer's own included, has fixed quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
+A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Irreversible external writes also have rolling quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
 
 ```yaml
 rate_limits:
@@ -818,18 +818,21 @@ Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-action
 
 ## Destructive-action breaker
 
-One breaker counts every destructive action, whoever asks, once: a customer's own subscription cancel or card removal; a staff, application, host or automation refund, cancellation, payment-method removal, access or credit revocation, write-off, or change that archives or removes a catalog object's billable, access or routing terms; and an irreversible provider write no admitted action owns (a subscription delete or cancel at NMI, CCBill or Stripe, a card or vault delete, a refund). A command counts once whatever it touches: a price migration of many subscribers, or a catalog or configuration change of many objects, is one action, and the irreversible provider writes it causes are each gated as they execute. A batch counts each of its commands; replays and proven no-ops spend nothing; a billing import is no destructive action. Each is counted from its own record (`destructive_actions`, the subscription's status change, the provider operation), on the application's clock, so there is no separate ledger to drift.
+OpenRails checks the destructive-action breaker just before it makes an irreversible external write. A provider charge, refund, subscription cancellation or vault deletion uses this check. So does merchant email and configured outbound operator notification delivery. Local access revocations, cancellations, catalog edits and versioned configuration changes use their normal authorization, audit and recovery paths. If one local command queues several external writes, the breaker checks each external write before it runs.
 
-The quotas are fixed, per rolling hour and per rolling day, each the larger of a floor and a share of the customers active in the last 30 days (a live paid subscription or a payment):
+The same PostgreSQL breaker checks both the merchant's and the deployment's rolling one-hour and 24-hour windows, with separate budgets for charges, notifications and destructive provider writes. A provider operation with a durable idempotency key spends once per logical write. A subsequent dispatch still checks for an open hold. A send whose transport may deliver again on retry, such as SMTP, spends once per dispatch attempt. With hosted payments the gate protects the issuance of new payment authority by OpenRails. Provider-owned schedules and payment authority already issued continue at the provider.
 
-| Scope | Hour | Day |
-|---|---|---|
-| Merchant | 20, or 1 per 50 active (2 %) | 50, or 1 per 20 active (5 %) |
-| Deployment | 100, or 1 per 100 active (1 %), and at least twice the largest merchant's | 250, or 1 per 40 active (2.5 %), and at least twice the largest merchant's |
+The deployment uses fixed limits for each activity. Merchant counts are independent, and the deployment limit covers all merchants in the billing schema.
 
-Removing the vault a declined card left is counted apart, so a card-testing flood cannot spend the quotas above: per merchant 100 an hour or 1 per 25 active, 500 a day or 1 per 5; per deployment 500 or 1 per 50, 2,500 or 1 per 10.
+| Activity | Merchant hour | Merchant day | Deployment hour | Deployment day |
+| --- | ---: | ---: | ---: | ---: |
+| Refunds, provider cancellations and deletes | 20 | 50 | 100 | 250 |
+| Charges | 100 | 1,000 | 500 | 5,000 |
+| Outbound notifications | 250 | 2,500 | 1,000 | 10,000 |
 
-Past a quota the action answers `429 rate_limit_exceeded` with `Retry-After`, and its scope trips: staff get a critical `life.destructive.hold` finding and an alert, every new destructive action in the scope is refused, and queued irreversible provider writes are held (they stay pending, never dropped). A deployment trip does so for every merchant. A trip ends by itself once its windows roll back under quota, or when a person resets it, which restarts the windows:
+Declined-card vault cleanup has its own budget. Contact erasure has a separate queue and clearance policy.
+
+An external write that would cross a quota opens a hold and raises a critical `life.destructive.hold` finding. A request that dispatches synchronously can answer `429 rate_limit_exceeded` with `Retry-After`. Queued work waits at the send boundary. A deployment hold affects all merchants in the activity. The next check closes a normal hold when there is capacity again. An authorized operator can reset the scope's windows.
 
 - `GET /v1/merchant/destructive-holds` lists the merchant's trips and the deployment's open trip, wherever it opened, each open one with `ends_at`, when its windows roll back under quota if nothing more is counted; `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` resets one. A merchant trip takes `merchant:config:manage`; a deployment trip only `root:admin-rate-limits:unlock` (`billing.RootAdminRateLimitsUnlock`), which resets any, the open deployment trip from any merchant. It takes a person acting for themselves other than the one whose action tripped it: application keys, personal API keys and delegated identities are refused.
 - `openrails destructive-holds list [--limit N --after ID]` and `openrails destructive-holds clear <merchant> <hold-id> --operator-issuer ISSUER --operator SUBJECT --reason TEXT`.
@@ -949,7 +952,7 @@ NMI merchant-defined field 20 and Stripe `openrails_book` mark this book's
 objects; an unknown object without the mark is a low finding
 (`evidence.quiet_foreign`).
 
-## Findings, proposals and undo
+## Findings, proposals and prune
 
 Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.operator_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
 
@@ -964,19 +967,15 @@ openrails proposals runs    --merchant <name>
 
 Each proposal applies in its own transaction; a filtered set needs `--expect` equal to its size. One whose basis moved, or that ends access on evidence older than 7 days, is superseded. Disarmed destructive actions hold changes that end access or write to a provider (`destructive_actions_held`); readonly writes hold those that move money or write to a provider (`provider_writes_held`); each held proposal is reported in the results. Over HTTP: `/v1/merchant/pending-actions/proposals`, with the pending actions' permissions (approving and dismissing need a person: `403 person_required`).
 
-`openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. `prune` and approval runs reverse with one command:
+`openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. The maintenance record tracks the run’s coverage and results.
 
 ```sh
 openrails prune list --merchant <name>
-openrails undo-run --merchant <name> --run <id>                          # plan
-openrails undo-run --merchant <name> --run <id> --apply --expect-rows N
 ```
-
-An undo restores rows in one transaction (a row changed since keeps its newer state), supersedes the run's unfired intents, gives the access windows an approval run only bounded their end back (a revoked or removed window stays), and reports what it could not undo: provider writes already sent. It never touches the ledger, credit lots or logs. Undoing an approval run also disarms the merchant's destructive actions until it is armed again ([merchant controls](#merchant-controls)).
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, the before-images of destructive runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
@@ -1034,7 +1033,7 @@ An archive carries each PSP's import date but none of the source's reads of it: 
 
 **Not backups:** the purge inventory (counts and document names only; after a
 purge, PITR is the only way back), a provider read (providers hold no access,
-grants or ledger) and `undo-run` (one operation).
+grants or ledger).
 
 **Deleting a merchant.** `openrails merchants delete` is soft: off the lists,
 credentials resolve nothing, records kept; `merchants restore` brings it back.
@@ -1077,7 +1076,7 @@ the merchant the token is bound to.
 | `openrails disputes attach` | book an unmatched NMI chargeback against the charge it disputes |
 | `openrails intents`, `openrails intents resolve`, `openrails intents cancel`, `openrails intents-log` | the provider intent ledger |
 | `openrails proposals list`, `proposals show`, `proposals approve`, `proposals dismiss`, `proposals foreign`, `proposals runs` | review what provider reads propose |
-| `openrails prune`, `openrails prune list`, `openrails undo-run` | retire what a PSP no longer lists; reverse a run |
+| `openrails prune`, `openrails prune list` | retire what a PSP no longer lists and inspect recorded runs |
 | `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |

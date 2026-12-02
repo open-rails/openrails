@@ -271,6 +271,11 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 	if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(p.Renewal.PeriodEnd) {
 		return method, intents.CollectionNonexecutionProof{}, false, errors.Join(errEngineObligationChanged, errors.New("the entire accepted renewal period elapsed before submission"))
 	}
+	if fence != nil {
+		if err := intents.AdmitCharge(ctx, h.DB, in, h.now()); err != nil {
+			return method, intents.CollectionNonexecutionProof{}, false, err
+		}
+	}
 	var proof intents.CollectionNonexecutionProof
 	var first bool
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

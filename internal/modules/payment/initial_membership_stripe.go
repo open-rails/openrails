@@ -40,6 +40,9 @@ func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Contex
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
+	if err := intents.AdmitCharge(ctx, h.database(), in, h.Purchases.now()); err != nil {
+		return intents.Parked(err.Error())
+	}
 	proof, first, err := h.fenceInitialMembership(ctx, in, p)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
