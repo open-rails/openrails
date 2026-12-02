@@ -132,7 +132,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	require.Eventually(t, func() bool {
 		for _, m := range ms {
 			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
-				c.count(t, "psp_reads", "subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
+				c.count(t, "psp_reads", "reason <> 'unverified' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
 				return false
 			}
 		}
@@ -854,7 +854,7 @@ func TestImportBook(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "true") == 0
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
 		require.Equal(t, "unverified", c.stored(t, ann).Status, "NMI states no paid period")
 		require.Nil(t, c.stored(t, ann).PeriodEnd, "there was no sale")
@@ -872,7 +872,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err, "request the schedule's next charge")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "true") == 0
+			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the next charge is read")
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
 		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
@@ -936,7 +936,7 @@ func TestImportBook(t *testing.T) {
 		c.accessUntil(t, bea, end)
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, 3*time.Minute, 100*time.Millisecond, "the queued reads finish")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the queued reads finish")
 		s = c.stored(t, bea)
 		require.NotNil(t, s.Read, "Bea's read settled")
 		require.NotNil(t, s.Started, "NMI's record dates the start")
@@ -956,7 +956,7 @@ func TestImportBook(t *testing.T) {
 		require.Nil(t, c.stored(t, live).Started, "no read has dated the live row")
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
 
 		// The verifier retries the inconclusive live row on the next hour.
 		c.a.clock.Advance(time.Hour + time.Minute)
@@ -1004,7 +1004,7 @@ func TestImportBook(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "true") == 0
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
 		require.Equal(t, "active", c.stored(t, ann).Status, "NMI states a paid period")
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
@@ -1020,7 +1020,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the book's end is pending")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "true") == 0
+			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the conflict's read settles")
 
 		// Her bank charges the sale back: a cancel that says why.
@@ -1042,7 +1042,7 @@ func TestImportBook(t *testing.T) {
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			s := c.stored(t, ann)
-			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "true") == 0
+			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
 		s := c.stored(t, ann)
 		require.Equal(t, "canceled", s.Status)
@@ -1136,7 +1136,7 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 				return false
 			}
 		}
-		return c.count(t, "psp_reads", "true") == 0
+		return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the live schedules' reads settle")
 	var subs []billing.Subscription
 	var ends []time.Time

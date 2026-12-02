@@ -103,7 +103,7 @@ func (w *dupWorld) read(t *testing.T, schedules ...string) {
 	require.Eventually(t, func() bool {
 		for _, s := range schedules {
 			if w.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", s) == 0 ||
-				w.count(t, "psp_reads", "subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
+				w.count(t, "psp_reads", "reason <> 'unverified' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
 				return false
 			}
 		}

@@ -47,6 +47,24 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 	return out
 }
 
+// Verify is Read: a probe is already one subscription's decision read. When
+// every row failed, the provider was not read.
+func (r probePSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*PSPRead, error) {
+	reads := r.Read(ctx, subs, now)
+	var first error
+	for _, sub := range subs {
+		if err := reads[sub.ID].Err; err == nil {
+			return reads, nil
+		} else if first == nil {
+			first = err
+		}
+	}
+	if first != nil {
+		return nil, first
+	}
+	return reads, nil
+}
+
 func (r probePSPReader) ChargeSchedules(context.Context, []string) (map[string]string, error) {
 	return nil, errors.New("the PSP cannot identify a schedule by its charge")
 }

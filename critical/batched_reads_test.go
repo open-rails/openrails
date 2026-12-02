@@ -130,7 +130,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "true") == 0
+			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "each ended schedule's three charges are read and every read settled")
 
 		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID)
@@ -233,7 +233,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "true") == 0
+			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "its read settles it and writes its history")
 		require.NotNil(t, c.stored(t, m).Started, "NMI's record states its start")
 		kinds := c.movementKinds(t, m.customer)
@@ -488,7 +488,7 @@ func TestFirstRead(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		c.readAll(t, ann, bea, cal)
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "each read is decided")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, time.Minute, 100*time.Millisecond, "each read is decided")
 
 		// Ann is active from NMI's start, in the period NMI's schedule is in:
 		// its next charge less one cycle, to that charge.

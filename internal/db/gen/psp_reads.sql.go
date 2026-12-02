@@ -74,9 +74,12 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 }
 
 const expeditePSPVerifications = `-- name: ExpeditePSPVerifications :many
-UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz)
-WHERE merchant_id = $2::uuid AND reason = 'unverified'
-RETURNING psp_id
+WITH expedited AS (
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), updated_at = now()
+    WHERE merchant_id = $2::uuid AND reason = 'unverified'
+    RETURNING psp_id
+)
+SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id
 `
 
 type ExpeditePSPVerificationsParams struct {
@@ -84,7 +87,8 @@ type ExpeditePSPVerificationsParams struct {
 	MerchantID uuid.UUID
 }
 
-// An operator refresh reads pending verifications now.
+// An operator refresh makes the merchant's queued verifications due now and
+// answers their PSPs, each once.
 func (q *Queries) ExpeditePSPVerifications(ctx context.Context, arg ExpeditePSPVerificationsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, expeditePSPVerifications, arg.Now, arg.MerchantID)
 	if err != nil {

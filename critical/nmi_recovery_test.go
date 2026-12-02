@@ -243,12 +243,13 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 }
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
-// PSP's queued reads, the Verifier's read of every row still unverified (its
-// listener's work on the book's notifications), each stale PSP's catch-up,
-// which ends the episode the book opened once its reads are done, then a
-// provider refresh, which accepts each live schedule's terms from its
-// provider's record, run again as River runs a job that snoozes until it has
-// read through now (a long cycle's period reads back many windows).
+// PSP's queued reads (its verifications too, the listener's work on the
+// book's notifications), each stale PSP's catch-up, which ends the episode
+// the book opened once its reads are done, then a provider refresh, which
+// accepts each live schedule's terms from its provider's record, run again
+// as River runs a job that snoozes until it has read through now (a long
+// cycle's period reads back many windows). The verifications a refresh makes
+// due are read as their PSP's job reads them.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
@@ -259,20 +260,16 @@ func settleImport(t *testing.T, w *world) {
 	for _, psp := range psps.Items {
 		// Read until its queue drains (a roster gap it lands is read next);
 		// then the catch-up its job queues ends the book's stale episode.
-		var wait *time.Duration
-		for range 10 {
-			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
-			require.NoError(t, err)
-			if wait == nil || *wait > 0 {
-				break
-			}
-		}
+		wait := drainReads(t, verifier, mid, psp.ID.UUID())
 		// A disarmed PSP runs no catch-up.
 		if wait == nil && psp.Armed {
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
+	for _, psp := range psps.Items {
+		drainReads(t, verifier, mid, psp.ID.UUID())
+	}
 	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
@@ -288,10 +285,28 @@ func settleImport(t *testing.T, w *world) {
 		var snooze *rivertype.JobSnoozeError
 		if !errors.As(err, &snooze) {
 			require.NoError(t, err)
+			for _, psp := range psps.Items {
+				drainReads(t, verifier, mid, psp.ID.UUID())
+			}
 			return
 		}
 	}
 	t.Fatal("the provider refresh still snoozes after 60 runs")
+}
+
+// drainReads runs the PSP's reads as its job does until none is due now, and
+// answers its last wait: nil when no row waits.
+func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp uuid.UUID) *time.Duration {
+	t.Helper()
+	for range 10 {
+		wait, err := v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		if wait == nil || *wait > 0 {
+			return wait
+		}
+	}
+	t.Fatal("the PSP's reads still have rows due after 10 runs")
+	return nil
 }
 
 // worldVerifier is the Verifier as the runtime's workers build it.

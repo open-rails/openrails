@@ -218,7 +218,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
 	require.Eventually(t, func() bool {
-		return c.stored(t, ann).Read != nil && c.stored(t, extra).Read != nil && c.count(t, "psp_reads", "true") == 0
+		return c.stored(t, ann).Read != nil && c.stored(t, extra).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the schedules' first reads finish")
 	customer := ann.customer.UUID()
 	require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2", customer), "one card")

@@ -54,10 +54,14 @@ SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_a
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ExpeditePSPVerifications :many
--- An operator refresh reads pending verifications now.
-UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz)
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reason = 'unverified'
-RETURNING psp_id;
+-- An operator refresh makes the merchant's queued verifications due now and
+-- answers their PSPs, each once.
+WITH expedited AS (
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz), updated_at = now()
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reason = 'unverified'
+    RETURNING psp_id
+)
+SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;
 
 -- CROSS-MERCHANT: recover missed verification wake-ups by merchant and PSP.
 -- name: ListDuePSPReadAccounts :many

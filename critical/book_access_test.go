@@ -120,7 +120,7 @@ func TestBookAccess(t *testing.T) {
 		reads := func() {
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
-				return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "true") == 0
+				return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles Ann's subscription")
 		}
 		reads()

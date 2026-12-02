@@ -54,8 +54,6 @@ type nmiPSPReader struct {
 	vaults func(context.Context) (map[string][]vaultCard, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
 	roster []nmi.V5Subscription
-	// An explicit bulk refresh can use live records from the whole roster.
-	rosterByID map[string]nmi.V5Subscription
 	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
@@ -205,6 +203,8 @@ func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscri
 type nmiReadCounts struct{ records, searches, alone, vaultCards int }
 
 func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead {
+	// A bootstrap's reads yield to the account's live ones.
+	ctx = nmi.Bulk(ctx)
 	out := make(map[uuid.UUID]*PSPRead, len(subs))
 	if len(subs) == 0 {
 		return out
@@ -223,12 +223,8 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	var counts nmiReadCounts
 	var held []*nmiRead
 	for _, r := range reads {
-		rec, found := n.rosterByID[r.schedule()]
-		var err error
-		if !found {
-			counts.records++
-			rec, found, err = n.client.GetSubscription(ctx, r.schedule())
-		}
+		counts.records++
+		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
 		switch {
 		case err != nil:
 			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)

@@ -590,11 +590,32 @@ type refreshMerchantJob struct {
 func (refreshMerchantJob) Kind() string { return "openrails.provider_refresh_requested" }
 
 // refreshMerchant runs the merchant's provider refresh through every window
-// it has to read.
+// it has to read, then waits for the verifications it made due: each PSP's
+// reads job reads them.
 func refreshMerchant(t *testing.T, fleet *river.Client[pgx.Tx], merchant uuid.UUID) {
 	t.Helper()
 	event := refreshAttempt(t, fleet, merchant)
 	require.Equal(t, river.EventKindJobCompleted, event.Kind, "%+v", event.Job.Errors)
+	readsIdle(t, fleet)
+}
+
+// readsIdle waits until no PSP's reads job runs or is about to: each has
+// read what was due and sleeps until its next row is. It wakes none.
+func readsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").
+			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning).First(200))
+		if err != nil {
+			return false
+		}
+		for _, job := range jobs.Jobs {
+			if job.State != rivertype.JobStateAvailable || time.Until(job.ScheduledAt) < 2*time.Second {
+				return false
+			}
+		}
+		return true
+	}, time.Minute, 50*time.Millisecond, "each PSP's reads job reads what is due")
 }
 
 // refreshAttempt queues the merchant's provider refresh and answers how its

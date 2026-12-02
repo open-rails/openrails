@@ -65,24 +65,26 @@ func overdueNMICycle(sub *models.Subscription, now time.Time) bool {
 // (searchSchedules). A miss OpenRails would collect is first read by its
 // order references and vault one by one, since NMI searches one of each a
 // request: a charge outside the schedule keeps OpenRails from charging the
-// cycle again. subs are the rows as the read found them.
-func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) error {
+// cycle again; a readonly merchant collects nothing, so it searches none.
+// subs are the rows as the read found them. It answers each row it could
+// not settle with why.
+func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
 	var due []*models.Subscription
 	for _, sub := range subs {
 		settled, err := database.Gen(ctx).RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !settled {
 			due = append(due, sub)
 		}
 	}
 	if len(due) == 0 {
-		return nil
+		return nil, nil
 	}
 	vaults, err := vaultsOf(ctx, database, due)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	refs := make([]nmiScheduleRef, len(due))
 	since := map[string]time.Time{}
@@ -91,11 +93,12 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		since[sub.RailSubscriptionID] = cycleWindowStart(sub)
 	}
 	var counts nmiReadCounts
-	txns, failed := searchSchedules(ctx, client, refs, func(id string) time.Time { return since[id] }, &counts)
-	var errs error
+	txns, searched := searchSchedules(ctx, client, refs, func(id string) time.Time { return since[id] }, &counts)
+	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
+	failed := map[uuid.UUID]error{}
 	for _, sub := range due {
-		if err := failed[sub.RailSubscriptionID]; err != nil {
-			errs = errors.Join(errs, fmt.Errorf("verify %s: nmi cycle transactions: %w", sub.ID, err))
+		if err := searched[sub.RailSubscriptionID]; err != nil {
+			failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", err)
 			continue
 		}
 		var held []nmi.CycleTransaction
@@ -105,11 +108,11 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			}
 		}
 		reason := nmiMissReason(sub, snaps[sub.ID], held)
-		if reason == missProviderSkipped {
+		if reason == missProviderSkipped && !readonly {
 			scope := nmi.CycleScope{OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
 			more, err := client.ReadCycleTransactions(ctx, scope, cycleWindowStart(sub))
 			if err != nil {
-				errs = errors.Join(errs, fmt.Errorf("verify %s: nmi cycle transactions: %w", sub.ID, err))
+				failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", err)
 				continue
 			}
 			for _, txn := range more {
@@ -119,7 +122,7 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			}
 			settled, err := settleOffScheduleNMICharge(ctx, database, lc, client, sub, snaps[sub.ID], more, now)
 			if err != nil {
-				errs = errors.Join(errs, fmt.Errorf("verify %s: off-schedule charge: %w", sub.ID, err))
+				failed[sub.ID] = fmt.Errorf("off-schedule charge: %w", err)
 				continue
 			}
 			if settled {
@@ -128,10 +131,10 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			reason = nmiMissReason(sub, snaps[sub.ID], held)
 		}
 		if err := missCycle(ctx, database, lc, sub, snaps[sub.ID], reason, held, now); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
+			failed[sub.ID] = fmt.Errorf("rebill cycle: %w", err)
 		}
 	}
-	return errs
+	return failed, nil
 }
 
 // settleOffScheduleNMICharge applies the same attachment rule as transaction

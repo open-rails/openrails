@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -18,23 +17,24 @@ import (
 // applyVerified decides every read row of one PSP, passes the batch's
 // cancellations through the cancel gate once, and applies them. With NMI's
 // client, the schedules read past NMIRebillDeadline then settle their cycles
-// (settleNMICycles).
-func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, nmiClient *nmi.NMIClient) error {
+// (settleNMICycles). It answers each row it could not settle with why; an
+// error is the batch's.
+func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, nmiClient *nmi.NMIClient) (map[uuid.UUID]error, error) {
 	if len(snaps) == 0 {
-		return nil
+		return nil, nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var errs error
+	failed := map[uuid.UUID]error{}
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
 	cancels := 0
 	for _, sub := range subs {
 		if snap := snaps[sub.ID]; snap != nil {
 			window, err := dunningWindowOf(ctx, database, sub)
 			if err != nil {
-				return fmt.Errorf("verify %s: %w", sub.ID, err)
+				return nil, fmt.Errorf("verify %s: %w", sub.ID, err)
 			}
 			if Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window).Kind == TransitionCancel {
 				cancels++
@@ -53,7 +53,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		read := *sub // the row as read: its converge may move it
 		res, err := ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, sub, snap, now, 0)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("verify %s: %w", sub.ID, err))
+			failed[sub.ID] = err
 			continue
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
@@ -63,7 +63,13 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	if len(overdue) > 0 {
-		errs = errors.Join(errs, settleNMICycles(ctx, database, lc, nmiClient, overdue, snaps, now))
+		cycles, err := settleNMICycles(ctx, database, lc, nmiClient, overdue, snaps, now)
+		if err != nil {
+			return failed, err
+		}
+		for id, err := range cycles {
+			failed[id] = err
+		}
 	}
-	return errs
+	return failed, nil
 }

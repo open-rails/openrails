@@ -31,7 +31,7 @@ func TestProviderTermVersions(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "true") == 0
+			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read settles it")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		id := sub.ID.UUID()
@@ -43,7 +43,7 @@ func TestProviderTermVersions(t *testing.T) {
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
-				return c.count(t, "psp_reads", "true") == 0
+				return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 			}, 2*time.Minute, 100*time.Millisecond, why)
 		}
 

@@ -64,7 +64,7 @@ func (v *Verifier) Start() {
 				mid, merr := uuid.Parse(m)
 				psp, perr := uuid.Parse(p)
 				if merr == nil && perr == nil {
-					if err := v.wakeRead(ctx, mid, psp, true); err != nil && ctx.Err() == nil {
+					if err := v.wakeRead(ctx, mid, psp); err != nil && ctx.Err() == nil {
 						v.Log.WarnContext(ctx, "psp reads: notification could not wake the queue", "psp_id", psp, logx.Err(err))
 					}
 				}
@@ -84,8 +84,9 @@ func (v *Verifier) Close() {
 	}
 }
 
-// RetryDue recovers queued reads whose wake-up was missed. Already scheduled
-// jobs keep their own pacing and backoff.
+// RetryDue wakes the job of each PSP holding a verification due now: one a
+// missed notification left asleep reads it within the hour. Run on each
+// (re)connect of the listener and by the hourly psp_read_retry scan.
 func (v *Verifier) RetryDue(ctx context.Context) error {
 	v.init()
 	accounts, err := v.DB.GenDirectory().ListDuePSPReadAccounts(ctx, v.Clock.Now().UTC())
@@ -94,19 +95,15 @@ func (v *Verifier) RetryDue(ctx context.Context) error {
 	}
 	var errs error
 	for _, account := range accounts {
-		errs = errors.Join(errs, v.wakeRead(ctx, account.MerchantID, account.PspID, false))
+		errs = errors.Join(errs, v.wakeRead(ctx, account.MerchantID, account.PspID))
 	}
 	return errs
 }
 
-func (v *Verifier) wakeRead(ctx context.Context, mid, psp uuid.UUID, immediate bool) error {
+// wakeRead runs the PSP's reads job now (WakePSPReads).
+func (v *Verifier) wakeRead(ctx context.Context, mid, psp uuid.UUID) error {
 	return v.DB.MerchantTx(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context, tx pgx.Tx) error {
-		d := v.DB.NewWithPgxTx(tx)
-		if immediate {
-			return WakePSPReads(ctx, d, mid, psp)
-		}
-		_, err := d.InsertRiverJobTx(ctx, tx, PSPReadsArgs{MerchantID: mid, PSPID: psp}, nil)
-		return err
+		return WakePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid, psp)
 	})
 }
 
@@ -119,22 +116,22 @@ func (v *Verifier) lifecycle() *subscriptions.SubscriptionLifecycleService {
 	return lc
 }
 
-// Pass reads the merchant's queued verifications as part of an operator refresh.
+// Pass is an operator refresh's verification: every queued verification of
+// the merchant falls due now and its PSP's job is woken to read it. The job
+// is a PSP's one reader, so a refresh never reads a row beside it.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
-	psps, err := v.DB.Gen(ctx).ExpeditePSPVerifications(ctx, gen.ExpeditePSPVerificationsParams{MerchantID: mid.UUID(), Now: v.Clock.Now().UTC()})
-	if err != nil {
-		return err
-	}
-	var errs error
-	seen := map[uuid.UUID]bool{}
-	for _, psp := range psps {
-		if seen[psp] {
-			continue
+	return v.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+		d := v.DB.NewWithPgxTx(tx)
+		psps, err := d.Gen(ctx).ExpeditePSPVerifications(ctx, gen.ExpeditePSPVerificationsParams{MerchantID: mid.UUID(), Now: v.Clock.Now().UTC()})
+		if err != nil {
+			return err
 		}
-		seen[psp] = true
-		_, err := v.readQueued(ctx, mid, psp, true)
-		errs = errors.Join(errs, err)
-	}
-	return errs
+		for _, psp := range psps {
+			if err := WakePSPReads(ctx, d, mid.UUID(), psp); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

@@ -28,6 +28,10 @@ var ErrPSPConfigUnavailable = errors.New("merchant configuration unavailable")
 // subscription the overdue detector skipped and every unverified one, before
 // detection resumes; the episode then ends with what the gap hid. Its queued
 // reads that are due (an import's) come first: it wakes their job and waits.
+// The gap is read by the decision read (PSPReader.Verify), a batch at a time.
+// A row whose read fails is deferred with its error and the rest read on; a
+// provider that answers no batch records the PSP's failed read and ends the
+// run, its episode open for the next catch-up.
 func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -82,10 +86,19 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			}
 			for len(due) > 0 {
 				n := min(reader.Batch(), len(due))
-				if _, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, true); err != nil {
-					if readErr := RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, err); readErr != nil {
-						return errors.Join(err, readErr)
+				_, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, readCatchUp)
+				if until, ok := BackoffUntil(err); ok {
+					// The account's pacing holds it: the batch is read once it
+					// may be, the pages read so far kept.
+					if err := sleepUntil(ctx, until); err != nil {
+						return err
 					}
+					continue
+				}
+				if errors.Is(err, errPSPUnread) {
+					return nil
+				}
+				if err != nil {
 					return err
 				}
 				due = due[n:]
@@ -147,4 +160,16 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, epis
 		before.CatchUp = &summary
 		return queuePSPNotice(ctx, txdb, mid, ended, before, billing.HostEventPSPRecovered, through)
 	})
+}
+
+// sleepUntil waits until at, on the wall clock, or ctx's end.
+func sleepUntil(ctx context.Context, at time.Time) error {
+	t := time.NewTimer(max(time.Until(at), 0))
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
