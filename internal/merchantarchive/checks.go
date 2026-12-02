@@ -124,8 +124,8 @@ var omittedColumns = map[string]string{
 	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
-	// approves anew.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
+	// approves anew. A cause is the source's: the destination's gates decide.
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at blocked_by",
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",

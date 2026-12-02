@@ -81,8 +81,8 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   `payment_method_update_required` (`payment_method_failed` when it queues a
   refresh of a possibly reissued card) and sets `grace_ends_at` to the window's end;
   an expired card may queue a refresh ([payment methods](payment-methods.md)).
-- `NonRecoverable` or a spent schedule cancels, ends access and queues the provider cancel, given a certainty leg and an open `destructive.Gate`. Otherwise `lifecycle.TerminalHeld` keeps engine members `past_due`, makes NMI-schedule members `unverified`, and raises `life.terminal_outcome.held`, which alerts the merchant's operator once per case; its recommended action names what lets the outcome apply (the merchant's destructive arming, a billing import's cancellation cap, a re-import, or a provider check).
-  A held engine case's `grace_ends_at` is the held instant; `EndHeldOutcome` ends it on the next due pass once the merchant is armed. Its held finding closes when the case ends by any route.
+- `NonRecoverable` or a spent schedule cancels, ends access and queues the provider cancel, given a certainty leg and an open `destructive.Gate`. Otherwise `lifecycle.TerminalHeld` keeps engine members `past_due`, makes NMI-schedule members `unverified`, and records it: one the merchant's disarmed destructive actions or limited writes hold is a record (`subscription:<id>`) of that cause's finding (`life.block.destructive`, `life.block.writes`); any other raises `life.terminal_outcome.held`, which alerts the merchant's operator once per case and names what lets the outcome apply (a billing import's cancellation cap, a re-import, or a provider check).
+  A held engine case's `grace_ends_at` is the held instant; `EndHeldOutcome` ends it on the merchant's due pass that arming queues. Its record closes when the case ends by any route.
 - Access while dunning is a grace grant (`dunningAccess`), unless
   `access_during_dunning` is `suspend`.
   A renewal recovered under `access_during_dunning: suspend` is backdated to its original due date, so the customer pays for the days without access.
@@ -94,7 +94,7 @@ hourly `openrails.billing_pass`. It reads merchant ids
 each merchant's `RunInMerchantScope`. A due row gets one action: an NMI retry
 is enqueued (`ManualRebillHandler.EnqueueScheduled`); an engine renewal is
 admitted ([subscriptions](subscriptions.md)); an expired wait ends
-(`ExpireAwaitingMethod`), and so does a case the advice deferred to its renewal
+(`EndDue` with `EndAwaitingMethod`), and so does a case the advice deferred to its renewal
 (`EndAdviceDeferred`); a stale row parks `unverified` (`ApplyLocalUnknown`);
 or the provider is asked by id (`AskProviderPastGrace`). A second scan asks about
 provider-billed subscriptions whose paid period ended before their rail's
@@ -133,7 +133,7 @@ Tables: `subscriptions` (`retry_attempts`, `transient_retries`, `next_retry_at`,
   `invoice_overdue`, `invoice_collection_stopped`, `account_delinquent`,
   `account_delinquency_cleared`; host events `delinquency.*`
   (`billing.DelinquencyHostEvent`); findings `life.due_pass.refused`,
-  `life.terminal_outcome.held`, `life.cadence.unknown`, `life.decline.unmapped`.
+  `life.terminal_outcome.held`, `life.block.destructive`, `life.cadence.unknown`, `life.decline.unmapped`.
 
 ## Guarantees
 
@@ -217,12 +217,12 @@ Checks:
 - OR-J16-S51 and S52: the retry caps hold the networks' reattempt limits.
 
 ### 9. Destructive-action safeguards
-A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the first due pass after the merchant is armed (`EndHeldOutcome`); its finding closes when the case ends by any route. A held outcome keeps access and raises `life.terminal_outcome.held`, alerting the operator once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
+A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the due pass arming queues (`EndHeldOutcome`); its record closes when the case ends by any route. A held outcome keeps access under its cause's finding, alerting the operator once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
 `subscription_changes` records the actor of each status change.
 
 Checks:
 - The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too.
-- `ExpireAwaitingMethod` keeps a blocked row (OR-J16-S31).
+- `EndDue` keeps a blocked row, under its cause's finding (OR-J16-S31).
 
 ## Tests
 

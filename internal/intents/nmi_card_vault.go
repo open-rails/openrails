@@ -125,7 +125,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 	}
 	client, err := h.Clients.ResolveClientForPSP(ctx, intent.Rail, *intent.PspID)
 	if err != nil {
-		return Parked(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err))
+		return ParkedOn(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err), err)
 	}
 	vault, billingEntry := CardVaultID(intent.ID), CardBillingID(intent.ID)
 
@@ -146,7 +146,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 			return Parked(reason)
 		}
 		if client.ReadOnly {
-			return Parked("nmi client is read-only (readonly write posture)")
+			return ReadOnlyClient("nmi client is read-only (readonly write posture)")
 		}
 		if h.Store == nil {
 			card.Zero()
@@ -171,7 +171,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 			}
 			return Terminal("the gateway did not keep the requested customer vault id; server card entry cannot be used with it")
 		case errors.Is(err, nmi.ErrProviderReadOnly):
-			return Parked("nmi provider writes blocked (readonly write posture)")
+			return ReadOnlyClient("nmi provider writes blocked (readonly write posture)")
 		case nmi.IsTransportAmbiguous(err):
 			uncertain = true
 		case errors.As(err, &refused):

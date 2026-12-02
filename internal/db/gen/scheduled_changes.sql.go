@@ -539,7 +539,7 @@ func (q *Queries) SkipScheduledChange(ctx context.Context, arg SkipScheduledChan
 
 const supersedeMovePushes = `-- name: SupersedeMovePushes :exec
 UPDATE billing.provider_intents
-SET status = 'superseded', last_failure_reason = 'the move resolved', lease_expires_at = NULL, updated_at = now()
+SET status = 'superseded', last_failure_reason = 'the move resolved', blocked_by = NULL, lease_expires_at = NULL, updated_at = now()
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND intent_type = 'price_migration_push' AND payload->>'scheduled_change_id' = $3::uuid::text
   AND status IN ('pending', 'failed_retryable')

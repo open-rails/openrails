@@ -16,6 +16,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -112,7 +113,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 		return fmt.Errorf("stored card refresh: resolve holder: %w", err)
 	}
 	if armed {
-		if blocked, reason := intents.GateExecution(ctx, w.Intents.Config, args.MerchantID, intents.OriginSystem); blocked {
+		if blocked, reason := intents.GateExecution(ctx, w.Intents.Controls, args.MerchantID, intents.OriginSystem); blocked {
 			w.Log.DebugContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
 			armed = false
 		}
@@ -275,7 +276,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	update, err := updater.Update(ctx, in.ID.String())
 	switch {
 	case errors.Is(err, basistheory.ErrProviderReadOnly):
-		return intents.Parked("vault writes are blocked (readonly write posture)")
+		return intents.Blocked(blocks.MerchantWrites, "vault writes are blocked (readonly write posture)")
 	case errors.Is(err, paymentmethods.ErrAccountUpdaterUnauthorized):
 		return h.holdVault(ctx, m, err)
 	case errors.Is(err, paymentmethods.ErrAccountUpdateRefused):

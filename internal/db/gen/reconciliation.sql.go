@@ -1627,7 +1627,7 @@ WHERE s.merchant_id = $1::uuid
   AND NOT EXISTS (
       SELECT 1 FROM billing.provider_intents pi
       WHERE pi.merchant_id = s.merchant_id
-        AND pi.id::text = s.subject_key
+        AND pi.id::text = s.subject_key AND pi.blocked_by IS NULL
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= $2::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= $2::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= $3::timestamptz))
@@ -1641,7 +1641,8 @@ type ListRecoveredStuckIntentFindingsParams struct {
 }
 
 // Select life.provider_intent.stuck records whose intent no longer meets the
-// stuck criteria (executed, superseded, or re-scheduled). Cutoffs mirror the
+// stuck criteria (executed, superseded, re-scheduled or blocked on a cause,
+// which is that cause's finding). Cutoffs mirror the
 // detection (ListStuckProviderIntents) exactly: edit together.
 func (q *Queries) ListRecoveredStuckIntentFindings(ctx context.Context, arg ListRecoveredStuckIntentFindingsParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, listRecoveredStuckIntentFindings, arg.MerchantID, arg.ActionCutoff, arg.VerifyCutoff)

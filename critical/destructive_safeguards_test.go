@@ -42,7 +42,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
 		held := func() []billing.Finding {
-			page, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.terminal_outcome.held"})
+			page, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
 			require.NoError(t, err)
 			return page.Items
 		}

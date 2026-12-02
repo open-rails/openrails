@@ -118,13 +118,13 @@ func (h *NMIDeleteHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	}
 	client, ok, err := resolveIntentNMIClient(ctx, h.Resolver, intent)
 	if err != nil {
-		return parkedBeforeEffect("nmi rail not armable (fail closed): " + err.Error())
+		return beforeEffect(ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
 	}
 	if !ok || client == nil {
 		return parkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))
 	}
 	if client.ReadOnly {
-		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")
+		return beforeEffect(ReadOnlyClient("nmi client is read-only (readonly write posture)"))
 	}
 
 	sub, err := h.loadSubscription(ctx, intent)

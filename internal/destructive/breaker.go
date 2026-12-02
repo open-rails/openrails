@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
@@ -170,16 +171,11 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spe
 		return nil, err
 	}
 	for _, h := range open {
-		release := h.OpenedAt.Add(TripHold)
-		if now.Before(release) {
+		if now.Before(h.OpenedAt.Add(TripHold)) {
 			return &HeldError{Hold: holdOf(h)}, nil
 		}
-		ended, err := q.EndElapsedDestructiveHold(ctx, gen.EndElapsedDestructiveHoldParams{MerchantID: h.MerchantID, ID: h.ID, At: release})
-		if err != nil {
+		if err := a.endLapsed(ctx, q, tx, h); err != nil {
 			return nil, err
-		}
-		if err := a.project(ctx, tx, holdOf(ended)); err != nil {
-			return nil, fmt.Errorf("project the breaker's release: %w", err)
 		}
 	}
 	if spent {
@@ -210,6 +206,45 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spe
 		return &HeldError{Hold: h}, nil
 	}
 	return nil, nil
+}
+
+// endLapsed ends a trip at its release, TripHold after it opened, with no
+// person, in tx: its end is projected and what it held released.
+func (a *Admissions) endLapsed(ctx context.Context, q *gen.Queries, tx pgx.Tx, h gen.BillingDestructiveHold) error {
+	release := h.OpenedAt.Add(TripHold)
+	ended, err := q.EndElapsedDestructiveHold(ctx, gen.EndElapsedDestructiveHoldParams{MerchantID: h.MerchantID, ID: h.ID, At: release})
+	if err != nil {
+		return err
+	}
+	if err := a.project(ctx, tx, holdOf(ended)); err != nil {
+		return fmt.Errorf("project the breaker's release: %w", err)
+	}
+	if _, err := blocks.Release(ctx, a.db.NewWithPgxTx(tx).Gen(ctx), h.MerchantID, blocks.Breaker(h.ScopeKey), release); err != nil {
+		return fmt.Errorf("release what the trip held: %w", err)
+	}
+	return nil
+}
+
+// EndLapsed ends the open trips of scopeKey past their hold, as the next
+// destructive action would, so a lapsed trip releases what it held and
+// closes its finding without waiting for one.
+func (a *Admissions) EndLapsed(ctx context.Context, merchantID uuid.UUID, scopeKey string) error {
+	return a.transaction(ctx, merchantID, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+		open, err := q.ListOpenDestructiveHolds(ctx, []string{scopeKey})
+		if err != nil {
+			return err
+		}
+		now := a.clock.Now().UTC()
+		for _, h := range open {
+			if h.Scope == string(ScopeErasure) || now.Before(h.OpenedAt.Add(TripHold)) {
+				continue
+			}
+			if err := a.endLapsed(ctx, q, tx, h); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // measurement is a scope's verdict on units more: over when they cross the

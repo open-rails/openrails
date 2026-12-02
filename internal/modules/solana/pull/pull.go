@@ -187,8 +187,8 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	// Nothing signed is pending. A renewal pull waits while the merchant's
 	// rebills are held; otherwise freeze what this attempt pulls from the
 	// subscription as it stands now.
-	if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {
-		return intents.Parked(reason)
+	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
+		return out
 	}
 	p.Agreement, err = h.freezeAgreement(ctx, intent, p, row)
 	switch {

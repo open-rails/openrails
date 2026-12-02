@@ -69,14 +69,17 @@ type successorCommitHook func(merchantID, intentID uuid.UUID)
 type successorCommitContextKey struct{}
 
 // transitionAndWake commits a nonterminal ledger transition and its scheduled
-// wakeup together. A running job may already have snoozed against an older lease;
-// canonical claims, not active-job uniqueness, make duplicate wakeups harmless.
+// wakeup together; a zero wake time commits none (a blocked operation waits for
+// its cause's release). A running job may already have snoozed against an older
+// lease; canonical claims, not active-job uniqueness, make duplicate wakeups
+// harmless.
 func (s *Store) transitionAndWake(ctx context.Context, id uuid.UUID, transition func(context.Context, *Store) (int64, time.Time, error)) (int64, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return 0, err
 	}
 	var rows int64
+	woken := false
 	transitionTx := func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		var at time.Time
@@ -91,10 +94,11 @@ func (s *Store) transitionAndWake(ctx context.Context, id uuid.UUID, transition 
 		if err != nil {
 			return err
 		}
-		if ManualPaymentMethodDelete(row) {
+		if ManualPaymentMethodDelete(row) || at.IsZero() {
 			return nil
 		}
 		_, err = s.db.InsertRiverJobTx(ctx, tx, wake.Args{MerchantID: mid.UUID(), IntentID: id}, wake.Opts(at))
+		woken = true
 		return err
 	}
 	hook, _ := ctx.Value(successorCommitContextKey{}).(successorCommitHook)
@@ -102,7 +106,7 @@ func (s *Store) transitionAndWake(ctx context.Context, id uuid.UUID, transition 
 		// Unlike a savepoint release, this explicitly verifies an independent
 		// top-level commit before the consumed worker job may retire.
 		err = pool.CommittedMerchantTx(ctx, mid, transitionTx)
-		if err == nil && rows == 1 {
+		if err == nil && rows == 1 && woken {
 			hook(mid.UUID(), id)
 		}
 	} else {

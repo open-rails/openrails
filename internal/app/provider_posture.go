@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -373,9 +374,10 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 // heldKinds are the jobs that park on a held PSP (psphold).
 var heldKinds = []string{reconcile.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
 
-// wakeHeld runs the merchant's work a held PSP parked, now that PSPs of it
-// changed, and catches each of them up: what waited for credentials reads
-// with them, and what still cannot parks again.
+// wakeHeld runs the merchant's work a held PSP held, now that PSPs of it
+// changed, and catches each of them up: the operations waiting on their
+// credentials are released and the parked jobs woken, so what waited runs
+// with them, and what still cannot waits again.
 func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []uuid.UUID) {
 	if len(psps) == 0 || r.DB == nil || !r.DB.RiverProducerBound() {
 		return
@@ -386,6 +388,9 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 			return err
 		}
 		for _, psp := range psps {
+			if _, err := blocks.Release(ctx, txdb.Gen(ctx), mid.UUID(), blocks.PSPCredentials(psp), r.now()); err != nil {
+				return err
+			}
 			if _, err := txdb.InsertRiverJob(ctx, reconcile.CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
 				return err
 			}
@@ -395,6 +400,46 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 	if err != nil && ctx.Err() == nil {
 		r.Log.ErrorContext(ctx, "provider posture: waking the work held PSPs parked failed; it runs at its daily recheck", logx.Err(err), "merchant_id", mid.String())
 	}
+}
+
+// pspHeld reports whether the merchant's psp still cannot be used for its
+// writes: its credentials missing or unreadable, or its posture refused them
+// (blocks.Truth.PSPHeld). A PSP no longer served stays held.
+func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool, error) {
+	if r.Merchants == nil {
+		return true, nil
+	}
+	mid := billing.MerchantID(merchantID)
+	scope, ok, err := r.Merchants.PSPScopeByID(ctx, mid, psp)
+	if err != nil || !ok {
+		return true, err
+	}
+	switch scope.Rail {
+	case string(models.RailNMI):
+		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return r.Merchants }, Factory: r.NMIClients, Log: r.Log}
+		if _, err := armer.NMIClient(ctx, mid, scope); err != nil {
+			if _, held := psphold.As(err); held {
+				return true, nil
+			}
+			return true, err
+		}
+	case string(models.RailStripe):
+		if _, err := pspSecret(ctx, r.Merchants, mid, scope, "secret_key"); err != nil {
+			if errors.Is(err, merchants.ErrSecretNotFound) {
+				return true, nil
+			}
+			return true, err
+		}
+	}
+	return r.PSPPostureDisarmed(psp), nil
+}
+
+// now is the runtime's clock.
+func (r *Runtime) now() time.Time {
+	if r.Clock != nil {
+		return r.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // errState is err as a logged state.

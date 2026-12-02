@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -272,6 +273,10 @@ type TerminalHold struct {
 	Reason string
 	Remedy string
 	Stale  bool
+	// Cause is the merchant's control that holds it, when one does: the
+	// outcome waits under that cause's finding, and its release runs the
+	// due pass again.
+	Cause blocks.Cause
 }
 
 // SwitchRemedy lets an outcome the destructive switch holds apply.

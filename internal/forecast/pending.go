@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -26,30 +27,36 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// rebillTypes are the charges OpenRails initiates, which held rebills hold:
-// their handlers ask intents.RebillHold.
-var rebillTypes = []string{subscriptions.TypeManualRebill, subscriptions.TypeSubscriptionCollection, intents.TypeInvoiceCollection, solanasubs.PullType}
-
 // chargeTypes are the operations that take a customer's money.
-var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership, subscriptions.TypeNMIUpgrade}, rebillTypes...)
+var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership, subscriptions.TypeNMIUpgrade}, intents.RebillTypes()...)
 
-// Blockers are the merchant's controls c that hold in: readonly holds every
-// provider write; limited a system one no person approved; held rebills a
-// charge OpenRails initiates; disarmed destructive actions a destructive one.
-func Blockers(in gen.BillingProviderIntent, c controls.Controls) []billing.PendingActionBlocker {
+// Blockers are the merchant's controls c that hold in (intents.MerchantHolds),
+// each its cause's blocker.
+func Blockers(ctx context.Context, in gen.BillingProviderIntent, c controls.Controls) []billing.PendingActionBlocker {
+	var causes []blocks.Cause
+	for _, h := range intents.MerchantHolds(ctx, in, c) {
+		causes = append(causes, h.Cause)
+	}
+	return blockersOf(causes, c)
+}
+
+// blockersOf are the merchant's causes on the wire, its writes readonly or
+// limited as c has them.
+func blockersOf(causes []blocks.Cause, c controls.Controls) []billing.PendingActionBlocker {
 	out := []billing.PendingActionBlocker{}
-	system := intents.ActingOrigin(in) == intents.OriginSystem
-	switch p := c.Posture(); {
-	case p.ReadOnly():
-		out = append(out, billing.BlockerReadonly)
-	case p.Limited() && system:
-		out = append(out, billing.BlockerLimited)
-	}
-	if c.RebillsHeld && system && slices.Contains(rebillTypes, in.IntentType) {
-		out = append(out, billing.BlockerRebillsHeld)
-	}
-	if !c.DestructiveArmed && intents.WaitsOnArming(in) {
-		out = append(out, billing.BlockerDestructiveDisarmed)
+	for _, cause := range causes {
+		switch cause {
+		case blocks.MerchantWrites:
+			if c.Posture().ReadOnly() {
+				out = append(out, billing.BlockerReadonly)
+			} else {
+				out = append(out, billing.BlockerLimited)
+			}
+		case blocks.MerchantRebills:
+			out = append(out, billing.BlockerRebillsHeld)
+		case blocks.MerchantDestructive:
+			out = append(out, billing.BlockerDestructiveDisarmed)
+		}
 	}
 	return out
 }
@@ -57,7 +64,7 @@ func Blockers(in gen.BillingProviderIntent, c controls.Controls) []billing.Pendi
 // viewOf is in on the wire under the merchant's controls c, read through d.
 func viewOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, c controls.Controls) (billing.PendingAction, error) {
 	v := billing.PendingAction{ProviderIntent: intents.View(in), Category: billing.ForecastProviderWrite, NextAttemptAt: in.NextAttemptAt.UTC(), ExpiresAt: in.ExpiresAt,
-		Blockers: Blockers(in, c), ApprovedBy: in.ApprovedBy, ApprovedAt: in.ApprovedAt, Approvable: intents.Approvable(in), Deniable: intents.Cancelable(in)}
+		Blockers: Blockers(ctx, in, c), ApprovedBy: in.ApprovedBy, ApprovedAt: in.ApprovedAt, Approvable: intents.Approvable(in), Deniable: intents.Cancelable(in)}
 	if slices.Contains(chargeTypes, in.IntentType) {
 		v.Category = billing.ForecastCharge
 	}
@@ -169,7 +176,7 @@ func selection(mid uuid.UUID, f billing.PendingActionFilter, c controls.Controls
 		if !c.RebillsHeld {
 			return params, false, nil
 		}
-		params.UnapprovedSystem, params.IntentTypes = true, rebillTypes
+		params.UnapprovedSystem, params.IntentTypes = true, intents.RebillTypes()
 	case billing.BlockerDestructiveDisarmed:
 		if c.DestructiveArmed {
 			return params, false, nil
@@ -189,8 +196,8 @@ func text(s string) *string {
 }
 
 // matches reports a row the filter's blocker, read exactly, names.
-func matches(in gen.BillingProviderIntent, f billing.PendingActionFilter, c controls.Controls) bool {
-	return f.Blocker == "" || slices.Contains(Blockers(in, c), f.Blocker)
+func matches(ctx context.Context, in gen.BillingProviderIntent, f billing.PendingActionFilter, c controls.Controls) bool {
+	return f.Blocker == "" || slices.Contains(Blockers(ctx, in, c), f.Blocker)
 }
 
 // ListPendingActions pages the context's merchant's pending actions in id
@@ -223,7 +230,7 @@ func (f *Forecaster) ListPendingActions(ctx context.Context, p billing.PendingAc
 		return out, err
 	}
 	page := pagination.Cut(rows, limit, func(row gen.BillingProviderIntent) any { return pendingCursor{ID: row.ID} })
-	views, err := f.views(ctx, page.Items, c, func(in gen.BillingProviderIntent) bool { return matches(in, p.PendingActionFilter, c) })
+	views, err := f.views(ctx, page.Items, c, func(in gen.BillingProviderIntent) bool { return matches(ctx, in, p.PendingActionFilter, c) })
 	return billing.ListPage[billing.PendingAction]{Items: views, Next: page.Next}, err
 }
 
@@ -393,7 +400,7 @@ func (f *Forecaster) filtered(ctx context.Context, mid uuid.UUID, filter billing
 			return nil, err
 		}
 		for _, row := range rows {
-			if matches(row, filter, c) {
+			if matches(ctx, row, filter, c) {
 				out = append(out, row)
 			}
 		}

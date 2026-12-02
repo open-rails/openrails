@@ -543,11 +543,6 @@
       "name": "A customer's own cancel of an NMI or CCBill schedule on a merchant whose destructive actions are disarmed stops the provider's billing, and the subscription ends at period end"
     },
     {
-      "id": "OR-J17-S14",
-      "journey": "J17",
-      "name": "A staff cancel of an NMI schedule on a disarmed merchant is still refused provider_cancel_held and changes nothing; the customer's own cancel of it goes through"
-    },
-    {
       "id": "OR-J17-S15",
       "journey": "J17",
       "name": "Six distinct customers can cancel NMI or CCBill schedules within an hour under the merchant's destructive-action quota without tripping it; all provider stops execute on a disarmed merchant"
@@ -2260,7 +2255,7 @@
     {
       "id": "OR-J34-S47",
       "journey": "J34",
-      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, still once the hour rolls back under quota, then runs once a day after the trip"
+      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits on the trip, untried once the hour rolls back under quota, then runs once the recheck ends the trip a day after it"
     },
     {
       "id": "OR-J34-S48",
@@ -2660,7 +2655,7 @@
     {
       "id": "OR-J06-S70",
       "journey": "J06",
-      "name": "A held terminal outcome alerts the operator once"
+      "name": "A held terminal outcome alerts the operator once, under the finding of the merchant's destructive arming"
     },
     {
       "id": "OR-J06-S71",
@@ -2695,7 +2690,7 @@
     {
       "id": "OR-J16-S56",
       "journey": "J16",
-      "name": "A held engine case keeps access without due rescans while disarmed, ends once the merchant is armed, and closes its finding on any end"
+      "name": "A held engine case keeps access without due rescans while disarmed, waits under the arming's finding, ends once the merchant is armed, and closes its record on any end"
     },
     {
       "id": "OR-J16-S57",
@@ -2736,11 +2731,6 @@
       "id": "OR-J29-S73",
       "journey": "J29",
       "name": "A provider operation that ended without an explicit decline stays an abandoned-operation finding; only a decline raises none and closes an open one"
-    },
-    {
-      "id": "OR-J29-S74",
-      "journey": "J29",
-      "name": "A card deletion held by write posture stays with a person"
     },
     {
       "id": "OR-J04-S70",
@@ -5085,7 +5075,7 @@
     {
       "id": "OR-J06-S99",
       "journey": "J06",
-      "name": "A system delete a disarmed merchant holds waits a day, not a retry, and arming the merchant's destructive actions runs it in that commit"
+      "name": "A system delete a disarmed merchant holds waits on the arming with no next attempt, and arming the merchant's destructive actions runs it in that commit"
     },
     {
       "id": "OR-J08-S72",
@@ -5806,6 +5796,31 @@
       "id": "OR-J61-S34",
       "journey": "J61",
       "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J62-S01",
+      "journey": "J62",
+      "name": "A PSP whose credentials are missing holds its operations on psp.credentials: no provider call, no next attempt or wake, one finding naming the cause and what waits on it, and each pending action names it"
+    },
+    {
+      "id": "OR-J62-S02",
+      "journey": "J62",
+      "name": "Adding the PSP's credentials releases what waited on them at once, in the order it was queued, and closes the cause's finding"
+    },
+    {
+      "id": "OR-J62-S03",
+      "journey": "J62",
+      "name": "A breaker trip past its day is ended by the recheck of the open causes with no destructive action: its finding closes and the write it held runs once"
+    },
+    {
+      "id": "OR-J62-S04",
+      "journey": "J62",
+      "name": "A staff cancel of a provider-billed subscription while destructive actions are disarmed cancels at once; its provider stop waits on the arming under one finding and runs when the merchant is armed"
+    },
+    {
+      "id": "OR-J62-S05",
+      "journey": "J62",
+      "name": "A customer's card removal held by readonly writes waits on them and runs, with no new request, when they are raised"
     }
   ]
 }

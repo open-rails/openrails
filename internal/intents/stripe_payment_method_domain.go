@@ -165,7 +165,7 @@ func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingProviderIn
 	msg := subscriptions.ParseStripeAPIError(raw)
 	switch {
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
-		return Parked("stripe provider writes blocked (readonly write posture)"), true
+		return ReadOnlyClient("stripe provider writes blocked (readonly write posture)"), true
 	case errors.Is(err, providerposture.ErrDisarmed):
 		return Parked("stripe domain registration held by sandbox posture gate: " + err.Error()), true
 	case err != nil:

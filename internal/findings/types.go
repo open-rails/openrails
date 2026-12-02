@@ -48,6 +48,14 @@ var registry = []Spec{
 
 	// Lifecycle: OpenRails' own operation.
 	{Type: "life.alerts.undeliverable", Label: "Alerts cannot be delivered", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseType, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
+	// One per cause work waits on (blocks.Cause, its key the cause key):
+	// releasing the cause closes it. A trip alerts through its hold's own
+	// alert.
+	{Type: "life.block.breaker", Label: "Destructive actions tripped their breaker", Severity: SeverityCritical, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertNone},
+	{Type: "life.block.destructive", Label: "Work waits for the merchant's destructive arming", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
+	{Type: "life.block.psp_credentials", Label: "Work waits for a PSP's credentials", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
+	{Type: "life.block.rebills", Label: "Charges wait for the merchant's rebills", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
+	{Type: "life.block.writes", Label: "Provider work waits for the merchant's writes", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.cadence.unknown", Label: "Price without a billing cadence", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.catalog.conflicts", Label: "Catalog file conflicts with console edits", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.ccbill.reactivation_unapplied", Label: "CCBill reactivation not applied", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
@@ -56,7 +64,6 @@ var registry = []Spec{
 	{Type: "life.customer.messages_sender_refused", Label: "Mail server refused the sender", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.decline.unmapped", Label: "Decline code without a meaning", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertNone},
 	// A breaker trip, one per trip; it alerts as itself (alertjob.HoldAlert).
-	{Type: "life.destructive.hold", Label: "Destructive actions tripped their breaker", Severity: SeverityCritical, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertNone},
 	{Type: "life.disputes.customer_review", Label: "Customer with disputes to review", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.disputes.response_waiting", Label: "Payment protection waiting", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.disputes.threshold", Label: "Dispute rate past its program's threshold", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
@@ -72,7 +79,6 @@ var registry = []Spec{
 	{Type: "life.payments.system_errors", Label: "Provider system errors", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.price_migration.blocked", Label: "Price migration blocked", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.price_migration.stopped", Label: "Price migration stopped", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "life.provider_cancel.held", Label: "Provider cancellations held", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.provider_intent.abandoned", Label: "Provider operations abandoned", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.provider_intent.stuck", Label: "Provider operations stuck", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.rebill.missed", Label: "NMI rebill missed", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},

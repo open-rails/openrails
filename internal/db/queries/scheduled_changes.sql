@@ -85,7 +85,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_migration_id = sqlc.ar
 -- finds its move resolved.
 -- name: SupersedeMovePushes :exec
 UPDATE billing.provider_intents
-SET status = 'superseded', last_failure_reason = 'the move resolved', lease_expires_at = NULL, updated_at = now()
+SET status = 'superseded', last_failure_reason = 'the move resolved', blocked_by = NULL, lease_expires_at = NULL, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND intent_type = 'price_migration_push' AND payload->>'scheduled_change_id' = sqlc.arg(scheduled_change_id)::uuid::text
   AND status IN ('pending', 'failed_retryable');

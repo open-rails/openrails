@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/open-rails/openrails/internal/destructive"
 	"time"
+
+	"github.com/open-rails/openrails/internal/destructive"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/lifecycle"
@@ -242,14 +243,14 @@ func providerCancellable(status models.SubscriptionStatus) bool {
 // cancellation and the provider-cancel intent commit in one transaction, so the
 // row is never terminal while the rail-side schedule survives unconfirmed.
 func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion bool) error {
-	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false, false)
+	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false)
 }
 
 // StopDunning ends a subscription in dunning now, as a payment that failed
 // (expired): access ends, and its provider schedule's stop is queued, held
 // while destructive provider actions are disarmed.
 func (s *AdminSubscriptionService) StopDunning(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
-	return s.cancel(ctx, subscriptionID, reason, true, false, true, false)
+	return s.cancel(ctx, subscriptionID, reason, true, false, true)
 }
 
 // CancelDuplicate ends, now, a subscription that bills its customer a second
@@ -257,10 +258,12 @@ func (s *AdminSubscriptionService) StopDunning(ctx context.Context, subscription
 // customer keeps the product through the other), and its provider stop is
 // queued, held while destructive provider actions are disarmed.
 func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
-	return s.cancel(ctx, subscriptionID, reason, true, false, false, true)
+	return s.cancel(ctx, subscriptionID, reason, true, false, false)
 }
 
-func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning, duplicate bool) error {
+// cancel cancels it locally now; a provider stop it needs is queued with it,
+// and waits for the merchant's destructive arming when that holds it.
+func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
 	subscription, err := s.requireSubscription(ctx, subscriptionID)
 	if err != nil {
 		return err
@@ -310,20 +313,6 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 	if !providerCancellable(subscription.Status) {
 		return ErrSubscriptionNotActive
 	}
-	var hold HeldStop
-	switch {
-	case accountDeletion:
-		hold = HeldStopAccountDeletion
-	case stopDunning:
-		hold = HeldStopDunning
-	case duplicate:
-		hold = HeldStopDuplicate
-	}
-	deleteHeld, err := RequireProviderCancelArmed(ctx, s.SubscriptionService.Database(), subscription, hold)
-	if err != nil {
-		return err
-	}
-
 	now := s.now()
 
 	// The provider cancel commits in the SAME transaction as the local
@@ -409,9 +398,6 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 				Data: billing.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 			}); err != nil {
 				return fmt.Errorf("record cancellation notification: %w", err)
-			}
-			if remote && !deleteHeld {
-				return resolveProviderCancelHeld(ctx, txdb, subscription)
 			}
 			return nil
 		}()

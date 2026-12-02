@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -104,8 +105,15 @@ func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at 
 			return notifyPSPStale(ctx, txdb, mid, psp, at)
 		}
 		stale, err := q.RecordPSPReadSucceeded(ctx, gen.RecordPSPReadSucceededParams{MerchantID: mid, PspID: psp, ReadAt: at.UTC()})
-		if err != nil || stale == nil {
+		if err != nil {
 			return err
+		}
+		// It answers again: what waited for an answer runs.
+		if _, err := blocks.Release(ctx, q, mid, blocks.PSPUnavailable(psp), at); err != nil {
+			return err
+		}
+		if stale == nil {
+			return nil
 		}
 		_, err = txdb.InsertRiverJob(ctx, CatchUpArgs{MerchantID: mid, PSPID: psp}, nil)
 		return err

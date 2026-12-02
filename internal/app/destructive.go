@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/findings"
@@ -53,6 +54,8 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	q := r.DB.NewWithPgxTx(tx).Gen(ctx)
 	eventType := billing.HostEventDestructiveHoldOpened
 	at := hold.OpenedAt
+	// The hold is a cause: what it holds waits on it, under its finding.
+	cause := blocks.Breaker(hold.ScopeKey)
 	if hold.ClearedAt == nil {
 		// Tenant-visible evidence deliberately excludes the global actor key.
 		evidence, err := json.Marshal(hold.View())
@@ -63,7 +66,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
-		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: cause.FindingType(), CauseKey: string(cause), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return fmt.Errorf("project destructive finding: %w", err)
 		}
 		args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt}}
@@ -78,7 +81,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
 		}
 		if _, err := findings.CloseWith(ctx, q, hold.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: by, Reason: reason})
+			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, CauseKey: string(cause), Now: at, Actor: by, Reason: reason})
 		}); err != nil {
 			return err
 		}

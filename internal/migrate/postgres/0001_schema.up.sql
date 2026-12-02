@@ -2646,6 +2646,7 @@ CREATE TABLE billing.provider_intents (
     approved_at timestamptz,
     approved_by text CHECK (approved_by <> ''),
     admitted_at timestamptz,
+    blocked_by text CHECK (blocked_by <> ''),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions (merchant_id, id) ON DELETE RESTRICT,
@@ -2657,7 +2658,9 @@ CREATE TABLE billing.provider_intents (
     CONSTRAINT provider_intents_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL),
     -- A person's approval of a waiting system-initiated operation: it then
     -- runs as that person's request once writes allow it.
-    CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL OR origin = 'system'))
+    CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL OR origin = 'system')),
+    -- Only waiting work waits on a cause.
+    CONSTRAINT provider_intents_blocked_check CHECK (blocked_by IS NULL OR status = 'pending')
 );
 COMMENT ON TABLE billing.provider_intents IS 'Queue of writes OpenRails must make at a PSP or card vault (cancel, refund, update a card...), each run once per idempotency key and tracked to a verified result. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.';
 COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the type''s executor, verifier, relevance and backoff.';
@@ -2675,6 +2678,7 @@ COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The admitte
 COMMENT ON COLUMN billing.provider_intents.admitted_at IS 'When the destructive-action breaker admitted the customer''s own card removal this operation is, on the application''s clock: the breaker counts the removal by it.';
 COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.';
 COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system operation; it then runs as that person''s request.';
+COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The cause the operation waits on (blocks.Cause: merchant.writes, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause''s release wakes it.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
     WHERE origin IN ('user', 'admin');
@@ -2709,6 +2713,9 @@ CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (upda
     WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
 CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
     WHERE admitted_at IS NOT NULL;
+-- A cause's release and the recheck of the open causes read only the blocked.
+CREATE INDEX provider_intents_blocked_by_idx ON billing.provider_intents (merchant_id, blocked_by)
+    WHERE blocked_by IS NOT NULL;
 CREATE INDEX provider_intents_psp_id_idx ON billing.provider_intents (merchant_id, psp_id)
     WHERE psp_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_subscription_collection_slot_key ON billing.provider_intents (merchant_id, subscription_id, (payload ->> 'previous_period_end'::text), (payload ->> 'attempt'::text))

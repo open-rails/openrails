@@ -319,13 +319,13 @@ func TestDunning(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
 		held := func() billing.Finding {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.terminal_outcome.held"})
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
 			require.NoError(t, err)
 			require.Len(t, findings.Items, 1)
 			return findings.Items[0]
 		}
-		// The kill switch is off: the expiry is held, and every pass takes it
-		// again, however soon after the last.
+		// The kill switch is off: the expiry waits on the arming, and every
+		// pass takes it again, however soon after the last.
 		a.clock.Advance(expires.Add(2 * time.Hour).Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		seen := held().LastSeenAt

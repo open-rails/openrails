@@ -90,9 +90,10 @@ AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid) ORDER BY
 UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
 
+-- A trip's end closes its cause's finding (blocks.Breaker), as its resetter's.
 -- name: ResolveDestructiveHoldFinding :many
 UPDATE billing.operator_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required')
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.block.breaker' AND cause_key=sqlc.arg(cause_key)::text AND status IN ('requires_review','reconcile_required')
 RETURNING id;
 
 -- name: DestructiveArchiveBarrier :one

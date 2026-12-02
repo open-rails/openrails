@@ -79,7 +79,7 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	}
 	client, err := h.client(ctx, intent)
 	if err != nil {
-		return parkedBeforeEffect(err.Error())
+		return beforeEffect(ParkedOn(err.Error(), err))
 	}
 	if client.ReadOnly {
 		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")

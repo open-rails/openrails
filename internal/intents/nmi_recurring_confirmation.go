@@ -95,10 +95,10 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 	}
 	client, err := h.client(ctx, in)
 	if err != nil {
-		return Parked(err.Error())
+		return ParkedOn(err.Error(), err)
 	}
 	if client.ReadOnly {
-		return Parked("NMI client is read-only")
+		return ReadOnlyClient("NMI client is read-only")
 	}
 	first := false
 	var refused *Outcome

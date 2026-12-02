@@ -575,7 +575,6 @@ pkg openrails/billing, const CodeProductInUse ErrorCode = "product_in_use"
 pkg openrails/billing, const CodeProductNotFound ErrorCode = "product_not_found"
 pkg openrails/billing, const CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
 pkg openrails/billing, const CodeProductTierGroupInUse ErrorCode = "product_tier_group_in_use"
-pkg openrails/billing, const CodeProviderCancelHeld ErrorCode = "provider_cancel_held"
 pkg openrails/billing, const CodeProviderOutcomeUnknown ErrorCode = "provider_outcome_unknown"
 pkg openrails/billing, const CodeProviderPriceUnreadable ErrorCode = "provider_price_unreadable"
 pkg openrails/billing, const CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
@@ -3873,6 +3872,7 @@ pkg openrails/billing, type ProviderDailyRead struct, NextAt *time.Time `json:"n
 pkg openrails/billing, type ProviderDailyRead struct, Through *time.Time `json:"through"`
 pkg openrails/billing, type ProviderDailyRead struct, Transactions *int64 `json:"transactions"`
 pkg openrails/billing, type ProviderIntent struct
+pkg openrails/billing, type ProviderIntent struct, BlockedBy *string `json:"blocked_by"`
 pkg openrails/billing, type ProviderIntent struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type ProviderIntent struct, ID ProviderIntentID `json:"id"`
 pkg openrails/billing, type ProviderIntent struct, LastFailureReason *string `json:"last_failure_reason"`

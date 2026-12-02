@@ -93,7 +93,7 @@ func TestDestructiveControls(t *testing.T) {
 			require.Error(t, err)
 		}
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.breaker"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, "requires_review", string(findings.Items[0].Status))
@@ -179,7 +179,7 @@ func TestDestructiveControls(t *testing.T) {
 	})
 	t.Run("OR-J34-S04/finding-resolution-cannot-bypass-destructive-hold", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.breaker"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "attempt bypass"})

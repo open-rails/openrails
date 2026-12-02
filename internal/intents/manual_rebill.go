@@ -86,15 +86,15 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, ActingOrigin(in)); blocked {
 		return Parked(reason)
 	}
-	if reason := RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {
-		return Parked(reason)
+	if out, held := RebillHold(ctx, controls.View{DB: h.DB}, in); held {
+		return out
 	}
 	client, err := h.railClient(ctx, in)
 	if err != nil {
-		return Parked(err.Error())
+		return ParkedOn(err.Error(), err)
 	}
 	if client.ReadOnly {
-		return Parked("nmi client is read-only")
+		return ReadOnlyClient("nmi client is read-only")
 	}
 	if outcome, done := h.obligationPaid(ctx, in, p); done {
 		return outcome

@@ -115,3 +115,9 @@ func (t *PaymentMethodDeleteThrough) existingDelete(ctx context.Context, pm *mod
 	}
 	return row, true, nil
 }
+
+// AsReleased is ctx for running id, a request-only operation a cause held,
+// on the wake its release queued: it runs as the request it was.
+func AsReleased(ctx context.Context, id uuid.UUID) context.Context {
+	return context.WithValue(ctx, manualDeleteContextKey{}, id)
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -257,6 +258,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 			(s.Status == models.StatusActive || s.Status == models.StatusCanceled) {
 			if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), FindingTerminalHeld, s.ID.String()); err != nil {
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
+			}
+			// Ended by any route, it no longer waits on a control.
+			for _, cause := range []blocks.Cause{blocks.MerchantDestructive, blocks.MerchantWrites} {
+				if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), cause.FindingType(), heldSubject(s.ID)); err != nil {
+					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
+				}
 			}
 		}
 		stopped := s.StoppedBilling()

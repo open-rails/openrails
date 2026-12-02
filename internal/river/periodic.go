@@ -29,6 +29,8 @@ var Periodics = []Periodic{
 	// Findings whose episode's alert is due: each alerts once, after its
 	// digest window.
 	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
+	// The causes work waits on: one that cleared by itself releases it.
+	{Args: BlockRecheckArgs{}, Every: BlockRecheckInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

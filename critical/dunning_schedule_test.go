@@ -104,10 +104,10 @@ func TestDunningSchedule(t *testing.T) {
 					}
 				}
 				held := func(status billing.FindingStatus) billing.Finding {
-					findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.terminal_outcome.held", Status: status})
+					findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive", Status: status})
 					require.NoError(t, err)
 					require.Len(t, findings.Items, 1)
-					require.Equal(t, sub.ID.UUID().String(), findings.Items[0].SubjectKey)
+					require.Equal(t, "subscription:"+sub.ID.UUID().String(), findings.Items[0].SubjectKey)
 					require.Equal(t, status, findings.Items[0].Status)
 					return findings.Items[0]
 				}

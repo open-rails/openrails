@@ -205,7 +205,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		return outcome
 	}
 	if client.ReadOnly {
-		return Parked("nmi client is read-only (readonly write posture)")
+		return ReadOnlyClient("nmi client is read-only (readonly write posture)")
 	}
 
 	// Read-first: already billing the new vault IS success (a prior attempt's
@@ -227,7 +227,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 	if err := client.UpdateSubscriptionPaymentSource(ctx, psid, newRailCustomerRef); err != nil {
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
-			return Parked("nmi provider writes blocked (readonly write posture)")
+			return ReadOnlyClient("nmi provider writes blocked (readonly write posture)")
 		case errors.Is(err, nmi.ErrNotDispatched):
 			return Retryable("payment-source update not dispatched: " + err.Error())
 		case nmi.IsTransportAmbiguous(err):
@@ -343,7 +343,7 @@ func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, in
 func (h *NMIPaymentSourceUpdateHandler) resolveClient(ctx context.Context, intent gen.BillingProviderIntent, sub *models.Subscription) (*nmi.NMIClient, Outcome, bool) {
 	client, key, ok, err := subscriptions.NMIClientForExistingSubscription(ctx, h.Resolver, sub)
 	if err != nil {
-		return nil, Parked(fmt.Sprintf("resolve nmi client for provider %q: %v", intent.Rail, err)), false
+		return nil, ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: %v", intent.Rail, err), err), false
 	}
 	if !ok {
 		return nil, Parked(fmt.Sprintf("nmi rail is not armed for PSP %q", key)), false

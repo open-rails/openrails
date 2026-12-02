@@ -10,8 +10,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -234,6 +234,18 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// Every due scan, in turn, at the top of each hour. Renewals, retries and
 	// lapses are critical: a day overdue fails job progress.
 	dunning := r.DunningWorker(clock)
+	// What a released control held runs now, not at the hour.
+	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning, Leases: r.leaseDB}); err != nil {
+		return fmt.Errorf("add merchant due worker: %w", err)
+	}
+	// The causes work waits on, rechecked where their truth lives.
+	truth := blocks.Truth{PSPHeld: r.pspHeld}
+	if r.DestructiveAdmissions != nil {
+		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
+	}
+	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add block recheck worker: %w", err)
+	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
@@ -373,13 +385,12 @@ func (r *Runtime) intentRunner(registry *intents.Registry, clock clockwork.Clock
 		CardFailureLedger: r.CardFailureLedger,
 		Store:             intents.NewStore(r.DB),
 		Registry:          registry,
-		// The merchant's destructive arming: disarming it halts its destructive
-		// provider writes on every node.
-		Destructive: destructive.New(r.DB),
-		Admissions:  r.DestructiveAdmissions,
-		Clock:       clock,
-		Config:      r.Posture(),
-		Log:         r.Log,
+		Admissions:        r.DestructiveAdmissions,
+		Clock:             clock,
+		// Its writes, rebills and destructive arming: a change of them
+		// holds or releases its operations on every node.
+		Controls: r.Posture(),
+		Log:      r.Log,
 	}
 	return runner
 }

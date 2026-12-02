@@ -333,9 +333,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			}
 			subscription.DeletionScheduledAt = &deleteAt
 			enqueueRemoteIntent = func(ctx context.Context, tx pgx.Tx) error {
-				if err := resolveProviderCancelHeld(ctx, db.NewWithPgxTx(s.Log, tx), subscription); err != nil {
-					return err
-				}
 				return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 			}
 		}
@@ -348,9 +345,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return fmt.Errorf("ccbill remote-cancel scheduler unavailable")
 		}
 		enqueueRemoteIntent = func(ctx context.Context, tx pgx.Tx) error {
-			if err := resolveProviderCancelHeld(ctx, db.NewWithPgxTx(s.Log, tx), subscription); err != nil {
-				return err
-			}
 			return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 		}
 	case subscription.Rail == models.RailStripe:

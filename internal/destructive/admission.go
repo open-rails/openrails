@@ -13,6 +13,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputejob"
@@ -409,6 +410,9 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		out = holdOf(row)
 		if err := a.project(ctx, tx, out); err != nil {
 			return fmt.Errorf("project destructive clear: %w", err)
+		}
+		if _, err := blocks.Release(ctx, a.db.NewWithPgxTx(tx).Gen(ctx), mid, blocks.Breaker(row.ScopeKey), a.clock.Now().UTC()); err != nil {
+			return fmt.Errorf("release what the trip held: %w", err)
 		}
 		return nil
 	})
