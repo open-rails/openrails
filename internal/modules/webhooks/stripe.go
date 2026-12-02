@@ -478,7 +478,7 @@ func (s *StripeWebhookService) foldPaymentMethod(ctx context.Context, eventID st
 	}
 
 	err := s.withStripePaymentStateTx(ctx, pm.Customer, pm.ID, func(txdb *db.DB, tx pgx.Tx) error {
-		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, s.StripePaymentState, pm.ID, source, eventID)
+		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, s.StripePaymentState, pm.ID, source)
 		if err != nil {
 			return fmt.Errorf("mirror stripe payment method: %w", err)
 		}

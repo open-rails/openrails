@@ -500,7 +500,7 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 				}
 			}
 			if held != nil && held.Complete {
-				r.out.Cards = append(r.out.Cards, PSPCard{PaymentMethodID: m.ID, Card: held.Card, EventRef: nmiCardRef(r.vault, held)})
+				r.out.Cards = append(r.out.Cards, PSPCard{PaymentMethodID: m.ID, Card: held.Card})
 			}
 		}
 		if r.sub.PaymentMethodID == nil {
@@ -581,10 +581,4 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantI
 	}
 	r.byID[key] = &vaultRoster{at: now, cards: cards}
 	return cards, nil
-}
-
-// nmiCardRef names an NMI vault card's state: its vault, billing entry,
-// last four and expiry.
-func nmiCardRef(vault string, c *vaultCard) string {
-	return fmt.Sprintf("nmi_vault:%s:%s:%s:%02d%04d", vault, c.BillingID, c.Card.Last4, c.Card.ExpMonth, c.Card.ExpYear)
 }

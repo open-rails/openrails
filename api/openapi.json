@@ -17199,10 +17199,10 @@
               }
             ]
           },
-          "card_version_id": {
+          "card_version": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -17213,7 +17213,7 @@
         "required": [
           "row_version",
           "absent_rail_id",
-          "card_version_id"
+          "card_version"
         ]
       },
       "ChangeEffects": {
@@ -30519,9 +30519,6 @@
           },
           "to": {
             "$ref": "#/components/schemas/SubscriptionHistoryBillingState"
-          },
-          "card_version_id": {
-            "type": "string"
           }
         },
         "required": [

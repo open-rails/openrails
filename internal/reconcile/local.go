@@ -119,8 +119,8 @@ type LocalPaymentMethod struct {
 	// id); empty when the rail has one instrument per customer ref.
 	RailMethodRef string
 	Card          models.Card
-	// CardVersionID is the card's latest version; uuid.Nil when it has none.
-	CardVersionID uuid.UUID
+	// CardVersion is the card's version (payment_methods.version).
+	CardVersion int64
 }
 
 // LocalPrice is the slice of billing.prices the subscription materializer
@@ -304,7 +304,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			Rail:            row.Rail,
 			RailCustomerRef: models.DerefStr(row.RailCustomerRef),
 			RailMethodRef:   models.DerefStr(row.RailMethodRef),
-			CardVersionID:   row.CardVersionID,
+			CardVersion:     row.Version,
 		}
 		pm.Card = models.CardFromColumns(row.CardBrand, row.CardLast4, row.CardExpMonth, row.CardExpYear)
 		state.PaymentMethods = append(state.PaymentMethods, pm)

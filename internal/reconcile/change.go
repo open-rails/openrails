@@ -264,11 +264,8 @@ func (b *changeBuilder) fromApply(f *Finding) *Change {
 		c := b.change(f, billing.ChangeUpdateCard, billing.ChangeSubject{Type: "payment_method", ID: billing.PaymentMethodID(ap.PaymentMethodID).String()}, customer)
 		if pm != nil {
 			c.From["card"] = pm.Card.Details()
-			version := pm.CardVersionID.String()
-			if pm.CardVersionID == uuid.Nil {
-				version = ""
-			}
-			c.Basis.CardVersionID = &version
+			version := pm.CardVersion
+			c.Basis.CardVersion = &version
 		}
 		c.To["card"] = ap.Card.Details()
 		c.Apply.AdoptPaymentMethod = &ap

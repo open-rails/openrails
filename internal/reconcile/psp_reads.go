@@ -141,9 +141,6 @@ type PSPBilledCard struct {
 type PSPCard struct {
 	PaymentMethodID uuid.UUID
 	Card            models.Card
-	// EventRef names the provider's state of the card: a read that finds it
-	// unchanged changes nothing.
-	EventRef string
 }
 
 // pspReader is the batch reader of a PSP's rail, nil for a rail without one
@@ -757,11 +754,7 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		for _, c := range cards {
-			ref := c.EventRef
-			if ref == "" {
-				ref = "provider_read:" + now.UTC().Format(time.RFC3339Nano)
-			}
-			ev := paymentmethods.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: paymentmethods.SourceProviderRead, EventRef: ref,
+			ev := paymentmethods.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: paymentmethods.SourceProviderRead,
 				Card: paymentmethods.Card{Card: c.Card}, At: now}
 			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
 				return err

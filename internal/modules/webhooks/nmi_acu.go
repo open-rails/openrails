@@ -38,7 +38,7 @@ type NMICardUpdateArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	PSPID      uuid.UUID `json:"psp_id"`
 	Vault      string    `json:"vault"`
-	// Notice is the summary's event id: a card takes one version from it.
+	// Notice is the summary's event id, for the log.
 	Notice string `json:"notice"`
 }
 
@@ -97,7 +97,7 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 		queued := map[string]bool{}
 		for _, m := range cards {
 			if isAdvice {
-				ev := paymentmethods.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, EventRef: s.Data.EventID, Advice: advice, At: now}
+				ev := paymentmethods.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, Advice: advice, At: now}
 				if _, _, err := s.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, ev); err != nil {
 					return err
 				}
@@ -234,7 +234,7 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args NMICardUpdateArgs) erro
 				logger.WarnContext(ctx, "NMI account updater: the vault no longer holds this card as stored", logx.Err(err), "payment_method_id", m.ID)
 				continue
 			}
-			ev := paymentmethods.CardEvent{MerchantID: args.MerchantID, PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, EventRef: args.Notice, Card: paymentmethods.Card{Card: card}, At: now}
+			ev := paymentmethods.CardEvent{MerchantID: args.MerchantID, PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, Card: paymentmethods.Card{Card: card}, At: now}
 			if _, _, err := u.Lifecycle.ApplyCardLifecycle(ctx, d, ev); err != nil {
 				return err
 			}

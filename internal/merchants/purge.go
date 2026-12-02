@@ -41,7 +41,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	// eventlog_events: the customers' notification facts; host facts expire.
 	"eventlog_events", delivery.Table, "usage_deliveries",
-	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
+	"payment_attempts", "rebill_cycles", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
 	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
@@ -85,8 +85,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
 		return q.CountMerchantRowsRebillCycles(ctx, id)
-	case "payment_method_versions":
-		return q.CountMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
 	case "solana_pay_receipts":
@@ -139,8 +137,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
 		return q.PurgeMerchantRowsRebillCycles(ctx, id)
-	case "payment_method_versions":
-		return q.PurgeMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
 	case "solana_pay_receipts":

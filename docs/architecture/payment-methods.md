@@ -1,7 +1,7 @@
 # Cards and payment methods
 
 How OpenRails keeps a customer's saved cards: who holds each card (its
-custodian), who charges it (a PSP on a rail), the card's version history, the
+custodian), who charges it (a PSP on a rail), how each card changes, the
 agreements under which it may be charged without the customer (mandates), and
 the firewall that keeps card numbers out of OpenRails (PCI SAQ A). Checkout,
 renewals and dunning charge cards; this system decides which card, under which
@@ -14,7 +14,7 @@ agreement, and keeps each card true to its vault.
 - **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable when `active` with no `park_reason` (`paymentmethods.Chargeable`).
-- **Card version** (`payment_method_versions`): an append-only change to a card: `saved`, `updated`, `brand_changed`, `closed` or `contact_cardholder`.
+- **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`), and a decision computed on the card compares it.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection in one currency) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
 - **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` (`ListSharedCards`) lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
@@ -29,8 +29,8 @@ agreement, and keeps each card true to its vault.
   token (`CreateCustomerVault`), or with `card_entry: server` the `card` field
   through the `nmi_card_vault` operation, whose vault and billing ids derive
   from the operation. A `validate` that moves no money verifies it for reuse
-  (`VerifyStoredCredential`); then the row, its `saved` version and the
-  `card_on_file` mandate commit together (`CreateStored`). One vault per card.
+  (`VerifyStoredCredential`); then the row and the `card_on_file` mandate
+  commit together (`CreateStored`). One vault per card.
 - **Stripe** (`SaveStripeCard`): a SetupIntent on the PSP's own Stripe customer
   (`psp_customers`), keyed by the card's deterministic id; a bank challenge
   answers `requires_action`, finished by `POST /v1/me/payment-methods/{id}/confirm`.
@@ -59,7 +59,11 @@ hours (`payment.SetupAbandonAfter`).
 `paymentmethods.ApplyCardLifecycle` is the one writer, for every source: Stripe
 `payment_method.automatically_updated` and `.updated`, NMI Account Updater
 notices, Basis Theory token events, reconcile and customer edits. Each change
-is a version, deduplicated by `payment_method_versions_event_key`.
+updates the row and its `version` and is recorded on the subscriptions the card
+pays (`subscription_changes` kind `card_version`). A report of what the card
+already holds changes nothing, so a replayed notice is harmless. An update-card
+proposal, and an NMI recurring confirmation, freeze the version they were
+computed on and are refused once it moves.
 
 - A same-brand reissue updates the card and keeps its mandates; waiting
   memberships retry on it.
@@ -90,7 +94,7 @@ destructive-action breaker with its operation, which counts it; a staff or host 
 `park_reason` names the operation), then a request-only operation
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
 verifies, then executes. Only on the provider's confirmation is the row
-`removed`; its versions stay, and an erased handle cannot be saved again. No job
+`removed`; the row stays, and an erased handle cannot be saved again. No job
 retries a removal the write posture held: it runs only on a request, so its
 `life.provider_intent.stuck` finding stays with a person (`requires_review`), names the card and
 the customer, and says to ask the customer again or remove it with the admin `DeletePaymentMethod`.
@@ -103,8 +107,8 @@ An NMI vault OpenRails will not delete whole is refused before removal is admitt
 
 `cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number). Unknown request fields are refused, and every field of a card save, edit or confirmation and of an invoice create or payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
 
-Tables owned: `payment_methods`, `payment_method_versions`, `mandates`,
-`custodians`, `psp_customers`, `stored_card_checks`.
+Tables owned: `payment_methods`, `mandates`, `custodians`, `psp_customers`,
+`stored_card_checks`.
 
 ## Interfaces
 
@@ -145,7 +149,10 @@ own customer.
 
 Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
-- OR-J12-S08, S10: an updater answer becomes a version; a throttled vault marks nothing checked.
+- OR-J12-S08, S10: an updater answer changes the card; a throttled vault marks nothing checked.
+- OR-J12-S84: an updater's change sets the card, `card_changed_at`, its source and `version`; the same notice again changes nothing.
+- OR-J12-S85: an update-card proposal computed before a card change is superseded after it.
+- OR-J12-S86: a renewal collected after its card was updated is recovered by the updated card.
 - OR-J12-S20 to S22: NMI's updater summaries, by vault or schedule: a reissue resumes a schedule waiting after an expired-card decline; closed-account and contact-customer advice ask for a card and never cancel, and the schedule NMI paused for it waits for another card.
 - OR-J12-S06: changing new-card custody keeps existing mandates, and the renewal uses the original vault and mandate.
 
@@ -158,7 +165,7 @@ Does not apply: no amount is stored here, and verifications move no money (NMI `
 Customer routes act only on the signed-in customer's cards (`ownedPaymentMethod`
 answers 404 otherwise). Admin routes need `merchant:customer:read` or
 `merchant:customer:manage`; custodian routes the config pair. Every query
-names `merchant_id`, and cards, mandates and versions are tied by composite
+names `merchant_id`, and cards and mandates are tied by composite
 keys (`mandates_payment_method_id_fkey` on merchant, customer and card).
 
 Checks:
@@ -178,13 +185,12 @@ Checks:
 
 ### 6. Data lifecycle
 
-`payment_method_versions` and
 `mandates` are `Permanent`; `payment_methods`, `custodians`, `psp_customers` and
 `stored_card_checks` are `State`. A removed card is a `removed` row, not a deletion. None is partitioned.
 
 Checks:
 - Each table is in `internal/retention/tables.go` and `internal/merchantarchive/owned_tables.go`.
-- `payment_method_versions_payment_method_id_fkey` is `ON DELETE RESTRICT`; `DiscardDeclinedCard` leaves a `removed` row (`DiscardPaymentMethod`), so a card's versions stay (OR-J12-S72); the declined card's vault goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
+- Removal leaves a `removed` row and ends its mandates (OR-J12-S72); `DiscardDeclinedCard` leaves a `removed` row too (`DiscardPaymentMethod`), and the declined card's vault goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
 
 ### 7. Work scales with activity
 

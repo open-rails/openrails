@@ -55,7 +55,7 @@ const subscriptionHistory = `tr AS MATERIALIZED (
 // compileMembers counts the customers holding access at each edge (an edge
 // after the query's instant reads it), each in one member_state. A member's
 // state changes only where one of its facts does: a window opens or closes,
-// a subscription's status moves, its card's version changes, it becomes
+// a subscription's status moves, its card is saved, it becomes
 // delinquent. Between those points the state holds, so each stretch is read
 // once and counted at the edges it covers by its start and end. By product,
 // each customer's holding of each product is a member of its own.
@@ -148,11 +148,10 @@ func memberSegments(edges, asOf string, sc productScope, delinquent, since strin
    AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
-  SELECT v.payment_method_id AS method, v.effective_at AS a,
-         COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
-         (make_date(v.card_exp_year, v.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
-  FROM billing.payment_method_versions v
-  WHERE v.merchant_id = @m AND v.payment_method_id IN (SELECT s.method FROM s)
+  SELECT pm.id AS method, pm.created_at AS a, 'infinity'::timestamptz AS b,
+         (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
+  FROM billing.payment_methods pm
+  WHERE pm.merchant_id = @m AND pm.id IN (SELECT s.method FROM s)
 ), c AS MATERIALIZED (
   SELECT m.customer_id` + sc.unit("m") + `, least(fa.first_at, fs.first_at) AS first_at, d.entered_at AS delinquent_at
   FROM (SELECT DISTINCT w.customer_id` + sc.unit("w") + ` FROM w) m

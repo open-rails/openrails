@@ -2885,7 +2885,7 @@
     {
       "id": "OR-J12-S72",
       "journey": "J12",
-      "name": "A card with permanent versions is never hard-deleted"
+      "name": "A removed card stays a removed row and its agreements end"
     },
     {
       "id": "OR-J12-S73",
@@ -5766,6 +5766,21 @@
       "id": "OR-J12-S83",
       "journey": "J12",
       "name": "A card payment or card save the customer makes in person reaches NMI with its public IPv4 address as ipaddress; one relayed from a private network or made over IPv6 names none, nor does the engine's merchant-initiated renewal"
+    },
+    {
+      "id": "OR-J12-S84",
+      "journey": "J12",
+      "name": "A card updater's change sets the stored card, when it changed, who reported it and its version, and records the change on the subscriptions it pays; the same notice again, or the same card reported again, changes nothing"
+    },
+    {
+      "id": "OR-J12-S85",
+      "journey": "J12",
+      "name": "An update-card proposal computed against a card's version is superseded once the card changes, even by an advice that leaves its number and expiry"
+    },
+    {
+      "id": "OR-J12-S86",
+      "journey": "J12",
+      "name": "A renewal declined and then collected after its card was updated is recovered by the updated card, in renewals and in the rebill metrics"
     },
     {
       "id": "OR-J07-S18",

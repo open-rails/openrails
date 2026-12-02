@@ -46,7 +46,6 @@ var ownedTables = []string{
 	"ownership_claims",
 	"parked_provider_subscriptions",
 	"payment_attempts",
-	"payment_method_versions",
 	"payment_methods",
 	"payments",
 	"price_keys",

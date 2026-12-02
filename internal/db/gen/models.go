@@ -1179,37 +1179,12 @@ type BillingPaymentMethod struct {
 	SetupRef *string
 	// Custodian card-save binding: the encrypted SDK authorization until completion, then the token hash and method identity; never payment authority.
 	Capture []byte
-}
-
-// History of the card behind each saved card: one row per change learned (new number, expiry, network token or holder handle) and who reported it. Retention: permanent, never pruned.
-type BillingPaymentMethodVersion struct {
-	ID              uuid.UUID
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	PaymentMethodID uuid.UUID
-	// Who reported the change; provider_read is OpenRails reading the holder.
-	Source string
-	// updated: a new number, expiry, holder handle or network token under the same brand.
-	Kind string
-	// The source's event, notice or operation.
-	EventRef string
-	// With custodian_id, the holder at this version and the scope of its fingerprint.
-	PspID           *uuid.UUID
-	CustodianID     *uuid.UUID
-	RailCustomerRef *string
-	RailMethodRef   *string
-	CardBrand       *string
-	CardLast4       *string
-	CardExpMonth    *int16
-	CardExpYear     *int16
-	// The holder's fingerprint of the number at this version.
-	Fingerprint        *string
-	NetworkTokenID     *string
-	NetworkTokenStatus *string
-	NetworkTokenPar    *string
-	// When the change was learned.
-	EffectiveAt time.Time
-	CreatedAt   time.Time
+	// When the card last changed after its save: a new number, expiry, brand, holder handle or network token. NULL until then.
+	CardChangedAt *time.Time
+	// Who reported that change; provider_read is OpenRails reading the holder.
+	CardChangeSource *string
+	// Counts the card's changes and advices (closed, contact cardholder): what a decision computed on the card compares.
+	Version int64
 }
 
 // The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.
@@ -1881,7 +1856,6 @@ type BillingSubscriptionChange struct {
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
 	ToPaymentMethodID       *uuid.UUID
-	MethodVersionID         *uuid.UUID
 	FromNextRetryAt         *time.Time
 	ToNextRetryAt           *time.Time
 	FromLastRetryAt         *time.Time
